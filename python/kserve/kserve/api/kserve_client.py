@@ -403,8 +403,9 @@ class KServeClient(object):
                 generation=expected_generation or 0,
             )
         else:
-            for _ in range(round(timeout_seconds / polling_interval)):
-                time.sleep(polling_interval)
+            for attempt in range(round(timeout_seconds / polling_interval) + 1):
+                if attempt:
+                    time.sleep(polling_interval)
                 if self.is_isvc_ready(
                     name,
                     namespace=namespace,
@@ -666,8 +667,9 @@ class KServeClient(object):
         :param polling_interval: The time interval to poll status
         :return:
         """
-        for _ in range(round(timeout_seconds / polling_interval)):
-            time.sleep(polling_interval)
+        for attempt in range(round(timeout_seconds / polling_interval) + 1):
+            if attempt:
+                time.sleep(polling_interval)
             if self.is_ig_ready(name, namespace, version):
                 return
 
