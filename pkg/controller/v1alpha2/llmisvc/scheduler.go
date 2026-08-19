@@ -2911,10 +2911,7 @@ func semanticServiceIsEqual(expected *corev1.Service, current *corev1.Service) b
 		equality.Semantic.DeepDerivative(expected.Annotations, current.Annotations)
 }
 
-// The pool spec is taken wholesale from spec.router.scheduler.pool.spec, so it is
-// compared exactly. DeepDerivative treats the cluster object as a superset, which
-// hides a selector key or a target port dropped from the service spec - leaving
-// the pool matching a wider set of pods than the spec asks for.
+// A stale selector key excludes eligible pods. The controller owns the entire pool spec.
 func semanticInferencePoolIsEqual(expected *igwapi.InferencePool, curr *igwapi.InferencePool) bool {
 	return equality.Semantic.DeepEqual(expected.Spec, curr.Spec) &&
 		equality.Semantic.DeepDerivative(expected.Labels, curr.Labels) &&
@@ -2927,6 +2924,7 @@ func semanticInferencePoolV1Alpha2IsEqual(expected *igwapiv1alpha2.InferencePool
 		equality.Semantic.DeepDerivative(expected.Annotations, curr.Annotations)
 }
 
+// OpenShift adds its own pull secrets to the service account.
 func semanticServiceAccountIsEqual(expected *corev1.ServiceAccount, current *corev1.ServiceAccount) bool {
 	return equality.Semantic.DeepDerivative(expected.Secrets, current.Secrets) &&
 		equality.Semantic.DeepDerivative(expected.ImagePullSecrets, current.ImagePullSecrets) &&
@@ -2934,16 +2932,14 @@ func semanticServiceAccountIsEqual(expected *corev1.ServiceAccount, current *cor
 		equality.Semantic.DeepDerivative(expected.Annotations, current.Annotations)
 }
 
-// Rules are generated in full by the controller, so they are compared exactly.
-// DeepDerivative treats the cluster object as a superset, which means a grant the
-// controller has stopped asking for - because a release narrowed the rule set -
-// would never be revoked on services that already exist.
+// An upgrade can revoke permissions by removing rules from the generated Role.
 func semanticRoleIsEqual(expected *rbacv1.Role, curr *rbacv1.Role) bool {
 	return equality.Semantic.DeepEqual(expected.Rules, curr.Rules) &&
 		equality.Semantic.DeepDerivative(expected.Labels, curr.Labels) &&
 		equality.Semantic.DeepDerivative(expected.Annotations, curr.Annotations)
 }
 
+// The controller always binds a single subject.
 func semanticClusterRoleBindingIsEqual(expected *rbacv1.ClusterRoleBinding, curr *rbacv1.ClusterRoleBinding) bool {
 	return equality.Semantic.DeepDerivative(expected.Subjects, curr.Subjects) &&
 		equality.Semantic.DeepDerivative(expected.RoleRef, curr.RoleRef) &&

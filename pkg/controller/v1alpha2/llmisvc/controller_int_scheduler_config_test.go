@@ -2887,7 +2887,7 @@ schedulingProfiles:
 				return nil
 			}).WithContext(ctx).Should(Succeed(), "the removed selector key should be dropped from the pool")
 
-			expectSettles(ctx, poolKey, &igwapi.InferencePool{})
+			expectSettles(ctx, poolKey, &igwapi.InferencePool{}, client.Object.GetGeneration)
 		})
 
 		It("should revoke role rules that are not in the desired state", func(ctx SpecContext) {
@@ -2938,6 +2938,10 @@ schedulingProfiles:
 			})
 			Expect(errRetry).ToNot(HaveOccurred())
 
+			// The controller watches the service but does not watch Roles.
+			patch := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"labels":{"trigger-reconcile":"yes"}}}`))
+			Expect(envTest.Patch(ctx, llmSvc, patch)).To(Succeed())
+
 			// then - the controller takes it back
 			Eventually(func(g Gomega, ctx context.Context) error {
 				current := &rbacv1.Role{}
@@ -2947,7 +2951,7 @@ schedulingProfiles:
 				return nil
 			}).WithContext(ctx).Should(Succeed(), "a rule outside the desired state should be revoked")
 
-			expectSettles(ctx, roleKey, &rbacv1.Role{})
+			expectSettles(ctx, roleKey, &rbacv1.Role{}, client.Object.GetResourceVersion)
 		})
 	})
 })
@@ -3139,19 +3143,16 @@ func assertPipelineOrder(g Gomega, pluginTypes []string) {
 		"precise-prefix-cache-producer must appear before prefix-cache-scorer")
 }
 
-// expectSettles asserts an object stops being rewritten once it has converged.
-// Generation only advances on spec writes, so a generation that keeps moving means
-// the controller and something else are overwriting each other - the failure mode
-// of comparing a field the controller does not fully own.
-func expectSettles(ctx context.Context, key types.NamespacedName, empty client.Object) {
+// Pool status writes leave generation unchanged. Roles have no generation, so track their resource version.
+func expectSettles[V comparable](ctx context.Context, key types.NamespacedName, empty client.Object, version func(client.Object) V) {
 	settled := empty.DeepCopyObject().(client.Object)
 	Expect(envTest.Get(ctx, key, settled)).To(Succeed())
-	generation := settled.GetGeneration()
+	initial := version(settled)
 
 	Consistently(func(g Gomega, ctx context.Context) error {
 		current := empty.DeepCopyObject().(client.Object)
 		g.Expect(envTest.Get(ctx, key, current)).To(Succeed())
-		g.Expect(current.GetGeneration()).To(Equal(generation))
+		g.Expect(version(current)).To(Equal(initial))
 
 		return nil
 	}).WithContext(ctx).WithTimeout(2*time.Second).WithPolling(250*time.Millisecond).
