@@ -423,6 +423,7 @@ func addsDefaultHFEnv(current, desired *corev1.Container) bool {
 //	An error if the configuration fails, otherwise nil.
 func (r *LLMISVCReconciler) attachStorageInitializer(llmSvc *v1alpha2.LLMInferenceService, modelUri string, curr corev1.PodSpec, podSpec *corev1.PodSpec, storageConfig *kserveTypes.StorageInitializerConfig, containerName string, modelPath string) error {
 	confidential := llmSvc.Spec.Model.Confidential
+	verification := llmSvc.Spec.Model.Verification
 	userOverride := extractAndStripStorageInitializer(podSpec)
 
 	containerArgs := []string{
@@ -456,6 +457,13 @@ func (r *LLMISVCReconciler) attachStorageInitializer(llmSvc *v1alpha2.LLMInferen
 			resourceId = *confidential.ResourceId
 		}
 		utils.ApplyConfidentialContainerConfig(initContainer, resourceId)
+	}
+
+	if verification != nil {
+		utils.ApplyVerificationContainerConfig(
+			initContainer,
+			&verification.Digest,
+		)
 	}
 
 	if userOverride != nil {
@@ -540,6 +548,13 @@ func (r *LLMISVCReconciler) attachMultiStorageDownloads(
 		merged.Args = initC.Args
 		merged.Command = initC.Command
 		initC = &merged
+	}
+
+	if llmSvc.Spec.Model.Verification != nil {
+		utils.ApplyVerificationContainerConfig(
+			initC,
+			&llmSvc.Spec.Model.Verification.Digest,
+		)
 	}
 
 	podSpec.InitContainers = append(podSpec.InitContainers, *initC)
