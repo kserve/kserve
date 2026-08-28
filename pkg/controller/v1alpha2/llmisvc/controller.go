@@ -342,13 +342,6 @@ func (r *LLMISVCReconciler) reconcile(ctx context.Context, llmSvc *v1alpha2.LLMI
 		return fmt.Errorf("failed to load ingress config: %w", configErr)
 	}
 
-	// Advisory warning: if oci+native:// mode is configured, check the cluster K8s version
-	// and surface an OciImageVolumeCompatible condition when ImageVolume support may be absent.
-	if config.StorageConfig != nil {
-		warnIfImageVolumeUnsupported(ctx, r.Clientset.Discovery(),
-			llmSvc, kserveTypes.ResolveOciModelMode(config.StorageConfig))
-	}
-
 	baseCfg, err := r.reconcileBaseRefs(ctx, llmSvc, config)
 	if err != nil {
 		return err
@@ -358,6 +351,9 @@ func (r *LLMISVCReconciler) reconcile(ctx context.Context, llmSvc *v1alpha2.LLMI
 	// Replace the spec with the merged configuration for reconciliation
 	// We are only writing to status, so we can safely use the original object.
 	llmSvc.Spec = baseCfg.Spec
+
+	// Presets can contribute OCI adapters independently of the base model's OCI mode.
+	warnIfImageVolumeUnsupported(ctx, r.Clientset.Discovery(), llmSvc, config)
 
 	if migrated := migrateLegacyPoolGroup(&llmSvc.Spec); len(migrated) > 0 {
 		logger.Info("Rewrote deprecated InferencePool API group in --pool-group",
@@ -1059,10 +1055,14 @@ type serverVersioner interface {
 // LLMInferenceService. Compatibility thresholds are handled by the shared helper
 // utils.CheckImageVolumeCompatibility; this function translates the result into
 // the LLMInferenceService condition format (MarkFalse path on its conditionSet).
-func warnIfImageVolumeUnsupported(ctx context.Context, sv serverVersioner, llmSvc *v1alpha2.LLMInferenceService, resolvedMode string) {
+func warnIfImageVolumeUnsupported(ctx context.Context, sv serverVersioner, llmSvc *v1alpha2.LLMInferenceService, config *Config) {
 	mgr := llmSvc.GetConditionSet().Manage(llmSvc.GetStatus())
 
-	if resolvedMode != kserveTypes.OciModelModeNative {
+	nativeMode := config.StorageConfig != nil && kserveTypes.ResolveOciModelMode(config.StorageConfig) == kserveTypes.OciModelModeNative
+	hasOCIAdapter := slices.ContainsFunc(config.ResolvedLoRAAdapters, func(adapter resolvedLoRAAdapter) bool {
+		return adapter.scheme == constants.OciURIPrefix
+	})
+	if !nativeMode && !hasOCIAdapter {
 		_ = mgr.ClearCondition(ociImageVolumeCompatible)
 		return
 	}

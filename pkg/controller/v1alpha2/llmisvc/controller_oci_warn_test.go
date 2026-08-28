@@ -19,6 +19,7 @@ package llmisvc
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -27,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/version"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
+	"github.com/kserve/kserve/pkg/constants"
 	kservetypes "github.com/kserve/kserve/pkg/types"
 )
 
@@ -125,7 +127,8 @@ func TestLLMWarnIfImageVolumeUnsupported(t *testing.T) {
 				sv = &staticLLMVersioner{v: &version.Info{Major: "1", Minor: tc.minor}}
 			}
 
-			warnIfImageVolumeUnsupported(context.Background(), sv, svc, tc.mode)
+			config := &Config{StorageConfig: &kservetypes.StorageInitializerConfig{OciModelMode: tc.mode}}
+			warnIfImageVolumeUnsupported(context.Background(), sv, svc, config)
 
 			cond := svc.GetStatus().GetCondition(ociImageVolumeCompatible)
 			if tc.wantCond {
@@ -135,6 +138,32 @@ func TestLLMWarnIfImageVolumeUnsupported(t *testing.T) {
 			} else {
 				assert.Nil(t, cond, "expected no OciImageVolumeCompatible condition")
 			}
+		})
+	}
+}
+
+func TestLLMWarnIfImageVolumeUnsupportedForLoRA(t *testing.T) {
+	for _, scheme := range []string{constants.OciURIPrefix, constants.OciNativeURIPrefix} {
+		t.Run(scheme, func(t *testing.T) {
+			svc := makeLLMSvc()
+			sv := &staticLLMVersioner{v: &version.Info{Major: "1", Minor: "34"}}
+			adapters, err := enumerateLoRAAdapters(loRASpec(t,
+				"billing", "pvc://shared/billing",
+				"finance", scheme+"registry.example.com/finance@sha256:"+strings.Repeat("a", 64),
+			))
+			require.NoError(t, err)
+			config := &Config{
+				StorageConfig:        &kservetypes.StorageInitializerConfig{OciModelMode: kservetypes.OciModelModeModelcar},
+				ResolvedLoRAAdapters: adapters,
+			}
+			warnIfImageVolumeUnsupported(t.Context(), sv, svc, config)
+			cond := svc.GetStatus().GetCondition(ociImageVolumeCompatible)
+			require.NotNil(t, cond)
+			assert.Equal(t, "ImageVolumeAlpha", cond.Reason)
+
+			config.ResolvedLoRAAdapters = adapters[:1]
+			warnIfImageVolumeUnsupported(t.Context(), sv, svc, config)
+			assert.Nil(t, svc.GetStatus().GetCondition(ociImageVolumeCompatible))
 		})
 	}
 }

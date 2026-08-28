@@ -100,7 +100,10 @@ func (r *LLMISVCReconciler) attachModelArtifacts(ctx context.Context, serviceAcc
 		llmSvc.Spec.StorageInitializer.Enabled != nil &&
 		!*llmSvc.Spec.StorageInitializer.Enabled
 	if storageInitializerDisabled {
-		// Skip storage-initializer when explicitly disabled
+		// Only OCI adapters pass validation when the storage initializer is disabled.
+		if attachLoRA {
+			return r.attachLoRAAdapters(ctx, llmSvc, podSpec, config.ResolvedLoRAAdapters)
+		}
 		return nil
 	}
 
@@ -220,7 +223,7 @@ func (r *LLMISVCReconciler) attachModelArtifacts(ctx context.Context, serviceAcc
 		return fmt.Errorf("unsupported schema in model URI: %s", modelUri)
 	}
 
-	// Attach LoRA adapters (PVC mounts + vLLM flag injection) after model downloads
+	// Attach LoRA adapters after model downloads.
 	if attachLoRA {
 		if err := r.attachLoRAAdapters(ctx, llmSvc, podSpec, resolvedLoRAAdapters); err != nil {
 			return err
