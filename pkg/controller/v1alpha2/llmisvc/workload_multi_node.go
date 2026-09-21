@@ -255,7 +255,7 @@ func (r *LLMISVCReconciler) expectedMultiNodeMainLeaderWorkerTemplate(ctx contex
 		}
 		group.LeaderTemplate.Spec.ServiceAccountName = serviceAccount.GetName()
 
-		if err := r.attachModelArtifacts(ctx, serviceAccount, llmSvc, ptr.Deref(deployedLeader, corev1.PodSpec{}), &group.LeaderTemplate.Spec, config, "main", constants.DefaultModelLocalMountPath, len(config.ResolvedLoRAAdapters) > 0); err != nil {
+		if err := r.attachModelArtifacts(ctx, serviceAccount, llmSvc, ptr.Deref(deployedLeader, corev1.PodSpec{}), &group.LeaderTemplate.Spec, config, "main", constants.DefaultModelLocalMountPath, llmSvc.Spec.Model.LoRA.HasAdapters()); err != nil {
 			return nil, fmt.Errorf("failed to attach model artifacts to main leader template: %w", err)
 		}
 		if llmSvc.Spec.KVCacheOffloading != nil {
@@ -292,7 +292,7 @@ func (r *LLMISVCReconciler) expectedMultiNodeMainLeaderWorkerTemplate(ctx contex
 		}
 		group.WorkerTemplate.Spec.ServiceAccountName = serviceAccount.GetName()
 
-		if err := r.attachModelArtifacts(ctx, serviceAccount, llmSvc, deployedWorker, &group.WorkerTemplate.Spec, config, "main", constants.DefaultModelLocalMountPath, len(config.ResolvedLoRAAdapters) > 0); err != nil {
+		if err := r.attachModelArtifacts(ctx, serviceAccount, llmSvc, deployedWorker, &group.WorkerTemplate.Spec, config, "main", constants.DefaultModelLocalMountPath, llmSvc.Spec.Model.LoRA.HasAdapters()); err != nil {
 			return nil, fmt.Errorf("failed to attach model artifacts to main worker template: %w", err)
 		}
 		if llmSvc.Spec.KVCacheOffloading != nil {
@@ -457,7 +457,7 @@ func (r *LLMISVCReconciler) expectedMultiNodePrefillLeaderWorkerTemplate(ctx con
 
 			group.LeaderTemplate.Spec.ServiceAccountName = serviceAccount.GetName()
 
-			if err := r.attachModelArtifacts(ctx, serviceAccount, llmSvc, ptr.Deref(deployedLeader, corev1.PodSpec{}), &group.LeaderTemplate.Spec, config, "main", constants.DefaultModelLocalMountPath, len(config.ResolvedLoRAAdapters) > 0); err != nil {
+			if err := r.attachModelArtifacts(ctx, serviceAccount, llmSvc, ptr.Deref(deployedLeader, corev1.PodSpec{}), &group.LeaderTemplate.Spec, config, "main", constants.DefaultModelLocalMountPath, llmSvc.Spec.Model.LoRA.HasAdapters()); err != nil {
 				return nil, fmt.Errorf("failed to attach model artifacts to prefill leader template: %w", err)
 			}
 			if llmSvc.Spec.Prefill.KVCacheOffloading != nil {
@@ -482,7 +482,7 @@ func (r *LLMISVCReconciler) expectedMultiNodePrefillLeaderWorkerTemplate(ctx con
 
 			group.WorkerTemplate.Spec.ServiceAccountName = serviceAccount.GetName()
 
-			if err := r.attachModelArtifacts(ctx, serviceAccount, llmSvc, deployedWorker, &group.WorkerTemplate.Spec, config, "main", constants.DefaultModelLocalMountPath, len(config.ResolvedLoRAAdapters) > 0); err != nil {
+			if err := r.attachModelArtifacts(ctx, serviceAccount, llmSvc, deployedWorker, &group.WorkerTemplate.Spec, config, "main", constants.DefaultModelLocalMountPath, llmSvc.Spec.Model.LoRA.HasAdapters()); err != nil {
 				return nil, fmt.Errorf("failed to attach model artifacts to prefill worker template: %w", err)
 			}
 			if llmSvc.Spec.Prefill.KVCacheOffloading != nil {

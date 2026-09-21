@@ -212,7 +212,7 @@ func (r *LLMISVCReconciler) expectedSingleNodeMainPodTemplate(ctx context.Contex
 			}
 		}
 
-		if err := r.attachModelArtifacts(ctx, serviceAccount, llmSvc, deployed, &template.Spec, config, "main", constants.DefaultModelLocalMountPath, len(config.ResolvedLoRAAdapters) > 0); err != nil {
+		if err := r.attachModelArtifacts(ctx, serviceAccount, llmSvc, deployed, &template.Spec, config, "main", constants.DefaultModelLocalMountPath, llmSvc.Spec.Model.LoRA.HasAdapters()); err != nil {
 			return nil, fmt.Errorf("failed to attach model artifacts to main pod template: %w", err)
 		}
 		if llmSvc.Spec.KVCacheOffloading != nil {
@@ -382,7 +382,7 @@ func (r *LLMISVCReconciler) expectedSingleNodePrefillPodTemplate(ctx context.Con
 			template.Spec.ServiceAccountName = existingServiceAccount.GetName()
 		}
 
-		if err := r.attachModelArtifacts(ctx, existingServiceAccount, llmSvc, deployed, &template.Spec, config, "main", constants.DefaultModelLocalMountPath, len(config.ResolvedLoRAAdapters) > 0); err != nil {
+		if err := r.attachModelArtifacts(ctx, existingServiceAccount, llmSvc, deployed, &template.Spec, config, "main", constants.DefaultModelLocalMountPath, llmSvc.Spec.Model.LoRA.HasAdapters()); err != nil {
 			return nil, fmt.Errorf("failed to attach model artifacts to prefill pod template: %w", err)
 		}
 		if llmSvc.Spec.Prefill != nil && llmSvc.Spec.Prefill.KVCacheOffloading != nil {

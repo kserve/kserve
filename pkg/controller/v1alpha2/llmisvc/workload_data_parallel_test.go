@@ -48,9 +48,9 @@ func TestDataParallelRouting(t *testing.T) {
 		for _, sizes := range [][2]int32{{8, 8}, {2, 8}, {8, 2}, {1, 8}, {8, 1}, {1, 1}} {
 			t.Run(fmt.Sprintf("prefill%d-decode%d-tls%t", sizes[0], sizes[1], tls), func(t *testing.T) {
 				svc, r := dataParallelRoutingFixture(t, sizes[0], sizes[1])
-				combined, err := r.combineBaseRefsConfig(t.Context(), svc, &Config{EnableTLS: tls})
+				combined, err := r.specResolver().Resolve(t.Context(), svc, &Config{EnableTLS: tls})
 				require.NoError(t, err)
-				spec := &combined.Config.Spec
+				spec := &combined.Spec
 				ports := spec.Router.Scheduler.Pool.Spec.TargetPorts
 				require.Len(t, ports, int(max(sizes[0], sizes[1])))
 				for i, port := range ports {
@@ -152,10 +152,10 @@ func TestSingleNodeSidecarUsesV1PoolAPI(t *testing.T) {
 	svc.Spec.Prefill.Worker = nil
 	svc.Spec.Prefill.Parallelism = nil
 
-	combined, err := r.combineBaseRefsConfig(t.Context(), svc, &Config{})
+	combined, err := r.specResolver().Resolve(t.Context(), svc, &Config{})
 	require.NoError(t, err)
-	require.Equal(t, []igwapi.Port{{Number: 8000}}, combined.Config.Spec.Router.Scheduler.Pool.Spec.TargetPorts)
-	sidecar := routingSidecar(combined.Config.Spec.Template)
+	require.Equal(t, []igwapi.Port{{Number: 8000}}, combined.Spec.Router.Scheduler.Pool.Spec.TargetPorts)
+	sidecar := routingSidecar(combined.Spec.Template)
 	require.NotNil(t, sidecar)
 	assert.Contains(t, sidecar.Command, "--pool-group="+constants.InferencePoolV1APIGroupName)
 }
@@ -164,9 +164,9 @@ func TestDataParallelRoutingPreservesExplicitPoolPorts(t *testing.T) {
 	svc, r := dataParallelRoutingFixture(t, 2, 8)
 	want := []igwapi.Port{{Number: 8000}, {Number: 8001}}
 	svc.Spec.Router.Scheduler.Pool = &v1alpha2.InferencePoolSpec{Spec: &igwapi.InferencePoolSpec{TargetPorts: want}}
-	combined, err := r.combineBaseRefsConfig(t.Context(), svc, &Config{})
+	combined, err := r.specResolver().Resolve(t.Context(), svc, &Config{})
 	require.NoError(t, err)
-	assert.Equal(t, want, combined.Config.Spec.Router.Scheduler.Pool.Spec.TargetPorts)
+	assert.Equal(t, want, combined.Spec.Router.Scheduler.Pool.Spec.TargetPorts)
 }
 
 func TestDataParallelRoutingFromBaseRef(t *testing.T) {
@@ -185,31 +185,31 @@ func TestDataParallelRoutingFromBaseRef(t *testing.T) {
 			Parallelism: &v1alpha2.ParallelismSpec{Data: ptr.To[int32](8), DataLocal: ptr.To[int32](4)},
 		},
 	}
-	combined, err := r.combineBaseRefsConfig(t.Context(), svc, &Config{})
+	combined, err := r.specResolver().Resolve(t.Context(), svc, &Config{})
 	require.NoError(t, err)
-	assert.Len(t, combined.Config.Spec.Router.Scheduler.Pool.Spec.TargetPorts, 4)
-	assert.Contains(t, routingSidecar(combined.Config.Spec.Worker).Command, "--data-parallel-size=4")
+	assert.Len(t, combined.Spec.Router.Scheduler.Pool.Spec.TargetPorts, 4)
+	assert.Contains(t, routingSidecar(combined.Spec.Worker).Command, "--data-parallel-size=4")
 }
 
 func TestDataParallelRoutingReferencedPool(t *testing.T) {
 	svc, r := dataParallelRoutingFixture(t, 8, 8)
 	svc.Spec.Router.Scheduler.Pool = &v1alpha2.InferencePoolSpec{Ref: &corev1.LocalObjectReference{Name: "external-pool"}}
-	combined, err := r.combineBaseRefsConfig(t.Context(), svc, &Config{})
+	combined, err := r.specResolver().Resolve(t.Context(), svc, &Config{})
 	require.NoError(t, err)
-	assert.Nil(t, combined.Config.Spec.Router.Scheduler.Pool.Spec)
-	assert.Equal(t, "external-pool", combined.Config.Spec.Router.Scheduler.Pool.Ref.Name)
-	assert.Contains(t, routingSidecar(combined.Config.Spec.Worker).Command, "--inference-pool="+svc.Namespace+"/external-pool")
-	assert.Contains(t, routingSidecar(combined.Config.Spec.Worker).Command, "--pool-group="+constants.InferencePoolV1APIGroupName)
+	assert.Nil(t, combined.Spec.Router.Scheduler.Pool.Spec)
+	assert.Equal(t, "external-pool", combined.Spec.Router.Scheduler.Pool.Ref.Name)
+	assert.Contains(t, routingSidecar(combined.Spec.Worker).Command, "--inference-pool="+svc.Namespace+"/external-pool")
+	assert.Contains(t, routingSidecar(combined.Spec.Worker).Command, "--pool-group="+constants.InferencePoolV1APIGroupName)
 }
 
 func TestDataParallelRoutingRequiresBaseRefs(t *testing.T) {
 	svc, r := dataParallelRoutingFixture(t, 8, 8)
 	svc.Spec.BaseRefs = nil
-	combined, err := r.combineBaseRefsConfig(t.Context(), svc, &Config{})
+	combined, err := r.specResolver().Resolve(t.Context(), svc, &Config{})
 	require.NoError(t, err)
-	require.Equal(t, []igwapi.Port{{Number: 8000}}, combined.Config.Spec.Router.Scheduler.Pool.Spec.TargetPorts)
-	require.Nil(t, routingSidecar(combined.Config.Spec.Worker))
-	main := utils.GetContainerWithName(combined.Config.Spec.Worker, mainContainerName)
+	require.Equal(t, []igwapi.Port{{Number: 8000}}, combined.Spec.Router.Scheduler.Pool.Spec.TargetPorts)
+	require.Nil(t, routingSidecar(combined.Spec.Worker))
+	main := utils.GetContainerWithName(combined.Spec.Worker, mainContainerName)
 	require.NotNil(t, main)
 	require.Nil(t, main.ReadinessProbe)
 	assert.Contains(t, strings.Join(main.Command, " "), "--headless")
@@ -223,9 +223,9 @@ func TestDataParallelBaseRefsReplaceDefaults(t *testing.T) {
 		old := &v1alpha2.LLMInferenceServiceConfig{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: svc.Namespace}}
 		require.NoError(t, r.Delete(t.Context(), old))
 	}
-	combined, err := r.combineBaseRefsConfig(t.Context(), svc, &Config{})
+	combined, err := r.specResolver().Resolve(t.Context(), svc, &Config{})
 	require.NoError(t, err)
-	for _, ref := range combined.AppliedConfigRefs {
+	for _, ref := range combined.Applied {
 		assert.NotEqual(t, "kserve-config-llm-decode-worker-data-parallel", string(ref.Name))
 		assert.NotEqual(t, "kserve-config-llm-prefill-worker-data-parallel", string(ref.Name))
 	}
@@ -240,10 +240,10 @@ func TestDataParallelRoutingPreservesActivePorts(t *testing.T) {
 			}
 			svc.Spec.Prefill.Annotations = map[string]string{dpActivePortsAnnotation: "9000"}
 			svc.Spec.Annotations[dpActivePortsAnnotation] = "9001,9003"
-			combined, err := r.combineBaseRefsConfig(t.Context(), svc, &Config{})
+			combined, err := r.specResolver().Resolve(t.Context(), svc, &Config{})
 			require.NoError(t, err)
-			assert.Equal(t, "9000", combined.Config.Spec.Prefill.Annotations[dpActivePortsAnnotation])
-			assert.Equal(t, "9001,9003", combined.Config.Spec.Annotations[dpActivePortsAnnotation])
+			assert.Equal(t, "9000", combined.Spec.Prefill.Annotations[dpActivePortsAnnotation])
+			assert.Equal(t, "9001,9003", combined.Spec.Annotations[dpActivePortsAnnotation])
 		})
 	}
 }
@@ -270,10 +270,10 @@ func TestCustomMultiPortPoolDoesNotDefaultActivePorts(t *testing.T) {
 			if tc.prefillActive != "" {
 				svc.Spec.Prefill.Annotations[dpActivePortsAnnotation] = tc.prefillActive
 			}
-			combined, err := r.combineBaseRefsConfig(t.Context(), svc, &Config{})
+			combined, err := r.specResolver().Resolve(t.Context(), svc, &Config{})
 			require.NoError(t, err)
-			require.Equal(t, tc.ports, combined.Config.Spec.Router.Scheduler.Pool.Spec.TargetPorts)
-			svc.Spec = combined.Config.Spec
+			require.Equal(t, tc.ports, combined.Spec.Router.Scheduler.Pool.Spec.TargetPorts)
+			svc.Spec = combined.Spec
 			ds, err := disaggTestReconciler(t).expectedDisaggregatedSet(t.Context(), svc, disaggTestConfig(), nil)
 			require.NoError(t, err)
 			for _, role := range ds.Spec.Roles {
@@ -299,14 +299,14 @@ func TestDataParallelBaseRefsSelectRolesIndependently(t *testing.T) {
 		t.Run(role, func(t *testing.T) {
 			svc, r := dataParallelRoutingFixture(t, 2, 4)
 			svc.Spec.BaseRefs = []corev1.LocalObjectReference{{Name: "kserve-config-llm-" + role + "-worker-data-parallel-multi-port"}}
-			combined, err := r.combineBaseRefsConfig(t.Context(), svc, &Config{})
+			combined, err := r.specResolver().Resolve(t.Context(), svc, &Config{})
 			require.NoError(t, err)
 			wantPorts := 2
 			if role == "decode" {
 				wantPorts = 4
 			}
-			require.Len(t, combined.Config.Spec.Router.Scheduler.Pool.Spec.TargetPorts, wantPorts)
-			svc.Spec = combined.Config.Spec
+			require.Len(t, combined.Spec.Router.Scheduler.Pool.Spec.TargetPorts, wantPorts)
+			svc.Spec = combined.Spec
 			renderer := disaggTestReconciler(t)
 			cfg := disaggTestConfig()
 			ds, err := renderer.expectedDisaggregatedSet(t.Context(), svc, cfg, nil)
@@ -334,10 +334,10 @@ func TestDataParallelBaseRefAllowsRenamedCopy(t *testing.T) {
 		require.NoError(t, r.Create(t.Context(), cfg))
 		svc.Spec.BaseRefs[i].Name = cfg.Name
 	}
-	combined, err := r.combineBaseRefsConfig(t.Context(), svc, &Config{})
+	combined, err := r.specResolver().Resolve(t.Context(), svc, &Config{})
 	require.NoError(t, err)
-	require.Len(t, combined.Config.Spec.Router.Scheduler.Pool.Spec.TargetPorts, 4)
-	for _, ref := range combined.AppliedConfigRefs {
+	require.Len(t, combined.Spec.Router.Scheduler.Pool.Spec.TargetPorts, 4)
+	for _, ref := range combined.Applied {
 		assert.NotEqual(t, "kserve-config-llm-decode-worker-data-parallel", string(ref.Name))
 		assert.NotEqual(t, "kserve-config-llm-prefill-worker-data-parallel", string(ref.Name))
 	}
@@ -351,14 +351,14 @@ func TestDataParallelBaseRefWithTensorParallelPrefill(t *testing.T) {
 	preset := loadPresetConfig(t, "config-llm-prefill-template.yaml")
 	preset.Namespace = svc.Namespace
 	require.NoError(t, r.Create(t.Context(), preset))
-	combined, err := r.combineBaseRefsConfig(t.Context(), svc, &Config{})
+	combined, err := r.specResolver().Resolve(t.Context(), svc, &Config{})
 	require.NoError(t, err)
-	require.Len(t, combined.Config.Spec.Router.Scheduler.Pool.Spec.TargetPorts, 4)
-	require.Nil(t, combined.Config.Spec.Prefill.Worker)
-	main := utils.GetContainerWithName(combined.Config.Spec.Prefill.Template, mainContainerName)
+	require.Len(t, combined.Spec.Router.Scheduler.Pool.Spec.TargetPorts, 4)
+	require.Nil(t, combined.Spec.Prefill.Worker)
+	main := utils.GetContainerWithName(combined.Spec.Prefill.Template, mainContainerName)
 	require.NotNil(t, main)
 	assert.Contains(t, strings.Join(main.Command, " "), "--tensor-parallel-size 8")
-	svc.Spec = combined.Config.Spec
+	svc.Spec = combined.Spec
 	pod, err := disaggTestReconciler(t).expectedSingleNodePrefillPodTemplate(t.Context(), svc, disaggTestConfig(), corev1.PodSpec{})
 	require.NoError(t, err)
 	assert.Equal(t, "8000", pod.Template.Annotations[dpActivePortsAnnotation])
@@ -386,9 +386,9 @@ func TestDataParallelPoolPortsFromBaseRefTakePrecedence(t *testing.T) {
 	}
 	require.NoError(t, r.Create(t.Context(), custom))
 	svc.Spec.BaseRefs = append(svc.Spec.BaseRefs, corev1.LocalObjectReference{Name: custom.Name})
-	combined, err := r.combineBaseRefsConfig(t.Context(), svc, &Config{})
+	combined, err := r.specResolver().Resolve(t.Context(), svc, &Config{})
 	require.NoError(t, err)
-	assert.Equal(t, want, combined.Config.Spec.Router.Scheduler.Pool.Spec.TargetPorts)
+	assert.Equal(t, want, combined.Spec.Router.Scheduler.Pool.Spec.TargetPorts)
 }
 
 func TestDataParallelBaseRefsRetainPresetKVCacheSizing(t *testing.T) {
@@ -407,9 +407,9 @@ func TestDataParallelBaseRefsRetainPresetKVCacheSizing(t *testing.T) {
 	}
 	svc.Spec.KVCacheOffloading = &v1alpha2.KVCacheOffloadingSpec{CPU: resource.MustParse("10Gi")}
 	svc.Spec.Prefill.KVCacheOffloading = &v1alpha2.KVCacheOffloadingSpec{CPU: resource.MustParse("10Gi")}
-	combined, err := r.combineBaseRefsConfig(t.Context(), svc, &Config{})
+	combined, err := r.specResolver().Resolve(t.Context(), svc, &Config{})
 	require.NoError(t, err)
-	for _, workload := range []*v1alpha2.WorkloadSpec{&combined.Config.Spec.WorkloadSpec, combined.Config.Spec.Prefill} {
+	for _, workload := range []*v1alpha2.WorkloadSpec{&combined.Spec.WorkloadSpec, combined.Spec.Prefill} {
 		for _, pod := range []*corev1.PodSpec{workload.Template, workload.Worker} {
 			for _, volume := range pod.Volumes {
 				if volume.Name == "dshm" {
@@ -429,11 +429,11 @@ func TestDataParallelRoutingLaunchArguments(t *testing.T) {
 	for _, local := range []int32{1, 8} {
 		t.Run(strconv.Itoa(int(local)), func(t *testing.T) {
 			svc, r := dataParallelRoutingFixture(t, local, local)
-			combined, err := r.combineBaseRefsConfig(t.Context(), svc, &Config{})
+			combined, err := r.specResolver().Resolve(t.Context(), svc, &Config{})
 			require.NoError(t, err)
 			dir := t.TempDir()
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "vllm"), []byte("#!/bin/sh\nprintf '%s\\n' \"$@\"\n"), 0o755)) //nolint:gosec // executable test stub
-			for _, workload := range []*v1alpha2.WorkloadSpec{&combined.Config.Spec.WorkloadSpec, combined.Config.Spec.Prefill} {
+			for _, workload := range []*v1alpha2.WorkloadSpec{&combined.Spec.WorkloadSpec, combined.Spec.Prefill} {
 				for _, pod := range []*corev1.PodSpec{workload.Template, workload.Worker} {
 					main := utils.GetContainerWithName(pod, "main")
 					script := main.Command[2]

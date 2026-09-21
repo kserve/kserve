@@ -2411,9 +2411,7 @@ var _ = Describe("LLMInferenceService Controller - Storage configuration", func(
 						Route:   &v1alpha2.GatewayRoutesSpec{},
 						Gateway: &v1alpha2.GatewaySpec{},
 						Scheduler: &v1alpha2.SchedulerSpec{
-							// A tokenizer sidecar in the scheduler template runs
-							// the sidecar attach path: it re-loads the model
-							// config without the merged adapter list.
+							// Exercise the sidecar path after the main workload reports cache readiness.
 							Template: &corev1.PodSpec{
 								Containers: []corev1.Container{{Name: "tokenizer", Image: "tokenizer"}},
 							},

@@ -47,9 +47,9 @@ var IsModalityEndpointPathForTest = isModalityEndpointPath
 // InjectOmniRuntimeArgs exposes injectOmniRuntimeArgs for testing.
 var InjectOmniRuntimeArgs = injectOmniRuntimeArgs
 
-// ResolveRuntimeSpec exposes (*LLMISVCReconciler).resolveRuntimeSpec for testing.
+// ResolveRuntimeSpec exposes (*SpecResolver).resolveRuntimeSpec for testing.
 func (r *LLMISVCReconciler) ResolveRuntimeSpec(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService) (*v1alpha2.LLMInferenceServiceSpec, error) {
-	return r.resolveRuntimeSpec(ctx, llmSvc)
+	return r.specResolver().resolveRuntimeSpec(ctx, llmSvc)
 }
 
 // KVTransferArgsEnvVarForTest exposes the transfer-argument slot name.

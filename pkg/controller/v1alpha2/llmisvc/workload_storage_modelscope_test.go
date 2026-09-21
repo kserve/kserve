@@ -409,8 +409,6 @@ func TestAttachModelScopeWithHuggingFaceAdapter(t *testing.T) {
 	require.NoError(t, err)
 	spec := loRASpec(t, "adapter", adapterURI)
 	spec.Model.URI = *modelURL
-	adapters, err := enumerateLoRAAdapters(spec)
-	require.NoError(t, err)
 
 	svc := &v1alpha2.LLMInferenceService{
 		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"},
@@ -419,9 +417,8 @@ func TestAttachModelScopeWithHuggingFaceAdapter(t *testing.T) {
 	sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: svc.Namespace}}
 	r := &LLMISVCReconciler{Client: selectorTestClient(t), Clientset: k8sfake.NewSimpleClientset()}
 	cfg := &Config{
-		StorageConfig:        testStorageConfig(),
-		CredentialConfig:     &credentials.CredentialConfig{},
-		ResolvedLoRAAdapters: adapters,
+		StorageConfig:    testStorageConfig(),
+		CredentialConfig: &credentials.CredentialConfig{},
 	}
 	pod := &corev1.PodSpec{Containers: []corev1.Container{{Name: mainContainerName}}}
 	require.NoError(t, r.attachModelArtifacts(t.Context(), sa, svc, corev1.PodSpec{}, pod, cfg, mainContainerName, constants.DefaultModelLocalMountPath, true))

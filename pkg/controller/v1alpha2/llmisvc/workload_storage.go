@@ -270,16 +270,8 @@ func (r *LLMISVCReconciler) attachModelArtifacts(ctx context.Context, serviceAcc
 		return nil
 	}
 
-	// Only the main workload's attach call runs on the merged configuration:
-	// the tokenizer / scheduler paths load the config again (config_loader.go
-	// loadConfig), which does not enumerate the LoRA adapters. Those calls
-	// therefore resolve neither the adapter bindings nor the workload-wide
-	// LocalModelCacheReady condition below: a sidecar call computing the
-	// condition from an empty adapter list would overwrite a degraded
-	// adapter condition (SharedPVCServingFromImportRecord) set by the main
-	// workload with an all-clear. The condition has a single writer: the main
-	// workload's combined base-model + adapter result, which is also the value
-	// persisted by reconcile().
+	// Only the main workload resolves adapter bindings and reports combined cache
+	// readiness. A sidecar must not clear a degraded adapter condition.
 	isMainWorkload := containerName == mainContainerName
 	nativeModelExpress := isMainWorkload && config.ModelExpress.native()
 
@@ -349,16 +341,14 @@ func (r *LLMISVCReconciler) attachModelArtifacts(ctx context.Context, serviceAcc
 
 	var resolvedLoRAAdapters []resolvedLoRAAdapter
 	var loraPairs []storageDownloadPair
-	// The adapter bindings are resolved only for the main workload: it is the
-	// single writer of the LocalModelCacheReady condition, and only main
-	// containers download adapter weights (attachLoRA), so sidecar calls
-	// neither need the rewrites nor may compute the condition from an
-	// incomplete (adapter-less) config.
-	hasLoRAAdapters := isMainWorkload && len(config.ResolvedLoRAAdapters) > 0
+	hasLoRAAdapters := isMainWorkload && llmSvc.Spec.Model.LoRA.HasAdapters()
 	if hasLoRAAdapters {
+		declared, err := enumerateLoRAAdapters(llmSvc.Spec)
+		if err != nil {
+			return fmt.Errorf("enumerate LoRA adapters: %w", err)
+		}
 		var loraDegraded string
-		var err error
-		resolvedLoRAAdapters, loraDegraded, err = rewriteLoRAAdaptersFromLocalModelCache(ctx, r.Client, llmSvc, config.ResolvedLoRAAdapters, cacheRequired, curr)
+		resolvedLoRAAdapters, loraDegraded, err = rewriteLoRAAdaptersFromLocalModelCache(ctx, r.Client, llmSvc, declared, cacheRequired, curr)
 		if err != nil {
 			// Mirror the base model path: emit an actionable warning event while a
 			// shared-PVC cache bound to a LoRA adapter cannot serve the workload
@@ -377,16 +367,8 @@ func (r *LLMISVCReconciler) attachModelArtifacts(ctx context.Context, serviceAcc
 		}
 	}
 
-	// Report the state of the workload's cache binding. The condition is
-	// independent of the Ready rollup and only set for CacheRequired workloads:
-	// a workload serving from an import record that a not-Ready cache still
-	// attests stays Ready, with the agent-side propagation failure surfaced as
-	// the condition's reason instead of a reconcile error. The condition is
-	// written only by the main workload's attach call, from the combined
-	// base-model + adapter binding state: the tokenizer / scheduler calls
-	// re-load the config without the merged adapter list, so they must not
-	// overwrite the persisted value with an all-clear computed from an empty
-	// adapter list.
+	// A cache serving from a valid import record can report degraded propagation
+	// independently of the workload's Ready condition.
 	if isMainWorkload {
 		if cacheRequired {
 			if degradedCacheMsg != "" {
