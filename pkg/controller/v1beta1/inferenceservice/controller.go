@@ -297,21 +297,33 @@ func (r *InferenceServiceReconciler) Reconcile(ctx context.Context, req ctrl.Req
 		return reconcile.Result{}, err
 	}
 
-	componentReconcilers := []components.Component{}
+	type componentReconciler struct {
+		component  v1beta1.ComponentType
+		reconciler components.Component
+	}
+	componentReconcilers := []componentReconciler{}
 	if deploymentMode != constants.ModelMeshDeployment {
-		componentReconcilers = append(componentReconcilers, components.NewPredictor(r.Client, r.Clientset, r.Scheme, isvcConfig, deploymentMode))
+		componentReconcilers = append(componentReconcilers, componentReconciler{v1beta1.PredictorComponent, components.NewPredictor(r.Client, r.Clientset, r.Scheme, isvcConfig, deploymentMode)})
 	}
 	if isvc.Spec.Transformer != nil {
-		componentReconcilers = append(componentReconcilers, components.NewTransformer(r.Client, r.Clientset, r.Scheme, isvcConfig, deploymentMode))
+		componentReconcilers = append(componentReconcilers, componentReconciler{v1beta1.TransformerComponent, components.NewTransformer(r.Client, r.Clientset, r.Scheme, isvcConfig, deploymentMode)})
 	}
 	if isvc.Spec.Explainer != nil {
-		componentReconcilers = append(componentReconcilers, components.NewExplainer(r.Client, r.Clientset, r.Scheme, isvcConfig, deploymentMode))
+		componentReconcilers = append(componentReconcilers, componentReconciler{v1beta1.ExplainerComponent, components.NewExplainer(r.Client, r.Clientset, r.Scheme, isvcConfig, deploymentMode)})
 	}
-	for _, reconciler := range componentReconcilers {
+	componentList := make([]v1beta1.ComponentType, 0, len(componentReconcilers))
+	for _, component := range componentReconcilers {
+		componentList = append(componentList, component.component)
+	}
+	for _, component := range componentReconcilers {
+		reconciler := component.reconciler
 		result, err := reconciler.Reconcile(ctx, isvc)
 		if err != nil {
 			r.Log.Error(err, "Failed to reconcile", "reconciler", reflect.ValueOf(reconciler), "Name", isvc.Name)
 			r.Recorder.Event(isvc, corev1.EventTypeWarning, "InternalError", err.Error())
+			if !forceStopRuntime && (deploymentMode == constants.Standard || deploymentMode == constants.Knative) {
+				refreshDeploymentReadinessOnFailure(&isvc.Status, component.component, componentList, err)
+			}
 			if err := r.updateStatus(ctx, isvc, deploymentMode); err != nil {
 				r.Log.Error(err, "Error updating status")
 				return result, err
@@ -363,13 +375,6 @@ func (r *InferenceServiceReconciler) Reconcile(ctx context.Context, req ctrl.Req
 		}
 	}
 	// reconcile RoutesReady and LatestDeploymentReady conditions
-	componentList := []v1beta1.ComponentType{v1beta1.PredictorComponent}
-	if isvc.Spec.Transformer != nil {
-		componentList = append(componentList, v1beta1.TransformerComponent)
-	}
-	if isvc.Spec.Explainer != nil {
-		componentList = append(componentList, v1beta1.ExplainerComponent)
-	}
 	if !forceStopRuntime && (deploymentMode == constants.Knative || deploymentMode == constants.Standard) {
 		if deploymentMode == constants.Knative {
 			isvc.Status.PropagateCrossComponentStatus(componentList, v1beta1.RoutesReady)
@@ -441,6 +446,22 @@ func (r *InferenceServiceReconciler) Reconcile(ctx context.Context, req ctrl.Req
 	}
 
 	return ctrl.Result{}, nil
+}
+
+func refreshDeploymentReadinessOnFailure(status *v1beta1.InferenceServiceStatus, component v1beta1.ComponentType, components []v1beta1.ComponentType, err error) {
+	var conditionType apis.ConditionType
+	switch component {
+	case v1beta1.PredictorComponent:
+		conditionType = v1beta1.PredictorConfigurationReady
+	case v1beta1.TransformerComponent:
+		conditionType = v1beta1.TransformerConfigurationReady
+	case v1beta1.ExplainerComponent:
+		conditionType = v1beta1.ExplainerConfigurationReady
+	default:
+		return
+	}
+	status.SetCondition(conditionType, &apis.Condition{Status: corev1.ConditionFalse, Reason: "ReconcileFailed", Message: err.Error()})
+	status.PropagateCrossComponentStatus(components, v1beta1.LatestDeploymentReady)
 }
 
 func (r *InferenceServiceReconciler) updateStatus(ctx context.Context, desiredService *v1beta1.InferenceService,

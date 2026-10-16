@@ -553,10 +553,14 @@ func (ss *InferenceServiceStatus) PropagateCrossComponentStatus(componentList []
 		Status: corev1.ConditionTrue,
 	}
 	for _, component := range componentList {
+		if crossComponentCondition.Status == corev1.ConditionFalse {
+			break
+		}
 		if !ss.IsConditionReady(conditionsMap[component]) {
-			crossComponentCondition.Status = corev1.ConditionFalse
-			if ss.IsConditionUnknown(conditionsMap[component]) { // include check for nil condition
+			if ss.IsConditionUnknown(conditionsMap[component]) {
 				crossComponentCondition.Status = corev1.ConditionUnknown
+			} else {
+				crossComponentCondition.Status = corev1.ConditionFalse
 			}
 			crossComponentCondition.Reason = string(conditionsMap[component]) + " not ready"
 		}
@@ -817,6 +821,7 @@ func (ss *InferenceServiceStatus) PropagateModelStatus(statusSpec ComponentStatu
 	}
 	return true
 }
+
 func RawConfigurationCondition(conditionType apis.ConditionType, status corev1.ConditionStatus, reason, message string) *apis.Condition {
 	return &apis.Condition{Type: conditionType, Status: status, Reason: reason, Message: message}
 }
