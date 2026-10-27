@@ -25,6 +25,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/pkg/errors"
@@ -214,9 +215,12 @@ func (r *InferenceGraphReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 				}
 			}
 			if !igAvailable {
-				// If Deployment resource not yet available, IG is not available as well. Reconcile again.
-				return reconcile.Result{Requeue: true}, errors.Wrapf(err, //nolint:staticcheck // SA1019: requeue until the router Deployment is Available
-					"Failed to find inference graph deployment  %s", graph.Name)
+				// The Deployment has not reported its availability yet, so the graph's readiness is
+				// unknown. This is expected right after creation, not an error. The owned Deployment's
+				// status update re-triggers the reconcile; the requeue is a safety net.
+				r.Log.Info("Inference graph deployment has not reported an Available condition yet, requeueing",
+					"name", graph.Name, "deployment", deployment.Name)
+				return reconcile.Result{RequeueAfter: 10 * time.Second}, nil
 			}
 		}
 
