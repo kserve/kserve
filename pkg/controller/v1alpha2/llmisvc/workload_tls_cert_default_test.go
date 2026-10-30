@@ -19,6 +19,7 @@ limitations under the License.
 package llmisvc
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -33,11 +34,19 @@ func TestCreateWorkloadCertificateKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to generate key: %v", err)
 	}
+	// The PEM form of the injected key, as it is stored in the Secret's tls.key.
+	injectedDER, err := x509.MarshalPKCS8PrivateKey(injected)
+	if err != nil {
+		t.Fatalf("failed to marshal key: %v", err)
+	}
+	injectedPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: injectedDER})
 
 	tests := []struct {
-		name     string
-		generate func() (*rsa.PrivateKey, error)
-		verify   func(g Gomega, key *rsa.PrivateKey)
+		name      string
+		generate  func() (*rsa.PrivateKey, error)
+		reuseKey  []byte
+		wantReuse bool
+		verify    func(g Gomega, key *rsa.PrivateKey)
 	}{
 		{
 			name: "defaults to a fresh RSA 4096 key",
@@ -52,6 +61,26 @@ func TestCreateWorkloadCertificateKey(t *testing.T) {
 				g.Expect(key.Equal(injected)).To(BeTrue())
 			},
 		},
+		{
+			name: "re-signs the existing key without generating",
+			generate: func() (*rsa.PrivateKey, error) {
+				t.Fatal("reissue must not generate a fresh key while the existing one is usable")
+				return nil, nil
+			},
+			reuseKey:  injectedPEM,
+			wantReuse: true,
+			verify: func(g Gomega, key *rsa.PrivateKey) {
+				g.Expect(key.Equal(injected)).To(BeTrue())
+			},
+		},
+		{
+			name:     "falls back to a fresh key when the existing key is unusable",
+			generate: func() (*rsa.PrivateKey, error) { return injected, nil },
+			reuseKey: []byte("not a PEM private key"),
+			verify: func(g Gomega, key *rsa.PrivateKey) {
+				g.Expect(key.Equal(injected)).To(BeTrue())
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -59,7 +88,7 @@ func TestCreateWorkloadCertificateKey(t *testing.T) {
 			g := NewGomegaWithT(t)
 			r := &LLMISVCReconciler{GenerateCertificateKey: tt.generate}
 
-			bundle, err := r.createWorkloadCertificate(t.Context(), []string{"svc.ns.svc.cluster.local"}, []string{"10.0.0.1"})()
+			bundle, err := r.createWorkloadCertificate(t.Context(), []string{"svc.ns.svc.cluster.local"}, []string{"10.0.0.1"}, tt.reuseKey)()
 			g.Expect(err).ToNot(HaveOccurred())
 
 			keyBlock, _ := pem.Decode(bundle.Key)
@@ -75,6 +104,11 @@ func TestCreateWorkloadCertificateKey(t *testing.T) {
 			cert, err := x509.ParseCertificate(certBlock.Bytes)
 			g.Expect(err).ToNot(HaveOccurred())
 			g.Expect(key.PublicKey.Equal(cert.PublicKey)).To(BeTrue(), "certificate must carry the generated key")
+
+			// A re-sign must keep the key bytes exactly as they were in the Secret.
+			if tt.wantReuse {
+				g.Expect(bytes.Equal(bundle.Key, tt.reuseKey)).To(BeTrue())
+			}
 		})
 	}
 }

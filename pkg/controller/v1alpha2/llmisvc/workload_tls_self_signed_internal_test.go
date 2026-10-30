@@ -24,6 +24,7 @@ import (
 	"encoding/pem"
 	"slices"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -146,6 +147,97 @@ func TestReconcileSelfSignedCertsSecretIgnoresUnassignedIPs(t *testing.T) {
 		t.Fatal("certificate was reissued although no pod or service IP changed")
 	} else if rv != reissuedRV {
 		t.Fatalf("certificate secret was rewritten although no pod or service IP changed: resourceVersion %s -> %s", reissuedRV, rv)
+	}
+}
+
+// TestReconcileSelfSignedCertsSecretReSignsWithExistingKey proves that a SAN-triggered
+// reissue keeps the private key already stored in the Secret: re-signing costs a signature,
+// not the RSA-4096 key generation that holds a reconcile worker.
+func TestReconcileSelfSignedCertsSecretReSignsWithExistingKey(t *testing.T) {
+	ctx := t.Context()
+
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatalf("failed to add corev1 to scheme: %v", err)
+	}
+	if err := v1alpha2.AddToScheme(scheme); err != nil {
+		t.Fatalf("failed to add v1alpha2 to scheme: %v", err)
+	}
+	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{corev1.SchemeGroupVersion})
+	mapper.Add(corev1.SchemeGroupVersion.WithKind("Secret"), meta.RESTScopeNamespace)
+
+	llmSvc := &v1alpha2.LLMInferenceService{
+		ObjectMeta: metav1.ObjectMeta{Name: "llm", Namespace: "test-ns", UID: "llm-uid"},
+	}
+
+	// A certificate that covers only localhost forces a reissue: the workload service
+	// DNS names that collectDNSNames expects are missing from its SANs.
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("failed to generate test key: %v", err)
+	}
+	keyPEM, crtPEM, err := createSelfSignedTLSCertificate([]string{"localhost"}, []string{"127.0.0.1"}, func() (*rsa.PrivateKey, error) { return key, nil }, nil)
+	if err != nil {
+		t.Fatalf("failed to create the initial certificate: %v", err)
+	}
+	stale := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      kmeta.ChildName(llmSvc.Name, "-kserve-self-signed-certs"),
+			Namespace: llmSvc.Namespace,
+			Annotations: map[string]string{
+				DefaultExpirationAnnotations[0]: time.Now().Add(24 * time.Hour).Format(time.RFC3339),
+			},
+			OwnerReferences: []metav1.OwnerReference{
+				*metav1.NewControllerRef(llmSvc, v1alpha2.LLMInferenceServiceGVK),
+			},
+		},
+		Data: map[string][]byte{"tls.key": keyPEM, "tls.crt": crtPEM, "ca.crt": crtPEM},
+		Type: corev1.SecretTypeTLS,
+	}
+
+	c := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithRESTMapper(mapper).
+		WithObjects(llmSvc, stale).
+		Build()
+	r := &LLMISVCReconciler{
+		Client:        c,
+		EventRecorder: record.NewFakeRecorder(10),
+		// A reissue must re-sign the key from the Secret, never reach for a fresh one.
+		GenerateCertificateKey: func() (*rsa.PrivateKey, error) {
+			t.Fatal("reissue generated a fresh key although the Secret holds a usable one")
+			return nil, nil
+		},
+	}
+
+	if err := r.reconcileSelfSignedCertsSecret(ctx, llmSvc, &SchedulerConfig{ExpirationAnnotations: DefaultExpirationAnnotations}); err != nil {
+		t.Fatalf("reconcileSelfSignedCertsSecret() error = %v", err)
+	}
+
+	updated := &corev1.Secret{}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: stale.Namespace, Name: stale.Name}, updated); err != nil {
+		t.Fatalf("failed to get certificate secret: %v", err)
+	}
+	if !bytes.Equal(updated.Data["tls.key"], keyPEM) {
+		t.Fatal("reissue replaced the private key although it was usable")
+	}
+	if bytes.Equal(updated.Data["tls.crt"], crtPEM) {
+		t.Fatal("reissue did not write a new certificate")
+	}
+
+	// The re-signed certificate now covers the DNS names the stale one missed.
+	block, _ := pem.Decode(updated.Data["tls.crt"])
+	if block == nil {
+		t.Fatal("failed to decode the reissued certificate PEM")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatalf("failed to parse the reissued certificate: %v", err)
+	}
+	for _, dns := range r.collectDNSNames(ctx, llmSvc) {
+		if !slices.Contains(cert.DNSNames, dns) {
+			t.Fatalf("reissued certificate DNS = %v, want it to include %s", cert.DNSNames, dns)
+		}
 	}
 }
 

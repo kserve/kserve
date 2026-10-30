@@ -58,6 +58,8 @@ const (
 // reconcileSelfSignedCertsSecret reconciles the secret containing self-signed certs used by the server to serve TLS.
 // These self-signed certs are used for cluster internal communication encryption by the workload and the scheduler.
 // The certificates are automatically renewed before expiration to ensure continuous secure communication.
+// A certificate that must be reissued but still holds a usable private key is re-signed with that
+// key, so reissues do not pay a fresh RSA-4096 key generation.
 func (r *LLMISVCReconciler) reconcileSelfSignedCertsSecret(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, schedulerConfig *SchedulerConfig) error {
 	log.FromContext(ctx).Info("Reconciling self-signed certificates secret")
 
@@ -69,8 +71,14 @@ func (r *LLMISVCReconciler) reconcileSelfSignedCertsSecret(ctx context.Context, 
 
 	// Generating a new certificate is quite slow and expensive as it generates a new certificate, check if the current
 	// self-signed certificate (if any) is expired before creating a new one.
-	certFunc := r.createWorkloadCertificate(ctx, dnsNames, ips)
-	if curr := r.getExistingSelfSignedCertificate(ctx, llmSvc); curr != nil && !ShouldRecreateCertificate(curr, dnsNames, ips, schedulerConfig.ExpirationAnnotations) {
+	curr := r.getExistingSelfSignedCertificate(ctx, llmSvc)
+	// A reissue keeps the private key that is already in the Secret when that key is usable.
+	var existingKey []byte
+	if curr != nil {
+		existingKey = curr.Data["tls.key"]
+	}
+	certFunc := r.createWorkloadCertificate(ctx, dnsNames, ips, existingKey)
+	if curr != nil && !ShouldRecreateCertificate(curr, dnsNames, ips, schedulerConfig.ExpirationAnnotations) {
 		certFunc = func() (*certBundle, error) {
 			return &certBundle{Key: curr.Data["tls.key"], Cert: curr.Data["tls.crt"], CACert: curr.Data["ca.crt"]}, nil
 		}
@@ -162,7 +170,11 @@ func (r *LLMISVCReconciler) generateCertificateKey() (*rsa.PrivateKey, error) {
 }
 
 // createSelfSignedTLSCertificate creates a self-signed cert the server can use to serve TLS.
-func createSelfSignedTLSCertificate(dnsNames []string, ipStrings []string, generateKey func() (*rsa.PrivateKey, error)) ([]byte, []byte, error) {
+// It re-signs existingKey when that key parses: a reissue then costs a signature, not the
+// RSA-4096 key generation, which is the expensive part of issuing a certificate and holds a
+// reconcile worker the whole time. An absent or corrupt existingKey falls back to a freshly
+// generated key, so the key still rotates whenever the Secret does not hold a usable one.
+func createSelfSignedTLSCertificate(dnsNames []string, ipStrings []string, generateKey func() (*rsa.PrivateKey, error), existingKey []byte) ([]byte, []byte, error) {
 	serialNumberLimit := new(big.Int).Lsh(big.NewInt(1), 128)
 	serialNumber, err := rand.Int(rand.Reader, serialNumberLimit)
 	if err != nil {
@@ -191,9 +203,9 @@ func createSelfSignedTLSCertificate(dnsNames []string, ipStrings []string, gener
 		IPAddresses:           ipAddresses,
 	}
 
-	priv, err := generateKey()
+	priv, err := servingCertificateKey(existingKey, generateKey)
 	if err != nil {
-		return nil, nil, fmt.Errorf("error generating key: %w", err)
+		return nil, nil, err
 	}
 
 	derBytes, err := x509.CreateCertificate(rand.Reader, &template, &template, &priv.PublicKey, priv)
@@ -209,6 +221,25 @@ func createSelfSignedTLSCertificate(dnsNames []string, ipStrings []string, gener
 	keyBytes := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: privBytes})
 
 	return keyBytes, certBytes, nil
+}
+
+// servingCertificateKey picks the private key for a serving certificate: the one from the
+// certificate Secret when it parses back as the RSA key this controller writes, a freshly
+// generated one otherwise. ShouldRecreateCertificate already flags corrupt key material, so
+// the fallback runs only for a first issue or an unusable key.
+func servingCertificateKey(existingKey []byte, generateKey func() (*rsa.PrivateKey, error)) (*rsa.PrivateKey, error) {
+	if keyBlock, _ := pem.Decode(existingKey); keyBlock != nil {
+		if parsed, err := x509.ParsePKCS8PrivateKey(keyBlock.Bytes); err == nil {
+			if key, ok := parsed.(*rsa.PrivateKey); ok {
+				return key, nil
+			}
+		}
+	}
+	key, err := generateKey()
+	if err != nil {
+		return nil, fmt.Errorf("error generating key: %w", err)
+	}
+	return key, nil
 }
 
 func (r *LLMISVCReconciler) getExistingSelfSignedCertificate(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService) *corev1.Secret {
