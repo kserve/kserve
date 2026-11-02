@@ -24,6 +24,9 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -157,11 +160,11 @@ var _ = Describe("LLMInferenceService HTTPRoute sharding", func() {
 		}).WithContext(ctx).Should(Succeed())
 	})
 
-	It("should admit a large inline route but not shard it past the configured cap", func(ctx SpecContext) {
+	It("should reject an inline route past the configured cap at admission", func(ctx SpecContext) {
 		// given the default cap of one HTTPRoute
 		testNs := NewTestNamespace(ctx, envTest)
 		spec := customRouteSpec(ctx, envTest.Client, testNs.Name, "cap-gateway", "cap-backend")
-		spec.Rules = pathRules(20, "cap-backend")
+		spec.Rules = pathRules(17, "cap-backend")
 
 		llmSvc := LLMInferenceService("over-shard-cap",
 			InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
@@ -170,7 +173,63 @@ var _ = Describe("LLMInferenceService HTTPRoute sharding", func() {
 			WithHTTPRouteSpec(spec),
 		)
 
-		// when: more than 16 rules pass admission, the inline schema allows up to 256
+		// when
+		err := envTest.Create(ctx, llmSvc)
+
+		// then it fails where it did before sharding, naming the cap
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "got %v", err)
+		Expect(err.Error()).To(ContainSubstring("needs 17 rules (at most 16 per HTTPRoute)"))
+	})
+
+	It("should honour a cap annotation a preset carries at admission", func(ctx SpecContext) {
+		// given a preset raising the cap
+		testNs := NewTestNamespace(ctx, envTest)
+		spec := customRouteSpec(ctx, envTest.Client, testNs.Name, "cap-gateway", "cap-backend")
+		spec.Rules = pathRules(17, "cap-backend")
+		preset := LLMInferenceServiceConfig("two-routes", InNamespace[*v1alpha2.LLMInferenceServiceConfig](testNs.Name))
+		preset.Spec.Annotations = map[string]string{constants.HTTPRouteMaxShardsAnnotationKey: "2"}
+		Expect(envTest.Create(ctx, preset)).To(Succeed())
+
+		llmSvc := LLMInferenceService("cap-from-preset",
+			InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
+			WithModelURI("hf://facebook/opt-125m"),
+			WithManagedGateway(),
+			WithHTTPRouteSpec(spec),
+			WithBaseRefs(corev1.LocalObjectReference{Name: preset.Name}),
+		)
+
+		// when
+		Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
+		defer func() {
+			testNs.DeleteAndWait(ctx, llmSvc)
+		}()
+
+		// then
+		Eventually(func(g Gomega, ctx context.Context) {
+			routes, err := sortedManagedRoutes(ctx, llmSvc)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(routes).To(HaveLen(2))
+		}).WithContext(ctx).Should(Succeed())
+	})
+
+	It("should report rules from a preset past the configured cap in status and write nothing", func(ctx SpecContext) {
+		// given a preset with more rules than the default cap holds
+		testNs := NewTestNamespace(ctx, envTest)
+		spec := customRouteSpec(ctx, envTest.Client, testNs.Name, "cap-gateway", "cap-backend")
+		spec.Rules = pathRules(20, "cap-backend")
+		preset := LLMInferenceServiceConfig("big-preset", InNamespace[*v1alpha2.LLMInferenceServiceConfig](testNs.Name))
+		preset.Spec.Router = &v1alpha2.RouterSpec{Route: &v1alpha2.GatewayRoutesSpec{HTTP: &v1alpha2.HTTPRouteSpec{Spec: spec}}}
+		Expect(envTest.Create(ctx, preset)).To(Succeed())
+
+		llmSvc := LLMInferenceService("over-shard-cap",
+			InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
+			WithModelURI("hf://facebook/opt-125m"),
+			WithManagedGateway(),
+			WithManagedRoute(),
+			WithBaseRefs(corev1.LocalObjectReference{Name: preset.Name}),
+		)
+
+		// when
 		Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
 		defer func() {
 			testNs.DeleteAndWait(ctx, llmSvc)
@@ -190,5 +249,74 @@ var _ = Describe("LLMInferenceService HTTPRoute sharding", func() {
 		routes, err := sortedManagedRoutes(ctx, llmSvc)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(routes).To(BeEmpty())
+	})
+
+	It("should keep reconciling a running service when an admin lowers the cap under it", func(ctx SpecContext) {
+		// given a sharded service under a raised cluster cap
+		testNs := NewTestNamespace(ctx, envTest)
+		setClusterCap := func(ctx context.Context, value int) {
+			GinkgoHelper()
+			Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				cm := &corev1.ConfigMap{}
+				if err := envTest.Client.Get(ctx, client.ObjectKey{Namespace: constants.KServeNamespace, Name: constants.InferenceServiceConfigMapName}, cm); err != nil {
+					return err
+				}
+				SetIngressConfigKey(cm, "httpRouteMaxShards", value)
+				return envTest.Client.Update(ctx, cm)
+			})).To(Succeed())
+		}
+		setClusterCap(ctx, 3)
+		DeferCleanup(func(ctx SpecContext) { setClusterCap(ctx, 1) })
+
+		spec := customRouteSpec(ctx, envTest.Client, testNs.Name, "cap-gateway", "cap-backend")
+		spec.Rules = pathRules(20, "cap-backend")
+		llmSvc := LLMInferenceService("cap-lowered",
+			InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
+			WithModelURI("hf://facebook/opt-125m"),
+			WithManagedGateway(),
+			WithHTTPRouteSpec(spec),
+		)
+		Eventually(func(ctx context.Context) error {
+			return envTest.Create(ctx, llmSvc.DeepCopy())
+		}).WithContext(ctx).Should(Succeed(), "the webhook reads the ConfigMap through a cache")
+		defer func() {
+			testNs.DeleteAndWait(ctx, llmSvc)
+		}()
+		Eventually(func(g Gomega, ctx context.Context) {
+			routes, err := sortedManagedRoutes(ctx, llmSvc)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(routes).To(HaveLen(2))
+		}).WithContext(ctx).Should(Succeed())
+
+		// when the cap goes back to one and the service gets an unrelated edit
+		setClusterCap(ctx, 1)
+		Eventually(func(g Gomega, ctx context.Context) {
+			current := &v1alpha2.LLMInferenceService{}
+			g.Expect(envTest.Get(ctx, client.ObjectKeyFromObject(llmSvc), current)).To(Succeed())
+			cond := current.Status.GetCondition(v1alpha2.HTTPRoutesReady)
+			g.Expect(cond).NotTo(BeNil())
+			g.Expect(cond.Reason).To(Equal("RoutingPreconditionNotMet"))
+		}).WithContext(ctx).Should(Succeed())
+		Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			current := &v1alpha2.LLMInferenceService{}
+			if err := envTest.Get(ctx, client.ObjectKeyFromObject(llmSvc), current); err != nil {
+				return err
+			}
+			current.Spec.Replicas = ptr.To[int32](3)
+			return envTest.Update(ctx, current)
+		})).To(Succeed())
+
+		// then the workload follows the edit and the stored routes stay
+		Eventually(func(g Gomega, ctx context.Context) {
+			deployment := &appsv1.Deployment{}
+			g.Expect(envTest.Client.Get(ctx, client.ObjectKey{Namespace: testNs.Name, Name: "cap-lowered-kserve"}, deployment)).To(Succeed())
+			g.Expect(deployment.Spec.Replicas).To(Equal(ptr.To[int32](3)))
+		}).WithContext(ctx).Should(Succeed())
+		routes, err := sortedManagedRoutes(ctx, llmSvc)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(routes).To(HaveLen(2))
+		current := &v1alpha2.LLMInferenceService{}
+		Expect(envTest.Get(ctx, client.ObjectKeyFromObject(llmSvc), current)).To(Succeed())
+		Expect(current.Status.GetCondition(v1alpha2.PresetsCombined).IsTrue()).To(BeTrue())
 	})
 })

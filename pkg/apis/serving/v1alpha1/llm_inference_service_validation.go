@@ -43,6 +43,9 @@ type LLMInferenceServiceValidator struct {
 	// InlineRouteDryRun, when set, dry-runs the inline route rules as
 	// HTTPRoutes; see v1alpha2.LLMInferenceServiceValidator.
 	InlineRouteDryRun v1alpha2.InlineRouteDryRunFunc
+	// InlineRouteCap, when set, rejects inline rules that cannot fit the
+	// HTTPRoutes the service may use; see v1alpha2.LLMInferenceServiceValidator.
+	InlineRouteCap v1alpha2.InlineRouteCapFunc
 }
 
 var _ admission.Validator[*LLMInferenceService] = &LLMInferenceServiceValidator{}
@@ -112,10 +115,19 @@ func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMIn
 	// update that leaves the inline route alone has nothing new to check, so a
 	// metadata or workload write does not depend on the HTTPRoute API.
 	var prevSpec *gwapiv1.HTTPRouteSpec
+	var prevAnnotations map[string]string
 	if prev != nil {
 		prevSpec = inlineRouteSpec(prev)
+		prevAnnotations = prev.Spec.Annotations
 	}
 	spec := inlineRouteSpec(llmSvc)
+	if len(allErrs) == 0 && llmSvc.GenerateName == "" &&
+		v1alpha2.InlineRouteCapInputChanged(prevSpec, spec, prevAnnotations, llmSvc.Spec.Annotations) {
+		capWarnings, capErrs := v1alpha2.CheckInlineRouteCap(ctx, l.InlineRouteCap, llmSvc.Namespace, llmSvc.Spec.Annotations, llmSvc.Spec.BaseRefs,
+			spec, field.NewPath("spec", "router", "route", "http", "spec"))
+		warnings = append(warnings, capWarnings...)
+		allErrs = append(allErrs, capErrs...)
+	}
 	if len(allErrs) == 0 && !v1alpha2.InlineRouteUnchanged(prevSpec, spec) {
 		dryRunWarnings, dryRunErrs := v1alpha2.DryRunInlineRouteSpec(ctx, l.InlineRouteDryRun, llmSvc.Namespace, llmSvc.Name,
 			spec, field.NewPath("spec", "router", "route", "http", "spec"))

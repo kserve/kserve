@@ -254,6 +254,7 @@ func main() {
 	// Register webhooks: validation (v1alpha1, v1alpha2) and conversion
 	v1alpha2LLMValidator := &v1alpha2.LLMInferenceServiceValidator{
 		InlineRouteDryRun: llmisvc.NewInlineRouteDryRun(mgr.GetAPIReader(), mgr.GetClient()),
+		InlineRouteCap:    llmisvc.NewInlineRouteCapCheck(mgr.GetAPIReader()),
 	}
 	if err = v1alpha2LLMValidator.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create webhook", "webhook", "llminferenceservice-v1alpha2")
@@ -261,6 +262,7 @@ func main() {
 	}
 	v1alpha1LLMValidator := &v1alpha1.LLMInferenceServiceValidator{
 		InlineRouteDryRun: llmisvc.NewInlineRouteDryRun(mgr.GetAPIReader(), mgr.GetClient()),
+		InlineRouteCap:    llmisvc.NewInlineRouteCapCheck(mgr.GetAPIReader()),
 	}
 	if err = v1alpha1LLMValidator.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create webhook", "webhook", "llminferenceservice-v1alpha1")

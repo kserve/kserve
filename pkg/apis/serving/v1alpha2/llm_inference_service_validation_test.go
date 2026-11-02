@@ -1511,3 +1511,56 @@ func TestValidateUpdateSkipsDryRunWhenInlineRouteUnchanged(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateInlineRouteCap(t *testing.T) {
+	route := func(paths ...string) *RouterSpec {
+		rules := make([]gwapiv1.HTTPRouteRule, 0, len(paths))
+		for _, p := range paths {
+			rules = append(rules, gwapiv1.HTTPRouteRule{Matches: []gwapiv1.HTTPRouteMatch{{Path: &gwapiv1.HTTPPathMatch{Value: ptr.To(p)}}}})
+		}
+		return &RouterSpec{Route: &GatewayRoutesSpec{HTTP: &HTTPRouteSpec{Spec: &gwapiv1.HTTPRouteSpec{Rules: rules}}}}
+	}
+	capAt := func(v string) map[string]string {
+		return map[string]string{constants.HTTPRouteMaxShardsAnnotationKey: v}
+	}
+	for _, tt := range []struct {
+		name              string
+		router            *RouterSpec
+		annotations       map[string]string
+		generateName      string
+		wantCheck         bool
+		prevRouterForEdit *RouterSpec
+	}{
+		{name: "create", router: route("/a"), wantCheck: true},
+		{name: "create without rules", router: &RouterSpec{Route: &GatewayRoutesSpec{}}},
+		{name: "rendered spec dry-run", router: route("/a"), generateName: "svc-validation-"},
+		{name: "update that leaves rules and annotation alone", prevRouterForEdit: route("/a"), router: route("/a")},
+		{name: "update of the rules", prevRouterForEdit: route("/a"), router: route("/b"), wantCheck: true},
+		{name: "update of the annotation", prevRouterForEdit: route("/a"), router: route("/a"), annotations: capAt("2"), wantCheck: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			checked := false
+			v := &LLMInferenceServiceValidator{InlineRouteCap: func(context.Context, string, map[string]string, []corev1.LocalObjectReference, *gwapiv1.HTTPRouteSpec) error {
+				checked = true
+				return &InlineRouteRejectedError{Err: errors.New("needs 17 rules")}
+			}}
+			cur := newBaseLLMInferenceServiceV1Alpha2()
+			cur.GenerateName = tt.generateName
+			cur.Spec.Router, cur.Spec.Annotations = tt.router, tt.annotations
+			var err error
+			if tt.prevRouterForEdit != nil {
+				prev := newBaseLLMInferenceServiceV1Alpha2()
+				prev.Spec.Router = tt.prevRouterForEdit
+				_, err = v.ValidateUpdate(t.Context(), prev, cur)
+			} else {
+				_, err = v.ValidateCreate(t.Context(), cur)
+			}
+			if checked != tt.wantCheck {
+				t.Fatalf("checked = %v, want %v", checked, tt.wantCheck)
+			}
+			if tt.wantCheck && (err == nil || !strings.Contains(err.Error(), "needs 17 rules")) {
+				t.Fatalf("a route that does not fit must be rejected, got %v", err)
+			}
+		})
+	}
+}

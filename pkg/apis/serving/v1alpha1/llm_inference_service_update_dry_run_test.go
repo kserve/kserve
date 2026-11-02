@@ -18,10 +18,15 @@ package v1alpha1
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/utils/ptr"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
+
+	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 )
 
 func TestValidateUpdateSkipsDryRunWhenInlineRouteUnchanged(t *testing.T) {
@@ -54,5 +59,27 @@ func TestValidateUpdateSkipsDryRunWhenInlineRouteUnchanged(t *testing.T) {
 				t.Fatalf("dry-run calls = %d, want %d", calls, tt.wantCalls)
 			}
 		})
+	}
+}
+
+func TestValidateInlineRouteCap(t *testing.T) {
+	router := &RouterSpec{Route: &GatewayRoutesSpec{HTTP: &HTTPRouteSpec{Spec: &gwapiv1.HTTPRouteSpec{
+		Rules: []gwapiv1.HTTPRouteRule{{Matches: []gwapiv1.HTTPRouteMatch{{Path: &gwapiv1.HTTPPathMatch{Value: ptr.To("/a")}}}}},
+	}}}}
+	v := &LLMInferenceServiceValidator{InlineRouteCap: func(context.Context, string, map[string]string, []corev1.LocalObjectReference, *gwapiv1.HTTPRouteSpec) error {
+		return &v1alpha2.InlineRouteRejectedError{Err: errors.New("needs 17 rules")}
+	}}
+	svc := newBaseLLMInferenceService()
+	svc.Spec.Router = router
+
+	if _, err := v.ValidateCreate(t.Context(), svc); err == nil || !strings.Contains(err.Error(), "needs 17 rules") {
+		t.Fatalf("a route that does not fit must be rejected, got %v", err)
+	}
+	if _, err := v.ValidateUpdate(t.Context(), svc.DeepCopy(), svc); err != nil {
+		t.Fatalf("an update that leaves the rules alone must not be rejected, got %v", err)
+	}
+	svc.GenerateName = "svc-validation-"
+	if _, err := v.ValidateCreate(t.Context(), svc); err != nil {
+		t.Fatalf("the rendered spec dry-run reports the cap at reconcile, got %v", err)
 	}
 }

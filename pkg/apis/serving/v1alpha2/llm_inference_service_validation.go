@@ -53,7 +53,17 @@ type LLMInferenceServiceValidator struct {
 	// server as dry-run HTTPRoutes so the Gateway API CRD validates them
 	// before the workload rolls. Set by the controller, which has the client.
 	InlineRouteDryRun InlineRouteDryRunFunc
+	// InlineRouteCap, when set, rejects inline rules that cannot fit the
+	// HTTPRoutes the service may use. Set by the controller, which reads the
+	// cluster cap and the presets.
+	InlineRouteCap InlineRouteCapFunc
 }
+
+// InlineRouteCapFunc checks spec against the cap that applies to a service with
+// these annotations and baseRefs. Rules that do not fit are an
+// *InlineRouteRejectedError; any other error means the cap could not be read.
+// +kubebuilder:object:generate=false
+type InlineRouteCapFunc func(ctx context.Context, namespace string, annotations map[string]string, baseRefs []corev1.LocalObjectReference, spec *gwapiv1.HTTPRouteSpec) error
 
 // InlineRouteDryRunFunc dry-runs the rules of an inline route as one or more
 // HTTPRoutes in namespace, named after name, and returns the API server's
@@ -139,8 +149,17 @@ func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMIn
 	// update that leaves the inline route alone has nothing new to check, so a
 	// metadata or workload write does not depend on the HTTPRoute API.
 	var prevSpec *gwapiv1.HTTPRouteSpec
+	var prevAnnotations map[string]string
 	if prev != nil {
 		prevSpec = inlineRouteSpec(prev.Spec.Router)
+		prevAnnotations = prev.Spec.Annotations
+	}
+	if len(allErrs) == 0 && llmSvc.GenerateName == "" &&
+		InlineRouteCapInputChanged(prevSpec, inlineRouteSpec(llmSvc.Spec.Router), prevAnnotations, llmSvc.Spec.Annotations) {
+		capWarnings, capErrs := CheckInlineRouteCap(ctx, l.InlineRouteCap, llmSvc.Namespace, llmSvc.Spec.Annotations, llmSvc.Spec.BaseRefs,
+			inlineRouteSpec(llmSvc.Spec.Router), field.NewPath("spec", "router", "route", "http", "spec"))
+		warnings = append(warnings, capWarnings...)
+		allErrs = append(allErrs, capErrs...)
 	}
 	if len(allErrs) == 0 && !InlineRouteUnchanged(prevSpec, inlineRouteSpec(llmSvc.Spec.Router)) {
 		dryRunWarnings, dryRunErrs := DryRunInlineRoute(ctx, l.InlineRouteDryRun, llmSvc.Namespace, llmSvc.Name, llmSvc.Spec.Router,
@@ -1179,6 +1198,41 @@ func inlineRouteSpec(router *RouterSpec) *gwapiv1.HTTPRouteSpec {
 // stored as prev. Shared with the v1alpha1 validator.
 func InlineRouteUnchanged(prev, cur *gwapiv1.HTTPRouteSpec) bool {
 	return prev != nil && equality.Semantic.DeepEqual(prev, cur)
+}
+
+// InlineRouteCapInputChanged is false on an update that leaves the rules and the
+// cap annotation alone, so a cap lowered under a stored service reports through
+// its status and does not block its unrelated writes. The rendered spec dry-run
+// skips the check for the same reason, by its GenerateName, and rules a preset
+// delivers fail there at reconcile. Shared with the v1alpha1 validator.
+func InlineRouteCapInputChanged(prev, cur *gwapiv1.HTTPRouteSpec, prevAnnotations, annotations map[string]string) bool {
+	if cur == nil || len(cur.Rules) == 0 {
+		return false
+	}
+	if prev == nil || !equality.Semantic.DeepEqual(prev.Rules, cur.Rules) {
+		return true
+	}
+	return prevAnnotations[constants.HTTPRouteMaxShardsAnnotationKey] != annotations[constants.HTTPRouteMaxShardsAnnotationKey]
+}
+
+// CheckInlineRouteCap runs check on spec. Rules that do not fit become a field
+// error. A cap that could not be read admits with a warning, as reconcile
+// checks the cap again before it writes anything. Shared with the v1alpha1
+// validator.
+func CheckInlineRouteCap(ctx context.Context, check InlineRouteCapFunc, namespace string, annotations map[string]string, baseRefs []corev1.LocalObjectReference, spec *gwapiv1.HTTPRouteSpec, path *field.Path) (admission.Warnings, field.ErrorList) {
+	if check == nil {
+		return nil, nil
+	}
+	err := check(ctx, namespace, annotations, baseRefs, spec)
+	if err == nil {
+		return nil, nil
+	}
+	var rejected *InlineRouteRejectedError
+	if errors.As(err, &rejected) {
+		return nil, field.ErrorList{field.Invalid(path.Child("rules"), field.OmitValueType{}, rejected.Error())}
+	}
+	log.FromContext(ctx).Error(err, "could not read the inline route cap", "namespace", namespace)
+	return admission.Warnings{"could not check the inline route against the HTTPRoute cap; the controller checks it before it writes an HTTPRoute"}, nil
 }
 
 // DryRunInlineRoute runs dryRun on the inline route of router, when both are

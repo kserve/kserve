@@ -18,9 +18,11 @@ package llmisvc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -28,6 +30,7 @@ import (
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
+	"github.com/kserve/kserve/pkg/constants"
 )
 
 // NewInlineRouteDryRun returns the validating webhook's inline route check:
@@ -75,6 +78,51 @@ func NewInlineRouteDryRun(reader client.Reader, writer client.Writer) v1alpha2.I
 		}
 		return nil
 	}
+}
+
+// NewInlineRouteCapCheck returns the webhook's cap check. The cap is the
+// service's annotation, else the last baseRef carrying it, else httpRouteMaxShards,
+// which is what reconcile ends up with. Generated LoRA matches are not known
+// here, so they stay a reconcile time check.
+func NewInlineRouteCapCheck(c client.Reader) v1alpha2.InlineRouteCapFunc {
+	return func(ctx context.Context, namespace string, annotations map[string]string, baseRefs []corev1.LocalObjectReference, spec *gwapiv1.HTTPRouteSpec) error {
+		cfg, err := LoadConfig(ctx, c)
+		if err != nil {
+			return err
+		}
+		svc := &v1alpha2.LLMInferenceService{ObjectMeta: metav1.ObjectMeta{Namespace: namespace}}
+		svc.Spec.Annotations = annotations
+		if _, set := annotations[AnnotationHTTPRouteMaxShards]; !set {
+			for _, ref := range baseRefs {
+				preset := &v1alpha2.LLMInferenceServiceConfig{}
+				err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: ref.Name}, preset)
+				if apierrors.IsNotFound(err) {
+					err = c.Get(ctx, client.ObjectKey{Namespace: constants.KServeNamespace, Name: ref.Name}, preset)
+				}
+				if apierrors.IsNotFound(err) {
+					continue // reconcile reports the missing config
+				}
+				if err != nil {
+					return err
+				}
+				if v, ok := preset.Spec.Annotations[AnnotationHTTPRouteMaxShards]; ok {
+					svc.Spec.Annotations = map[string]string{AnnotationHTTPRouteMaxShards: v}
+				}
+			}
+		}
+		limit, source := httpRouteMaxShardsFor(svc, cfg)
+		if err := checkHTTPRouteShardCapacity(spec.Rules, limit, source); err != nil {
+			return &v1alpha2.InlineRouteRejectedError{Err: errors.New(admissionCapMessage(err))}
+		}
+		return nil
+	}
+}
+
+// admissionCapMessage drops the parts of a cap error that only make sense for a
+// stored route, which the write being admitted has not touched.
+func admissionCapMessage(err error) string {
+	msg := strings.TrimPrefix(err.Error(), ErrPreconditionNotMet.Error()+": ")
+	return strings.TrimSuffix(msg, "; the stored routes keep serving")
 }
 
 // dryRunInlineRouteShard dry-run updates route over the stored HTTPRoute of
