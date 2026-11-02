@@ -94,6 +94,18 @@ func TestInlineRouteDryRun(t *testing.T) {
 		require.ErrorAs(t, err, &rejected, "a rejection of the rules is a spec error")
 	})
 
+	t.Run("a rejection leaves out the route name, which is generated on the rendered path", func(t *testing.T) {
+		c := fake.NewClientBuilder().WithScheme(invalidRouteScheme(t)).WithRESTMapper(restMapper).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Create: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.CreateOption) error {
+					return rejectedHeaderValue(obj.GetName())
+				},
+			}).Build()
+		err := NewInlineRouteDryRun(c, c)(t.Context(), "ns", "svc-validation-x7k2q", spec)
+		require.ErrorContains(t, err, "spec.rules[0].matches[0].headers[0].value")
+		require.NotContains(t, err.Error(), "svc-validation-x7k2q")
+	})
+
 	t.Run("a stored shard is dry-run updated so no spare quota is needed", func(t *testing.T) {
 		stored := &gwapiv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Name: "svc-kserve-route", Namespace: "ns"}}
 		var creates, updates []string

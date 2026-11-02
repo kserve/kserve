@@ -64,7 +64,10 @@ func NewInlineRouteDryRun(reader client.Reader, writer client.Writer) v1alpha2.I
 				return nil // Gateway API is not installed; nothing to validate against.
 			case apierrors.IsInvalid(err), apierrors.IsBadRequest(err):
 				return &v1alpha2.InlineRouteRejectedError{
-					Err: fmt.Errorf("%s: %w", describeSourceRange(sources[i]), apiServerVerdict(err)),
+					// The API server's text names the route, and on the rendered
+					// spec dry-run that name is generated, so it would change the
+					// condition message on every reconcile.
+					Err: fmt.Errorf("%s: %s", describeSourceRange(sources[i]), validationDetail(err)),
 				}
 			default:
 				return fmt.Errorf("dry-run of %s: %w", describeSourceRange(sources[i]), err)
