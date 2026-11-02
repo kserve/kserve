@@ -358,8 +358,8 @@ func TestLoadConfigHTTPRouteMaxShards(t *testing.T) {
 		{name: "defaults to one when omitted", want: constants.DefaultHTTPRouteMaxShards},
 		{name: "accepts a value in range", input: 4, want: 4},
 		{name: "accepts the upper bound", input: 16, want: 16},
-		{name: "rejects negative values", input: -1, wantErr: "httpRouteMaxShards must be between 1 and 16, got -1"},
-		{name: "rejects values above the bound", input: 17, wantErr: "httpRouteMaxShards must be between 1 and 16, got 17"},
+		{name: "treats a negative value as the default, so it does not stop every reconcile", input: -1, want: constants.DefaultHTTPRouteMaxShards},
+		{name: "clamps values above the bound, so they do not stop every reconcile", input: 17, want: constants.MaxHTTPRouteMaxShards},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			cm := fixture.InferenceServiceCfgMap(constants.KServeNamespace)

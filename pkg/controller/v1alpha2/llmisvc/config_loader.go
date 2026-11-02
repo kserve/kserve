@@ -221,15 +221,11 @@ func NewConfig(ingressConfig *v1beta1.IngressConfig, storageConfig *types.Storag
 		return nil, err
 	}
 
-	// Checked here rather than in v1beta1.NewIngressConfig, which the
-	// InferenceService manager shares, so a bad value only fails llmisvc.
-	maxShards := ingressConfig.HTTPRouteMaxShards
-	switch {
-	case maxShards == 0:
+	// Clamped rather than rejected: a failed load stops the reconcile of every
+	// service and denies every config write, for a key only sharded routes use.
+	maxShards := min(ingressConfig.HTTPRouteMaxShards, constants.MaxHTTPRouteMaxShards)
+	if maxShards < 1 {
 		maxShards = constants.DefaultHTTPRouteMaxShards
-	case maxShards < 1 || maxShards > constants.MaxHTTPRouteMaxShards:
-		return nil, fmt.Errorf("invalid ingress config - httpRouteMaxShards must be between 1 and %d, got %d",
-			constants.MaxHTTPRouteMaxShards, maxShards)
 	}
 
 	return &Config{
