@@ -114,6 +114,16 @@ func NewInlineRouteCapCheck(c client.Reader) v1alpha2.InlineRouteCapFunc {
 		if err := checkHTTPRouteShardCapacity(spec.Rules, limit, source); err != nil {
 			return &v1alpha2.InlineRouteRejectedError{Err: errors.New(admissionCapMessage(err))}
 		}
+		// The size check above is only a lower bound, so this is the packing
+		// reconcile will use, not the list order the dry-run below packs in.
+		shards, _, err := packHTTPRouteRules(spec.Rules)
+		if err != nil {
+			return &v1alpha2.InlineRouteRejectedError{Err: errors.New(admissionCapMessage(err))}
+		}
+		if len(shards) > limit {
+			err := httpRouteShardCapError(fmt.Sprintf("%d HTTPRoutes", len(shards)), limit, source)
+			return &v1alpha2.InlineRouteRejectedError{Err: errors.New(admissionCapMessage(err))}
+		}
 		return nil
 	}
 }
