@@ -135,8 +135,14 @@ func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMIn
 	warnings = append(warnings, confidentialWarnings...)
 	allErrs = append(allErrs, confidentialErrs...)
 
-	// Last and only on an otherwise valid spec, as it calls the API server.
-	if len(allErrs) == 0 {
+	// Last and only on an otherwise valid spec, as it calls the API server. An
+	// update that leaves the inline route alone has nothing new to check, so a
+	// metadata or workload write does not depend on the HTTPRoute API.
+	var prevSpec *gwapiv1.HTTPRouteSpec
+	if prev != nil {
+		prevSpec = inlineRouteSpec(prev.Spec.Router)
+	}
+	if len(allErrs) == 0 && !InlineRouteUnchanged(prevSpec, inlineRouteSpec(llmSvc.Spec.Router)) {
 		dryRunWarnings, dryRunErrs := DryRunInlineRoute(ctx, l.InlineRouteDryRun, llmSvc.Namespace, llmSvc.Name, llmSvc.Spec.Router,
 			field.NewPath("spec", "router", "route", "http", "spec"))
 		warnings = append(warnings, dryRunWarnings...)
@@ -1160,6 +1166,19 @@ func ValidateHTTPRouteSize(spec *gwapiv1.HTTPRouteSpec, path *field.Path) field.
 				matches, inlineRouteMaxMatches, constants.MaxHTTPRouteMaxShards)))
 	}
 	return allErrs
+}
+
+func inlineRouteSpec(router *RouterSpec) *gwapiv1.HTTPRouteSpec {
+	if router == nil || router.Route == nil || router.Route.HTTP == nil {
+		return nil
+	}
+	return router.Route.HTTP.Spec
+}
+
+// InlineRouteUnchanged reports whether cur is the inline route an update found
+// stored as prev. Shared with the v1alpha1 validator.
+func InlineRouteUnchanged(prev, cur *gwapiv1.HTTPRouteSpec) bool {
+	return prev != nil && equality.Semantic.DeepEqual(prev, cur)
 }
 
 // DryRunInlineRoute runs dryRun on the inline route of router, when both are

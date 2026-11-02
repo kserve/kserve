@@ -70,6 +70,13 @@ func (l *LLMInferenceServiceValidator) ValidateDelete(_ context.Context, _ *LLMI
 	return admission.Warnings{}, nil
 }
 
+func inlineRouteSpec(llmSvc *LLMInferenceService) *gwapiv1.HTTPRouteSpec {
+	if r := llmSvc.Spec.Router; r != nil && r.Route != nil && r.Route.HTTP != nil {
+		return r.Route.HTTP.Spec
+	}
+	return nil
+}
+
 func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMInferenceService, llmSvc *LLMInferenceService) (admission.Warnings, error) {
 	logger := log.FromContext(ctx)
 	logger.Info("Validating LLMInferenceService v1alpha1", "name", llmSvc.Name, "namespace", llmSvc.Namespace)
@@ -101,12 +108,15 @@ func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMIn
 	allErrs = append(allErrs, kservevalidation.ValidateDisaggregatedSetAnnotation(llmSvc.Spec.Annotations, field.NewPath("spec", "annotations"))...)
 	allErrs = append(allErrs, l.validateImmutable(prev, llmSvc)...)
 
-	// Last and only on an otherwise valid spec, as it calls the API server.
-	if len(allErrs) == 0 {
-		var spec *gwapiv1.HTTPRouteSpec
-		if r := llmSvc.Spec.Router; r != nil && r.Route != nil && r.Route.HTTP != nil {
-			spec = r.Route.HTTP.Spec
-		}
+	// Last and only on an otherwise valid spec, as it calls the API server. An
+	// update that leaves the inline route alone has nothing new to check, so a
+	// metadata or workload write does not depend on the HTTPRoute API.
+	var prevSpec *gwapiv1.HTTPRouteSpec
+	if prev != nil {
+		prevSpec = inlineRouteSpec(prev)
+	}
+	spec := inlineRouteSpec(llmSvc)
+	if len(allErrs) == 0 && !v1alpha2.InlineRouteUnchanged(prevSpec, spec) {
 		dryRunWarnings, dryRunErrs := v1alpha2.DryRunInlineRouteSpec(ctx, l.InlineRouteDryRun, llmSvc.Namespace, llmSvc.Name,
 			spec, field.NewPath("spec", "router", "route", "http", "spec"))
 		warnings = append(warnings, dryRunWarnings...)

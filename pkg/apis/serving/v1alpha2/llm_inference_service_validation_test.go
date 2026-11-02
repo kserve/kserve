@@ -1474,3 +1474,40 @@ func TestDryRunInlineRoute(t *testing.T) {
 		t.Fatalf("a failure to check must admit with a warning: errs=%v warnings=%v", errs, warnings)
 	}
 }
+
+func TestValidateUpdateSkipsDryRunWhenInlineRouteUnchanged(t *testing.T) {
+	route := func(paths ...string) *RouterSpec {
+		rules := make([]gwapiv1.HTTPRouteRule, 0, len(paths))
+		for _, p := range paths {
+			rules = append(rules, gwapiv1.HTTPRouteRule{Matches: []gwapiv1.HTTPRouteMatch{{Path: &gwapiv1.HTTPPathMatch{Value: ptr.To(p)}}}})
+		}
+		return &RouterSpec{Route: &GatewayRoutesSpec{HTTP: &HTTPRouteSpec{Spec: &gwapiv1.HTTPRouteSpec{Rules: rules}}}}
+	}
+	for _, tt := range []struct {
+		name      string
+		prev, cur *RouterSpec
+		wantCalls int
+	}{
+		{name: "unchanged route", prev: route("/a"), cur: route("/a")},
+		{name: "changed rules", prev: route("/a"), cur: route("/b"), wantCalls: 1},
+		{name: "route added", prev: nil, cur: route("/a"), wantCalls: 1},
+		{name: "route removed", prev: route("/a"), cur: nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := 0
+			v := &LLMInferenceServiceValidator{InlineRouteDryRun: func(context.Context, string, string, *gwapiv1.HTTPRouteSpec) error {
+				calls++
+				return nil
+			}}
+			prev, cur := newBaseLLMInferenceServiceV1Alpha2(), newBaseLLMInferenceServiceV1Alpha2()
+			prev.Spec.Router, cur.Spec.Router = tt.prev, tt.cur
+			_, err := v.ValidateUpdate(t.Context(), prev, cur)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if calls != tt.wantCalls {
+				t.Fatalf("dry-run calls = %d, want %d", calls, tt.wantCalls)
+			}
+		})
+	}
+}
