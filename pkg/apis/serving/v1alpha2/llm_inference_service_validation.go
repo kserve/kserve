@@ -137,11 +137,9 @@ func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMIn
 
 	// Last and only on an otherwise valid spec, as it calls the API server.
 	if len(allErrs) == 0 {
-		dryRunErrs, err := DryRunInlineRoute(ctx, l.InlineRouteDryRun, llmSvc.Namespace, llmSvc.Name, llmSvc.Spec.Router,
+		dryRunWarnings, dryRunErrs := DryRunInlineRoute(ctx, l.InlineRouteDryRun, llmSvc.Namespace, llmSvc.Name, llmSvc.Spec.Router,
 			field.NewPath("spec", "router", "route", "http", "spec"))
-		if err != nil {
-			return warnings, err
-		}
+		warnings = append(warnings, dryRunWarnings...)
 		allErrs = append(allErrs, dryRunErrs...)
 	}
 
@@ -1166,11 +1164,12 @@ func ValidateHTTPRouteSize(spec *gwapiv1.HTTPRouteSpec, path *field.Path) field.
 
 // DryRunInlineRoute runs dryRun on the inline route of router, when both are
 // set and the route has rules. A rejection of the rules becomes a field
-// error. Any other failure means the rules could not be checked; it is
-// returned as an InternalError, not Invalid, so the client retries and the
-// controller requeues instead of marking the rendered spec invalid.
+// error. Any other failure means the rules could not be checked; the write is
+// admitted with a warning, as the controller dry-runs every shard before it
+// writes one, so a bad rule still cannot reach an HTTPRoute, and an HTTPRoute
+// API problem does not stop unrelated writes or the workload reconcile.
 // Shared with the v1alpha1 validator.
-func DryRunInlineRoute(ctx context.Context, dryRun InlineRouteDryRunFunc, namespace, name string, router *RouterSpec, path *field.Path) (field.ErrorList, error) {
+func DryRunInlineRoute(ctx context.Context, dryRun InlineRouteDryRunFunc, namespace, name string, router *RouterSpec, path *field.Path) (admission.Warnings, field.ErrorList) {
 	if router == nil || router.Route == nil || router.Route.HTTP == nil {
 		return nil, nil
 	}
@@ -1179,7 +1178,7 @@ func DryRunInlineRoute(ctx context.Context, dryRun InlineRouteDryRunFunc, namesp
 
 // DryRunInlineRouteSpec is DryRunInlineRoute for the inline HTTPRoute spec
 // itself, for API versions whose RouterSpec differs.
-func DryRunInlineRouteSpec(ctx context.Context, dryRun InlineRouteDryRunFunc, namespace, name string, spec *gwapiv1.HTTPRouteSpec, path *field.Path) (field.ErrorList, error) {
+func DryRunInlineRouteSpec(ctx context.Context, dryRun InlineRouteDryRunFunc, namespace, name string, spec *gwapiv1.HTTPRouteSpec, path *field.Path) (admission.Warnings, field.ErrorList) {
 	if dryRun == nil || spec == nil || len(spec.Rules) == 0 {
 		return nil, nil
 	}
@@ -1189,10 +1188,11 @@ func DryRunInlineRouteSpec(ctx context.Context, dryRun InlineRouteDryRunFunc, na
 	}
 	var rejected *InlineRouteRejectedError
 	if errors.As(err, &rejected) {
-		return field.ErrorList{field.Invalid(path.Child("rules"), "<inline route rules>",
-			"rejected as an HTTPRoute by the Gateway API CRD: "+rejected.Error())}, nil
+		return nil, field.ErrorList{field.Invalid(path.Child("rules"), "<inline route rules>",
+			"rejected as an HTTPRoute by the Gateway API CRD: "+rejected.Error())}
 	}
-	return nil, apierrors.NewInternalError(fmt.Errorf("could not validate the inline route rules, try again: %w", err))
+	log.FromContext(ctx).Error(err, "could not dry-run the inline route rules", "namespace", namespace, "name", name)
+	return admission.Warnings{"could not validate the inline route rules; the controller checks them before it writes an HTTPRoute"}, nil
 }
 
 // ValidateRouteRuleNamingAnnotation is exported for the v1alpha1 validator.

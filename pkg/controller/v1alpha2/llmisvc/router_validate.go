@@ -46,7 +46,7 @@ import (
 // and the controller reports it when it writes the shard.
 //
 // A rejection of the rules is returned as *v1alpha2.InlineRouteRejectedError;
-// any other error means the rules could not be checked and is worth a retry.
+// any other error means the rules could not be checked.
 //
 // reader looks up the stored shard. Pass an uncached reader (the manager's
 // API reader): webhooks are served by every replica, while the HTTPRoute

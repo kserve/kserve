@@ -22,16 +22,131 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	. "github.com/kserve/kserve/pkg/controller/v1alpha2/llmisvc/fixture"
+	. "github.com/kserve/kserve/pkg/testing"
 )
 
+// denyHTTPRouteWrites makes every HTTPRoute create and update fail with a 403,
+// real and dry-run alike, which is what revoked RBAC looks like to the webhook.
+// The returned func lifts it, and waits until the next spec cannot see it.
+func denyHTTPRouteWrites(ctx context.Context, namespace string) func(context.Context) {
+	GinkgoHelper()
+	admin, err := client.New(envTest.Config, client.Options{})
+	Expect(err).NotTo(HaveOccurred())
+	reason := metav1.StatusReasonForbidden
+	policy := &admissionregistrationv1.ValidatingAdmissionPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "deny-httproutes"},
+		Spec: admissionregistrationv1.ValidatingAdmissionPolicySpec{
+			FailurePolicy: ptr.To(admissionregistrationv1.Fail),
+			MatchConstraints: &admissionregistrationv1.MatchResources{
+				ResourceRules: []admissionregistrationv1.NamedRuleWithOperations{{
+					RuleWithOperations: admissionregistrationv1.RuleWithOperations{
+						Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create, admissionregistrationv1.Update},
+						Rule: admissionregistrationv1.Rule{
+							APIGroups:   []string{gwapiv1.GroupName},
+							APIVersions: []string{"*"},
+							Resources:   []string{"httproutes"},
+						},
+					},
+				}},
+			},
+			Validations: []admissionregistrationv1.Validation{{Expression: "false", Message: "denied", Reason: &reason}},
+		},
+	}
+	binding := &admissionregistrationv1.ValidatingAdmissionPolicyBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "deny-httproutes"},
+		Spec: admissionregistrationv1.ValidatingAdmissionPolicyBindingSpec{
+			PolicyName:        policy.Name,
+			ValidationActions: []admissionregistrationv1.ValidationAction{admissionregistrationv1.Deny},
+		},
+	}
+	Expect(admin.Create(ctx, policy)).To(Succeed())
+	Expect(admin.Create(ctx, binding)).To(Succeed())
+
+	probe := func() *gwapiv1.HTTPRoute {
+		return &gwapiv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Name: "deny-probe", Namespace: namespace}}
+	}
+	Eventually(func(ctx context.Context) error {
+		return envTest.Client.Create(ctx, probe(), client.DryRunAll)
+	}).WithContext(ctx).Should(HaveOccurred(), "the policy has to be in force")
+
+	return func(ctx context.Context) {
+		GinkgoHelper()
+		Expect(admin.Delete(ctx, binding)).To(Succeed())
+		Expect(admin.Delete(ctx, policy)).To(Succeed())
+		Eventually(func(ctx context.Context) error {
+			return envTest.Client.Create(ctx, probe(), client.DryRunAll)
+		}).WithContext(ctx).Should(Succeed(), "the next spec must not see the policy")
+	}
+}
+
 var _ = Describe("LLMInferenceService HTTPRoute faults", func() {
+	It("should keep accepting writes and reconciling the workload while the HTTPRoute dry-run cannot run", func(ctx SpecContext) {
+		// given a default cap service with its own rules and a service whose rules come from a preset
+		testNs := NewTestNamespace(ctx, envTest)
+		spec := customRouteSpec(ctx, envTest.Client, testNs.Name, "gw", "backend")
+		spec.Rules = pathRules(3, "backend")
+		preset := LLMInferenceServiceConfig("good-preset", InNamespace[*v1alpha2.LLMInferenceServiceConfig](testNs.Name))
+		preset.Spec.Router = &v1alpha2.RouterSpec{Route: &v1alpha2.GatewayRoutesSpec{HTTP: &v1alpha2.HTTPRouteSpec{Spec: spec.DeepCopy()}}}
+		Expect(envTest.Create(ctx, preset)).To(Succeed())
+
+		viaPreset := LLMInferenceService("via-preset",
+			InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
+			WithModelURI("hf://facebook/opt-125m"),
+			WithManagedGateway(),
+			WithManagedRoute(),
+			WithBaseRefs(corev1.LocalObjectReference{Name: preset.Name}),
+		)
+		Expect(envTest.Create(ctx, viaPreset)).To(Succeed())
+		defer func() {
+			testNs.DeleteAndWait(ctx, viaPreset)
+		}()
+		Eventually(func(g Gomega, ctx context.Context) {
+			g.Expect(envTest.Client.Get(ctx, client.ObjectKey{Namespace: testNs.Name, Name: "via-preset-kserve-route"}, &gwapiv1.HTTPRoute{})).To(Succeed())
+		}).WithContext(ctx).Should(Succeed())
+
+		// when the API server refuses HTTPRoute writes
+		allowHTTPRouteWrites := denyHTTPRouteWrites(ctx, testNs.Name)
+		defer allowHTTPRouteWrites(ctx)
+
+		// then a new service with its own rules is admitted
+		inline := LLMInferenceService("inline",
+			InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
+			WithModelURI("hf://facebook/opt-125m"),
+			WithManagedGateway(),
+			WithHTTPRouteSpec(spec.DeepCopy()),
+		)
+		Expect(envTest.Create(ctx, inline)).To(Succeed())
+		defer func() {
+			testNs.DeleteAndWait(ctx, inline)
+		}()
+
+		// and a scale edit of the preset service reaches the workload,
+		// with only the route step reporting the fault
+		Expect(envTest.Client.Patch(ctx, viaPreset.DeepCopy(), client.RawPatch("application/merge-patch+json", []byte(`{"spec":{"replicas":3}}`)))).To(Succeed())
+		Eventually(func(g Gomega, ctx context.Context) {
+			deployment := &appsv1.Deployment{}
+			g.Expect(envTest.Client.Get(ctx, client.ObjectKey{Namespace: testNs.Name, Name: "via-preset-kserve"}, deployment)).To(Succeed())
+			g.Expect(deployment.Spec.Replicas).To(Equal(ptr.To[int32](3)))
+
+			current := &v1alpha2.LLMInferenceService{}
+			g.Expect(envTest.Get(ctx, client.ObjectKeyFromObject(viaPreset), current)).To(Succeed())
+			g.Expect(current.Status).To(HaveCondition(string(v1alpha2.PresetsCombined), "True"))
+			cond := current.Status.GetCondition(v1alpha2.HTTPRoutesReady)
+			g.Expect(cond).NotTo(BeNil())
+			g.Expect(cond.Reason).To(Equal("HTTPRouteReconcileError"))
+		}).WithContext(ctx).Should(Succeed())
+	})
+
 	It("should settle on one condition when a preset carries a rule only the HTTPRoute CRD rejects", func(ctx SpecContext) {
 		// given a default cap service whose preset has a redirect next to a backend
 		testNs := NewTestNamespace(ctx, envTest)

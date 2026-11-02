@@ -107,11 +107,9 @@ func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMIn
 		if r := llmSvc.Spec.Router; r != nil && r.Route != nil && r.Route.HTTP != nil {
 			spec = r.Route.HTTP.Spec
 		}
-		dryRunErrs, err := v1alpha2.DryRunInlineRouteSpec(ctx, l.InlineRouteDryRun, llmSvc.Namespace, llmSvc.Name,
+		dryRunWarnings, dryRunErrs := v1alpha2.DryRunInlineRouteSpec(ctx, l.InlineRouteDryRun, llmSvc.Namespace, llmSvc.Name,
 			spec, field.NewPath("spec", "router", "route", "http", "spec"))
-		if err != nil {
-			return warnings, err
-		}
+		warnings = append(warnings, dryRunWarnings...)
 		allErrs = append(allErrs, dryRunErrs...)
 	}
 
