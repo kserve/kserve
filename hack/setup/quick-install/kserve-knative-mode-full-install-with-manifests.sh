@@ -59773,17 +59773,30 @@ data:
            # HTTPRoute.
            "loraModelRoutingStrategy": "exact",
 
-           # httpRouteMaxShards caps how many managed HTTPRoutes an LLMInferenceService inline route
-           # (including generated LoRA adapter matches) may be sharded into, between 1 and 16. Each
-           # emitted HTTPRoute stays within the Gateway API per-route limits. The default of 1 keeps
-           # sharding off; a route that needs more reports HTTPRoutesReady=False with reason
-           # RoutingPreconditionNotMet and the existing HTTPRoutes keep serving. A service overrides
-           # it with the spec annotation serving.kserve.io/httproute-max-shards. Consumers should
-           # find the emitted routes through status.router.gateways[].httpRoutes.
+           # httpRouteMaxShards is the default for how many managed HTTPRoutes an LLMInferenceService
+           # inline route (including generated LoRA adapter matches) may be sharded into, between 1
+           # and 16. It is not a ceiling: the spec annotation serving.kserve.io/httproute-max-shards
+           # overrides it for one service in either direction, also between 1 and 16. Sharding is
+           # experimental. Each emitted HTTPRoute stays within the Gateway API per-route limits. The
+           # default of 1 keeps sharding off; a route that needs more reports HTTPRoutesReady=False
+           # with reason RoutingPreconditionNotMet and the existing HTTPRoutes keep serving.
+           # Consumers should find the emitted routes through status.router.gateways[].httpRoutes.
            # Sharding keeps rules whose order matters in one HTTPRoute and relies on the gateway
            # ordering the rest by Gateway API match precedence across HTTPRoutes. For RegularExpression
            # paths it relies on the gateway ranking a longer pattern first, as Istio and Envoy Gateway
            # do; on a gateway that ranks regexes another way, keep overlapping regex rules unsharded.
+           # The inline route holds at most 16 rules and 128 matches per HTTPRoute the service may use,
+           # up to 256 rules and 2048 matches.
+           # Lowering this under a sharded service that uses it stops updates to that service's
+           # HTTPRoutes: it reports RoutingPreconditionNotMet, an edit of its inline rules is refused
+           # until they fit, and the stored HTTPRoutes keep serving. Raising the value again, or
+           # setting the annotation on the service, recovers it. After a stop it starts again from
+           # the new value, with no HTTPRoute until its rules fit.
+           # Updating several HTTPRoutes is not atomic: until every write lands, and while a gateway
+           # refuses a new HTTPRoute, requests can see a mix of old and new rules.
+           # A policy targets one HTTPRoute. To cover the whole route, target every HTTPRoute in
+           # status.router.gateways[].httpRoutes. Placement is not stable: an edit of the route can
+           # move rules between HTTPRoutes, so check those targets after an edit.
            "httpRouteMaxShards": 1,
            # routeRuleNaming selects how LLMInferenceService managed HTTPRoutes name their rules.
            # "preset" (the default when omitted) keeps the names the route spec carries, so every service
