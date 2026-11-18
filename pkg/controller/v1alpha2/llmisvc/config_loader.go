@@ -121,8 +121,9 @@ type FeatureGates struct {
 	// The presets from v0.21.0 and earlier do not work under this gate. Those from
 	// v0.20.0 and v0.21.0 call a deprecatedTemplateFuncs entry, which does not exist
 	// here, so they fail to render. The service keeps its current workloads and reports
-	// the error in its PresetsCombined condition, and the webhook rejects creating or
-	// updating such a config. Earlier data-parallel presets render a different command
+	// the error in its PresetsCombined condition. The webhook still admits such a
+	// config, as it renders under the JSON renderer, which a service can select with
+	// AnnotationConfigRenderer. Earlier data-parallel presets render a different command
 	// with no error, and their workloads restart with it. Services stay pinned to old
 	// presets only where preset names are versioned (see
 	// LLM_INFERENCE_SERVICE_CONFIG_PREFIX).
@@ -135,9 +136,10 @@ type FeatureGates struct {
 // LLMISVCConfig holds LLMInferenceService controller settings read from the "llmisvc"
 // key of the inferenceservice-config ConfigMap.
 //
-// The key is optional. The Helm charts always render it from kserve.llmisvc.featureGates,
-// with every gate off by default, while the kustomize manifests do not ship it. To
-// enable a gate without Helm, add for example:
+// The key is optional and every gate is off when it is unset. The Helm charts render it
+// from kserve.llmisvc.featureGates only when a gate is on, so an upgrade with every gate
+// off leaves a hand-set key alone. The kustomize manifests do not ship it. To enable a
+// gate without Helm, add for example:
 //
 //	llmisvc: |-
 //	  {"featureGates": {"disaggregatedSet": true}}
