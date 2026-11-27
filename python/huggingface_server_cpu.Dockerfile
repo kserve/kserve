@@ -126,13 +126,17 @@ RUN uv pip install --no-cache-dir --index-strategy unsafe-best-match --extra-ind
     torchvision \
     torchaudio
 
-# flashinfer-cubin is 427MB of CUDA kernel binaries that vllm's dependency
-# tree pulls in unconditionally; they are only loadable on a CUDA device and
-# are dead weight in the CPU image. Uninstall it last so vllm's dependency
-# resolution does not pull it back in.
-# https://pypi.org/project/flashinfer-cubin/ - pre-compiled cuda kernels
-# not needed on CPU images.
-RUN uv pip uninstall flashinfer-cubin
+# Purge CUDA-only packages from the CPU image.
+# The locked PyPI torch and vllm wheels pull in ~3.3GB of CUDA libraries
+# (nvidia-*, cuda-*, flashinfer, triton, ...) that can never load without a
+# GPU, and the CPU torch reinstall above does not remove them. Strip them as
+# the last install step so no later resolution can pull them back in; the
+# pattern self-maintains across torch/vllm bumps and keeps nvidia-ml-py
+# (pynvml).
+RUN uv pip list --format freeze | cut -d= -f1 \
+    | grep -E '^(nvidia-|cuda-|flashinfer|triton|tokenspeed-triton|humming-kernels|apache-tvm-ffi)' \
+    | grep -v '^nvidia-ml-py$' \
+    | xargs -r uv pip uninstall
 
 # Cleanup vllm source code and caches
 RUN rm -rf /vllm /root/.cache/uv /root/.cache/pip /tmp/*
