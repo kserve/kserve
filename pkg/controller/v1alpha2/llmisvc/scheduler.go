@@ -56,6 +56,8 @@ import (
 
 const (
 	tokenizerContainerName = "tokenizer"
+	// Go does not track all process memory, so leave 10% below the container limit.
+	schedulerGOMEMLIMITHeadroomDivisor = 10
 
 	precisePrefixCacheScorerPlugin    = "precise-prefix-cache-scorer"
 	prefixCacheScorerPlugin           = "prefix-cache-scorer"
@@ -598,6 +600,25 @@ func (r *LLMISVCReconciler) expectedSchedulerDeployment(ctx context.Context, llm
 	log.FromContext(ctx).V(2).Info("Expected router scheduler deployment", "deployment", d)
 
 	return d, nil
+}
+
+func eppGOMEMLIMIT(podSpec *corev1.PodSpec) string {
+	if podSpec == nil {
+		return ""
+	}
+
+	container := utils.GetContainerWithName(podSpec, mainContainerName)
+	if container == nil {
+		return ""
+	}
+
+	memoryLimit, ok := container.Resources.Limits[corev1.ResourceMemory]
+	if !ok || memoryLimit.Sign() <= 0 {
+		return ""
+	}
+
+	limitBytes := memoryLimit.Value()
+	return strconv.FormatInt(limitBytes-limitBytes/schedulerGOMEMLIMITHeadroomDivisor, 10)
 }
 
 func (r *LLMISVCReconciler) propagateSchedulerMetadata(llmSvc *v1alpha2.LLMInferenceService, expected *appsv1.Deployment) {

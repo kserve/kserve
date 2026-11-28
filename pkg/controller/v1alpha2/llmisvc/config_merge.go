@@ -1295,6 +1295,7 @@ var templateFuncs = map[string]any{
 		}
 		return strings.Join(ports, ",")
 	},
+	"eppGOMEMLIMIT": eppGOMEMLIMIT,
 	// eppMaxRequestBodySizeArg renders the EPP body-size flag, or the omit marker
 	// when the cluster-wide ConfigMap setting is unset.
 	"eppMaxRequestBodySizeArg": func(value string) string {
@@ -1583,6 +1584,9 @@ func normalizePVCEvictorMerge(final, override *v1alpha2.LLMInferenceServiceSpec)
 // mergeSpecs performs a strategic merge by creating a clean patch from the override
 // object and applying it to the base object.
 func mergeSpecs(ctx context.Context, base, override v1alpha2.LLMInferenceServiceSpec) (v1alpha2.LLMInferenceServiceSpec, error) {
+	base = *base.DeepCopy()
+	replaceEnvOverrides(&base, &override)
+
 	baseJSON, err := json.Marshal(base)
 	if err != nil {
 		return v1alpha2.LLMInferenceServiceSpec{}, fmt.Errorf("could not marshal base spec: %w", err)
@@ -1631,6 +1635,94 @@ func mergeSpecs(ctx context.Context, base, override v1alpha2.LLMInferenceService
 	}
 	normalizePVCEvictorMerge(&finalSpec, &override)
 	return finalSpec, nil
+}
+
+// replaceEnvOverrides makes an EnvVar override replace the whole base entry.
+// Kubernetes strategic merge would otherwise combine the base valueFrom with an
+// override value, which is invalid for EnvVar.
+func replaceEnvOverrides(base, override *v1alpha2.LLMInferenceServiceSpec) {
+	if base == nil || override == nil {
+		return
+	}
+
+	for _, pair := range [][2]*corev1.PodSpec{
+		{base.Template, override.Template},
+		{base.Worker, override.Worker},
+	} {
+		replacePodSpecEnvOverrides(pair[0], pair[1])
+	}
+	if base.Prefill != nil && override.Prefill != nil {
+		replacePodSpecEnvOverrides(base.Prefill.Template, override.Prefill.Template)
+		replacePodSpecEnvOverrides(base.Prefill.Worker, override.Prefill.Worker)
+	}
+	if base.Router != nil && override.Router != nil &&
+		base.Router.Scheduler != nil && override.Router.Scheduler != nil {
+		replacePodSpecEnvOverrides(base.Router.Scheduler.Template, override.Router.Scheduler.Template)
+		if base.Router.Scheduler.Tokenizer != nil && override.Router.Scheduler.Tokenizer != nil {
+			replacePodSpecEnvOverrides(base.Router.Scheduler.Tokenizer.Template, override.Router.Scheduler.Tokenizer.Template)
+		}
+	}
+}
+
+func replacePodSpecEnvOverrides(base, override *corev1.PodSpec) {
+	if base == nil || override == nil {
+		return
+	}
+
+	replaceContainerEnvOverrides(base.Containers, override.Containers)
+	replaceContainerEnvOverrides(base.InitContainers, override.InitContainers)
+	replaceEphemeralContainerEnvOverrides(base.EphemeralContainers, override.EphemeralContainers)
+}
+
+func replaceContainerEnvOverrides(base, override []corev1.Container) {
+	for i := range override {
+		names := overriddenEnvNames(override[i].Env)
+		if names.Len() == 0 {
+			continue
+		}
+		for j := range base {
+			if base[j].Name == override[i].Name {
+				base[j].Env = removeEnvVarsByName(base[j].Env, names)
+			}
+		}
+	}
+}
+
+func replaceEphemeralContainerEnvOverrides(base, override []corev1.EphemeralContainer) {
+	for i := range override {
+		names := overriddenEnvNames(override[i].Env)
+		if names.Len() == 0 {
+			continue
+		}
+		for j := range base {
+			if base[j].Name == override[i].Name {
+				base[j].Env = removeEnvVarsByName(base[j].Env, names)
+			}
+		}
+	}
+}
+
+func overriddenEnvNames(env []corev1.EnvVar) sets.Set[string] {
+	names := sets.New[string]()
+	for _, value := range env {
+		if value.Value != "" || value.ValueFrom != nil {
+			names.Insert(value.Name)
+		}
+	}
+	return names
+}
+
+func removeEnvVarsByName(env []corev1.EnvVar, names sets.Set[string]) []corev1.EnvVar {
+	if len(env) == 0 {
+		return env
+	}
+	out := make([]corev1.EnvVar, 0, len(env))
+	for _, value := range env {
+		if !names.Has(value.Name) {
+			out = append(out, value)
+		}
+	}
+	return out
 }
 
 func isDefaultBackendRef(llmSvc *v1alpha2.LLMInferenceService, ref gwapiv1.BackendRef) bool {

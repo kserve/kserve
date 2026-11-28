@@ -89,6 +89,8 @@ spec:
             env:
               - name: SSL_CERT_DIR
                 value: "/var/run/kserve/tls:/var/run/secrets/kubernetes.io/serviceaccount:/etc/pki/tls/certs"
+              - name: GOMEMLIMIT
+                value: "{{ eppGOMEMLIMIT .Spec.Router.Scheduler.Template }}"
             resources:
               limits:
                 cpu: 6

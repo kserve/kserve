@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -43,6 +44,21 @@ import (
 	"github.com/kserve/kserve/pkg/constants"
 	pkgtesting "github.com/kserve/kserve/pkg/testing"
 )
+
+func TestEPPGOMEMLIMITLeavesHeadroom(t *testing.T) {
+	podSpec := &corev1.PodSpec{
+		Containers: []corev1.Container{{
+			Name: "main",
+			Resources: corev1.ResourceRequirements{
+				Limits: corev1.ResourceList{
+					corev1.ResourceMemory: resource.MustParse("16Gi"),
+				},
+			},
+		}},
+	}
+
+	assert.Equal(t, "15461882266", eppGOMEMLIMIT(podSpec))
+}
 
 func managedPoolService() *v1alpha2.LLMInferenceService {
 	return &v1alpha2.LLMInferenceService{
