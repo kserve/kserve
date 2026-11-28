@@ -19,6 +19,7 @@ package llmisvc_test
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -27,6 +28,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
@@ -564,6 +566,151 @@ schedulingProfiles:
 					"legacy plugin should not appear when using presets")
 
 				g.Expect(schedulerProfileNames(configText)).To(ConsistOf("default"))
+			}).WithContext(ctx).Should(Succeed())
+		})
+
+		It("should set GOMEMLIMIT with headroom from the scheduler memory limit", func(ctx SpecContext) {
+			svcName := "test-llm-gomemlimit-headroom"
+			testNs := NewTestNamespace(ctx, envTest)
+
+			llmSvc := LLMInferenceService(svcName,
+				InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
+				WithModelURI("hf://facebook/opt-125m"),
+				WithManagedRoute(),
+				WithManagedGateway(),
+				WithManagedScheduler(),
+			)
+
+			Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
+			defer func() {
+				testNs.DeleteAndWait(ctx, llmSvc)
+			}()
+
+			expectedDeployment := &appsv1.Deployment{}
+			Eventually(func(g Gomega, ctx context.Context) {
+				g.Expect(envTest.Get(ctx, types.NamespacedName{
+					Name:      kmeta.ChildName(svcName, "-kserve-router-scheduler"),
+					Namespace: testNs.Name,
+				}, expectedDeployment)).To(Succeed())
+
+				main := schedulerMainContainer(expectedDeployment)
+				g.Expect(main.Env).To(ContainElement(corev1.EnvVar{
+					Name:  "GOMEMLIMIT",
+					Value: "15461882266",
+				}))
+				for _, env := range main.Env {
+					if env.Name == "GOMEMLIMIT" {
+						g.Expect(env.ValueFrom).To(BeNil())
+					}
+				}
+				g.Expect(main.Resources.Limits.Memory().String()).To(Equal("16Gi"))
+			}).WithContext(ctx).Should(Succeed())
+		})
+
+		It("should render the configured request body limit and keep a user-set GOMEMLIMIT", func(ctx SpecContext) {
+			svcName := "test-llm-epp-body-limit"
+			testNs := NewTestNamespace(ctx, envTest)
+
+			PatchIngressConfigKey(ctx, envTest.Client, "llmInferenceServiceEPPMaxRequestBodySize", "64MiB")
+			defer PatchIngressConfigKey(ctx, envTest.Client, "llmInferenceServiceEPPMaxRequestBodySize", nil)
+
+			llmSvc := LLMInferenceService(svcName,
+				InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
+				WithModelURI("hf://facebook/opt-125m"),
+				WithManagedRoute(),
+				WithManagedGateway(),
+				WithManagedScheduler(),
+			)
+			llmSvc.Spec.Router.Scheduler.Template = &corev1.PodSpec{
+				Containers: []corev1.Container{{
+					Name: "main",
+					Env: []corev1.EnvVar{{
+						Name:  "GOMEMLIMIT",
+						Value: "8GiB",
+					}},
+					Resources: corev1.ResourceRequirements{
+						Limits: corev1.ResourceList{
+							corev1.ResourceMemory: resource.MustParse("8Gi"),
+						},
+					},
+				}},
+			}
+
+			Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
+			defer func() {
+				testNs.DeleteAndWait(ctx, llmSvc)
+			}()
+
+			expectedDeployment := &appsv1.Deployment{}
+			Eventually(func(g Gomega, ctx context.Context) {
+				g.Expect(envTest.Get(ctx, types.NamespacedName{
+					Name:      kmeta.ChildName(svcName, "-kserve-router-scheduler"),
+					Namespace: testNs.Name,
+				}, expectedDeployment)).To(Succeed())
+
+				main := schedulerMainContainer(expectedDeployment)
+				g.Expect(slices.Concat(main.Command, main.Args)).To(ContainElement("--max-request-body-size=64MiB"))
+				g.Expect(main.Env).To(ContainElement(corev1.EnvVar{
+					Name:  "GOMEMLIMIT",
+					Value: "8GiB",
+				}))
+				g.Expect(main.Resources.Limits.Memory().String()).To(Equal("8Gi"))
+			}).WithContext(ctx).Should(Succeed())
+		})
+
+		It("should preserve a user-specified GOMEMLIMIT resource reference", func(ctx SpecContext) {
+			svcName := "test-llm-user-gomemlimit-ref"
+			testNs := NewTestNamespace(ctx, envTest)
+
+			llmSvc := LLMInferenceService(svcName,
+				InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
+				WithModelURI("hf://facebook/opt-125m"),
+				WithManagedRoute(),
+				WithManagedGateway(),
+				WithManagedScheduler(),
+			)
+			llmSvc.Spec.Router.Scheduler.Template = &corev1.PodSpec{
+				Containers: []corev1.Container{{
+					Name: "main",
+					Env: []corev1.EnvVar{{
+						Name: "GOMEMLIMIT",
+						ValueFrom: &corev1.EnvVarSource{
+							ResourceFieldRef: &corev1.ResourceFieldSelector{
+								ContainerName: "main",
+								Resource:      "limits.memory",
+								Divisor:       resource.MustParse("1Ki"),
+							},
+						},
+					}},
+				}},
+			}
+
+			Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
+			defer func() {
+				testNs.DeleteAndWait(ctx, llmSvc)
+			}()
+
+			expectedDeployment := &appsv1.Deployment{}
+			Eventually(func(g Gomega, ctx context.Context) {
+				g.Expect(envTest.Get(ctx, types.NamespacedName{
+					Name:      kmeta.ChildName(svcName, "-kserve-router-scheduler"),
+					Namespace: testNs.Name,
+				}, expectedDeployment)).To(Succeed())
+
+				var gomemlimit *corev1.EnvVar
+				for i := range schedulerMainContainer(expectedDeployment).Env {
+					if schedulerMainContainer(expectedDeployment).Env[i].Name == "GOMEMLIMIT" {
+						gomemlimit = &schedulerMainContainer(expectedDeployment).Env[i]
+						break
+					}
+				}
+				g.Expect(gomemlimit).NotTo(BeNil())
+				g.Expect(gomemlimit.Value).To(BeEmpty())
+				g.Expect(gomemlimit.ValueFrom).NotTo(BeNil())
+				g.Expect(gomemlimit.ValueFrom.ResourceFieldRef).NotTo(BeNil())
+				g.Expect(gomemlimit.ValueFrom.ResourceFieldRef.ContainerName).To(Equal("main"))
+				g.Expect(gomemlimit.ValueFrom.ResourceFieldRef.Resource).To(Equal("limits.memory"))
+				g.Expect(gomemlimit.ValueFrom.ResourceFieldRef.Divisor.String()).To(Equal("1Ki"))
 			}).WithContext(ctx).Should(Succeed())
 		})
 
@@ -2581,6 +2728,15 @@ func pluginTypesFromConfig(configText string) ([]string, error) {
 		pluginTypes[i] = p.Type
 	}
 	return pluginTypes, nil
+}
+
+func schedulerMainContainer(deployment *appsv1.Deployment) corev1.Container {
+	for _, container := range deployment.Spec.Template.Spec.Containers {
+		if container.Name == schedulerContainerName {
+			return container
+		}
+	}
+	return corev1.Container{}
 }
 
 func pluginHasParameters(configText, pluginType string) (bool, error) {

@@ -1254,6 +1254,46 @@ func TestPresetRenderingInvariants(t *testing.T) {
 	}
 }
 
+func TestSchedulerPresetRendersGOMEMLIMITFromMemoryLimit(t *testing.T) {
+	filePath := filepath.Join(
+		kservetesting.ProjectRoot(),
+		"config", "llmisvcconfig", "config-llm-scheduler.yaml",
+	)
+	data, err := os.ReadFile(filepath.Clean(filePath))
+	if err != nil {
+		t.Fatalf("Failed to read config-llm-scheduler.yaml: %v", err)
+	}
+	config := loadConfig(t, data, filePath)
+
+	var main *corev1.Container
+	for i := range config.Spec.Router.Scheduler.Template.Containers {
+		if config.Spec.Router.Scheduler.Template.Containers[i].Name == "main" {
+			main = &config.Spec.Router.Scheduler.Template.Containers[i]
+			break
+		}
+	}
+	if main == nil {
+		t.Fatal("Expected a main container in the scheduler preset")
+	}
+
+	var env *corev1.EnvVar
+	for i := range main.Env {
+		if main.Env[i].Name == "GOMEMLIMIT" {
+			env = &main.Env[i]
+			break
+		}
+	}
+	if env == nil {
+		t.Fatal("Expected the scheduler main container to set GOMEMLIMIT")
+	}
+	if env.ValueFrom != nil {
+		t.Fatalf("Expected GOMEMLIMIT to be controller-rendered, got %#v", env)
+	}
+	if got := env.Value; got != "{{ eppGOMEMLIMIT .Spec.Router.Scheduler.Template }}" {
+		t.Errorf("GOMEMLIMIT template = %q, want the scheduler memory-limit helper", got)
+	}
+}
+
 func podSpecs(config *v1alpha2.LLMInferenceServiceConfig) map[string]*corev1.PodSpec {
 	out := map[string]*corev1.PodSpec{}
 	add := func(name string, pod *corev1.PodSpec) {
