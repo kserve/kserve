@@ -661,7 +661,7 @@ OPENTELEMETRY_OPERATOR_VERSION=0.114.1
 LWS_VERSION=v1.0.0
 GATEWAY_API_VERSION=v1.6.2
 GIE_VERSION=v1.6.2
-LLMD_ROUTER_VERSION=v1.0.0
+LLMD_ROUTER_VERSION=v1.1.0
 
 #================================================
 # Global Variables (from global-vars.env)
@@ -2877,7 +2877,7 @@ spec:
         valueFrom:
           fieldRef:
             fieldPath: status.podIP
-      image: ghcr.io/llm-d/llm-d-cuda:v0.9.0
+      image: ghcr.io/llm-d/llm-d-cuda:v1.1.0
       imagePullPolicy: IfNotPresent
       lifecycle:
         preStop:
@@ -2962,7 +2962,7 @@ spec:
             fieldPath: metadata.namespace
       - name: SSL_CERT_DIR
         value: /var/run/kserve/tls:/var/run/secrets/kubernetes.io/serviceaccount:/etc/pki/tls/certs
-      image: ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.0.0
+      image: ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.1.0
       imagePullPolicy: IfNotPresent
       livenessProbe:
         failureThreshold: 3
@@ -3286,7 +3286,7 @@ spec:
         valueFrom:
           fieldRef:
             fieldPath: status.podIP
-      image: ghcr.io/llm-d/llm-d-cuda:v0.9.0
+      image: ghcr.io/llm-d/llm-d-cuda:v1.1.0
       imagePullPolicy: IfNotPresent
       lifecycle:
         preStop:
@@ -3375,7 +3375,7 @@ spec:
             fieldPath: metadata.namespace
       - name: SSL_CERT_DIR
         value: /var/run/kserve/tls:/var/run/secrets/kubernetes.io/serviceaccount:/etc/pki/tls/certs
-      image: ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.0.0
+      image: ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.1.0
       imagePullPolicy: IfNotPresent
       livenessProbe:
         failureThreshold: 3
@@ -3672,7 +3672,7 @@ spec:
             fieldPath: status.podIP
       - name: VLLM_RANDOMIZE_DP_DUMMY_INPUTS
         value: "1"
-      image: ghcr.io/llm-d/llm-d-cuda:v0.9.0
+      image: ghcr.io/llm-d/llm-d-cuda:v1.1.0
       imagePullPolicy: IfNotPresent
       lifecycle:
         preStop:
@@ -4129,7 +4129,7 @@ spec:
             fieldPath: status.podIP
       - name: SSL_CERT_DIR
         value: /var/run/kserve/tls:/var/run/secrets/kubernetes.io/serviceaccount:/etc/pki/tls/certs
-      image: ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.0.0
+      image: ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.1.0
       imagePullPolicy: IfNotPresent
       livenessProbe:
         failureThreshold: 3
@@ -4578,7 +4578,7 @@ spec:
             fieldPath: status.podIP
       - name: SSL_CERT_DIR
         value: /var/run/kserve/tls:/var/run/secrets/kubernetes.io/serviceaccount:/etc/pki/tls/certs
-      image: ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.0.0
+      image: ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.1.0
       imagePullPolicy: IfNotPresent
       livenessProbe:
         failureThreshold: 3
@@ -4912,7 +4912,7 @@ spec:
           valueFrom:
             fieldRef:
               fieldPath: status.podIP
-        image: ghcr.io/llm-d/llm-d-cuda:v0.9.0
+        image: ghcr.io/llm-d/llm-d-cuda:v1.1.0
         imagePullPolicy: IfNotPresent
         lifecycle:
           preStop:
@@ -5239,7 +5239,7 @@ spec:
           valueFrom:
             fieldRef:
               fieldPath: status.podIP
-        image: ghcr.io/llm-d/llm-d-cuda:v0.9.0
+        image: ghcr.io/llm-d/llm-d-cuda:v1.1.0
         imagePullPolicy: IfNotPresent
         lifecycle:
           preStop:
@@ -5556,7 +5556,7 @@ spec:
           valueFrom:
             fieldRef:
               fieldPath: status.podIP
-        image: ghcr.io/llm-d/llm-d-cuda:v0.9.0
+        image: ghcr.io/llm-d/llm-d-cuda:v1.1.0
         imagePullPolicy: IfNotPresent
         lifecycle:
           preStop:
@@ -6798,7 +6798,7 @@ spec:
   router:
     scheduler:
       annotations:
-        app.kubernetes.io/version: 1.0.0
+        app.kubernetes.io/version: 1.1.0
       pool:
         spec:
           endpointPickerRef:
@@ -6843,7 +6843,7 @@ spec:
           env:
           - name: SSL_CERT_DIR
             value: /var/run/kserve/tls:/var/run/secrets/kubernetes.io/serviceaccount:/etc/pki/tls/certs
-          image: ghcr.io/llm-d/llm-d-router-endpoint-picker:v1.0.0
+          image: ghcr.io/llm-d/llm-d-router-endpoint-picker:v1.1.0
           imagePullPolicy: IfNotPresent
           lifecycle:
             preStop:
@@ -7220,7 +7220,7 @@ spec:
         value: INFO
       - name: HF_HUB_CACHE
         value: /models
-      image: ghcr.io/llm-d/llm-d-cuda:v0.9.0
+      image: ghcr.io/llm-d/llm-d-cuda:v1.1.0
       imagePullPolicy: IfNotPresent
       lifecycle:
         preStop:
@@ -7668,7 +7668,7 @@ spec:
         value: INFO
       - name: HF_HUB_CACHE
         value: /models
-      image: ghcr.io/llm-d/llm-d-cuda:v0.9.0
+      image: ghcr.io/llm-d/llm-d-cuda:v1.1.0
       imagePullPolicy: IfNotPresent
       lifecycle:
         preStop:
@@ -7958,7 +7958,7 @@ spec:
         value: INFO
       - name: HF_HUB_CACHE
         value: /models
-      image: ghcr.io/llm-d/llm-d-cuda:v0.9.0
+      image: ghcr.io/llm-d/llm-d-cuda:v1.1.0
       imagePullPolicy: IfNotPresent
       lifecycle:
         preStop:
