@@ -3276,6 +3276,20 @@ spec:
               - '{{ if .GlobalConfig.TLSCipherSuites }}--tls-cipher-suites={{ .GlobalConfig.TLSCipherSuites }}{{ else }}__KSERVE_OMIT_ARG__{{ end }}'
 `
 
+const eppMaxRequestBodySizeSchedulerFixture = `apiVersion: serving.kserve.io/v1alpha1
+kind: LLMInferenceServiceConfig
+metadata:
+  name: test
+spec:
+  router:
+    scheduler:
+      template:
+        containers:
+          - name: main
+            args:
+              - '{{ eppMaxRequestBodySizeArg .GlobalConfig.EPPMaxRequestBodySize }}'
+`
+
 const tlsProfileVLLMFixture = `apiVersion: serving.kserve.io/v1alpha1
 kind: LLMInferenceServiceConfig
 metadata:
@@ -3492,6 +3506,47 @@ func TestReplaceVariables_TLSProfileScheduler(t *testing.T) {
 				if args[i] != want {
 					t.Errorf("arg[%d] = %q, want %q", i, args[i], want)
 				}
+			}
+		})
+	}
+}
+
+func TestReplaceVariables_EPPMaxRequestBodySize(t *testing.T) {
+	tests := []struct {
+		name string
+		size string
+		want []string
+	}{
+		{
+			name: "unset omits the flag",
+			want: []string{},
+		},
+		{
+			name: "configured size renders one flag",
+			size: "64MiB",
+			want: []string{"--max-request-body-size=64MiB"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			preset := &v1alpha2.LLMInferenceServiceConfig{}
+			if err := yaml.Unmarshal([]byte(eppMaxRequestBodySizeSchedulerFixture), preset); err != nil {
+				t.Fatalf("failed to unmarshal fixture: %v", err)
+			}
+
+			got, err := llmisvc.ReplaceVariables(
+				&v1alpha2.LLMInferenceService{},
+				preset,
+				&llmisvc.Config{EPPMaxRequestBodySize: tt.size},
+			)
+			if err != nil {
+				t.Fatalf("ReplaceVariables() error = %v", err)
+			}
+
+			args := got.Spec.Router.Scheduler.Template.Containers[0].Args
+			if diff := cmp.Diff(tt.want, args); diff != "" {
+				t.Errorf("args diff (-want +got):\n%s", diff)
 			}
 		})
 	}

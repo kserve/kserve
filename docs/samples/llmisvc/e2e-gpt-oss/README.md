@@ -30,6 +30,16 @@ For this guide you also need:
 - Optional: Envoy-based [Gateway API](https://gateway-api.sigs.k8s.io/) and AIGatewayRoute for the AI gateway
 - Optional: Prometheus + Grafana for metrics
 
+### EPP request body limits
+
+KServe can also cap the EPP request body size cluster-wide. Edit the `ingress` object in the `inferenceservice-config` ConfigMap and add:
+
+```json
+"llmInferenceServiceEPPMaxRequestBodySize": "64MiB"
+```
+
+The value must be a positive whole-byte Kubernetes quantity, optionally with a trailing `B`. For example, `64Mi` and `64MiB` mean 67,108,864 bytes, while `64M` and `64MB` mean 64,000,000 bytes. Plain `16` means 16 bytes. Zero, negative, fractional, and invalid-unit values are rejected when KServe loads the ConfigMap. When the key is absent, KServe omits `--max-request-body-size` and the EPP has no body-size limit.
+
 ---
 
 ## 1. Create namespace

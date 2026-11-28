@@ -1247,6 +1247,7 @@ type templateGlobalConfig struct {
 	TLSMinVersion           string
 	TLSCipherSuites         string
 	TLSCipherSuitesOpenSSL  string
+	EPPMaxRequestBodySize   string
 
 	// ModelBasedRoutingHeaderName is the HTTP header used to select a model in
 	// shared-gateway deployments (e.g. "X-Gateway-Model-Name"). Exposed here so
@@ -1293,6 +1294,14 @@ var templateFuncs = map[string]any{
 			ports = append(ports, strconv.Itoa(8000+int(rank)))
 		}
 		return strings.Join(ports, ",")
+	},
+	// eppMaxRequestBodySizeArg renders the EPP body-size flag, or the omit marker
+	// when the cluster-wide ConfigMap setting is unset.
+	"eppMaxRequestBodySizeArg": func(value string) string {
+		if value == "" {
+			return OmittedArgMarker
+		}
+		return "--max-request-body-size=" + value
 	},
 	// shutdownTimeout computes the vLLM --shutdown-timeout value from a *corev1.PodSpec
 	// (or nil): max(0, tgps - preStop - min(5, tgps)), defaulting tgps to 60 when unset.
@@ -1400,6 +1409,7 @@ func ReplaceVariables(llmSvc *v1alpha2.LLMInferenceService, llmSvcCfg *v1alpha2.
 			TLSMinVersion:               reconcilerConfig.TLSMinVersion,
 			TLSCipherSuites:             reconcilerConfig.TLSCipherSuites,
 			TLSCipherSuitesOpenSSL:      reconcilerConfig.TLSCipherSuitesOpenSSL,
+			EPPMaxRequestBodySize:       reconcilerConfig.EPPMaxRequestBodySize,
 			ModelBasedRoutingHeaderName: reconcilerConfig.ModelBasedRoutingHeaderName,
 		}
 		infPoolNamespacedName := types.NamespacedName{
