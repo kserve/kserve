@@ -358,6 +358,58 @@ var _ = Describe("Watcher", func() {
 			})
 		})
 
+		Context("When a model spec changes and is later rolled back", func() {
+			It("Should track the new spec so unchanged syncs are no-ops and rollbacks reload", func() {
+				watcher := NewWatcher("/tmp/configs", modelDir, sugar)
+				drain := func() []ModelOp {
+					var ops []ModelOp
+					for {
+						select {
+						case op := <-watcher.ModelEvents:
+							ops = append(ops, op)
+						default:
+							return ops
+						}
+					}
+				}
+				opTypes := func(ops []ModelOp) []OpType {
+					types := make([]OpType, 0, len(ops))
+					for _, op := range ops {
+						types = append(types, op.Op)
+					}
+					return types
+				}
+				configFor := func(uri string) modelconfig.ModelConfigs {
+					return modelconfig.ModelConfigs{
+						{
+							Name: "model1",
+							Spec: v1alpha1.ModelSpec{StorageURI: uri, Framework: "sklearn"},
+						},
+					}
+				}
+				drain()
+
+				watcher.parseConfig(configFor("s3://models/model1v1"), false)
+				Expect(opTypes(drain())).To(Equal([]OpType{Add}))
+
+				// v1 -> v2 replaces the model and tracks v2
+				watcher.parseConfig(configFor("s3://models/model1v2"), false)
+				Expect(opTypes(drain())).To(Equal([]OpType{Remove, Add}))
+				Expect(watcher.ModelTracker["model1"].Spec.StorageURI).To(Equal("s3://models/model1v2"))
+
+				// syncing v2 again changes nothing
+				watcher.parseConfig(configFor("s3://models/model1v2"), false)
+				Expect(drain()).To(BeEmpty())
+
+				// rolling back to v1 reloads v1
+				watcher.parseConfig(configFor("s3://models/model1v1"), false)
+				ops := drain()
+				Expect(opTypes(ops)).To(Equal([]OpType{Remove, Add}))
+				Expect(ops[1].Spec.StorageURI).To(Equal("s3://models/model1v1"))
+				Expect(watcher.ModelTracker["model1"].Spec.StorageURI).To(Equal("s3://models/model1v1"))
+			})
+		})
+
 		Context("When model download fails", func() {
 			It("Should not create the success file", func() {
 				logger.Printf("Using temp dir %v\n", modelDir)
