@@ -205,12 +205,14 @@ def _require_gateway_api(network_layer: str) -> None:
     )
 
 
+@pytest.mark.tracing_scope
 @pytest.mark.parametrize("network_layer", ["istio-ingress"])
 def test_canary_trace_skips_unsupported_network_layers(network_layer):
     with pytest.raises(pytest.skip.Exception, match="requires Gateway API"):
         _require_gateway_api(network_layer)
 
 
+@pytest.mark.tracing_scope
 @pytest.mark.parametrize(
     "network_layer",
     ["gateway-api", "envoy-gatewayapi", "istio-gatewayapi"],
