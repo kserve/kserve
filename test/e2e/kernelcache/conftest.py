@@ -330,7 +330,7 @@ def kc_test_runtime(kc_config):
                     # requirements while still exercising the torch compilation path.
                     # This image is already pulled by LLMISvc E2E tests, so no additional
                     # download time in CI.
-                    "image": "vllm/vllm-openai-cpu:v0.19.0",
+                    "image": "vllm/vllm-openai-cpu:v0.31.0",
                     "command": ["/bin/bash", "-c"],
                     "args": [
                         # Ordering matters for MCV capture:
