@@ -54,13 +54,13 @@ var (
 	NamespaceCacheFinalizerName = "localmodelnamespacecache.kserve.io/finalizer"
 )
 
-func hasLLMInferenceServiceResource(restMapper meta.RESTMapper) (bool, error) {
-	gk := schema.GroupKind{
-		Group: v1alpha2.SchemeGroupVersion.Group,
-		Kind:  "LLMInferenceService",
-	}
+var (
+	inferenceServiceGVK    = v1beta1.SchemeGroupVersion.WithKind("InferenceService")
+	llmInferenceServiceGVK = v1alpha2.SchemeGroupVersion.WithKind("LLMInferenceService")
+)
 
-	_, err := restMapper.RESTMapping(gk, v1alpha2.SchemeGroupVersion.Version)
+func hasResource(restMapper meta.RESTMapper, gvk schema.GroupVersionKind) (bool, error) {
+	_, err := restMapper.RESTMapping(gvk.GroupKind(), gvk.Version)
 	if err != nil {
 		if meta.IsNoMatchError(err) {
 			return false, nil
@@ -71,8 +71,8 @@ func hasLLMInferenceServiceResource(restMapper meta.RESTMapper) (bool, error) {
 	return true, nil
 }
 
-func hasLLMInferenceServiceCRD(mgr ctrl.Manager) (bool, error) {
-	return hasLLMInferenceServiceResource(mgr.GetRESTMapper())
+func hasCRD(mgr ctrl.Manager, gvk schema.GroupVersionKind) (bool, error) {
+	return hasResource(mgr.GetRESTMapper(), gvk)
 }
 
 // LocalModelParams holds common parameters extracted from either LocalModelCache or LocalModelNamespaceCache
@@ -469,12 +469,16 @@ func collectCacheConsumers(
 	log logr.Logger,
 	localModelCache *v1alpha1.LocalModelCache,
 	localModelNamespaceCache *v1alpha1.LocalModelNamespaceCache,
+	inferenceServiceEnabled bool,
 	llmInferenceServiceEnabled bool,
 ) (cacheConsumers, error) {
 	params := ExtractLocalModelParams(localModelCache, localModelNamespaceCache)
 	consumers := cacheConsumers{}
 
-	if params.IsNamespaceScoped {
+	switch {
+	case !inferenceServiceEnabled:
+		log.V(1).Info("InferenceService CRD not installed; skipping InferenceService consumer discovery", "name", params.Name, "namespace", params.Namespace)
+	case params.IsNamespaceScoped:
 		isvcs := &v1beta1.InferenceServiceList{}
 		if err := c.List(ctx, isvcs,
 			client.InNamespace(params.Namespace),
@@ -483,7 +487,7 @@ func collectCacheConsumers(
 			return cacheConsumers{}, err
 		}
 		consumers.isvcs = isvcs.Items
-	} else {
+	default:
 		isvcs := &v1beta1.InferenceServiceList{}
 		if err := c.List(ctx, isvcs, client.MatchingFields{LocalModelKey: params.Name}); err != nil {
 			log.Error(err, "List isvc error")
