@@ -98,7 +98,7 @@ func TestLLMInferenceServiceConversion_PreservesLoRACriticalities(t *testing.T) 
 				Name:        &modelName,
 				Criticality: &modelCriticality,
 				LoRA: &LoRASpec{
-					Adapters: []LLMModelSpec{
+					Adapters: []LoRAAdapterSpec{
 						{
 							URI:         apis.URL{Scheme: "hf", Host: "adapter-1"},
 							Name:        &adapter1Name,
@@ -644,7 +644,7 @@ func TestLLMInferenceServiceConversion_PreservesLoRASpecFields(t *testing.T) {
 				URI:  apis.URL{Scheme: "hf", Host: "meta-llama/Llama-2-7b"},
 				Name: &modelName,
 				LoRA: &LoRASpec{
-					Adapters: []LLMModelSpec{
+					Adapters: []LoRAAdapterSpec{
 						{
 							URI:  apis.URL{Scheme: "hf", Host: "my-org/my-adapter"},
 							Name: &adapterName,
@@ -688,6 +688,81 @@ func TestLLMInferenceServiceConversion_PreservesLoRASpecFields(t *testing.T) {
 	assert.Equal(t, int32(4), *restored.Spec.Model.LoRA.MaxAdapters)
 	require.NotNil(t, restored.Spec.Model.LoRA.MaxCpuAdapters)
 	assert.Equal(t, int32(8), *restored.Spec.Model.LoRA.MaxCpuAdapters)
+}
+
+func TestLoRAAdapterMinReplicasV1Alpha1ReadModifyWrite(t *testing.T) {
+	t.Parallel()
+
+	values := []struct {
+		name        string
+		minReplicas *int32
+	}{
+		{name: "unset"},
+		{name: "explicit zero", minReplicas: ptr.To(int32(0))},
+		{name: "positive", minReplicas: ptr.To(int32(3))},
+	}
+
+	assertValue := func(t *testing.T, got, want *int32) {
+		t.Helper()
+		if want == nil {
+			assert.Nil(t, got)
+			return
+		}
+		require.NotNil(t, got)
+		assert.Equal(t, *want, *got)
+	}
+
+	for _, value := range values {
+		t.Run("LLMInferenceService/"+value.name, func(t *testing.T) {
+			hub := &v1alpha2.LLMInferenceService{
+				ObjectMeta: metav1.ObjectMeta{Name: "adapter-target", Namespace: "default"},
+				Spec: v1alpha2.LLMInferenceServiceSpec{
+					Model: v1alpha2.LLMModelSpec{
+						URI: apis.URL{Scheme: "hf", Host: "base-model"},
+						LoRA: &v1alpha2.LoRASpec{Adapters: []v1alpha2.LoRAAdapterSpec{{
+							URI:         apis.URL{Scheme: "hf", Host: "adapter"},
+							Name:        ptr.To("adapter"),
+							MinReplicas: value.minReplicas,
+						}}},
+					},
+				},
+			}
+			spoke := &LLMInferenceService{}
+			require.NoError(t, spoke.ConvertFrom(hub))
+			assertValue(t, spoke.Spec.Model.LoRA.Adapters[0].MinReplicas, value.minReplicas)
+
+			spoke.Spec.Model.LoRA.Adapters[0].URI.Host = "modified-adapter"
+			roundTripped := &v1alpha2.LLMInferenceService{}
+			require.NoError(t, spoke.ConvertTo(roundTripped))
+			assertValue(t, roundTripped.Spec.Model.LoRA.Adapters[0].MinReplicas, value.minReplicas)
+			assert.Equal(t, "modified-adapter", roundTripped.Spec.Model.LoRA.Adapters[0].URI.Host)
+		})
+
+		t.Run("LLMInferenceServiceConfig/"+value.name, func(t *testing.T) {
+			hub := &v1alpha2.LLMInferenceServiceConfig{
+				ObjectMeta: metav1.ObjectMeta{Name: "adapter-config", Namespace: "default"},
+				Spec: v1alpha2.LLMInferenceServiceSpec{
+					Model: v1alpha2.LLMModelSpec{
+						URI: apis.URL{Scheme: "hf", Host: "base-model"},
+						LoRA: &v1alpha2.LoRASpec{Adapters: []v1alpha2.LoRAAdapterSpec{{
+							URI:         apis.URL{Scheme: "hf", Host: "adapter"},
+							Name:        ptr.To("adapter"),
+							MinReplicas: value.minReplicas,
+						}}},
+					},
+				},
+			}
+			spoke := &LLMInferenceServiceConfig{}
+			require.NoError(t, spoke.ConvertFrom(hub))
+			assertValue(t, spoke.Spec.Model.LoRA.Adapters[0].MinReplicas, value.minReplicas)
+
+			spoke.Spec.Model.LoRA.Adapters[0].URI.Host = "modified-adapter"
+			roundTripped := &v1alpha2.LLMInferenceServiceConfig{}
+			require.NoError(t, spoke.ConvertTo(roundTripped))
+			assertValue(t, roundTripped.Spec.Model.LoRA.Adapters[0].MinReplicas, value.minReplicas)
+			assert.Equal(t, "modified-adapter", roundTripped.Spec.Model.LoRA.Adapters[0].URI.Host)
+		})
+	}
 }
 
 func TestLLMInferenceServiceConversion_StatusRoundtrip_V1Alpha1ToV1Alpha2(t *testing.T) {
@@ -752,7 +827,7 @@ func TestLLMInferenceServiceConversion_NilLoRASpecFields(t *testing.T) {
 				URI:  apis.URL{Scheme: "hf", Host: "meta-llama/Llama-2-7b"},
 				Name: &modelName,
 				LoRA: &LoRASpec{
-					Adapters: []LLMModelSpec{
+					Adapters: []LoRAAdapterSpec{
 						{
 							URI:  apis.URL{Scheme: "hf", Host: "my-org/my-adapter"},
 							Name: &adapterName,
@@ -1360,7 +1435,7 @@ func TestLLMInferenceServiceConversion_PreservesConfidential(t *testing.T) {
 			ResourceId: ptr.To("kbs:///default/key/model"),
 		},
 		LoRA: &v1alpha2.LoRASpec{
-			Adapters: []v1alpha2.LLMModelSpec{{
+			Adapters: []v1alpha2.LoRAAdapterSpec{{
 				URI:          apis.URL{Scheme: "hf", Host: "my-org/my-adapter"},
 				Name:         &adapterName,
 				Confidential: &v1alpha2.ConfidentialSpec{Enabled: true},

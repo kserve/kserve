@@ -338,15 +338,44 @@ type ConfidentialSpec struct {
 }
 
 // LoRASpec defines the configuration for LoRA adapters.
+// LoRAAdapterSpec defines a single LoRA adapter attached to a model.
+// Unknown adapter configuration fields are retained for compatibility.
+// +kubebuilder:pruning:PreserveUnknownFields
+type LoRAAdapterSpec struct {
+	// URI of the adapter, specifying its location, e.g., hf://org/adapter.
+	URI apis.URL `json:"uri"`
+
+	// Name is the adapter's name as it will be set in the "model" parameter for a request.
+	// +optional
+	Name *string `json:"name,omitempty"`
+
+	// MinReplicas is the minimum number of workload pods that should report this adapter as registered.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	MinReplicas *int32 `json:"minReplicas,omitempty"`
+
+	// Criticality defines how important it is to serve the adapter compared to other models.
+	// This is used by the Inference Gateway scheduler.
+	// +optional
+	Criticality *Criticality `json:"criticality,omitempty"`
+
+	// LoRA config for adapters with nested adapter configuration.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	// +kubebuilder:validation:Schemaless
+	LoRA *LoRASpec `json:"lora,omitempty"`
+
+	// Confidential enables confidential adapter serving.
+	// +optional
+	Confidential *ConfidentialSpec `json:"confidential,omitempty"`
+}
+
 type LoRASpec struct {
 	// Adapters specifies one or more LoRA adapters to load alongside the base model.
 	// Supported URI schemes: hf://, s3://, pvc://.
 	// Each adapter must have a unique name that differs from the base model name.
 	// +optional
-	// This type is recursive https://github.com/kubernetes-sigs/controller-tools/issues/585
-	// +kubebuilder:pruning:PreserveUnknownFields
-	// +kubebuilder:validation:Schemaless
-	Adapters []LLMModelSpec `json:"adapters,omitempty"`
+	Adapters []LoRAAdapterSpec `json:"adapters,omitempty"`
 
 	// MaxRank is the maximum LoRA rank supported by the runtime (maps to vLLM --max-lora-rank).
 	// Higher values allow adapters with higher rank but increase memory usage.
