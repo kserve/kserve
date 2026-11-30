@@ -71,7 +71,10 @@ func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMIn
 	logger.Info("Validating LLMInferenceService v1alpha1", "name", llmSvc.Name, "namespace", llmSvc.Namespace)
 
 	confidentialWarnings, confidentialErrs := l.validateConfidential(llmSvc)
-	warnings := make(admission.Warnings, 0, len(confidentialWarnings))
+	warnings := make(admission.Warnings, 0, 1+len(confidentialWarnings))
+	if llmSvc.Spec.Router != nil && llmSvc.Spec.Router.Ingress != nil {
+		warnings = append(warnings, v1alpha2.DeprecatedRouterIngressWarning)
+	}
 	warnings = append(warnings, confidentialWarnings...)
 
 	allErrs := slices.Concat(
