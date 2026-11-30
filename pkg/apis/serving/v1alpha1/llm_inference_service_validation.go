@@ -72,6 +72,10 @@ func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMIn
 	var allErrs field.ErrorList
 	var warnings admission.Warnings
 
+	if llmSvc.Spec.Router != nil && llmSvc.Spec.Router.Ingress != nil {
+		warnings = append(warnings, v1alpha2.DeprecatedRouterIngressWarning)
+	}
+
 	allErrs = append(allErrs, l.validateRouterCrossFieldConstraints(llmSvc)...)
 	allErrs = append(allErrs, l.validateTrafficFields(llmSvc)...)
 	allErrs = append(allErrs, l.validateParallelismConstraints(llmSvc)...)

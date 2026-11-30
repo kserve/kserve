@@ -586,9 +586,9 @@ func convertRouterSpecToV1Alpha2(src *RouterSpec) *v1alpha2.RouterSpec {
 	}
 
 	if src.Ingress != nil {
-		dst.Ingress = &v1alpha2.IngressSpec{}
+		dst.Ingress = &v1alpha2.IngressSpec{} //nolint:staticcheck // converting deprecated field
 		for _, ref := range src.Ingress.Refs {
-			dst.Ingress.Refs = append(dst.Ingress.Refs, v1alpha2.UntypedObjectReference{
+			dst.Ingress.Refs = append(dst.Ingress.Refs, v1alpha2.UntypedObjectReference{ //nolint:staticcheck // converting deprecated field
 				Name:      ref.Name,
 				Namespace: ref.Namespace,
 			})
@@ -676,9 +676,9 @@ func convertRouterSpecFromV1Alpha2(src *v1alpha2.RouterSpec) *RouterSpec {
 		}
 	}
 
-	if src.Ingress != nil {
+	if src.Ingress != nil { //nolint:staticcheck // converting deprecated field
 		dst.Ingress = &IngressSpec{}
-		for _, ref := range src.Ingress.Refs {
+		for _, ref := range src.Ingress.Refs { //nolint:staticcheck // converting deprecated field
 			dst.Ingress.Refs = append(dst.Ingress.Refs, UntypedObjectReference{
 				Name:      ref.Name,
 				Namespace: ref.Namespace,

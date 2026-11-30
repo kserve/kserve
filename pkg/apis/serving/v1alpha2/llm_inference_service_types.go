@@ -113,7 +113,7 @@ type LLMInferenceServiceSpec struct {
 	WorkloadSpec `json:",inline,omitempty"`
 
 	// Router configuration for how the service is exposed. This section dictates the creation and management
-	// of networking resources like Ingress or Gateway API objects (HTTPRoute, Gateway).
+	// of Gateway API networking resources (HTTPRoute, Gateway, InferencePool).
 	// +optional
 	Router *RouterSpec `json:"router,omitempty"`
 
@@ -399,22 +399,24 @@ type StorageInitializerSpec struct {
 	Enabled *bool `json:"enabled,omitempty"`
 }
 
-// RouterSpec defines the routing configuration for exposing the service.
-// It supports Kubernetes Ingress and the Gateway API. The fields are mutually exclusive.
+// RouterSpec defines the routing configuration for exposing the service through the Gateway API.
 type RouterSpec struct {
 	// Route configuration for the Gateway API.
 	// If an empty object `{}` is provided, the controller creates and manages a new HTTPRoute.
 	// +optional
 	Route *GatewayRoutesSpec `json:"route,omitempty"`
 
-	// Gateway configuration for the Gateway API, mutually exclusive with Ingress.
+	// Gateway configuration for the Gateway API.
 	// If an empty object `{}` is provided, the controller uses a default Gateway.
 	// This must be used in conjunction with the 'Route' field for managed Gateway API resources.
 	// +optional
 	Gateway *GatewaySpec `json:"gateway,omitempty"`
 
-	// Ingress configuration. This is mutually exclusive with Route and Gateway.
-	// If an empty object `{}` is provided, the controller creates and manages a default Ingress resource.
+	// Deprecated: Ingress has never been implemented and has no effect. The controller does not
+	// create, watch or read Ingress resources, and status URLs come only from Gateway API resources.
+	// Setting it returns an admission warning. It will be removed in the next API version;
+	// use Route and Gateway instead.
+	//
 	// +optional
 	Ingress *IngressSpec `json:"ingress,omitempty"`
 
@@ -469,10 +471,11 @@ type GatewaySpec struct {
 	Refs []GatewayObjectReference `json:"refs,omitempty"`
 }
 
-// IngressSpec defines the configuration for a Kubernetes Ingress.
+// IngressSpec is the configuration for the deprecated RouterSpec.Ingress field.
+//
+// Deprecated: the controller ignores it. Use the Gateway API (RouterSpec.Route and RouterSpec.Gateway) instead.
 type IngressSpec struct {
-	// Refs provides a reference to an existing, user-managed Ingress object ("Bring Your Own" ingress).
-	// The controller will not create an Ingress but will use the referenced one to populate status URLs.
+	// Refs references existing Ingress objects. The controller ignores it.
 	// +optional
 	Refs []UntypedObjectReference `json:"refs,omitempty"`
 }
@@ -746,7 +749,7 @@ type ParallelismSpec struct {
 }
 
 // UntypedObjectReference is a reference to an object without a specific Group/Version/Kind.
-// It's used for referencing networking resources like Ingresses where the exact type
+// It's used for referencing networking resources where the exact type
 // might be inferred or is not strictly required by this controller.
 type UntypedObjectReference struct {
 	// Name of the referenced object.
