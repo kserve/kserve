@@ -369,8 +369,8 @@ func TestValidateWVAConfiguration(t *testing.T) {
 func TestValidateLoRAAdapters(t *testing.T) {
 	validator := &LLMInferenceServiceValidator{}
 
-	makeAdapter := func(name, uri string) LLMModelSpec {
-		return LLMModelSpec{URI: apis.URL{Scheme: "hf", Host: uri}, Name: ptr.To(name)}
+	makeAdapter := func(name, uri string) LoRAAdapterSpec {
+		return LoRAAdapterSpec{URI: apis.URL{Scheme: "hf", Host: uri}, Name: ptr.To(name)}
 	}
 
 	makeSvc := func(modelName string, loraSpec *LoRASpec) *LLMInferenceService {
@@ -393,14 +393,14 @@ func TestValidateLoRAAdapters(t *testing.T) {
 
 	t.Run("valid single adapter", func(t *testing.T) {
 		errs := validator.validateLoRAAdapters(makeSvc("base", &LoRASpec{
-			Adapters: []LLMModelSpec{makeAdapter("adapter-1", "adapter-1")},
+			Adapters: []LoRAAdapterSpec{makeAdapter("adapter-1", "adapter-1")},
 		}))
 		assert.Empty(t, errs)
 	})
 
 	t.Run("adapter name missing", func(t *testing.T) {
 		svc := makeSvc("base", &LoRASpec{
-			Adapters: []LLMModelSpec{{URI: apis.URL{Scheme: "hf", Host: "adapter-1"}}},
+			Adapters: []LoRAAdapterSpec{{URI: apis.URL{Scheme: "hf", Host: "adapter-1"}}},
 		})
 		errs := validator.validateLoRAAdapters(svc)
 		require.Len(t, errs, 1)
@@ -410,7 +410,7 @@ func TestValidateLoRAAdapters(t *testing.T) {
 
 	t.Run("adapter name is dot (path traversal)", func(t *testing.T) {
 		errs := validator.validateLoRAAdapters(makeSvc("base", &LoRASpec{
-			Adapters: []LLMModelSpec{makeAdapter(".", "adapter-dot")},
+			Adapters: []LoRAAdapterSpec{makeAdapter(".", "adapter-dot")},
 		}))
 		require.Len(t, errs, 1)
 		assert.Contains(t, errs[0].Field, "spec.model.lora.adapters[0].name")
@@ -419,7 +419,7 @@ func TestValidateLoRAAdapters(t *testing.T) {
 
 	t.Run("adapter name is dotdot (path traversal)", func(t *testing.T) {
 		errs := validator.validateLoRAAdapters(makeSvc("base", &LoRASpec{
-			Adapters: []LLMModelSpec{makeAdapter("..", "adapter-dotdot")},
+			Adapters: []LoRAAdapterSpec{makeAdapter("..", "adapter-dotdot")},
 		}))
 		require.Len(t, errs, 1)
 		assert.Contains(t, errs[0].Field, "spec.model.lora.adapters[0].name")
@@ -428,7 +428,7 @@ func TestValidateLoRAAdapters(t *testing.T) {
 
 	t.Run("duplicate adapter names", func(t *testing.T) {
 		errs := validator.validateLoRAAdapters(makeSvc("base", &LoRASpec{
-			Adapters: []LLMModelSpec{
+			Adapters: []LoRAAdapterSpec{
 				makeAdapter("dup", "adapter-1"),
 				makeAdapter("dup", "adapter-2"),
 			},
@@ -440,7 +440,7 @@ func TestValidateLoRAAdapters(t *testing.T) {
 
 	t.Run("adapter name same as base model name", func(t *testing.T) {
 		errs := validator.validateLoRAAdapters(makeSvc("base-model", &LoRASpec{
-			Adapters: []LLMModelSpec{makeAdapter("base-model", "adapter-1")},
+			Adapters: []LoRAAdapterSpec{makeAdapter("base-model", "adapter-1")},
 		}))
 		require.Len(t, errs, 1)
 		assert.Contains(t, errs[0].Field, "spec.model.lora.adapters[0].name")
@@ -450,7 +450,7 @@ func TestValidateLoRAAdapters(t *testing.T) {
 	t.Run("maxRank zero is invalid", func(t *testing.T) {
 		errs := validator.validateLoRAAdapters(makeSvc("base", &LoRASpec{
 			MaxRank:  ptr.To(int32(0)),
-			Adapters: []LLMModelSpec{makeAdapter("adapter-1", "adapter-1")},
+			Adapters: []LoRAAdapterSpec{makeAdapter("adapter-1", "adapter-1")},
 		}))
 		require.Len(t, errs, 1)
 		assert.Contains(t, errs[0].Field, "spec.model.lora.maxRank")
@@ -459,7 +459,7 @@ func TestValidateLoRAAdapters(t *testing.T) {
 	t.Run("maxAdapters zero is invalid", func(t *testing.T) {
 		errs := validator.validateLoRAAdapters(makeSvc("base", &LoRASpec{
 			MaxAdapters: ptr.To(int32(0)),
-			Adapters:    []LLMModelSpec{makeAdapter("adapter-1", "adapter-1")},
+			Adapters:    []LoRAAdapterSpec{makeAdapter("adapter-1", "adapter-1")},
 		}))
 		require.Len(t, errs, 1)
 		assert.Contains(t, errs[0].Field, "spec.model.lora.maxAdapters")
@@ -468,7 +468,7 @@ func TestValidateLoRAAdapters(t *testing.T) {
 	t.Run("maxCpuAdapters zero is invalid", func(t *testing.T) {
 		errs := validator.validateLoRAAdapters(makeSvc("base", &LoRASpec{
 			MaxCpuAdapters: ptr.To(int32(0)),
-			Adapters:       []LLMModelSpec{makeAdapter("adapter-1", "adapter-1")},
+			Adapters:       []LoRAAdapterSpec{makeAdapter("adapter-1", "adapter-1")},
 		}))
 		require.Len(t, errs, 1)
 		assert.Contains(t, errs[0].Field, "spec.model.lora.maxCpuAdapters")
@@ -479,13 +479,51 @@ func TestValidateLoRAAdapters(t *testing.T) {
 			MaxRank:        ptr.To(int32(128)),
 			MaxAdapters:    ptr.To(int32(4)),
 			MaxCpuAdapters: ptr.To(int32(8)),
-			Adapters: []LLMModelSpec{
+			Adapters: []LoRAAdapterSpec{
 				makeAdapter("adapter-1", "adapter-1"),
 				makeAdapter("adapter-2", "adapter-2"),
 			},
 		}))
 		assert.Empty(t, errs)
 	})
+}
+
+func TestValidateLoRAAdapterMinReplicasFieldPath(t *testing.T) {
+	t.Parallel()
+
+	validator := &LLMInferenceServiceValidator{}
+	for _, tt := range []struct {
+		name        string
+		minReplicas *int32
+		wantErr     bool
+	}{
+		{name: "unset"},
+		{name: "zero", minReplicas: ptr.To(int32(0))},
+		{name: "positive", minReplicas: ptr.To(int32(2))},
+		{name: "negative", minReplicas: ptr.To(int32(-1)), wantErr: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			svc := &LLMInferenceService{
+				ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"},
+				Spec: LLMInferenceServiceSpec{
+					Model: LLMModelSpec{
+						Name: ptr.To("base-model"),
+						LoRA: &LoRASpec{Adapters: []LoRAAdapterSpec{{
+							Name:        ptr.To("adapter"),
+							MinReplicas: tt.minReplicas,
+						}}},
+					},
+				},
+			}
+			errs := validator.validateLoRAAdapters(svc)
+			if tt.wantErr {
+				require.Len(t, errs, 1)
+				assert.Equal(t, "spec.model.lora.adapters[0].minReplicas", errs[0].Field)
+				return
+			}
+			assert.Empty(t, errs)
+		})
+	}
 }
 
 func TestValidateLoRAModelRoutingStrategyAnnotation(t *testing.T) {
@@ -1336,7 +1374,7 @@ func TestValidateModelExpress(t *testing.T) {
 			if len(tt.loraURIs) > 0 {
 				svc.Spec.Model.LoRA = &LoRASpec{}
 				for i, uri := range tt.loraURIs {
-					svc.Spec.Model.LoRA.Adapters = append(svc.Spec.Model.LoRA.Adapters, LLMModelSpec{Name: ptr.To("a" + strconv.Itoa(i)), URI: parse(t, uri)})
+					svc.Spec.Model.LoRA.Adapters = append(svc.Spec.Model.LoRA.Adapters, LoRAAdapterSpec{Name: ptr.To("a" + strconv.Itoa(i)), URI: parse(t, uri)})
 				}
 			}
 

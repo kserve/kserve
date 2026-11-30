@@ -18,15 +18,29 @@ package llmisvc
 
 import (
 	"context"
+	"encoding/pem"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 )
 
 func TestAdapterWarmCopyTrackerUpdatesSnapshotsAndOperationResults(t *testing.T) {
@@ -92,22 +106,78 @@ func TestAdapterWarmCopyTrackerRemovesDeletedPods(t *testing.T) {
 	}
 }
 
+func TestAdapterWarmCopyTrackerPrunesRemovedAdapters(t *testing.T) {
+	tracker := newAdapterWarmCopyTracker()
+	tracker.UpdatePodSnapshot("pod-1", []string{"adapter-a", "adapter-b"}, []string{"adapter-a", "adapter-b"})
+
+	tracker.PruneAdapters([]string{"adapter-b"})
+
+	if got := tracker.WarmCopyCount("adapter-a"); got != 0 {
+		t.Fatalf("removed adapter warm copies = %d, want 0", got)
+	}
+	if _, ok := tracker.Registration("adapter-a", "pod-1"); ok {
+		t.Fatal("removed adapter registration is still tracked")
+	}
+	if got := tracker.WarmCopyCount("adapter-b"); got != 1 {
+		t.Fatalf("remaining adapter warm copies = %d, want 1", got)
+	}
+}
+
 func TestRegisteredAdapterNamesMatchesShortAndQualifiedAliases(t *testing.T) {
 	qualifiedName := fullyQualifiedModelName("test-ns", "adapter-a")
 	targets := []adapterWarmTarget{{
 		name:    "adapter-a",
 		aliases: []string{"adapter-a", qualifiedName},
 	}}
-	known := map[string]struct{}{"adapter-a": {}, "previous-adapter": {}}
 
-	got := registeredAdapterNames("test-ns", targets, []string{
+	got := registeredAdapterNames("test-ns", "base-model", targets, []string{
 		qualifiedName,
-		"previous-adapter",
+		"adapter-a",
 		"base-model",
-	}, known)
-	want := []string{"adapter-a", "previous-adapter"}
+		fullyQualifiedModelName("test-ns", "base-model"),
+	})
+	want := []string{"adapter-a"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("registered adapters = %v, want %v", got, want)
+	}
+}
+
+func TestRegisteredAdapterNamesIgnoresAmbiguousAliases(t *testing.T) {
+	overlappingAlias := fullyQualifiedModelName("test-ns", "adapter-a")
+	targets := []adapterWarmTarget{
+		{name: "adapter-a", aliases: []string{"adapter-a", overlappingAlias}},
+		{name: overlappingAlias, aliases: []string{overlappingAlias, fullyQualifiedModelName("test-ns", overlappingAlias)}},
+	}
+
+	got := registeredAdapterNames("test-ns", "base-model", targets, []string{overlappingAlias})
+	if len(got) != 0 {
+		t.Fatalf("ambiguous alias registered adapters = %v, want none", got)
+	}
+}
+
+func TestBaseModelAliasDoesNotSatisfyAdapterWarmTarget(t *testing.T) {
+	const namespace = "test-ns"
+	const baseModelName = "base-model"
+	targets := []adapterWarmTarget{{
+		name:        "adapter-a",
+		minReplicas: ptr.To(int32(1)),
+		aliases:     []string{"adapter-a", fullyQualifiedModelName(namespace, "adapter-a")},
+	}}
+	tracker := newAdapterWarmCopyTracker()
+	known := []string{"adapter-a"}
+	baseOnly := []string{fullyQualifiedModelName(namespace, baseModelName)}
+
+	registered := registeredAdapterNames(namespace, baseModelName, targets, baseOnly)
+	tracker.UpdatePodSnapshot("pod-1", known, registered)
+	svc := &v1alpha2.LLMInferenceService{}
+	markAdapterWarmTargetCondition(svc, targets, tracker, false)
+
+	if got := tracker.WarmCopyCount("adapter-a"); got != 0 {
+		t.Fatalf("base model created %d adapter warm copies, want 0", got)
+	}
+	condition := svc.Status.GetCondition(v1alpha2.LoRAAdaptersWarm)
+	if condition == nil || condition.Status != corev1.ConditionFalse {
+		t.Fatalf("LoRAAdaptersWarm condition = %#v, want False", condition)
 	}
 }
 
@@ -115,8 +185,9 @@ func TestObserveAdapterPodsUpdatesWarmCopyCount(t *testing.T) {
 	tracker := newAdapterWarmCopyTracker()
 	known := []string{"adapter-a"}
 	targets := []adapterWarmTarget{{
-		name:    "adapter-a",
-		aliases: []string{"adapter-a", fullyQualifiedModelName("test-ns", "adapter-a")},
+		name:        "adapter-a",
+		minReplicas: ptr.To(int32(1)),
+		aliases:     []string{"adapter-a", fullyQualifiedModelName("test-ns", "adapter-a")},
 	}}
 	pods := []corev1.Pod{
 		{
@@ -135,7 +206,7 @@ func TestObserveAdapterPodsUpdatesWarmCopyCount(t *testing.T) {
 		}
 		return nil, nil
 	}
-	if errs := observeAdapterPods(context.Background(), "test-ns", pods, targets, known, tracker, fetchModels); len(errs) != 0 {
+	if errs := observeAdapterPods(context.Background(), "test-ns", "base-model", pods, targets, known, tracker, fetchModels); len(errs) != 0 {
 		t.Fatalf("observeAdapterPods returned errors: %v", errs)
 	}
 	if got := tracker.WarmCopyCount("adapter-a"); got != 1 {
@@ -151,7 +222,7 @@ func TestObserveAdapterPodsUpdatesWarmCopyCount(t *testing.T) {
 		}
 		return nil, nil
 	}
-	if errs := observeAdapterPods(context.Background(), "test-ns", pods, targets, known, tracker, fetchModels); len(errs) != 1 {
+	if errs := observeAdapterPods(context.Background(), "test-ns", "base-model", pods, targets, known, tracker, fetchModels); len(errs) != 1 {
 		t.Fatalf("observeAdapterPods errors = %d, want 1", len(errs))
 	}
 	if got := tracker.WarmCopyCount("adapter-a"); got != 0 {
@@ -159,6 +230,68 @@ func TestObserveAdapterPodsUpdatesWarmCopyCount(t *testing.T) {
 	}
 	if state, ok := tracker.Registration("adapter-a", "pod-1"); !ok || state != adapterRegistrationUnknown {
 		t.Fatalf("pod-1 registration = (%v, %t), want unknown and tracked", state, ok)
+	}
+}
+
+func TestObserveAdapterPodsBoundsSweepAndConcurrency(t *testing.T) {
+	const podCount = 100
+	const concurrency = 4
+
+	pods := make([]corev1.Pod, podCount)
+	tracker := newAdapterWarmCopyTracker()
+	known := []string{"adapter-a"}
+	for i := range pods {
+		uid := types.UID(fmt.Sprintf("pod-%d", i))
+		pods[i] = corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "test-ns", Name: string(uid), UID: uid},
+			Status:     corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "127.0.0.1"},
+		}
+		tracker.UpdatePodSnapshot(uid, known, known)
+	}
+	var active, maximum, calls atomic.Int32
+	fetchModels := func(ctx context.Context, _ *corev1.Pod) ([]string, error) {
+		calls.Add(1)
+		current := active.Add(1)
+		for {
+			observed := maximum.Load()
+			if current <= observed || maximum.CompareAndSwap(observed, current) {
+				break
+			}
+		}
+		defer active.Add(-1)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+
+	start := time.Now()
+	errs := observeAdapterPodsWithLimits(
+		context.Background(),
+		"test-ns",
+		"base-model",
+		pods,
+		[]adapterWarmTarget{{name: "adapter-a", minReplicas: ptr.To(int32(1)), aliases: []string{"adapter-a"}}},
+		known,
+		tracker,
+		fetchModels,
+		50*time.Millisecond,
+		concurrency,
+	)
+	elapsed := time.Since(start)
+
+	if elapsed > time.Second {
+		t.Fatalf("poll sweep took %s for %d pods, want under one second", elapsed, podCount)
+	}
+	if got := maximum.Load(); got > concurrency {
+		t.Fatalf("maximum concurrent fetches = %d, want at most %d", got, concurrency)
+	}
+	if got := calls.Load(); got < 1 || got > concurrency {
+		t.Fatalf("fetch calls = %d, want between 1 and %d after deadline", got, concurrency)
+	}
+	if len(errs) != podCount {
+		t.Fatalf("observation errors = %d, want %d", len(errs), podCount)
+	}
+	if got := tracker.WarmCopyCount("adapter-a"); got != 0 {
+		t.Fatalf("warm copies after timed-out sweep = %d, want 0", got)
 	}
 }
 
@@ -182,6 +315,310 @@ func TestFetchAdapterModelIDs(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("model IDs = %v, want %v", got, want)
 	}
+}
+
+func TestFetchAdapterModelIDsRejectsRedirect(t *testing.T) {
+	requests := 0
+	httpClient := &http.Client{
+		Transport: adapterTestRoundTripper(func(request *http.Request) (*http.Response, error) {
+			requests++
+			return &http.Response{
+				StatusCode: http.StatusFound,
+				Header:     http.Header{"Location": []string{"http://other-pod/v1/models"}},
+				Body:       io.NopCloser(strings.NewReader("")),
+				Request:    request,
+			}, nil
+		}),
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	_, err := fetchAdapterModelIDs(context.Background(), httpClient, "https://127.0.0.1/v1/models")
+	if err == nil || !strings.Contains(err.Error(), "HTTP 302") {
+		t.Fatalf("redirect response error = %v, want HTTP 302 rejection", err)
+	}
+	if requests != 1 {
+		t.Fatalf("requests = %d, want 1 (redirect must not be followed)", requests)
+	}
+}
+
+func TestAdapterModelAPIClientRequiresTLSServiceAndTrust(t *testing.T) {
+	llmSvc := &v1alpha2.LLMInferenceService{ObjectMeta: metav1.ObjectMeta{
+		Namespace: "test-ns",
+		Name:      "adapter-service",
+	}}
+	serviceKey := client.ObjectKey{Namespace: llmSvc.Namespace, Name: workloadServiceName(llmSvc)}
+	tlsService := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Namespace: serviceKey.Namespace, Name: serviceKey.Name},
+		Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{
+			Name:        "https",
+			Port:        8000,
+			TargetPort:  intstr.FromInt32(8000),
+			AppProtocol: ptr.To("https"),
+		}}},
+	}
+	httpService := tlsService.DeepCopy()
+	httpService.Spec.Ports[0].Name = "http"
+	httpService.Spec.Ports[0].AppProtocol = ptr.To("http")
+	secretKey := client.ObjectKey{Namespace: llmSvc.Namespace, Name: llmSvc.Name + "-kserve-self-signed-certs"}
+
+	tests := []struct {
+		name    string
+		objects []client.Object
+	}{
+		{name: "missing service"},
+		{name: "HTTP-only service", objects: []client.Object{httpService}},
+		{name: "missing trust material", objects: []client.Object{tlsService}},
+		{name: "unusable trust material", objects: []client.Object{
+			tlsService,
+			&corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Namespace: secretKey.Namespace, Name: secretKey.Name},
+				Data:       map[string][]byte{"ca.crt": []byte("not a certificate")},
+			},
+		}},
+	}
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			scheme := runtime.NewScheme()
+			if err := corev1.AddToScheme(scheme); err != nil {
+				t.Fatal(err)
+			}
+			k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(testCase.objects...).Build()
+			reconciler := &LLMISVCReconciler{Client: k8sClient}
+
+			schemeName, port, httpClient, err := reconciler.adapterModelAPIClient(context.Background(), llmSvc)
+			if err == nil {
+				t.Fatal("adapterModelAPIClient returned no error, want unavailable observation")
+			}
+			if schemeName != "" || port != 0 || httpClient != nil {
+				t.Fatalf("client result = (%q, %d, %v), want empty unavailable result", schemeName, port, httpClient)
+			}
+		})
+	}
+}
+
+func TestAdapterModelAPIClientPreservesTLSVerificationAndRejectsRedirects(t *testing.T) {
+	tlsServer := httptest.NewTLSServer(http.NotFoundHandler())
+	defer tlsServer.Close()
+	certificatePEM := pem.EncodeToMemory(&pem.Block{
+		Type:  "CERTIFICATE",
+		Bytes: tlsServer.Certificate().Raw,
+	})
+
+	llmSvc := &v1alpha2.LLMInferenceService{ObjectMeta: metav1.ObjectMeta{
+		Namespace: "test-ns",
+		Name:      "adapter-service",
+	}}
+	service := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Namespace: llmSvc.Namespace, Name: workloadServiceName(llmSvc)},
+		Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{
+			Name:        "https",
+			Port:        8000,
+			TargetPort:  intstr.FromInt32(8000),
+			AppProtocol: ptr.To("https"),
+		}}},
+	}
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: llmSvc.Namespace, Name: llmSvc.Name + "-kserve-self-signed-certs"},
+		Data:       map[string][]byte{"ca.crt": certificatePEM},
+	}
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(service, secret).Build()
+	reconciler := &LLMISVCReconciler{Client: k8sClient}
+
+	schemeName, port, httpClient, err := reconciler.adapterModelAPIClient(context.Background(), llmSvc)
+	if err != nil {
+		t.Fatalf("adapterModelAPIClient returned error: %v", err)
+	}
+	defer httpClient.CloseIdleConnections()
+	if schemeName != "https" || port != 8000 {
+		t.Fatalf("endpoint = (%q, %d), want HTTPS port 8000", schemeName, port)
+	}
+	transport, ok := httpClient.Transport.(*http.Transport)
+	if !ok || transport.TLSClientConfig == nil {
+		t.Fatalf("TLS transport = %#v, want configured TLS client", httpClient.Transport)
+	}
+	if transport.Proxy != nil {
+		t.Fatal("production client must connect directly to the selected PodIP")
+	}
+	tlsConfig := transport.TLSClientConfig
+	if tlsConfig.InsecureSkipVerify || tlsConfig.RootCAs == nil {
+		t.Fatalf("TLS config = %#v, want trusted roots with certificate verification enabled", tlsConfig)
+	}
+	wantServerName := service.Name + "." + llmSvc.Namespace + ".svc"
+	if tlsConfig.ServerName != wantServerName {
+		t.Fatalf("TLS server name = %q, want %q", tlsConfig.ServerName, wantServerName)
+	}
+	if httpClient.CheckRedirect == nil {
+		t.Fatal("production client has no redirect rejection policy")
+	}
+	if err := httpClient.CheckRedirect(&http.Request{}, nil); !errors.Is(err, http.ErrUseLastResponse) {
+		t.Fatalf("redirect policy error = %v, want ErrUseLastResponse", err)
+	}
+}
+
+func TestReconcileAdapterLifecycleSkipsPollingWithoutWarmTargets(t *testing.T) {
+	for _, removeLastTarget := range []bool{false, true} {
+		name := "existing LoRA without targets"
+		if removeLastTarget {
+			name = "last target removed"
+		}
+		t.Run(name, func(t *testing.T) {
+			scheme := runtime.NewScheme()
+			if err := corev1.AddToScheme(scheme); err != nil {
+				t.Fatal(err)
+			}
+			if err := v1alpha2.AddToScheme(scheme); err != nil {
+				t.Fatal(err)
+			}
+			llmSvc := &v1alpha2.LLMInferenceService{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: "test-ns",
+					Name:      "adapter-service",
+					UID:       types.UID("service-uid"),
+				},
+				Spec: v1alpha2.LLMInferenceServiceSpec{
+					Model: v1alpha2.LLMModelSpec{
+						LoRA: &v1alpha2.LoRASpec{Adapters: []v1alpha2.LoRAAdapterSpec{{
+							Name: ptr.To("adapter-a"),
+							MinReplicas: func() *int32 {
+								if removeLastTarget {
+									return ptr.To(int32(1))
+								}
+								return nil
+							}(),
+						}}},
+					},
+				},
+			}
+			key := client.ObjectKeyFromObject(llmSvc)
+			defer forgetAdapterLifecycleStateByKey(key)
+
+			tracker := adapterLifecycleTrackerFor(llmSvc)
+			tracker.RecordOperationResult("pod-1", "adapter-a", true)
+			if removeLastTarget {
+				llmSvc.Spec.Model.LoRA.Adapters[0].MinReplicas = nil
+			}
+			llmSvc.MarkLoRAAdaptersWarmNotReady("WarmTargetNotMet", "waiting")
+
+			counted := &adapterLifecycleCountingClient{Client: fake.NewClientBuilder().WithScheme(scheme).Build()}
+			reconciler := &LLMISVCReconciler{Client: counted}
+			result := reconciler.reconcileAdapterLifecycle(context.Background(), llmSvc)
+
+			if result.RequeueAfter != 0 {
+				t.Fatalf("result = %#v, want no polling requeue", result)
+			}
+			if counted.getCalls != 0 || counted.listCalls != 0 {
+				t.Fatalf("polling API calls = get:%d list:%d, want none", counted.getCalls, counted.listCalls)
+			}
+			if condition := llmSvc.Status.GetCondition(v1alpha2.LoRAAdaptersWarm); condition != nil {
+				t.Fatalf("LoRAAdaptersWarm condition = %#v, want cleared", condition)
+			}
+			adapterLifecycleStates.Lock()
+			_, tracked := adapterLifecycleStates.byService[key]
+			adapterLifecycleStates.Unlock()
+			if tracked {
+				t.Fatal("tracker state remains after warm targets were removed")
+			}
+		})
+	}
+}
+
+func TestReconcileCleansAdapterLifecycleStateOnDeleteAndNotFound(t *testing.T) {
+	for _, testCase := range []struct {
+		name           string
+		createService  bool
+		serviceUID     types.UID
+		trackedUID     types.UID
+		apiReaderUID   types.UID
+		preserveNewUID bool
+	}{
+		{name: "not found", trackedUID: "gone"},
+		{name: "stale NotFound does not clear recreated service", trackedUID: "old", apiReaderUID: "new", preserveNewUID: true},
+		{name: "deletion", createService: true, serviceUID: "deleting", trackedUID: "deleting"},
+		{name: "stale deletion does not clear recreated service", createService: true, serviceUID: "old", trackedUID: "old", preserveNewUID: true},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			scheme := runtime.NewScheme()
+			if err := corev1.AddToScheme(scheme); err != nil {
+				t.Fatal(err)
+			}
+			if err := v1alpha2.AddToScheme(scheme); err != nil {
+				t.Fatal(err)
+			}
+			key := client.ObjectKey{Namespace: "test-ns", Name: "adapter-service"}
+			defer forgetAdapterLifecycleStateByKey(key)
+
+			trackedService := &v1alpha2.LLMInferenceService{ObjectMeta: metav1.ObjectMeta{
+				Namespace: key.Namespace, Name: key.Name, UID: testCase.trackedUID,
+			}}
+			tracker := adapterLifecycleTrackerFor(trackedService)
+			tracker.RecordOperationResult("pod-1", "adapter-a", true)
+			if testCase.preserveNewUID {
+				recreated := trackedService.DeepCopy()
+				recreated.UID = "new"
+				tracker = adapterLifecycleTrackerFor(recreated)
+				tracker.RecordOperationResult("pod-2", "adapter-a", true)
+			}
+
+			var objects []client.Object
+			if testCase.createService {
+				deleting := &v1alpha2.LLMInferenceService{ObjectMeta: metav1.ObjectMeta{
+					Namespace:         key.Namespace,
+					Name:              key.Name,
+					UID:               testCase.serviceUID,
+					Finalizers:        []string{"test-finalizer"},
+					DeletionTimestamp: &metav1.Time{Time: time.Now()},
+				}}
+				objects = append(objects, deleting)
+			}
+			var apiReader client.Reader
+			if testCase.apiReaderUID != "" {
+				current := &v1alpha2.LLMInferenceService{ObjectMeta: metav1.ObjectMeta{
+					Namespace: key.Namespace, Name: key.Name, UID: testCase.apiReaderUID,
+				}}
+				apiReader = fake.NewClientBuilder().WithScheme(scheme).WithObjects(current).Build()
+			}
+			reconciler := &LLMISVCReconciler{
+				Client:    fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build(),
+				APIReader: apiReader,
+			}
+			_, err := reconciler.Reconcile(context.Background(), ctrl.Request{NamespacedName: key})
+			if err != nil {
+				t.Fatalf("Reconcile returned error: %v", err)
+			}
+
+			adapterLifecycleStates.Lock()
+			state := adapterLifecycleStates.byService[key]
+			adapterLifecycleStates.Unlock()
+			if testCase.preserveNewUID {
+				if state == nil || state.serviceUID != "new" || state.tracker.WarmCopyCount("adapter-a") != 1 {
+					t.Fatalf("recreated service state = %#v, want UID new with one warm copy", state)
+				}
+			} else if state != nil {
+				t.Fatalf("adapter lifecycle state remains after %s: %#v", testCase.name, state)
+			}
+		})
+	}
+}
+
+type adapterLifecycleCountingClient struct {
+	client.Client
+	getCalls  int
+	listCalls int
+}
+
+func (c *adapterLifecycleCountingClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	c.getCalls++
+	return c.Client.Get(ctx, key, obj, opts...)
+}
+
+func (c *adapterLifecycleCountingClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	c.listCalls++
+	return c.Client.List(ctx, list, opts...)
 }
 
 type adapterTestRoundTripper func(*http.Request) (*http.Response, error)

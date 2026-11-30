@@ -34,7 +34,7 @@ func TestValidateLoRAAdaptersFromConfig(t *testing.T) {
 
 	validator := &LLMInferenceServiceConfigValidator{}
 
-	makeConfig := func(modelName *string, adapters ...LLMModelSpec) *LLMInferenceServiceConfig {
+	makeConfig := func(modelName *string, adapters ...LoRAAdapterSpec) *LLMInferenceServiceConfig {
 		return &LLMInferenceServiceConfig{
 			ObjectMeta: metav1.ObjectMeta{Name: "preset", Namespace: "default"},
 			Spec: LLMInferenceServiceSpec{
@@ -46,8 +46,8 @@ func TestValidateLoRAAdaptersFromConfig(t *testing.T) {
 			},
 		}
 	}
-	adapter := func(name, host string) LLMModelSpec {
-		return LLMModelSpec{URI: apis.URL{Scheme: "hf", Host: host}, Name: ptr.To(name)}
+	adapter := func(name, host string) LoRAAdapterSpec {
+		return LoRAAdapterSpec{URI: apis.URL{Scheme: "hf", Host: host}, Name: ptr.To(name)}
 	}
 
 	t.Run("no lora", func(t *testing.T) {
@@ -74,7 +74,7 @@ func TestValidateLoRAAdaptersFromConfig(t *testing.T) {
 	t.Run("adapter name missing", func(t *testing.T) {
 		t.Parallel()
 		err := validator.validate(t.Context(),
-			makeConfig(nil, LLMModelSpec{URI: apis.URL{Scheme: "hf", Host: "a1"}}))
+			makeConfig(nil, LoRAAdapterSpec{URI: apis.URL{Scheme: "hf", Host: "a1"}}))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "spec.model.lora.adapters[0].name")
 	})
@@ -109,4 +109,24 @@ func TestValidateLoRAAdaptersFromConfig(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "spec.model.lora.adapters[0].name")
 	})
+}
+
+func TestValidateLoRAAdapterMinReplicasFromConfig(t *testing.T) {
+	t.Parallel()
+
+	config := &LLMInferenceServiceConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: "preset", Namespace: "default"},
+		Spec: LLMInferenceServiceSpec{
+			Model: LLMModelSpec{
+				LoRA: &LoRASpec{Adapters: []LoRAAdapterSpec{{
+					URI:         apis.URL{Scheme: "hf", Host: "adapter"},
+					Name:        ptr.To("adapter"),
+					MinReplicas: ptr.To(int32(-1)),
+				}}},
+			},
+		},
+	}
+	err := (&LLMInferenceServiceConfigValidator{}).validate(t.Context(), config)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "spec.model.lora.adapters[0].minReplicas")
 }

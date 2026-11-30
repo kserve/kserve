@@ -361,8 +361,8 @@ func TestValidateTrafficFields_V1Alpha1(t *testing.T) {
 func TestValidateLoRAAdapters_V1Alpha1(t *testing.T) {
 	validator := &LLMInferenceServiceValidator{}
 
-	makeAdapter := func(name, uri string) LLMModelSpec {
-		return LLMModelSpec{URI: apis.URL{Scheme: "hf", Host: uri}, Name: ptr.To(name)}
+	makeAdapter := func(name, uri string) LoRAAdapterSpec {
+		return LoRAAdapterSpec{URI: apis.URL{Scheme: "hf", Host: uri}, Name: ptr.To(name)}
 	}
 
 	makeSvc := func(modelName string, loraSpec *LoRASpec) *LLMInferenceService {
@@ -386,14 +386,14 @@ func TestValidateLoRAAdapters_V1Alpha1(t *testing.T) {
 		{
 			name: "valid single adapter",
 			svc: makeSvc("base", &LoRASpec{
-				Adapters: []LLMModelSpec{makeAdapter("adapter-1", "adapter-1")},
+				Adapters: []LoRAAdapterSpec{makeAdapter("adapter-1", "adapter-1")},
 			}),
 			wantErrCount: 0,
 		},
 		{
 			name: "adapter name missing",
 			svc: makeSvc("base", &LoRASpec{
-				Adapters: []LLMModelSpec{{URI: apis.URL{Scheme: "hf", Host: "adapter-1"}}},
+				Adapters: []LoRAAdapterSpec{{URI: apis.URL{Scheme: "hf", Host: "adapter-1"}}},
 			}),
 			wantErrCount:   1,
 			wantErrStrings: []string{"spec.model.lora.adapters[0].name"},
@@ -401,7 +401,7 @@ func TestValidateLoRAAdapters_V1Alpha1(t *testing.T) {
 		{
 			name: "path traversal rejected",
 			svc: makeSvc("base", &LoRASpec{
-				Adapters: []LLMModelSpec{makeAdapter("..", "adapter-dotdot")},
+				Adapters: []LoRAAdapterSpec{makeAdapter("..", "adapter-dotdot")},
 			}),
 			wantErrCount:   1,
 			wantErrStrings: []string{"path traversal"},
@@ -409,7 +409,7 @@ func TestValidateLoRAAdapters_V1Alpha1(t *testing.T) {
 		{
 			name: "duplicate adapter names",
 			svc: makeSvc("base", &LoRASpec{
-				Adapters: []LLMModelSpec{
+				Adapters: []LoRAAdapterSpec{
 					makeAdapter("dup", "adapter-1"),
 					makeAdapter("dup", "adapter-2"),
 				},
@@ -420,7 +420,7 @@ func TestValidateLoRAAdapters_V1Alpha1(t *testing.T) {
 		{
 			name: "adapter name same as base model",
 			svc: makeSvc("base-model", &LoRASpec{
-				Adapters: []LLMModelSpec{makeAdapter("base-model", "adapter-1")},
+				Adapters: []LoRAAdapterSpec{makeAdapter("base-model", "adapter-1")},
 			}),
 			wantErrCount:   1,
 			wantErrStrings: []string{"adapter name must differ from base model name"},
@@ -429,7 +429,7 @@ func TestValidateLoRAAdapters_V1Alpha1(t *testing.T) {
 			name: "maxRank zero invalid",
 			svc: makeSvc("base", &LoRASpec{
 				MaxRank:  ptr.To(int32(0)),
-				Adapters: []LLMModelSpec{makeAdapter("a", "a")},
+				Adapters: []LoRAAdapterSpec{makeAdapter("a", "a")},
 			}),
 			wantErrCount:   1,
 			wantErrStrings: []string{"maxRank"},
@@ -440,7 +440,7 @@ func TestValidateLoRAAdapters_V1Alpha1(t *testing.T) {
 				MaxRank:        ptr.To(int32(128)),
 				MaxAdapters:    ptr.To(int32(4)),
 				MaxCpuAdapters: ptr.To(int32(8)),
-				Adapters: []LLMModelSpec{
+				Adapters: []LoRAAdapterSpec{
 					makeAdapter("adapter-1", "adapter-1"),
 					makeAdapter("adapter-2", "adapter-2"),
 				},
@@ -463,6 +463,38 @@ func TestValidateLoRAAdapters_V1Alpha1(t *testing.T) {
 				}
 				assert.True(t, found, "expected error containing %q, got: %v", wantStr, errs)
 			}
+		})
+	}
+}
+
+func TestValidateLoRAAdapterMinReplicasFieldPathV1Alpha1(t *testing.T) {
+	t.Parallel()
+
+	validator := &LLMInferenceServiceValidator{}
+	for _, tt := range []struct {
+		name        string
+		minReplicas *int32
+		wantErr     bool
+	}{
+		{name: "unset"},
+		{name: "zero", minReplicas: ptr.To(int32(0))},
+		{name: "positive", minReplicas: ptr.To(int32(2))},
+		{name: "negative", minReplicas: ptr.To(int32(-1)), wantErr: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			svc := newBaseLLMInferenceService()
+			svc.Spec.Model.LoRA = &LoRASpec{Adapters: []LoRAAdapterSpec{{
+				URI:         apis.URL{Scheme: "hf", Host: "adapter"},
+				Name:        ptr.To("adapter"),
+				MinReplicas: tt.minReplicas,
+			}}}
+			errs := validator.validateLoRAAdapters(svc)
+			if tt.wantErr {
+				require.Len(t, errs, 1)
+				assert.Contains(t, errs[0].Error(), "spec.model.lora.adapters[0].minReplicas")
+				return
+			}
+			assert.Empty(t, errs)
 		})
 	}
 }

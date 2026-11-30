@@ -28,14 +28,13 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"knative.dev/pkg/kmeta"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -44,10 +43,12 @@ import (
 )
 
 const (
-	adapterLifecyclePollInterval = 30 * time.Second
-	adapterModelsRequestTimeout  = 3 * time.Second
-	maxAdapterModelsResponseSize = 1 << 20
-	defaultModelServerPort       = int32(8000)
+	adapterLifecyclePollInterval    = 30 * time.Second
+	adapterModelsRequestTimeout     = 3 * time.Second
+	adapterLifecycleSweepTimeout    = 5 * time.Second
+	adapterLifecyclePollConcurrency = 4
+	maxAdapterModelsResponseSize    = 1 << 20
+	defaultModelServerPort          = int32(8000)
 )
 
 type adapterRegistrationState uint8
@@ -212,6 +213,30 @@ func (t *adapterWarmCopyTracker) KnownAdapters() []string {
 	return names
 }
 
+// PruneAdapters removes registration state for adapters that are no longer in
+// the effective service spec.
+func (t *adapterWarmCopyTracker) PruneAdapters(activeAdapters []string) {
+	active := make(map[string]struct{}, len(activeAdapters))
+	for _, name := range activeAdapters {
+		active[name] = struct{}{}
+	}
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for name, pods := range t.registrations {
+		if _, keep := active[name]; keep {
+			continue
+		}
+		for _, state := range pods {
+			if state == adapterRegistrationPresent {
+				t.decrementWarmCopyLocked(name)
+			}
+		}
+		delete(t.registrations, name)
+		delete(t.warmCopies, name)
+	}
+}
+
 func (t *adapterWarmCopyTracker) setLocked(adapterName string, podUID types.UID, state adapterRegistrationState) {
 	pods, ok := t.registrations[adapterName]
 	if !ok {
@@ -276,8 +301,25 @@ func forgetAdapterLifecycleState(llmSvc *v1alpha2.LLMInferenceService) {
 	if llmSvc == nil {
 		return
 	}
+	key := client.ObjectKeyFromObject(llmSvc)
 	adapterLifecycleStates.Lock()
-	delete(adapterLifecycleStates.byService, client.ObjectKeyFromObject(llmSvc))
+	if state := adapterLifecycleStates.byService[key]; state != nil && state.serviceUID == llmSvc.UID {
+		delete(adapterLifecycleStates.byService, key)
+	}
+	adapterLifecycleStates.Unlock()
+}
+
+func forgetAdapterLifecycleStateByKey(key client.ObjectKey) {
+	adapterLifecycleStates.Lock()
+	delete(adapterLifecycleStates.byService, key)
+	adapterLifecycleStates.Unlock()
+}
+
+func forgetAdapterLifecycleStateIfUIDChanged(key client.ObjectKey, currentUID types.UID) {
+	adapterLifecycleStates.Lock()
+	if state := adapterLifecycleStates.byService[key]; state != nil && state.serviceUID != currentUID {
+		delete(adapterLifecycleStates.byService, key)
+	}
 	adapterLifecycleStates.Unlock()
 }
 
@@ -306,6 +348,15 @@ func adapterWarmTargets(llmSvc *v1alpha2.LLMInferenceService) []adapterWarmTarge
 	return targets
 }
 
+func hasConfiguredAdapterWarmTargets(targets []adapterWarmTarget) bool {
+	for _, target := range targets {
+		if target.minReplicas != nil {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *LLMISVCReconciler) reconcileAdapterLifecycle(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService) ctrl.Result {
 	if llmSvc.DeletionTimestamp != nil {
 		forgetAdapterLifecycleState(llmSvc)
@@ -314,24 +365,20 @@ func (r *LLMISVCReconciler) reconcileAdapterLifecycle(ctx context.Context, llmSv
 	}
 
 	targets := adapterWarmTargets(llmSvc)
-	if llmSvc.Spec.Model.LoRA == nil {
+	if !hasConfiguredAdapterWarmTargets(targets) {
 		forgetAdapterLifecycleState(llmSvc)
 		llmSvc.MarkLoRAAdaptersWarmUnset()
 		return ctrl.Result{}
 	}
 
 	tracker := adapterLifecycleTrackerFor(llmSvc)
-	knownAdapters := tracker.KnownAdapters()
+	knownAdapters := make([]string, 0, len(targets))
 	for _, target := range targets {
 		knownAdapters = append(knownAdapters, target.name)
 	}
 	slices.Sort(knownAdapters)
 	knownAdapters = slices.Compact(knownAdapters)
-	if len(knownAdapters) == 0 {
-		forgetAdapterLifecycleState(llmSvc)
-		llmSvc.MarkLoRAAdaptersWarmUnset()
-		return ctrl.Result{}
-	}
+	tracker.PruneAdapters(knownAdapters)
 
 	pods := &corev1.PodList{}
 	selector := GetWorkloadLabelSelector(llmSvc.ObjectMeta, &llmSvc.Spec)
@@ -353,11 +400,15 @@ func (r *LLMISVCReconciler) reconcileAdapterLifecycle(ctx context.Context, llmSv
 		return ctrl.Result{RequeueAfter: adapterLifecyclePollInterval}
 	}
 
+	baseModelName := llmSvc.Name
+	if llmSvc.Spec.Model.Name != nil {
+		baseModelName = *llmSvc.Spec.Model.Name
+	}
 	fetchModels := func(ctx context.Context, pod *corev1.Pod) ([]string, error) {
 		endpoint := adapterModelsEndpoint(scheme, pod.Status.PodIP, port)
 		return fetchAdapterModelIDs(ctx, httpClient, endpoint)
 	}
-	observationErrors := observeAdapterPods(ctx, llmSvc.Namespace, pods.Items, targets, knownAdapters, tracker, fetchModels)
+	observationErrors := observeAdapterPods(ctx, llmSvc.Namespace, baseModelName, pods.Items, targets, knownAdapters, tracker, fetchModels)
 	for _, observationErr := range observationErrors {
 		log.FromContext(ctx).V(1).Info("Could not observe adapter registrations on pod", "pod", observationErr.pod, "error", observationErr.err)
 	}
@@ -367,44 +418,61 @@ func (r *LLMISVCReconciler) reconcileAdapterLifecycle(ctx context.Context, llmSv
 }
 
 func (r *LLMISVCReconciler) adapterModelAPIClient(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService) (string, int32, *http.Client, error) {
-	scheme := "http"
-	port := defaultModelServerPort
-	service := &corev1.Service{}
 	serviceKey := client.ObjectKey{Namespace: llmSvc.Namespace, Name: workloadServiceName(llmSvc)}
-	if err := r.Get(ctx, serviceKey, service); err != nil {
-		if !apierrors.IsNotFound(err) {
-			return "", 0, nil, fmt.Errorf("failed to get workload service %s: %w", serviceKey, err)
-		}
-	} else if len(service.Spec.Ports) > 0 {
-		servicePort := service.Spec.Ports[0]
-		if servicePort.Name == "https" || servicePort.AppProtocol != nil && *servicePort.AppProtocol == "https" {
-			scheme = "https"
-		}
-		if servicePort.TargetPort.Type == intstr.Int && servicePort.TargetPort.IntVal > 0 {
-			port = servicePort.TargetPort.IntVal
-		} else if servicePort.Port > 0 {
-			port = servicePort.Port
-		}
+	reader := client.Reader(r.Client)
+	if r.APIReader != nil {
+		reader = r.APIReader
+	}
+	service := &corev1.Service{}
+	if err := reader.Get(ctx, serviceKey, service); err != nil {
+		return "", 0, nil, fmt.Errorf("failed to get workload service %s: %w", serviceKey, err)
+	}
+	if len(service.Spec.Ports) == 0 {
+		return "", 0, nil, fmt.Errorf("workload service %s has no ports", serviceKey)
+	}
+
+	servicePort := service.Spec.Ports[0]
+	if servicePort.Name != "https" && (servicePort.AppProtocol == nil || *servicePort.AppProtocol != "https") {
+		return "", 0, nil, fmt.Errorf("workload service %s does not expose an HTTPS endpoint", serviceKey)
+	}
+	port := defaultModelServerPort
+	if servicePort.TargetPort.Type == intstr.Int && servicePort.TargetPort.IntVal > 0 {
+		port = servicePort.TargetPort.IntVal
+	} else if servicePort.Port > 0 {
+		port = servicePort.Port
+	}
+	if port <= 0 {
+		return "", 0, nil, fmt.Errorf("workload service %s has no usable HTTPS port", serviceKey)
+	}
+
+	secretKey := client.ObjectKey{Namespace: llmSvc.Namespace, Name: kmeta.ChildName(llmSvc.GetName(), "-kserve-self-signed-certs")}
+	secret := &corev1.Secret{}
+	if err := reader.Get(ctx, secretKey, secret); err != nil {
+		return "", 0, nil, fmt.Errorf("failed to get workload TLS certificate secret %s: %w", secretKey, err)
+	}
+	ca := secret.Data["ca.crt"]
+	if len(ca) == 0 {
+		ca = secret.Data["tls.crt"]
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(ca) {
+		return "", 0, nil, errors.New("workload TLS certificate secret has no usable CA certificate")
 	}
 
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	if scheme == "https" {
-		secret := r.getExistingSelfSignedCertificate(ctx, llmSvc)
-		if secret == nil {
-			return "", 0, nil, errors.New("workload TLS certificate secret is not available")
-		}
-		ca := secret.Data["ca.crt"]
-		if len(ca) == 0 {
-			ca = secret.Data["tls.crt"]
-		}
-		roots := x509.NewCertPool()
-		if !roots.AppendCertsFromPEM(ca) {
-			return "", 0, nil, errors.New("workload TLS certificate secret has no usable CA certificate")
-		}
-		transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+	transport.Proxy = nil // PodIP requests must connect directly to the selected pod.
+	transport.TLSClientConfig = &tls.Config{
+		RootCAs:    roots,
+		ServerName: fmt.Sprintf("%s.%s.svc", serviceKey.Name, llmSvc.Namespace),
+		MinVersion: tls.VersionTLS12,
 	}
-
-	return scheme, port, &http.Client{Transport: transport, Timeout: adapterModelsRequestTimeout}, nil
+	return "https", port, &http.Client{
+		Transport: transport,
+		Timeout:   adapterModelsRequestTimeout,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}, nil
 }
 
 type adapterModelListResponse struct {
@@ -460,22 +528,51 @@ type adapterObservationError struct {
 func observeAdapterPods(
 	ctx context.Context,
 	namespace string,
+	baseModelName string,
 	pods []corev1.Pod,
 	targets []adapterWarmTarget,
 	knownAdapters []string,
 	tracker *adapterWarmCopyTracker,
 	fetchModels func(context.Context, *corev1.Pod) ([]string, error),
 ) []adapterObservationError {
-	activePods := make(map[types.UID]struct{}, len(pods))
-	observationErrors := make([]adapterObservationError, 0)
-	knownSet := make(map[string]struct{}, len(knownAdapters)+len(targets))
-	for _, name := range knownAdapters {
-		knownSet[name] = struct{}{}
-	}
-	for _, target := range targets {
-		knownSet[target.name] = struct{}{}
+	return observeAdapterPodsWithLimits(
+		ctx,
+		namespace,
+		baseModelName,
+		pods,
+		targets,
+		knownAdapters,
+		tracker,
+		fetchModels,
+		adapterLifecycleSweepTimeout,
+		adapterLifecyclePollConcurrency,
+	)
+}
+
+func observeAdapterPodsWithLimits(
+	ctx context.Context,
+	namespace string,
+	baseModelName string,
+	pods []corev1.Pod,
+	targets []adapterWarmTarget,
+	knownAdapters []string,
+	tracker *adapterWarmCopyTracker,
+	fetchModels func(context.Context, *corev1.Pod) ([]string, error),
+	sweepTimeout time.Duration,
+	maxConcurrent int,
+) []adapterObservationError {
+	type result struct {
+		index    int
+		modelIDs []string
+		err      error
 	}
 
+	sweepCtx, cancel := context.WithTimeout(ctx, sweepTimeout)
+	defer cancel()
+
+	activePods := make(map[types.UID]struct{}, len(pods))
+	observationErrors := make([]adapterObservationError, 0)
+	pending := make([]int, 0, len(pods))
 	for i := range pods {
 		pod := &pods[i]
 		if pod.UID == "" {
@@ -490,42 +587,117 @@ func observeAdapterPods(
 			})
 			continue
 		}
-
-		modelIDs, err := fetchModels(ctx, pod)
-		if err != nil {
-			tracker.MarkPodUnknown(pod.UID, knownAdapters...)
-			observationErrors = append(observationErrors, adapterObservationError{pod: pod.Namespace + "/" + pod.Name, err: err})
-			continue
-		}
-		registeredAdapters := registeredAdapterNames(namespace, targets, modelIDs, knownSet)
-		tracker.UpdatePodSnapshot(pod.UID, knownAdapters, registeredAdapters)
+		pending = append(pending, i)
 	}
+
+	if len(pending) > 0 {
+		if maxConcurrent < 1 {
+			maxConcurrent = 1
+		}
+		if maxConcurrent > len(pending) {
+			maxConcurrent = len(pending)
+		}
+
+		jobs := make(chan int, len(pending))
+		results := make(chan result, len(pending))
+		for _, index := range pending {
+			jobs <- index
+		}
+		close(jobs)
+
+		for range maxConcurrent {
+			go func() {
+				for index := range jobs {
+					if sweepCtx.Err() != nil {
+						return
+					}
+					modelIDs, err := fetchModels(sweepCtx, &pods[index])
+					select {
+					case results <- result{index: index, modelIDs: modelIDs, err: err}:
+					case <-sweepCtx.Done():
+						return
+					}
+				}
+			}()
+		}
+
+		completed := make(map[int]struct{}, len(pending))
+		for len(completed) < len(pending) {
+			select {
+			case result := <-results:
+				if _, done := completed[result.index]; done {
+					continue
+				}
+				completed[result.index] = struct{}{}
+				pod := &pods[result.index]
+				if result.err != nil {
+					tracker.MarkPodUnknown(pod.UID, knownAdapters...)
+					observationErrors = append(observationErrors, adapterObservationError{
+						pod: pod.Namespace + "/" + pod.Name,
+						err: result.err,
+					})
+					continue
+				}
+				registeredAdapters := registeredAdapterNames(namespace, baseModelName, targets, result.modelIDs)
+				tracker.UpdatePodSnapshot(pod.UID, knownAdapters, registeredAdapters)
+			case <-sweepCtx.Done():
+				for _, index := range pending {
+					if _, done := completed[index]; done {
+						continue
+					}
+					pod := &pods[index]
+					tracker.MarkPodUnknown(pod.UID, knownAdapters...)
+					observationErrors = append(observationErrors, adapterObservationError{
+						pod: pod.Namespace + "/" + pod.Name,
+						err: fmt.Errorf("adapter registration polling sweep ended: %w", sweepCtx.Err()),
+					})
+					completed[index] = struct{}{}
+				}
+			}
+		}
+	}
+
 	tracker.RemovePodsNotIn(activePods)
 	return observationErrors
 }
 
-func registeredAdapterNames(namespace string, targets []adapterWarmTarget, modelIDs []string, knownAdapters map[string]struct{}) []string {
+func registeredAdapterNames(namespace, baseModelName string, targets []adapterWarmTarget, modelIDs []string) []string {
+	baseAliases := map[string]struct{}{
+		baseModelName: {},
+		fullyQualifiedModelName(namespace, baseModelName): {},
+	}
 	aliasToAdapter := make(map[string]string, len(targets)*2)
+	ambiguousAliases := make(map[string]struct{})
 	for _, target := range targets {
 		for _, alias := range target.aliases {
+			if alias == "" {
+				continue
+			}
+			if _, isBaseModel := baseAliases[alias]; isBaseModel {
+				continue
+			}
+			if _, ambiguous := ambiguousAliases[alias]; ambiguous {
+				continue
+			}
+			if existing, ok := aliasToAdapter[alias]; ok && existing != target.name {
+				delete(aliasToAdapter, alias)
+				ambiguousAliases[alias] = struct{}{}
+				continue
+			}
 			aliasToAdapter[alias] = target.name
 		}
 	}
-	qualifiedPrefix := "publishers/" + namespace + "/models/"
+
 	registered := make(map[string]struct{})
 	for _, id := range modelIDs {
+		if _, isBaseModel := baseAliases[id]; isBaseModel {
+			continue
+		}
+		if _, ambiguous := ambiguousAliases[id]; ambiguous {
+			continue
+		}
 		if adapter, ok := aliasToAdapter[id]; ok {
 			registered[adapter] = struct{}{}
-			continue
-		}
-		if name, ok := strings.CutPrefix(id, qualifiedPrefix); ok {
-			if _, known := knownAdapters[name]; known {
-				registered[name] = struct{}{}
-			}
-			continue
-		}
-		if _, known := knownAdapters[id]; known {
-			registered[id] = struct{}{}
 		}
 	}
 	result := make([]string, 0, len(registered))
