@@ -152,6 +152,13 @@ kserve:
       requests:
         cpu: '1'
         memory: 2Gi
+    # Extra annotation keys that are not propagated to the predictor's Pod template,
+    # so changing them doesn't roll out new Pods. Added to the controller's built-in
+    # list. Only rendered into the inferenceService config when non-empty.
+    serviceAnnotationDisallowedList: []
+    # Extra label keys that are not propagated to the predictor's Pod template.
+    # Only rendered into the inferenceService config when non-empty.
+    serviceLabelDisallowedList: []
   opentelemetryCollector:
     scrapeInterval: 5s
     metricReceiverEndpoint: keda-otel-scaler.keda.svc:4317
