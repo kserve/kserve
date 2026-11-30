@@ -360,7 +360,11 @@ var _ = Describe("Watcher", func() {
 
 		Context("When a model spec changes and is later rolled back", func() {
 			It("Should track the new spec so unchanged syncs are no-ops and rollbacks reload", func() {
-				watcher := NewWatcher("/tmp/configs", modelDir, sugar)
+				// Use an empty config dir so no leftover config is loaded into the tracker.
+				configDir := filepath.Join(modelDir, "rollback-configs")
+				Expect(os.MkdirAll(configDir, os.ModePerm)).To(Succeed()) //nolint:gosec // G301: test directory
+				watcher := NewWatcher(configDir, modelDir, sugar)
+				Expect(watcher.ModelTracker).To(BeEmpty())
 				drain := func() []ModelOp {
 					var ops []ModelOp
 					for {
