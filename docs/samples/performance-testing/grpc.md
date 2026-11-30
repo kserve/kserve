@@ -15,7 +15,7 @@ This tutorial demonstrates performance testing for KServe inference services usi
 
 ## Deploy an InferenceService
 
-Create an InferenceService that exposes an gRPC port. The following serves the Scikit-learn [irisv2 model](https://kserve.github.io/website/docs/model-serving/predictive-inference/frameworks/sklearn#deploying-the-model-with-rest-endpoint):
+Create an InferenceService that exposes an gRPC port. The following serves the Scikit-learn [irisv2 model](https://kserve.github.io/website/docs/model-serving/predictive-inference/frameworks/sklearn#deploying-the-model-with-grpc-endpoint):
 
 ```shell
 cat <<EOF | kubectl apply -f -
