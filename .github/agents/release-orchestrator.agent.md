@@ -283,11 +283,14 @@ Before creating a new bump branch, check if the version bump was already done
      ```
    - **Local and/or remote exists**: report which, and ask:
      "Branch release-bump-v{VERSION} already exists (local/remote). Recreate it from upstream/master? (y/n)"
-     - **y**: reset the local branch. If the remote branch exists, the push in step 4 must use
-       `--force-with-lease` (never plain `--force`).
+     - **y**: reset the local branch.
        ```bash
        git checkout -B release-bump-v{VERSION} upstream/master
        ```
+       If the remote branch exists, save the SHA that `git ls-remote` printed as `{REMOTE_BUMP_SHA}`.
+       The push in step 4 passes it as the expected value of `--force-with-lease` (never plain `--force`).
+       Plain `--force-with-lease` checks the local remote-tracking ref, which `git ls-remote` does not
+       update, so it rejects the push when that ref is missing or stale.
      - **n**: stop and ask the user how to proceed.
 
    Verify before continuing:
@@ -329,7 +332,9 @@ Before creating a new bump branch, check if the version bump was already done
    ```bash
    git add -A
    git commit -S -s -m "{TITLE}"
-   git push origin release-bump-v{VERSION}   # add --force-with-lease only if approved in step 1
+   git push origin release-bump-v{VERSION}
+   # Only if recreating a leftover remote branch was approved in step 1:
+   # git push --force-with-lease=release-bump-v{VERSION}:{REMOTE_BUMP_SHA} origin release-bump-v{VERSION}
    gh pr create --repo {PR_REPO} --base master \
      --head {BRANCH_OWNER}:release-bump-v{VERSION} \
      --title "{TITLE}" \
