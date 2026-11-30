@@ -21,7 +21,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"slices"
+	"strconv"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -492,9 +494,10 @@ func (r *LLMISVCReconciler) updateRoutingStatus(ctx context.Context, llmSvc *v1a
 		}
 		llmSvc.Status.Addresses = []v1alpha2.SourcedAddress{{
 			Addressable: duckv1.Addressable{
-				URL: urlFn(network.GetServiceHostname(
-					kmeta.ChildName(llmSvc.GetName(), "-kserve-workload-svc"),
-					llmSvc.GetNamespace(),
+				// Include the port: the workload Service does not listen on the scheme's default port.
+				URL: urlFn(net.JoinHostPort(
+					network.GetServiceHostname(workloadServiceName(llmSvc), llmSvc.GetNamespace()),
+					strconv.Itoa(int(workloadServicePort)),
 				)),
 			},
 		}}
