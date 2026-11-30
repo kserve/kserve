@@ -45,6 +45,7 @@ import (
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
 	"github.com/kserve/kserve/pkg/constants"
+	"github.com/kserve/kserve/pkg/controller/v1alpha1/kernelcache"
 )
 
 var _ = Describe("CachedModel controller", func() {
@@ -839,20 +840,33 @@ func (m withoutInferenceService) RESTMapping(gk schema.GroupKind, versions ...st
 	return m.RESTMapper.RESTMapping(gk, versions...)
 }
 
+// newManagerWithoutInferenceService returns an unstarted manager whose
+// RESTMapper has no InferenceService kind. A source that still needs that
+// kind fails Start once cacheSyncTimeout passes.
+func newManagerWithoutInferenceService(cacheSyncTimeout time.Duration) ctrl.Manager {
+	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
+		Scheme:  testScheme,
+		Metrics: metricsserver.Options{BindAddress: "0"},
+		Cache:   NewCacheOptions(),
+		Client:  NewClientOptions(),
+		Controller: config.Controller{
+			SkipNameValidation: ptr.To(true),
+			CacheSyncTimeout:   cacheSyncTimeout,
+		},
+		MapperProvider: func(c *rest.Config, httpClient *http.Client) (meta.RESTMapper, error) {
+			mapper, err := apiutil.NewDynamicRESTMapper(c, httpClient)
+			return withoutInferenceService{mapper}, err
+		},
+	})
+	Expect(err).NotTo(HaveOccurred())
+	return mgr
+}
+
 var _ = Describe("LocalModel controllers without the InferenceService CRD", func() {
+	const cacheSyncTimeout = 5 * time.Second
+
 	It("Should set up both cache reconcilers", func() {
-		mgr, err := ctrl.NewManager(cfg, ctrl.Options{
-			Scheme:     testScheme,
-			Metrics:    metricsserver.Options{BindAddress: "0"},
-			Cache:      NewCacheOptions(),
-			Client:     NewClientOptions(),
-			Controller: config.Controller{SkipNameValidation: ptr.To(true)},
-			MapperProvider: func(c *rest.Config, httpClient *http.Client) (meta.RESTMapper, error) {
-				mapper, err := apiutil.NewDynamicRESTMapper(c, httpClient)
-				return withoutInferenceService{mapper}, err
-			},
-		})
-		Expect(err).NotTo(HaveOccurred())
+		mgr := newManagerWithoutInferenceService(cacheSyncTimeout)
 		clientset, err := kubernetes.NewForConfig(cfg)
 		Expect(err).NotTo(HaveOccurred())
 
@@ -868,6 +882,30 @@ var _ = Describe("LocalModel controllers without the InferenceService CRD", func
 			Scheme:    mgr.GetScheme(),
 			Log:       ctrl.Log.WithName("LocalModelNamespaceCacheWithoutInferenceService"),
 		}).SetupWithManager(mgr)).To(Succeed())
+	})
+
+	It("Should start the KernelCache capture controllers", func() {
+		mgr := newManagerWithoutInferenceService(cacheSyncTimeout)
+		clientset, err := kubernetes.NewForConfig(cfg)
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect((&kernelcache.KernelCacheCaptureControllerReconciler{
+			Client:                 mgr.GetClient(),
+			Clientset:              clientset,
+			Reader:                 mgr.GetAPIReader(),
+			OperatorNamespace:      constants.KServeNamespace,
+			OperatorServiceAccount: "kserve-localmodel-controller-manager",
+		}).SetupWithManager(mgr)).To(Succeed())
+		Expect((&kernelcache.KernelCacheCaptureReconciler{
+			Client: mgr.GetClient(),
+			Reader: mgr.GetAPIReader(),
+		}).SetupWithManager(mgr)).To(Succeed())
+
+		// Start returns nil when ctx ends, and the cache sync error if a
+		// controller still waits for InferenceService.
+		ctx, cancel := context.WithTimeout(context.Background(), 2*cacheSyncTimeout)
+		defer cancel()
+		Expect(mgr.Start(ctx)).To(Succeed())
 	})
 })
 
