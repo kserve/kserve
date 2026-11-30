@@ -30,10 +30,12 @@ a reason to skip coverage.
 
 The canary case routes 100% of requests to variant `v2` and checks its span
 attributes. This requires Gateway API's weighted HTTPRoute backends. CI
-explicitly deselects only this case on `istio-ingress`; it runs all four on
-`envoy-gatewayapi` and `istio-gatewayapi`, and the other three on ingress.
-Tracing uses the same pytest exit status, JUnit reports, and result uploads as
-the other raw tests; there is no tracing-specific result checker.
+collects the case across the raw network-layer matrix. It runs on
+`envoy-gatewayapi` and `istio-gatewayapi`, and skips at runtime on layers
+without Gateway API, including `istio-ingress`. The other three cases run on
+all three layers. Tracing uses the same pytest exit status, JUnit reports, and
+result uploads as the other raw tests; there is no tracing-specific result
+checker.
 
 The models use the existing SeaweedFS iris model at
 `s3://example-models/sklearn/` and default-service-account S3 credentials.
@@ -50,10 +52,10 @@ and bounded current/previous container logs before cleanup.
 ### Focused selection and verification
 
 For an already-provisioned Standard-mode environment, the existing runner
-accepts the marker expression `"raw and tracing"`. On ingress, also deselect
-`predictor/test_tracing.py::test_canary_trace_contains_predictor_variant`.
-Selecting only `tracing` additionally includes existing Knative,
-dual-protocol, and LLMISvc tracing coverage.
+accepts the marker expression `"raw and tracing"`. The canary case skips
+automatically on layers without Gateway API because weighted routing is
+unavailable there. Selecting only `tracing` additionally includes existing
+Knative, dual-protocol, and LLMISvc tracing coverage.
 
 For this change, local verification is limited to `make precommit`; runtime
 verification takes place in the updated PR's CI. Native-vLLM integration and
