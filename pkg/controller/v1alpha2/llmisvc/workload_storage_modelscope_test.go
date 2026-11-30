@@ -17,6 +17,8 @@ limitations under the License.
 package llmisvc
 
 import (
+	"encoding/json"
+	"path"
 	"strings"
 	"testing"
 
@@ -187,7 +189,33 @@ func TestExpectedTokenizerDeploymentModelScope(t *testing.T) {
 	init := utils.GetInitContainerWithName(&d.Spec.Template.Spec, constants.StorageInitializerContainerName)
 	require.NotNil(t, init)
 	require.Equal(t, []string{modelURI, constants.DefaultModelLocalMountPath}, init.Args)
-	require.Contains(t, init.Env, tokenizerOnlyDownload)
+	value, ok := utils.GetEnvVarValue(init.Env, "STORAGE_ALLOW_PATTERNS")
+	require.True(t, ok)
+	var patterns []string
+	require.NoError(t, json.Unmarshal([]byte(value), &patterns))
+	for _, tc := range []struct {
+		file string
+		want bool
+	}{
+		{file: "tokenizer.json", want: true},
+		{file: "tokenizer.model", want: true},
+		{file: "spiece.model", want: true},
+		{file: "sentencepiece.bpe.model", want: true},
+		{file: "vocab.txt", want: true},
+		{file: "added_tokens.json", want: true},
+		{file: "model-00001-of-00002.safetensors", want: false},
+		{file: "pytorch_model.bin", want: false},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			allowed := false
+			for _, pattern := range patterns {
+				matched, err := path.Match(pattern, tc.file)
+				require.NoError(t, err)
+				allowed = allowed || matched
+			}
+			require.Equal(t, tc.want, allowed)
+		})
+	}
 }
 
 func TestAttachModelScopeWithHuggingFaceAdapter(t *testing.T) {

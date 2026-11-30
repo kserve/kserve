@@ -46,9 +46,10 @@ type storageDownloadPair struct {
 	path string
 }
 
+// Include vocabulary files used by tokenizers that have no tokenizer.json.
 var tokenizerOnlyDownload = corev1.EnvVar{
 	Name:  "STORAGE_ALLOW_PATTERNS",
-	Value: `["tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "vocab.json", "merges.txt", "config.json", "generation_config.json"]`,
+	Value: `["tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "added_tokens.json", "tokenizer.model", "spiece.model", "sentencepiece.bpe.model", "vocab.json", "vocab.txt", "merges.txt", "config.json", "generation_config.json"]`,
 }
 
 // extractAndStripStorageInitializer removes the storage-initializer init container from the
