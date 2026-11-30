@@ -345,12 +345,16 @@ func (r *LLMISVCReconciler) attachHubModelArtifact(ctx context.Context, serviceA
 		return err
 	}
 	if initContainer := utils.GetInitContainerWithName(podSpec, constants.StorageInitializerContainerName); initContainer != nil {
+		isModelScope := strings.HasPrefix(modelUri, constants.MsURIPrefix)
 		// If service account is nil, fetch the default service account
 		if serviceAccount == nil {
 			serviceAccount = &corev1.ServiceAccount{}
 			err := r.Get(ctx, types.NamespacedName{Name: constants.LLMISVCDefaultServiceAccountName, Namespace: llmSvc.Namespace}, serviceAccount)
 			if err != nil {
 				log.FromContext(ctx).Error(err, "Failed to find default service account", "namespace", llmSvc.Namespace)
+				if isModelScope {
+					injectCaBundle(llmSvc.Namespace, podSpec, initContainer, storageConfig)
+				}
 				return nil
 			}
 		}
@@ -369,6 +373,9 @@ func (r *LLMISVCReconciler) attachHubModelArtifact(ctx context.Context, serviceA
 		currentInitContainer := utils.GetInitContainerWithName(&curr, constants.StorageInitializerContainerName)
 		if strings.HasPrefix(modelUri, constants.HfURIPrefix) && addsDefaultHFEnv(currentInitContainer, initContainer) {
 			utils.AddDefaultHuggingFaceEnvVars(initContainer)
+		}
+		if isModelScope {
+			injectCaBundle(llmSvc.Namespace, podSpec, initContainer, storageConfig)
 		}
 
 		if containerName == tokenizerContainerName {

@@ -43,9 +43,11 @@ func TestAttachModelScopeArtifacts(t *testing.T) {
 		container string
 		private   bool
 		disabled  bool
+		customCA  bool
 	}{
 		{name: "public model", container: mainContainerName},
 		{name: "private model", container: mainContainerName, private: true},
+		{name: "private model with custom CA", container: mainContainerName, private: true, customCA: true},
 		{name: "tokenizer", container: tokenizerContainerName, private: true},
 		{name: "disabled initializer", container: mainContainerName, disabled: true},
 	} {
@@ -84,6 +86,9 @@ func TestAttachModelScopeArtifacts(t *testing.T) {
 				},
 				CredentialConfig: &credentials.CredentialConfig{},
 			}
+			if tc.customCA {
+				cfg.StorageConfig.CaBundleConfigMapName = constants.DefaultGlobalCaBundleConfigMapName
+			}
 			pod := &corev1.PodSpec{Containers: []corev1.Container{{Name: tc.container}}}
 			require.NoError(t, r.attachModelArtifacts(t.Context(), sa, svc, corev1.PodSpec{}, pod, cfg, tc.container, "/mnt/models", false))
 			init := utils.GetInitContainerWithName(pod, constants.StorageInitializerContainerName)
@@ -112,6 +117,62 @@ func TestAttachModelScopeArtifacts(t *testing.T) {
 			if tc.container == tokenizerContainerName {
 				require.Contains(t, init.Env, tokenizerOnlyDownload)
 			}
+			if tc.customCA {
+				require.Contains(t, pod.Volumes, corev1.Volume{
+					Name: CaBundleVolumeName,
+					VolumeSource: corev1.VolumeSource{
+						ConfigMap: &corev1.ConfigMapVolumeSource{
+							LocalObjectReference: corev1.LocalObjectReference{Name: constants.DefaultGlobalCaBundleConfigMapName},
+						},
+					},
+				})
+				require.Contains(t, init.VolumeMounts, corev1.VolumeMount{
+					Name: CaBundleVolumeName, MountPath: constants.DefaultCaBundleVolumeMountPath, ReadOnly: true,
+				})
+				require.Contains(t, init.Env, corev1.EnvVar{
+					Name: constants.CaBundleConfigMapNameEnvVarKey, Value: constants.DefaultGlobalCaBundleConfigMapName,
+				})
+				require.Contains(t, init.Env, corev1.EnvVar{
+					Name: constants.CaBundleVolumeMountPathEnvVarKey, Value: constants.DefaultCaBundleVolumeMountPath,
+				})
+			}
 		})
 	}
+}
+
+func TestAttachModelScopeWithHuggingFaceAdapter(t *testing.T) {
+	t.Parallel()
+
+	const (
+		modelURI   = "modelscope://Qwen/Qwen3-0.6B:master"
+		adapterURI = "hf://org/adapter"
+		adapterDir = "/mnt/lora/adapter"
+	)
+	modelURL, err := apis.ParseURL(modelURI)
+	require.NoError(t, err)
+	spec := loRASpec(t, "adapter", adapterURI)
+	spec.Model.URI = *modelURL
+	adapters, err := enumerateLoRAAdapters(spec)
+	require.NoError(t, err)
+
+	svc := &v1alpha2.LLMInferenceService{
+		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"},
+		Spec:       spec,
+	}
+	sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: svc.Namespace}}
+	r := &LLMISVCReconciler{Client: selectorTestClient(t), Clientset: k8sfake.NewSimpleClientset()}
+	cfg := &Config{
+		StorageConfig:        testStorageConfig(),
+		CredentialConfig:     &credentials.CredentialConfig{},
+		ResolvedLoRAAdapters: adapters,
+	}
+	pod := &corev1.PodSpec{Containers: []corev1.Container{{Name: mainContainerName}}}
+	require.NoError(t, r.attachModelArtifacts(t.Context(), sa, svc, corev1.PodSpec{}, pod, cfg, mainContainerName, constants.DefaultModelLocalMountPath, true))
+
+	init := utils.GetInitContainerWithName(pod, constants.StorageInitializerContainerName)
+	require.NotNil(t, init)
+	require.Equal(t, []string{modelURI, constants.DefaultModelLocalMountPath, adapterURI, adapterDir}, init.Args)
+	require.ElementsMatch(t, defaultHFEnv, hfEnv(init))
+	require.Contains(t, pod.Containers[0].Args, "--lora-modules")
+	require.Contains(t, strings.Join(pod.Containers[0].Args, " "), adapterDir)
 }
