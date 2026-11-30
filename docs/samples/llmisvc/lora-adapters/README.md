@@ -22,6 +22,19 @@ LoRA adapters allow you to serve a base model with task-specific or domain-speci
 - LoRA adapter weights accessible via supported URI schemes
 - vLLM-compatible runtime (default for LLMInferenceService)
 
+## Adapter warm targets
+
+Set `minReplicas` on an adapter in `spec.model.lora.adapters` to report whether
+at least that many workload pods list the adapter as registered. For example,
+`minReplicas: 1` sets a target of one pod. The `LoRAAdaptersWarm` condition
+reports the result independently of serving readiness.
+
+Positive targets require a verified HTTPS connection to each pod's
+`/v1/models` endpoint. HTTP-only workloads cannot confirm positive targets.
+To enable workload TLS, set `"enableLLMInferenceServiceTLS": true` in the
+JSON under `data.ingress` in the `inferenceservice-config` ConfigMap in the
+KServe installation namespace.
+
 ## Supported URI Schemes
 
 The controller supports three URI schemes for LoRA adapters:

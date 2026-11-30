@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -49,6 +50,10 @@ const (
 	adapterLifecyclePollConcurrency = 4
 	maxAdapterModelsResponseSize    = 1 << 20
 	defaultModelServerPort          = int32(8000)
+
+	// Requeues start after a sweep finishes. Allow two full polling cycles plus
+	// the difference between an early result and a late result within a sweep.
+	adapterLifecycleObservationMaxAge = 2*(adapterLifecyclePollInterval+adapterLifecycleSweepTimeout) + adapterLifecycleSweepTimeout
 )
 
 type adapterRegistrationState uint8
@@ -67,12 +72,16 @@ type adapterWarmCopyTracker struct {
 	mu            sync.RWMutex
 	registrations map[string]map[types.UID]adapterRegistrationState
 	warmCopies    map[string]int
+	lastObserved  map[string]map[types.UID]time.Time
+	lastCompleted map[types.UID]time.Time
 }
 
 func newAdapterWarmCopyTracker() *adapterWarmCopyTracker {
 	return &adapterWarmCopyTracker{
 		registrations: make(map[string]map[types.UID]adapterRegistrationState),
 		warmCopies:    make(map[string]int),
+		lastObserved:  make(map[string]map[types.UID]time.Time),
+		lastCompleted: make(map[types.UID]time.Time),
 	}
 }
 
@@ -159,6 +168,42 @@ func (t *adapterWarmCopyTracker) MarkAllUnknown() {
 	t.mu.Unlock()
 }
 
+func (t *adapterWarmCopyTracker) recordPollCompletion(podUID types.UID, completedAt time.Time) {
+	t.mu.Lock()
+	t.lastCompleted[podUID] = completedAt
+	t.mu.Unlock()
+}
+
+func (t *adapterWarmCopyTracker) lastPollCompletion(podUID types.UID) time.Time {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.lastCompleted[podUID]
+}
+
+// expireStaleObservations removes registration claims that have not been
+// confirmed within maxAge. Failed probes clear a claim immediately; this is
+// only for pods deferred by a bounded sweep.
+func (t *adapterWarmCopyTracker) expireStaleObservations(now time.Time, maxAge time.Duration) {
+	if maxAge <= 0 {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for adapterName, observations := range t.lastObserved {
+		pods := t.registrations[adapterName]
+		for podUID, observedAt := range observations {
+			if now.Sub(observedAt) <= maxAge {
+				continue
+			}
+			if _, exists := pods[podUID]; exists {
+				t.setLocked(adapterName, podUID, adapterRegistrationUnknown)
+			} else {
+				delete(observations, podUID)
+			}
+		}
+	}
+}
+
 func (t *adapterWarmCopyTracker) RemovePod(podUID types.UID) {
 	t.mu.Lock()
 	t.removePodLocked(podUID)
@@ -169,6 +214,7 @@ func (t *adapterWarmCopyTracker) RemovePodsNotIn(activePods map[types.UID]struct
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for name, pods := range t.registrations {
+		observations := t.lastObserved[name]
 		for uid, state := range pods {
 			if _, active := activePods[uid]; active {
 				continue
@@ -177,10 +223,17 @@ func (t *adapterWarmCopyTracker) RemovePodsNotIn(activePods map[types.UID]struct
 				t.decrementWarmCopyLocked(name)
 			}
 			delete(pods, uid)
+			delete(observations, uid)
 		}
 		if len(pods) == 0 {
 			delete(t.registrations, name)
 			delete(t.warmCopies, name)
+			delete(t.lastObserved, name)
+		}
+	}
+	for uid := range t.lastCompleted {
+		if _, active := activePods[uid]; !active {
+			delete(t.lastCompleted, uid)
 		}
 	}
 }
@@ -234,6 +287,7 @@ func (t *adapterWarmCopyTracker) PruneAdapters(activeAdapters []string) {
 		}
 		delete(t.registrations, name)
 		delete(t.warmCopies, name)
+		delete(t.lastObserved, name)
 	}
 }
 
@@ -243,6 +297,21 @@ func (t *adapterWarmCopyTracker) setLocked(adapterName string, podUID types.UID,
 		pods = make(map[types.UID]adapterRegistrationState)
 		t.registrations[adapterName] = pods
 	}
+	if state == adapterRegistrationUnknown {
+		observations := t.lastObserved[adapterName]
+		delete(observations, podUID)
+		if len(observations) == 0 {
+			delete(t.lastObserved, adapterName)
+		}
+	} else {
+		observations, ok := t.lastObserved[adapterName]
+		if !ok {
+			observations = make(map[types.UID]time.Time)
+			t.lastObserved[adapterName] = observations
+		}
+		observations[podUID] = time.Now()
+	}
+
 	previous, found := pods[podUID]
 	if found && previous == adapterRegistrationPresent && state != adapterRegistrationPresent {
 		t.decrementWarmCopyLocked(adapterName)
@@ -273,6 +342,13 @@ func (t *adapterWarmCopyTracker) removePodLocked(podUID types.UID) {
 			delete(t.warmCopies, name)
 		}
 	}
+	for name, observations := range t.lastObserved {
+		delete(observations, podUID)
+		if len(observations) == 0 {
+			delete(t.lastObserved, name)
+		}
+	}
+	delete(t.lastCompleted, podUID)
 }
 
 type adapterLifecycleState struct {
@@ -400,15 +476,11 @@ func (r *LLMISVCReconciler) reconcileAdapterLifecycle(ctx context.Context, llmSv
 		return ctrl.Result{RequeueAfter: adapterLifecyclePollInterval}
 	}
 
-	baseModelName := llmSvc.Name
-	if llmSvc.Spec.Model.Name != nil {
-		baseModelName = *llmSvc.Spec.Model.Name
-	}
 	fetchModels := func(ctx context.Context, pod *corev1.Pod) ([]string, error) {
 		endpoint := adapterModelsEndpoint(scheme, pod.Status.PodIP, port)
 		return fetchAdapterModelIDs(ctx, httpClient, endpoint)
 	}
-	observationErrors := observeAdapterPods(ctx, llmSvc.Namespace, baseModelName, pods.Items, targets, knownAdapters, tracker, fetchModels)
+	observationErrors := observeAdapterPods(ctx, pods.Items, targets, knownAdapters, tracker, fetchModels)
 	for _, observationErr := range observationErrors {
 		log.FromContext(ctx).V(1).Info("Could not observe adapter registrations on pod", "pod", observationErr.pod, "error", observationErr.err)
 	}
@@ -477,7 +549,8 @@ func (r *LLMISVCReconciler) adapterModelAPIClient(ctx context.Context, llmSvc *v
 
 type adapterModelListResponse struct {
 	Data []struct {
-		ID string `json:"id"`
+		ID     string `json:"id"`
+		Parent string `json:"parent"`
 	} `json:"data"`
 }
 
@@ -513,7 +586,9 @@ func fetchAdapterModelIDs(ctx context.Context, httpClient *http.Client, endpoint
 	}
 	ids := make([]string, 0, len(modelList.Data))
 	for _, model := range modelList.Data {
-		if model.ID != "" {
+		// vLLM sets parent on LoRA cards and leaves it unset on base model
+		// cards, including every alias the pod serves for its base model.
+		if model.ID != "" && model.Parent != "" {
 			ids = append(ids, model.ID)
 		}
 	}
@@ -527,8 +602,6 @@ type adapterObservationError struct {
 
 func observeAdapterPods(
 	ctx context.Context,
-	namespace string,
-	baseModelName string,
 	pods []corev1.Pod,
 	targets []adapterWarmTarget,
 	knownAdapters []string,
@@ -537,38 +610,34 @@ func observeAdapterPods(
 ) []adapterObservationError {
 	return observeAdapterPodsWithLimits(
 		ctx,
-		namespace,
-		baseModelName,
 		pods,
 		targets,
 		knownAdapters,
 		tracker,
 		fetchModels,
 		adapterLifecycleSweepTimeout,
-		adapterLifecyclePollConcurrency,
 	)
 }
 
 func observeAdapterPodsWithLimits(
 	ctx context.Context,
-	namespace string,
-	baseModelName string,
 	pods []corev1.Pod,
 	targets []adapterWarmTarget,
 	knownAdapters []string,
 	tracker *adapterWarmCopyTracker,
 	fetchModels func(context.Context, *corev1.Pod) ([]string, error),
 	sweepTimeout time.Duration,
-	maxConcurrent int,
 ) []adapterObservationError {
 	type result struct {
-		index    int
-		modelIDs []string
-		err      error
+		index       int
+		modelIDs    []string
+		err         error
+		completedAt time.Time
 	}
 
 	sweepCtx, cancel := context.WithTimeout(ctx, sweepTimeout)
 	defer cancel()
+	sweepDeadline, _ := sweepCtx.Deadline()
 
 	activePods := make(map[types.UID]struct{}, len(pods))
 	observationErrors := make([]adapterObservationError, 0)
@@ -590,14 +659,17 @@ func observeAdapterPodsWithLimits(
 		pending = append(pending, i)
 	}
 
-	if len(pending) > 0 {
-		if maxConcurrent < 1 {
-			maxConcurrent = 1
+	// Pods without a completed probe go first, even when a prior sweep
+	// started their requests and then canceled them at its deadline.
+	slices.SortFunc(pending, func(left, right int) int {
+		leftUID, rightUID := pods[left].UID, pods[right].UID
+		if order := tracker.lastPollCompletion(leftUID).Compare(tracker.lastPollCompletion(rightUID)); order != 0 {
+			return order
 		}
-		if maxConcurrent > len(pending) {
-			maxConcurrent = len(pending)
-		}
+		return strings.Compare(string(leftUID), string(rightUID))
+	})
 
+	if len(pending) > 0 {
 		jobs := make(chan int, len(pending))
 		results := make(chan result, len(pending))
 		for _, index := range pending {
@@ -605,51 +677,64 @@ func observeAdapterPodsWithLimits(
 		}
 		close(jobs)
 
-		for range maxConcurrent {
+		for range min(adapterLifecyclePollConcurrency, len(pending)) {
 			go func() {
 				for index := range jobs {
 					if sweepCtx.Err() != nil {
 						return
 					}
 					modelIDs, err := fetchModels(sweepCtx, &pods[index])
-					select {
-					case results <- result{index: index, modelIDs: modelIDs, err: err}:
-					case <-sweepCtx.Done():
+					completedAt := time.Now()
+					if !completedAt.Before(sweepDeadline) || sweepCtx.Err() != nil {
 						return
 					}
+					// The buffer has room for one result from every job.
+					results <- result{index: index, modelIDs: modelIDs, err: err, completedAt: completedAt}
 				}
 			}()
 		}
 
 		completed := make(map[int]struct{}, len(pending))
+		recordResult := func(result result) {
+			completed[result.index] = struct{}{}
+			pod := &pods[result.index]
+			tracker.recordPollCompletion(pod.UID, result.completedAt)
+			if result.err != nil {
+				tracker.MarkPodUnknown(pod.UID, knownAdapters...)
+				observationErrors = append(observationErrors, adapterObservationError{
+					pod: pod.Namespace + "/" + pod.Name,
+					err: result.err,
+				})
+				return
+			}
+			registeredAdapters := registeredAdapterNames(targets, result.modelIDs)
+			tracker.UpdatePodSnapshot(pod.UID, knownAdapters, registeredAdapters)
+		}
+
 		for len(completed) < len(pending) {
 			select {
 			case result := <-results:
-				if _, done := completed[result.index]; done {
-					continue
-				}
-				completed[result.index] = struct{}{}
-				pod := &pods[result.index]
-				if result.err != nil {
-					tracker.MarkPodUnknown(pod.UID, knownAdapters...)
-					observationErrors = append(observationErrors, adapterObservationError{
-						pod: pod.Namespace + "/" + pod.Name,
-						err: result.err,
-					})
-					continue
-				}
-				registeredAdapters := registeredAdapterNames(namespace, baseModelName, targets, result.modelIDs)
-				tracker.UpdatePodSnapshot(pod.UID, knownAdapters, registeredAdapters)
+				recordResult(result)
 			case <-sweepCtx.Done():
+				// Preserve last-known snapshots for pods without a completed
+				// observation. They expire after a bounded freshness window.
+				draining := true
+				for draining {
+					select {
+					case result := <-results:
+						recordResult(result)
+					default:
+						draining = false
+					}
+				}
 				for _, index := range pending {
 					if _, done := completed[index]; done {
 						continue
 					}
 					pod := &pods[index]
-					tracker.MarkPodUnknown(pod.UID, knownAdapters...)
 					observationErrors = append(observationErrors, adapterObservationError{
 						pod: pod.Namespace + "/" + pod.Name,
-						err: fmt.Errorf("adapter registration polling sweep ended: %w", sweepCtx.Err()),
+						err: fmt.Errorf("adapter registration polling sweep ended before the pod was observed: %w", sweepCtx.Err()),
 					})
 					completed[index] = struct{}{}
 				}
@@ -658,22 +743,16 @@ func observeAdapterPodsWithLimits(
 	}
 
 	tracker.RemovePodsNotIn(activePods)
+	tracker.expireStaleObservations(time.Now(), adapterLifecycleObservationMaxAge)
 	return observationErrors
 }
 
-func registeredAdapterNames(namespace, baseModelName string, targets []adapterWarmTarget, modelIDs []string) []string {
-	baseAliases := map[string]struct{}{
-		baseModelName: {},
-		fullyQualifiedModelName(namespace, baseModelName): {},
-	}
+func registeredAdapterNames(targets []adapterWarmTarget, modelIDs []string) []string {
 	aliasToAdapter := make(map[string]string, len(targets)*2)
 	ambiguousAliases := make(map[string]struct{})
 	for _, target := range targets {
 		for _, alias := range target.aliases {
 			if alias == "" {
-				continue
-			}
-			if _, isBaseModel := baseAliases[alias]; isBaseModel {
 				continue
 			}
 			if _, ambiguous := ambiguousAliases[alias]; ambiguous {
@@ -690,9 +769,6 @@ func registeredAdapterNames(namespace, baseModelName string, targets []adapterWa
 
 	registered := make(map[string]struct{})
 	for _, id := range modelIDs {
-		if _, isBaseModel := baseAliases[id]; isBaseModel {
-			continue
-		}
 		if _, ambiguous := ambiguousAliases[id]; ambiguous {
 			continue
 		}
