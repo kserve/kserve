@@ -631,6 +631,9 @@ func extractCaBundleConfig(initContainer *corev1.Container, storageConfig *kserv
 			config.mountPathExists = true
 		}
 	}
+	if mountPath, _ := utils.GetEnvVarValue(initContainer.Env, constants.CaBundleVolumeMountPathEnvVarKey); mountPath != "" {
+		config.volumeMountPath = mountPath
+	}
 
 	return config
 }
@@ -642,6 +645,37 @@ func injectCaBundle(namespace string, podSpec *corev1.PodSpec, initContainer *co
 	}
 
 	config := extractCaBundleConfig(initContainer, storageConfig, namespace)
+	volumeName := CaBundleVolumeName
+
+	// A template can already mount its CA at the desired path or mount the
+	// CA volume at a custom path. Reuse the mount the initializer will read.
+	mounts := initContainer.VolumeMounts
+	mountIndex := slices.IndexFunc(mounts, func(m corev1.VolumeMount) bool { return m.MountPath == config.volumeMountPath })
+	if mountIndex < 0 {
+		mountIndex = slices.IndexFunc(mounts, func(m corev1.VolumeMount) bool { return m.Name == CaBundleVolumeName })
+	}
+	if mountIndex >= 0 {
+		volumeName = mounts[mountIndex].Name
+		config.volumeMountPath = mounts[mountIndex].MountPath
+	}
+
+	if i := slices.IndexFunc(podSpec.Volumes, func(v corev1.Volume) bool { return v.Name == volumeName }); i >= 0 {
+		if cm := podSpec.Volumes[i].ConfigMap; cm != nil {
+			config.configMapName = cm.Name
+		}
+	} else {
+		podSpec.Volumes = append(podSpec.Volumes, corev1.Volume{
+			Name: volumeName,
+			VolumeSource: corev1.VolumeSource{
+				ConfigMap: &corev1.ConfigMapVolumeSource{
+					LocalObjectReference: corev1.LocalObjectReference{Name: config.configMapName},
+				},
+			},
+		})
+	}
+	if mountIndex < 0 {
+		utils.AddVolumeMountIfNotPresent(initContainer, volumeName, config.volumeMountPath, true)
+	}
 
 	// Add CA bundle env vars only if they don't already exist (could be customized by user)
 	if !config.envVarExists {
@@ -657,26 +691,6 @@ func injectCaBundle(namespace string, podSpec *corev1.PodSpec, initContainer *co
 			Value: config.volumeMountPath,
 		})
 	}
-
-	caBundleVolume := corev1.Volume{
-		Name: CaBundleVolumeName,
-		VolumeSource: corev1.VolumeSource{
-			ConfigMap: &corev1.ConfigMapVolumeSource{
-				LocalObjectReference: corev1.LocalObjectReference{
-					Name: config.configMapName,
-				},
-			},
-		},
-	}
-
-	caBundleVolumeMount := corev1.VolumeMount{
-		Name:      CaBundleVolumeName,
-		MountPath: config.volumeMountPath,
-		ReadOnly:  true,
-	}
-
-	podSpec.Volumes = append(podSpec.Volumes, caBundleVolume)
-	initContainer.VolumeMounts = append(initContainer.VolumeMounts, caBundleVolumeMount)
 
 	return true
 }

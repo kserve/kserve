@@ -44,10 +44,19 @@ func TestAttachModelScopeArtifacts(t *testing.T) {
 		private   bool
 		disabled  bool
 		customCA  bool
+		caMount   *corev1.VolumeMount
 	}{
 		{name: "public model", container: mainContainerName},
 		{name: "private model", container: mainContainerName, private: true},
 		{name: "private model with custom CA", container: mainContainerName, private: true, customCA: true},
+		{
+			name: "private model with existing CA volume and custom path", container: mainContainerName, private: true, customCA: true,
+			caMount: &corev1.VolumeMount{Name: CaBundleVolumeName, MountPath: "/custom/ca", ReadOnly: true},
+		},
+		{
+			name: "private model with CA path already mounted", container: mainContainerName, private: true, customCA: true,
+			caMount: &corev1.VolumeMount{Name: "user-ca", MountPath: constants.DefaultCaBundleVolumeMountPath, ReadOnly: true},
+		},
 		{name: "tokenizer", container: tokenizerContainerName, private: true},
 		{name: "disabled initializer", container: mainContainerName, disabled: true},
 	} {
@@ -90,6 +99,17 @@ func TestAttachModelScopeArtifacts(t *testing.T) {
 				cfg.StorageConfig.CaBundleConfigMapName = constants.DefaultGlobalCaBundleConfigMapName
 			}
 			pod := &corev1.PodSpec{Containers: []corev1.Container{{Name: tc.container}}}
+			if tc.caMount != nil {
+				pod.Volumes = []corev1.Volume{{
+					Name: tc.caMount.Name,
+					VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+						LocalObjectReference: corev1.LocalObjectReference{Name: "user-ca"},
+					}},
+				}}
+				pod.InitContainers = []corev1.Container{{
+					Name: constants.StorageInitializerContainerName, VolumeMounts: []corev1.VolumeMount{*tc.caMount},
+				}}
+			}
 			require.NoError(t, r.attachModelArtifacts(t.Context(), sa, svc, corev1.PodSpec{}, pod, cfg, tc.container, "/mnt/models", false))
 			init := utils.GetInitContainerWithName(pod, constants.StorageInitializerContainerName)
 			if tc.disabled {
@@ -118,26 +138,56 @@ func TestAttachModelScopeArtifacts(t *testing.T) {
 				require.Contains(t, init.Env, tokenizerOnlyDownload)
 			}
 			if tc.customCA {
+				mount := corev1.VolumeMount{Name: CaBundleVolumeName, MountPath: constants.DefaultCaBundleVolumeMountPath, ReadOnly: true}
+				configMap := constants.DefaultGlobalCaBundleConfigMapName
+				if tc.caMount != nil {
+					mount = *tc.caMount
+					configMap = "user-ca"
+				}
+				require.Len(t, pod.Volumes, 2)
+				require.Len(t, init.VolumeMounts, 2)
 				require.Contains(t, pod.Volumes, corev1.Volume{
-					Name: CaBundleVolumeName,
+					Name: mount.Name,
 					VolumeSource: corev1.VolumeSource{
 						ConfigMap: &corev1.ConfigMapVolumeSource{
-							LocalObjectReference: corev1.LocalObjectReference{Name: constants.DefaultGlobalCaBundleConfigMapName},
+							LocalObjectReference: corev1.LocalObjectReference{Name: configMap},
 						},
 					},
 				})
-				require.Contains(t, init.VolumeMounts, corev1.VolumeMount{
-					Name: CaBundleVolumeName, MountPath: constants.DefaultCaBundleVolumeMountPath, ReadOnly: true,
+				require.Contains(t, init.VolumeMounts, mount)
+				require.Contains(t, init.Env, corev1.EnvVar{
+					Name: constants.CaBundleConfigMapNameEnvVarKey, Value: configMap,
 				})
 				require.Contains(t, init.Env, corev1.EnvVar{
-					Name: constants.CaBundleConfigMapNameEnvVarKey, Value: constants.DefaultGlobalCaBundleConfigMapName,
-				})
-				require.Contains(t, init.Env, corev1.EnvVar{
-					Name: constants.CaBundleVolumeMountPathEnvVarKey, Value: constants.DefaultCaBundleVolumeMountPath,
+					Name: constants.CaBundleVolumeMountPathEnvVarKey, Value: mount.MountPath,
 				})
 			}
 		})
 	}
+}
+
+func TestExpectedTokenizerDeploymentModelScope(t *testing.T) {
+	t.Parallel()
+
+	const modelURI = "modelscope://Qwen/Qwen3-0.6B:master"
+	u, err := apis.ParseURL(modelURI)
+	require.NoError(t, err)
+	r := disaggTestReconciler(t)
+	require.NoError(t, r.Create(t.Context(), roleTestInferenceServiceConfigMap()))
+	svc := disaggTestService(t)
+	svc.Spec.Model.URI = *u
+	svc.Spec.Router = &v1alpha2.RouterSpec{Scheduler: &v1alpha2.SchedulerSpec{
+		Tokenizer: &v1alpha2.TokenizerSpec{
+			Template: &corev1.PodSpec{Containers: []corev1.Container{{Name: "main"}}},
+		},
+	}}
+
+	d, err := r.expectedTokenizerDeployment(t.Context(), svc)
+	require.NoError(t, err)
+	init := utils.GetInitContainerWithName(&d.Spec.Template.Spec, constants.StorageInitializerContainerName)
+	require.NotNil(t, init)
+	require.Equal(t, []string{modelURI, constants.DefaultModelLocalMountPath}, init.Args)
+	require.Contains(t, init.Env, tokenizerOnlyDownload)
 }
 
 func TestAttachModelScopeWithHuggingFaceAdapter(t *testing.T) {
