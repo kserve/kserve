@@ -188,7 +188,7 @@ kserve:
     vllmserver:
       disabled: false
       image: vllm/vllm-openai
-      tag: latest
+      tag: v0.34.0
       lmcacheUseExperimental: "True"
       imagePullSecrets: []
       imagePullPolicy: IfNotPresent
