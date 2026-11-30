@@ -24,26 +24,6 @@ from .tracing import (
 )
 
 
-@pytest.mark.raw
-def test_openshift_route_skips_cluster_local_tracing_endpoint():
-    isvc = {"status": {"url": "http://model.test.svc.cluster.local"}}
-
-    with pytest.raises(pytest.skip.Exception, match="cluster-local"):
-        tracing._get_tracing_isvc_endpoint(isvc, "openshift-route")
-
-
-@pytest.mark.raw
-def test_openshift_route_uses_external_tracing_endpoint():
-    isvc = {"status": {"url": "http://model.apps.example.test/v1/models"}}
-
-    assert tracing._get_tracing_isvc_endpoint(isvc, "openshift-route") == (
-        "http",
-        "model.apps.example.test",
-        "model.apps.example.test",
-        "/v1/models",
-    )
-
-
 def _trace(
     trace_id="trace-id",
     transformer_parent=None,

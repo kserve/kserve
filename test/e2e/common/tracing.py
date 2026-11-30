@@ -21,9 +21,7 @@ import logging
 import os
 import time
 from collections.abc import Iterable
-from urllib.parse import urlparse
 
-import pytest
 from kserve import KServeClient, constants
 from kubernetes import client
 
@@ -92,7 +90,7 @@ async def _infer_v1(
     extra_headers: dict[str, str] | None = None,
 ) -> tuple[dict, dict[str, str]]:
     isvc = kserve_client.get(service_name, namespace=namespace)
-    scheme, cluster_ip, host, path = _get_tracing_isvc_endpoint(isvc, network_layer)
+    scheme, cluster_ip, host, path = get_isvc_endpoint(isvc, network_layer)
     headers = {"Host": host, "Content-Type": "application/json"}
     if extra_headers:
         headers.update(extra_headers)
@@ -105,23 +103,6 @@ async def _infer_v1(
         response_headers=response_headers,
     )
     return response, response_headers
-
-
-def _get_tracing_isvc_endpoint(isvc: dict, network_layer: str):
-    """Resolve a tracing test endpoint, skipping unroutable OpenShift URLs."""
-    status_url = isvc["status"]["url"]
-    host = urlparse(status_url).hostname
-    if (
-        network_layer == "openshift-route"
-        and host
-        and host.lower().endswith(".svc.cluster.local")
-    ):
-        pytest.skip(
-            "InferenceService status.url is cluster-local; KServe does not "
-            "create an external Ingress for cluster-local domains, so the "
-            "OpenShift Route network layer cannot reach it."
-        )
-    return get_isvc_endpoint(isvc, network_layer)
 
 
 def _response_header(headers: dict[str, str], name: str) -> str | None:
