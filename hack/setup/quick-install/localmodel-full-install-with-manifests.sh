@@ -2149,7 +2149,7 @@ spec:
       value: /tmp
     - name: VLLM_WORKER_MULTIPROC_METHOD
       value: spawn
-    image: vllm/vllm-openai:latest
+    image: vllm/vllm-openai:v0.34.0
     name: kserve-container
     readinessProbe:
       failureThreshold: 3
