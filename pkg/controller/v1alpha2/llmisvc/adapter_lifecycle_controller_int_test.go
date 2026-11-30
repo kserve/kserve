@@ -167,7 +167,7 @@ var _ = Describe("LLMInferenceService warm-target TLS polling", func() {
 		redirectServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			redirectRequests.Add(1)
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = fmt.Fprintf(w, `{"data":[{"id":%q}]}`, adapterID)
+			_, _ = fmt.Fprintf(w, `{"data":[{"id":"facebook/opt-125m","parent":null},{"id":%q,"parent":"facebook/opt-125m"}]}`, adapterID)
 		}))
 		DeferCleanup(redirectServer.Close)
 
@@ -180,7 +180,7 @@ var _ = Describe("LLMInferenceService warm-target TLS polling", func() {
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = fmt.Fprintf(w, `{"data":[{"id":%q}]}`, adapterID)
+			_, _ = fmt.Fprintf(w, `{"data":[{"id":"facebook/opt-125m","parent":null},{"id":%q,"parent":"facebook/opt-125m"}]}`, adapterID)
 		}))
 		tlsServer.Listener = listener
 		tlsServer.TLS = &tls.Config{

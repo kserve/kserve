@@ -28,6 +28,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -130,12 +131,7 @@ func TestRegisteredAdapterNamesMatchesShortAndQualifiedAliases(t *testing.T) {
 		aliases: []string{"adapter-a", qualifiedName},
 	}}
 
-	got := registeredAdapterNames("test-ns", "base-model", targets, []string{
-		qualifiedName,
-		"adapter-a",
-		"base-model",
-		fullyQualifiedModelName("test-ns", "base-model"),
-	})
+	got := registeredAdapterNames(targets, []string{qualifiedName, "adapter-a", "unrelated-adapter"})
 	want := []string{"adapter-a"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("registered adapters = %v, want %v", got, want)
@@ -149,35 +145,61 @@ func TestRegisteredAdapterNamesIgnoresAmbiguousAliases(t *testing.T) {
 		{name: overlappingAlias, aliases: []string{overlappingAlias, fullyQualifiedModelName("test-ns", overlappingAlias)}},
 	}
 
-	got := registeredAdapterNames("test-ns", "base-model", targets, []string{overlappingAlias})
+	got := registeredAdapterNames(targets, []string{overlappingAlias})
 	if len(got) != 0 {
 		t.Fatalf("ambiguous alias registered adapters = %v, want none", got)
 	}
 }
 
-func TestBaseModelAliasDoesNotSatisfyAdapterWarmTarget(t *testing.T) {
+func TestFormerBaseModelDoesNotSatisfyAdapterWarmTarget(t *testing.T) {
 	const namespace = "test-ns"
-	const baseModelName = "base-model"
+	const adapter = "former-base"
 	targets := []adapterWarmTarget{{
-		name:        "adapter-a",
+		name:        adapter,
 		minReplicas: ptr.To(int32(1)),
-		aliases:     []string{"adapter-a", fullyQualifiedModelName(namespace, "adapter-a")},
+		aliases:     []string{adapter, fullyQualifiedModelName(namespace, adapter)},
 	}}
+	known := []string{adapter}
 	tracker := newAdapterWarmCopyTracker()
-	known := []string{"adapter-a"}
-	baseOnly := []string{fullyQualifiedModelName(namespace, baseModelName)}
-
-	registered := registeredAdapterNames(namespace, baseModelName, targets, baseOnly)
-	tracker.UpdatePodSnapshot("pod-1", known, registered)
-	svc := &v1alpha2.LLMInferenceService{}
-	markAdapterWarmTargetCondition(svc, targets, tracker, false)
-
-	if got := tracker.WarmCopyCount("adapter-a"); got != 0 {
-		t.Fatalf("base model created %d adapter warm copies, want 0", got)
+	pods := []corev1.Pod{
+		{
+			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "old", UID: "old"},
+			Status:     corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "127.0.0.1"},
+		},
+		{
+			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "new", UID: "new"},
+			Status:     corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "127.0.0.2"},
+		},
 	}
-	condition := svc.Status.GetCondition(v1alpha2.LoRAAdaptersWarm)
-	if condition == nil || condition.Status != corev1.ConditionFalse {
-		t.Fatalf("LoRAAdaptersWarm condition = %#v, want False", condition)
+	httpClient := &http.Client{Transport: adapterTestRoundTripper(func(request *http.Request) (*http.Response, error) {
+		body := `{"data":[{"id":"former-base","parent":null},{"id":"publishers/test-ns/models/former-base"}]}`
+		if request.URL.Hostname() == "127.0.0.2" {
+			body = `{"data":[{"id":"replacement-base","parent":null},{"id":"publishers/test-ns/models/former-base","parent":"replacement-base"}]}`
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}, nil
+	})}
+	fetchModels := func(ctx context.Context, pod *corev1.Pod) ([]string, error) {
+		return fetchAdapterModelIDs(ctx, httpClient, adapterModelsEndpoint("https", pod.Status.PodIP, 8000))
+	}
+
+	if errs := observeAdapterPods(t.Context(), pods[:1], targets, known, tracker, fetchModels); len(errs) != 0 {
+		t.Fatalf("old pod observation errors = %v, want none", errs)
+	}
+	if got := tracker.WarmCopyCount(adapter); got != 0 {
+		t.Fatalf("warm copies from the old base-only pod = %d, want 0", got)
+	}
+
+	if errs := observeAdapterPods(t.Context(), pods, targets, known, tracker, fetchModels); len(errs) != 0 {
+		t.Fatalf("observation errors = %v, want none", errs)
+	}
+	if got := tracker.WarmCopyCount(adapter); got != 1 {
+		t.Fatalf("warm copies across the rollout = %d, want 1", got)
+	}
+	if state, ok := tracker.Registration(adapter, "new"); !ok || state != adapterRegistrationPresent {
+		t.Fatalf("new pod registration = (%v, %t), want present and tracked", state, ok)
 	}
 }
 
@@ -206,7 +228,7 @@ func TestObserveAdapterPodsUpdatesWarmCopyCount(t *testing.T) {
 		}
 		return nil, nil
 	}
-	if errs := observeAdapterPods(context.Background(), "test-ns", "base-model", pods, targets, known, tracker, fetchModels); len(errs) != 0 {
+	if errs := observeAdapterPods(context.Background(), pods, targets, known, tracker, fetchModels); len(errs) != 0 {
 		t.Fatalf("observeAdapterPods returned errors: %v", errs)
 	}
 	if got := tracker.WarmCopyCount("adapter-a"); got != 1 {
@@ -222,7 +244,7 @@ func TestObserveAdapterPodsUpdatesWarmCopyCount(t *testing.T) {
 		}
 		return nil, nil
 	}
-	if errs := observeAdapterPods(context.Background(), "test-ns", "base-model", pods, targets, known, tracker, fetchModels); len(errs) != 1 {
+	if errs := observeAdapterPods(context.Background(), pods, targets, known, tracker, fetchModels); len(errs) != 1 {
 		t.Fatalf("observeAdapterPods errors = %d, want 1", len(errs))
 	}
 	if got := tracker.WarmCopyCount("adapter-a"); got != 0 {
@@ -266,15 +288,12 @@ func TestObserveAdapterPodsBoundsSweepAndConcurrency(t *testing.T) {
 	start := time.Now()
 	errs := observeAdapterPodsWithLimits(
 		context.Background(),
-		"test-ns",
-		"base-model",
 		pods,
 		[]adapterWarmTarget{{name: "adapter-a", minReplicas: ptr.To(int32(1)), aliases: []string{"adapter-a"}}},
 		known,
 		tracker,
 		fetchModels,
 		50*time.Millisecond,
-		concurrency,
 	)
 	elapsed := time.Since(start)
 
@@ -290,9 +309,69 @@ func TestObserveAdapterPodsBoundsSweepAndConcurrency(t *testing.T) {
 	if len(errs) != podCount {
 		t.Fatalf("observation errors = %d, want %d", len(errs), podCount)
 	}
-	if got := tracker.WarmCopyCount("adapter-a"); got != 0 {
-		t.Fatalf("warm copies after timed-out sweep = %d, want 0", got)
+	if got := tracker.WarmCopyCount("adapter-a"); got != podCount {
+		t.Fatalf("warm copies after bounded sweep = %d, want %d from fresh snapshots", got, podCount)
 	}
+
+	tracker.expireStaleObservations(time.Now().Add(adapterLifecycleObservationMaxAge+time.Second), adapterLifecycleObservationMaxAge)
+	if got := tracker.WarmCopyCount("adapter-a"); got != 0 {
+		t.Fatalf("warm copies after freshness window = %d, want 0", got)
+	}
+}
+
+func TestObserveAdapterPodsRotatesDeferredPodsAcrossSweeps(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const podCount = 100
+		const completedPerSweep = 64
+
+		pods := make([]corev1.Pod, podCount)
+		tracker := newAdapterWarmCopyTracker()
+		known := []string{"adapter-a"}
+		targets := []adapterWarmTarget{{name: "adapter-a", minReplicas: ptr.To(int32(podCount)), aliases: known}}
+		for i := range pods {
+			uid := types.UID(fmt.Sprintf("pod-%03d", i))
+			pods[i] = corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "test-ns", Name: string(uid), UID: uid},
+				Status:     corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "127.0.0.1"},
+			}
+		}
+
+		var active atomic.Int32
+		fetchModels := func(ctx context.Context, _ *corev1.Pod) ([]string, error) {
+			if got := active.Add(1); got > adapterLifecyclePollConcurrency {
+				t.Errorf("concurrent probes = %d, want at most %d", got, adapterLifecyclePollConcurrency)
+			}
+			defer active.Add(-1)
+			select {
+			case <-time.After(300 * time.Millisecond):
+				return known, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+
+		for sweep := range 6 {
+			if sweep > 0 {
+				<-time.After(adapterLifecyclePollInterval)
+			}
+			start := time.Now()
+			errs := observeAdapterPods(t.Context(), pods, targets, known, tracker, fetchModels)
+			synctest.Wait()
+			if elapsed := time.Since(start); elapsed != adapterLifecycleSweepTimeout {
+				t.Fatalf("sweep %d took %s, want %s", sweep+1, elapsed, adapterLifecycleSweepTimeout)
+			}
+			if got := podCount - len(errs); got != completedPerSweep {
+				t.Fatalf("sweep %d completed %d observations, want %d", sweep+1, got, completedPerSweep)
+			}
+			want := podCount
+			if sweep == 0 {
+				want = completedPerSweep
+			}
+			if got := tracker.WarmCopyCount("adapter-a"); got != want {
+				t.Fatalf("sweep %d left %d warm copies, want %d", sweep+1, got, want)
+			}
+		}
+	})
 }
 
 func TestFetchAdapterModelIDs(t *testing.T) {
@@ -302,7 +381,7 @@ func TestFetchAdapterModelIDs(t *testing.T) {
 		}
 		return &http.Response{
 			StatusCode: http.StatusOK,
-			Body:       io.NopCloser(strings.NewReader(`{"data":[{"id":"adapter-a"},{"id":""}]}`)),
+			Body:       io.NopCloser(strings.NewReader(`{"data":[{"id":"base-model","parent":null},{"id":"adapter-a","parent":"base-model"},{"id":"","parent":"base-model"}]}`)),
 			Header:     make(http.Header),
 			Request:    request,
 		}, nil
