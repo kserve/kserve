@@ -41,7 +41,7 @@ func (r *LLMISVCReconciler) reconcileTerminatingGroupBackends(ctx context.Contex
 	}
 
 	// The logical route may be split over several HTTPRoutes; prune each one.
-	routes, err := managedHTTPRoutes(ctx, r, llmSvc)
+	routes, err := managedHTTPRoutes(ctx, r.Client, llmSvc)
 	if err != nil {
 		return err
 	}

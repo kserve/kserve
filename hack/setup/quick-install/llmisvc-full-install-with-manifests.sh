@@ -647,14 +647,14 @@ PINACT_VERSION=v3.9.0
 KIND_VERSION=v0.30.0
 CERT_MANAGER_VERSION=v1.17.0
 ENVOY_GATEWAY_VERSION=v1.8.1
-ENVOY_AI_GATEWAY_VERSION=v1.1.0
+ENVOY_AI_GATEWAY_VERSION=v1.3.0
 KNATIVE_OPERATOR_VERSION=v1.21.1
 KNATIVE_SERVING_VERSION=1.21.1
 KEDA_OTEL_ADDON_VERSION=v0.0.6
 PROMETHEUS_VERSION=83.4.0
 PROMETHEUS_ADAPTER_VERSION=5.3.0
 JAEGER_VERSION=4.7.0
-KSERVE_VERSION=v0.21.0
+KSERVE_VERSION=v0.22.0-rc0
 ISTIO_VERSION=1.31.2
 KEDA_VERSION=2.20.2
 OPENTELEMETRY_OPERATOR_VERSION=0.114.1
@@ -1175,6 +1175,7 @@ install_envoy_ai_gateway() {
     fi
 
     log_info "Updating Envoy Gateway ${ENVOY_GATEWAY_VERSION}...to add inference pool addons for Envoy AI Gateway"
+    # Keep Envoy proxies in envoy-gateway-system when the inference pool add-on defaults to GatewayNamespace.
     helm upgrade -i eg oci://docker.io/envoyproxy/gateway-helm \
         --version "${ENVOY_GATEWAY_VERSION}" \
         -n envoy-gateway-system \
@@ -1182,6 +1183,7 @@ install_envoy_ai_gateway() {
         --skip-crds \
         -f https://raw.githubusercontent.com/envoyproxy/ai-gateway/${ENVOY_AI_GATEWAY_VERSION}/manifests/envoy-gateway-values.yaml \
         -f https://raw.githubusercontent.com/envoyproxy/ai-gateway/${ENVOY_AI_GATEWAY_VERSION}/examples/inference-pool/envoy-gateway-values-addon.yaml \
+        --set config.envoyGateway.provider.kubernetes.deploy.type=ControllerNamespace \
         --wait
 
     log_success "Successfully Updated Envoy Gateway ${ENVOY_GATEWAY_VERSION} for Envoy AI Gateway"
@@ -2541,7 +2543,7 @@ spec:
       value: /tmp
     - name: VLLM_WORKER_MULTIPROC_METHOD
       value: spawn
-    image: vllm/vllm-openai:latest
+    image: vllm/vllm-openai:v0.34.0
     name: kserve-container
     readinessProbe:
       failureThreshold: 3
@@ -114121,7 +114123,7 @@ data:
          # mcvImage is the MCV container image used by cache capture and preparation flows.
          "mcvImage": "kserve/kserve-mcv:latest-minimal",
          # prefetchImage is the lightweight helper image used by prefetch Jobs.
-         "prefetchImage": "registry.access.redhat.com/ubi9/ubi-minimal:latest",
+         "prefetchImage": "registry.access.redhat.com/ubi9/ubi-minimal:9.9",
          # runtimeImagePrefetch optionally pulls the captured workload's runtime image on each target node.
          "runtimeImagePrefetch": {
            "enabled": false,
@@ -114248,7 +114250,7 @@ data:
       "defaultNodeGroup": "",
       "jobNamespace": "kserve-kernelcache-jobs",
       "mcvImage": "kserve/kserve-mcv:latest-minimal",
-      "prefetchImage": "registry.access.redhat.com/ubi9/ubi-minimal:latest",
+      "prefetchImage": "registry.access.redhat.com/ubi9/ubi-minimal:9.9",
       "runtimeImagePrefetch": {
         "enabled": false,
         "jobTTLSecondsAfterFinished": 86400

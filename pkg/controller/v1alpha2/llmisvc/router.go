@@ -427,7 +427,7 @@ func (r *LLMISVCReconciler) expectedHTTPRoute(ctx context.Context, llmSvc *v1alp
 	// Every stored shard counts: the gateway may report v1 support or a
 	// v1alpha2 rejection on any of them, and a migrated shard keeps the
 	// whole route migrated.
-	stored, err := managedHTTPRoutes(ctx, r, llmSvc)
+	stored, err := managedHTTPRoutes(ctx, r.Client, llmSvc)
 	if err != nil {
 		logger.Error(err, "failed to list stored HTTPRoute shards for the InferencePool migration check")
 	}

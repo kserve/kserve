@@ -509,7 +509,7 @@ func shardHTTPRouteWithSources(llmSvc *v1alpha2.LLMInferenceService, route *gwap
 // name and controller ownership, never by labels, so an unrelated HTTPRoute
 // carrying the same labels is ignored. Consumers should use
 // status.router.gateways[].httpRoutes rather than names or labels.
-func managedHTTPRoutes(ctx context.Context, c client.Reader, owner metav1.Object) ([]*gwapiv1.HTTPRoute, error) {
+func managedHTTPRoutes(ctx context.Context, c client.Client, owner metav1.Object) ([]*gwapiv1.HTTPRoute, error) {
 	var routes []*gwapiv1.HTTPRoute
 	for i := range constants.MaxHTTPRouteMaxShards {
 		route := &gwapiv1.HTTPRoute{}
@@ -519,7 +519,7 @@ func managedHTTPRoutes(ctx context.Context, c client.Reader, owner metav1.Object
 			if metav1.IsControlledBy(route, owner) {
 				routes = append(routes, route)
 			}
-		case meta.IsNoMatchError(err):
+		case !apierrors.IsNotFound(err) && ignoreMissing(c, err):
 			// Gateway API is not installed, so there are no routes at all.
 			return nil, nil
 		case !apierrors.IsNotFound(err):
@@ -534,7 +534,7 @@ func managedHTTPRoutes(ctx context.Context, c client.Reader, owner metav1.Object
 // current spec produces; pass 0 to delete every additional shard. The base
 // route is handled by the caller.
 func (r *LLMISVCReconciler) deleteStaleHTTPRouteShards(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, keep int) error {
-	routes, err := managedHTTPRoutes(ctx, r, llmSvc)
+	routes, err := managedHTTPRoutes(ctx, r.Client, llmSvc)
 	if err != nil {
 		return err
 	}
@@ -608,7 +608,7 @@ func apiServerVerdict(err error) error {
 // shard costs one dry-run per reconcile and only the shards that differ are
 // written.
 func (r *LLMISVCReconciler) reconcileHTTPRouteShards(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, shards []*gwapiv1.HTTPRoute, sources [][]int) error {
-	stored, err := managedHTTPRoutes(ctx, r, llmSvc)
+	stored, err := managedHTTPRoutes(ctx, r.Client, llmSvc)
 	if err != nil {
 		return err
 	}
