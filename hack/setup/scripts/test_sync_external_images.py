@@ -79,7 +79,9 @@ class TestSyncExternalImages(unittest.TestCase):
 
     def test_chart_values_aligns_mlserver_with_canonical_tag(self):
         out = sync.sync_chart_values(VALUES, IMAGES)
-        self.assertIn("      image: docker.io/seldonio/mlserver\n      tag: 1.7.1\n", out)
+        self.assertIn(
+            "      image: docker.io/seldonio/mlserver\n      tag: 1.7.1\n", out
+        )
         self.assertIn("      tag: 2.6.2\n", out)
         self.assertNotIn("tag: 1.5.0", out)
 

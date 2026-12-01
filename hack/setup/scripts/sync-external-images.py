@@ -48,7 +48,7 @@ def parse_deps(path: Path) -> dict[str, str]:
 def runtime_images(deps: dict[str, str]) -> dict[str, tuple[str, str]]:
     images = {}
     missing = []
-    for prefix, names in RUNTIMES.items():
+    for prefix, _names in RUNTIMES.items():
         image = deps.get(f"{prefix}_IMAGE")
         tag = deps.get(f"{prefix}_TAG")
         if not image or tag is None or tag == "":
