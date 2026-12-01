@@ -23,8 +23,7 @@ spec:
     name: v1alpha2
     schema:
       openAPIV3Schema:
-        description: InferenceModelRewrite is the Schema for the InferenceModelRewrite
-          API.
+        description: InferenceModelRewrite is the Schema for the InferenceModelRewrite API.
         properties:
           apiVersion:
             description: |-
@@ -80,8 +79,7 @@ spec:
                   properties:
                     matches:
                       items:
-                        description: Match defines the criteria for matching the LLM
-                          requests.
+                        description: Match defines the criteria for matching the LLM requests.
                         properties:
                           model:
                             description: |-
@@ -97,8 +95,7 @@ spec:
                                 - Exact
                                 type: string
                               value:
-                                description: Value is the model name string to match
-                                  against.
+                                description: Value is the model name string to match against.
                                 minLength: 1
                                 type: string
                             required:
@@ -110,8 +107,7 @@ spec:
                       type: array
                     targets:
                       items:
-                        description: TargetModel defines a weighted model destination
-                          for traffic distribution.
+                        description: TargetModel defines a weighted model destination for traffic distribution.
                         properties:
                           modelRewrite:
                             type: string
@@ -146,8 +142,7 @@ spec:
             - rules
             type: object
           status:
-            description: InferenceModelRewriteStatus defines the observed state of
-              InferenceModelRewrite.
+            description: InferenceModelRewriteStatus defines the observed state of InferenceModelRewrite.
             properties:
               conditions:
                 default:
@@ -163,8 +158,7 @@ spec:
 
                   * "Accepted"
                 items:
-                  description: Condition contains details for one aspect of the current
-                    state of this API Resource.
+                  description: Condition contains details for one aspect of the current state of this API Resource.
                   properties:
                     lastTransitionTime:
                       description: |-
@@ -335,16 +329,14 @@ spec:
                   in the namespace is not a supported objective.
                 properties:
                   matchExpressions:
-                    description: matchExpressions is a list of label selector requirements.
-                      The requirements are ANDed.
+                    description: matchExpressions is a list of label selector requirements. The requirements are ANDed.
                     items:
                       description: |-
                         A label selector requirement is a selector that contains values, a key, and an operator that
                         relates the key and values.
                       properties:
                         key:
-                          description: key is the label key that the selector applies
-                            to.
+                          description: key is the label key that the selector applies to.
                           type: string
                         operator:
                           description: |-
@@ -379,8 +371,7 @@ spec:
                 x-kubernetes-map-type: atomic
                 x-kubernetes-validations:
                 - message: poolSelector must not be empty
-                  rule: (has(self.matchLabels) && size(self.matchLabels) > 0) || (has(self.matchExpressions)
-                    && size(self.matchExpressions) > 0)
+                  rule: (has(self.matchLabels) && size(self.matchLabels) > 0) || (has(self.matchExpressions) && size(self.matchExpressions) > 0)
               priority:
                 description: |-
                   Priority defines how important it is to serve the request compared to other requests in the same pool.
@@ -412,8 +403,7 @@ spec:
 
                   * "Accepted"
                 items:
-                  description: Condition contains details for one aspect of the current
-                    state of this API Resource.
+                  description: Condition contains details for one aspect of the current state of this API Resource.
                   properties:
                     lastTransitionTime:
                       description: |-
@@ -491,8 +481,7 @@ spec:
     name: v1alpha2
     schema:
       openAPIV3Schema:
-        description: InferenceObjective is the Schema for the InferenceObjectives
-          API.
+        description: InferenceObjective is the Schema for the InferenceObjectives API.
         properties:
           apiVersion:
             description: |-
@@ -528,8 +517,7 @@ spec:
               in v1. poolRef is exclusive with poolRefs and poolSelector.
             properties:
               poolRef:
-                description: PoolRef is a reference to the inference pool, the pool
-                  must exist in the same namespace.
+                description: PoolRef is a reference to the inference pool, the pool must exist in the same namespace.
                 properties:
                   group:
                     default: inference.networking.k8s.io
@@ -597,16 +585,14 @@ spec:
                   in the namespace is not a supported objective.
                 properties:
                   matchExpressions:
-                    description: matchExpressions is a list of label selector requirements.
-                      The requirements are ANDed.
+                    description: matchExpressions is a list of label selector requirements. The requirements are ANDed.
                     items:
                       description: |-
                         A label selector requirement is a selector that contains values, a key, and an operator that
                         relates the key and values.
                       properties:
                         key:
-                          description: key is the label key that the selector applies
-                            to.
+                          description: key is the label key that the selector applies to.
                           type: string
                         operator:
                           description: |-
@@ -641,8 +627,7 @@ spec:
                 x-kubernetes-map-type: atomic
                 x-kubernetes-validations:
                 - message: poolSelector must not be empty
-                  rule: (has(self.matchLabels) && size(self.matchLabels) > 0) || (has(self.matchExpressions)
-                    && size(self.matchExpressions) > 0)
+                  rule: (has(self.matchLabels) && size(self.matchLabels) > 0) || (has(self.matchExpressions) && size(self.matchExpressions) > 0)
               priority:
                 description: |-
                   Priority defines how important it is to serve the request compared to other requests in the same pool.
@@ -664,8 +649,7 @@ spec:
             - message: one of poolRef, poolRefs or poolSelector must be set
               rule: has(self.poolRef) || has(self.poolRefs) || has(self.poolSelector)
             - message: poolRef cannot be combined with poolRefs or poolSelector
-              rule: '!(has(self.poolRef) && self.poolRef.name != "" && (has(self.poolRefs)
-                || has(self.poolSelector)))'
+              rule: '!(has(self.poolRef) && self.poolRef.name != "" && (has(self.poolRefs) || has(self.poolSelector)))'
           status:
             description: InferenceObjectiveStatus defines the observed state of InferenceObjective
             properties:
@@ -683,8 +667,7 @@ spec:
 
                   * "Accepted"
                 items:
-                  description: Condition contains details for one aspect of the current
-                    state of this API Resource.
+                  description: Condition contains details for one aspect of the current state of this API Resource.
                   properties:
                     lastTransitionTime:
                       description: |-
@@ -882,8 +865,7 @@ spec:
                 - name
                 type: object
                 x-kubernetes-validations:
-                - message: port is required when kind is 'Service' or unspecified
-                    (defaults to 'Service')
+                - message: port is required when kind is 'Service' or unspecified (defaults to 'Service')
                   rule: self.kind != 'Service' || has(self.port)
               selector:
                 description: |-
@@ -929,8 +911,7 @@ spec:
                   Every port will be treated as a distinctive endpoint by EPP,
                   addressable as a 'podIP:portNumber' combination.
                 items:
-                  description: Port defines the network port that will be exposed
-                    by this InferencePool.
+                  description: Port defines the network port that will be exposed by this InferencePool.
                   properties:
                     number:
                       description: |-
@@ -969,8 +950,7 @@ spec:
                   A maximum of 32 parents will be represented in this list. When the list is empty,
                   it indicates that the InferencePool is not associated with any parents.
                 items:
-                  description: ParentStatus defines the observed state of InferencePool
-                    from a Parent, i.e. Gateway.
+                  description: ParentStatus defines the observed state of InferencePool from a Parent, i.e. Gateway.
                   properties:
                     conditions:
                       description: |-
@@ -983,8 +963,7 @@ spec:
                         * "Accepted"
                         * "ResolvedRefs"
                       items:
-                        description: Condition contains details for one aspect of
-                          the current state of this API Resource.
+                        description: Condition contains details for one aspect of the current state of this API Resource.
                         properties:
                           lastTransitionTime:
                             description: |-
@@ -1018,8 +997,7 @@ spec:
                             pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
                             type: string
                           status:
-                            description: status of the condition, one of True, False,
-                              Unknown.
+                            description: status of the condition, one of True, False, Unknown.
                             enum:
                             - "True"
                             - "False"
@@ -1171,8 +1149,7 @@ spec:
             description: InferencePoolSpec defines the desired state of InferencePool
             properties:
               extensionRef:
-                description: Extension configures an endpoint picker as an extension
-                  service.
+                description: Extension configures an endpoint picker as an extension service.
                 properties:
                   failureMode:
                     default: FailClose
@@ -1291,8 +1268,7 @@ spec:
                    - Add the parent when the controller will no longer manage the InferencePool
                      and no other parents exist.
                 items:
-                  description: PoolStatus defines the observed state of InferencePool
-                    from a Gateway.
+                  description: PoolStatus defines the observed state of InferencePool from a Gateway.
                   properties:
                     conditions:
                       default:
@@ -1309,8 +1285,7 @@ spec:
                         * "Accepted"
                         * "ResolvedRefs"
                       items:
-                        description: Condition contains details for one aspect of
-                          the current state of this API Resource.
+                        description: Condition contains details for one aspect of the current state of this API Resource.
                         properties:
                           lastTransitionTime:
                             description: |-
@@ -1344,8 +1319,7 @@ spec:
                             pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
                             type: string
                           status:
-                            description: status of the condition, one of True, False,
-                              Unknown.
+                            description: status of the condition, one of True, False, Unknown.
                             enum:
                             - "True"
                             - "False"
@@ -1369,8 +1343,7 @@ spec:
                       - type
                       x-kubernetes-list-type: map
                     parentRef:
-                      description: GatewayRef indicates the gateway that observed
-                        state of InferencePool.
+                      description: GatewayRef indicates the gateway that observed state of InferencePool.
                       properties:
                         group:
                           default: gateway.networking.k8s.io
@@ -1883,13 +1856,6 @@ spec:
           initialDelaySeconds: 30
           periodSeconds: 5
           timeoutSeconds: 5
-        resources:
-          limits:
-            cpu: 500m
-            memory: 300Mi
-          requests:
-            cpu: 100m
-            memory: 300Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:

@@ -4,8 +4,14 @@ SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 
 source "${SCRIPT_DIR}/../common.sh"
 
+# Resource defaults come from values.yaml. Keeping them in the base would
+# restore keys Helm removes for null overrides during the template deep merge.
+strip_container_resources() {
+  yq --yaml-compact-seq-indent 'del(select(.kind == "Deployment" or .kind == "DaemonSet").spec.template.spec.containers[] | select(.name == "manager" or .name == "kube-rbac-proxy").resources)'
+}
+
 # KServe and Common
-kustomize build ${REPO_ROOT}/config/default > ${REPO_ROOT}/charts/kserve-resources/files/kserve/resources.yaml
+kustomize build ${REPO_ROOT}/config/default | strip_container_resources > ${REPO_ROOT}/charts/kserve-resources/files/kserve/resources.yaml
 kustomize build ${REPO_ROOT}/config/certmanager > ${REPO_ROOT}/charts/kserve-resources/files/common/certmanager.yaml
 kustomize build ${REPO_ROOT}/config/configmap > ${REPO_ROOT}/charts/kserve-resources/files/common/configmap.yaml
 
@@ -14,7 +20,7 @@ kustomize build ${REPO_ROOT}/config/llmisvcconfig > ${REPO_ROOT}/charts/kserve-r
 kustomize build ${REPO_ROOT}/config/runtimes > ${REPO_ROOT}/charts/kserve-runtime-configs/files/runtimes/resources.yaml
 
 # LLMISVC and Common
-kustomize build ${REPO_ROOT}/config/llmisvc > ${REPO_ROOT}/charts/kserve-llmisvc-resources/files/llmisvc/resources.yaml
+kustomize build ${REPO_ROOT}/config/llmisvc | strip_container_resources > ${REPO_ROOT}/charts/kserve-llmisvc-resources/files/llmisvc/resources.yaml
 kustomize build ${REPO_ROOT}/config/certmanager > ${REPO_ROOT}/charts/kserve-llmisvc-resources/files/common/certmanager.yaml
 kustomize build ${REPO_ROOT}/config/configmap > ${REPO_ROOT}/charts/kserve-llmisvc-resources/files/common/configmap.yaml
 
@@ -25,7 +31,7 @@ kustomize build ${REPO_ROOT}/config/storagecontainers > ${REPO_ROOT}/charts/kser
 echo "✅ Built storagecontainer resources"
 
 # LocalModel and Common
-kustomize build ${REPO_ROOT}/config/overlays/charts-localmodel > ${REPO_ROOT}/charts/kserve-localmodel-resources/files/resources.yaml
+kustomize build ${REPO_ROOT}/config/overlays/charts-localmodel | strip_container_resources > ${REPO_ROOT}/charts/kserve-localmodel-resources/files/resources.yaml
 
 # Generate values.yaml from common sections
 echo "Generating values.yaml files from common sections..."

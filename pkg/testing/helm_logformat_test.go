@@ -71,6 +71,63 @@ func TestControllerLogFormatHelmRender(t *testing.T) {
 	})
 }
 
+func TestControllerResourcesHelmRender(t *testing.T) {
+	helm, err := exec.LookPath("helm")
+	if err != nil {
+		t.Skip("helm not available")
+	}
+
+	for _, target := range []struct {
+		chart, kind, name, values, defaultCPU string
+	}{
+		{"kserve-resources", "Deployment", "kserve-controller-manager", "kserve.controller.resources", "100m"},
+		{"kserve-llmisvc-resources", "Deployment", "llmisvc-controller-manager", "kserve.llmisvc.controller.resources", "500m"},
+		{"kserve-localmodel-resources", "Deployment", "kserve-localmodel-controller-manager", "kserve.localmodel.controller.resources", "100m"},
+		{"kserve-localmodel-resources", "DaemonSet", "kserve-localmodelnode-agent", "kserve.localmodelnode.controller.resources", "100m"},
+		{"kserve-localmodel-resources", "DaemonSet", "kserve-kernelcachenode-agent", "kserve.kernelcachenode.controller.resources", "100m"},
+	} {
+		t.Run(target.name, func(t *testing.T) {
+			for _, tc := range []struct {
+				name, override, cpu string
+			}{
+				{"defaults", "", target.defaultCPU},
+				{"custom CPU limit", ".limits.cpu=750m", "750m"},
+				{"remove CPU limit", ".limits.cpu=null", ""},
+				{"remove limits", ".limits=null", ""},
+				{"remove resources", "=null", ""},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					var sets []string
+					if tc.override != "" {
+						sets = append(sets, target.values+tc.override)
+					}
+					manifest := renderChart(t, helm, ProjectRoot(), "charts/"+target.chart, sets...)
+					container := managerContainer(t, manifest, target.kind, target.name)
+					if tc.name == "remove resources" {
+						require.Empty(t, container["resources"])
+						return
+					}
+					cpu, _, err := unstructured.NestedString(container, "resources", "limits", "cpu")
+					require.NoError(t, err)
+					require.Equal(t, tc.cpu, cpu)
+					requests, found, err := unstructured.NestedMap(container, "resources", "requests")
+					require.NoError(t, err)
+					require.True(t, found)
+					require.NotEmpty(t, requests["cpu"])
+					require.NotEmpty(t, requests["memory"])
+					limits, _, err := unstructured.NestedMap(container, "resources", "limits")
+					require.NoError(t, err)
+					if tc.name == "remove limits" {
+						require.Empty(t, limits)
+					} else {
+						require.Equal(t, "300Mi", limits["memory"])
+					}
+				})
+			}
+		})
+	}
+}
+
 func renderChart(t *testing.T, helm, root, chart string, sets ...string) []byte {
 	t.Helper()
 
@@ -107,6 +164,14 @@ func requireLogFormat(t *testing.T, manifest []byte, kind, name, want string) {
 func managerArgs(t *testing.T, manifest []byte, kind, name string) []string {
 	t.Helper()
 
+	args, _, err := unstructured.NestedStringSlice(managerContainer(t, manifest, kind, name), "args")
+	require.NoError(t, err)
+	return args
+}
+
+func managerContainer(t *testing.T, manifest []byte, kind, name string) map[string]any {
+	t.Helper()
+
 	decoder := utilyaml.NewYAMLOrJSONDecoder(bytes.NewReader(manifest), 4096)
 	for {
 		obj := map[string]any{}
@@ -133,12 +198,7 @@ func managerArgs(t *testing.T, manifest []byte, kind, name string) []string {
 			if cm["name"] != "manager" {
 				continue
 			}
-			args, found, err := unstructured.NestedStringSlice(cm, "args")
-			require.NoError(t, err)
-			if !found {
-				return nil
-			}
-			return args
+			return cm
 		}
 		t.Fatalf("%s %s has no manager container", kind, name)
 	}
