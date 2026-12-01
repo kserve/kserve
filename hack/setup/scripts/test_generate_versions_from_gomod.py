@@ -64,5 +64,42 @@ class TestEnsureHelmRepo(unittest.TestCase):
         sleep.assert_has_calls([unittest.mock.call(2), unittest.mock.call(2)])
 
 
+class TestLlmdVersion(unittest.TestCase):
+    def test_prefers_llmd_version_over_the_old_name(self):
+        version = generate_versions.resolve_llmd_version(
+            {"LLMD_VERSION": "v1.2.3", "LLMD_ROUTER_VERSION": "v0.9.0"}
+        )
+        self.assertEqual(version, "v1.2.3")
+
+    def test_accepts_the_old_router_name(self):
+        version = generate_versions.resolve_llmd_version(
+            {"LLMD_ROUTER_VERSION": "v1.0.0"}
+        )
+        self.assertEqual(version, "v1.0.0")
+
+    def test_rejects_a_missing_pin(self):
+        with self.assertRaises(ValueError):
+            generate_versions.resolve_llmd_version({})
+
+    def test_managed_section_writes_llmd_version(self):
+        section = "".join(
+            generate_versions.managed_versions_section(
+                {
+                    "ISTIO_VERSION": "1.2.3",
+                    "KEDA_VERSION": "2.3.4",
+                    "OPENTELEMETRY_OPERATOR_VERSION": "0.5.6",
+                    "LWS_VERSION": "v1.0.0",
+                    "GATEWAY_API_VERSION": "v1.6.2",
+                    "GIE_VERSION": "v1.6.2",
+                },
+                "v1.0.0",
+            )
+        )
+        self.assertIn("LLMD_VERSION=v1.0.0\n", section)
+        self.assertNotIn("LLMD_ROUTER_VERSION", section)
+        self.assertTrue(section.startswith("# START\n"))
+        self.assertTrue(section.endswith("# END\n"))
+
+
 if __name__ == "__main__":
     unittest.main()
