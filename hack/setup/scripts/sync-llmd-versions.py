@@ -53,8 +53,11 @@ SCAN_DIRS = (
 SCHEDULER_CONFIG = Path("config/llmisvcconfig/config-llm-scheduler.yaml")
 
 TEXT_SUFFIXES = {".yaml", ".yml"}
+# The tail must not continue the tag. A bare `(?!@)` still matches v1.0.0-rc.1,
+# and it matches the first digits of v0.10.12@sha256, rewriting a pinned build.
 RELEASE_TAG = re.compile(
-    r"(?P<repo>ghcr\.io/llm-d/llm-d-[A-Za-z0-9-]+):v(?P<ver>\d+\.\d+\.\d+)(?!@)"
+    r"(?P<repo>ghcr\.io/llm-d/llm-d-[A-Za-z0-9-]+)"
+    r":v(?P<ver>\d+\.\d+\.\d+)(?![0-9A-Za-z@._+-])"
 )
 VERSION_ANNOTATION = re.compile(r'("app\.kubernetes\.io/version":\s*")([^"]+)(")')
 LLMD_VERSION = re.compile(r"^v\d+\.\d+\.\d+$")

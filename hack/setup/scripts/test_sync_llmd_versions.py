@@ -46,6 +46,12 @@ containers:
     image: ghcr.io/llm-d/llm-d-inference-sim-dev:1d5ad96
   - name: digested
     image: ghcr.io/llm-d/llm-d-inference-sim:v0.10.0@sha256:abc
+  - name: digested-multidigit
+    image: ghcr.io/llm-d/llm-d-inference-sim:v0.10.12@sha256:abc
+  - name: prerelease
+    image: ghcr.io/llm-d/llm-d-inference-sim:v1.0.0-rc.1
+  - name: multidigit
+    image: ghcr.io/llm-d/llm-d-inference-sim:v0.10.12
 """
 
 FROZEN = """\
@@ -98,6 +104,11 @@ class TestSyncLlmdVersions(unittest.TestCase):
             self.assertIn(
                 "ghcr.io/llm-d/llm-d-inference-sim:v0.10.0@sha256:abc", sample
             )
+            self.assertIn(
+                "ghcr.io/llm-d/llm-d-inference-sim:v0.10.12@sha256:abc", sample
+            )
+            self.assertIn("ghcr.io/llm-d/llm-d-inference-sim:v1.0.0-rc.1", sample)
+            self.assertNotIn("llm-d-inference-sim:v0.10.12\n", sample)
 
             self.assertEqual(frozen, FROZEN)
             self.assertEqual(
