@@ -47,11 +47,16 @@ import (
 //
 // A rejection of the rules is returned as *v1alpha2.InlineRouteRejectedError;
 // any other error means the rules could not be checked and is worth a retry.
-func NewInlineRouteDryRun(c client.Client) v1alpha2.InlineRouteDryRunFunc {
+//
+// reader looks up the stored shard. Pass an uncached reader (the manager's
+// API reader): webhooks are served by every replica, while the HTTPRoute
+// informer only runs on the elected controller, so a cached read on a
+// standby fails with ErrResourceNotCached. writer sends the dry-runs.
+func NewInlineRouteDryRun(reader client.Reader, writer client.Writer) v1alpha2.InlineRouteDryRunFunc {
 	return func(ctx context.Context, namespace, name string, spec *gwapiv1.HTTPRouteSpec) error {
 		routes, sources := packInlineRouteForValidation(namespace, name, spec)
 		for i, route := range routes {
-			err := dryRunInlineRouteShard(ctx, c, route)
+			err := dryRunInlineRouteShard(ctx, reader, writer, route)
 			switch {
 			case err == nil, isQuotaExceeded(err):
 				continue
@@ -71,15 +76,15 @@ func NewInlineRouteDryRun(c client.Client) v1alpha2.InlineRouteDryRunFunc {
 
 // dryRunInlineRouteShard dry-run updates route over the stored HTTPRoute of
 // the same name, or dry-run creates it when there is none.
-func dryRunInlineRouteShard(ctx context.Context, c client.Client, route *gwapiv1.HTTPRoute) error {
+func dryRunInlineRouteShard(ctx context.Context, reader client.Reader, writer client.Writer, route *gwapiv1.HTTPRoute) error {
 	stored := &gwapiv1.HTTPRoute{}
-	err := c.Get(ctx, client.ObjectKeyFromObject(route), stored)
+	err := reader.Get(ctx, client.ObjectKeyFromObject(route), stored)
 	switch {
 	case err == nil:
 		stored.Spec = route.Spec
-		return c.Update(ctx, stored, client.DryRunAll)
+		return writer.Update(ctx, stored, client.DryRunAll)
 	case apierrors.IsNotFound(err):
-		return c.Create(ctx, route, client.DryRunAll)
+		return writer.Create(ctx, route, client.DryRunAll)
 	default:
 		return err
 	}

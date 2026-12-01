@@ -74,7 +74,7 @@ func TestInlineRouteDryRun(t *testing.T) {
 					return nil
 				},
 			}).Build()
-		require.NoError(t, NewInlineRouteDryRun(c)(t.Context(), "ns", "svc", spec))
+		require.NoError(t, NewInlineRouteDryRun(c, c)(t.Context(), "ns", "svc", spec))
 		require.Len(t, created, 2)
 	})
 
@@ -88,7 +88,7 @@ func TestInlineRouteDryRun(t *testing.T) {
 					return nil
 				},
 			}).Build()
-		err := NewInlineRouteDryRun(c)(t.Context(), "ns", "svc", spec)
+		err := NewInlineRouteDryRun(c, c)(t.Context(), "ns", "svc", spec)
 		require.ErrorContains(t, err, "inline route rules 16-19")
 		var rejected *v1alpha2.InlineRouteRejectedError
 		require.ErrorAs(t, err, &rejected, "a rejection of the rules is a spec error")
@@ -114,8 +114,32 @@ func TestInlineRouteDryRun(t *testing.T) {
 					return nil
 				},
 			}).Build()
-		require.NoError(t, NewInlineRouteDryRun(c)(t.Context(), "ns", "svc", spec),
+		require.NoError(t, NewInlineRouteDryRun(c, c)(t.Context(), "ns", "svc", spec),
 			"a create rejected only by quota says nothing about the rules")
+		require.Equal(t, []string{"svc-kserve-route"}, updates)
+		require.Equal(t, []string{"svc-kserve-route-1"}, creates)
+	})
+
+	t.Run("the stored shard is read through the reader, not the writer", func(t *testing.T) {
+		stored := &gwapiv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Name: "svc-kserve-route", Namespace: "ns"}}
+		reader := fake.NewClientBuilder().WithScheme(invalidRouteScheme(t)).WithRESTMapper(restMapper).WithObjects(stored).Build()
+		var creates, updates []string
+		// A standby replica's cached client has no HTTPRoute informer.
+		writer := fake.NewClientBuilder().WithScheme(invalidRouteScheme(t)).WithRESTMapper(restMapper).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+					return errors.New("the writer must not be read")
+				},
+				Create: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.CreateOption) error {
+					creates = append(creates, obj.GetName())
+					return nil
+				},
+				Update: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.UpdateOption) error {
+					updates = append(updates, obj.GetName())
+					return nil
+				},
+			}).Build()
+		require.NoError(t, NewInlineRouteDryRun(reader, writer)(t.Context(), "ns", "svc", spec))
 		require.Equal(t, []string{"svc-kserve-route"}, updates)
 		require.Equal(t, []string{"svc-kserve-route-1"}, creates)
 	})
@@ -127,7 +151,7 @@ func TestInlineRouteDryRun(t *testing.T) {
 					return apierrors.NewTimeoutError("request timed out", 1)
 				},
 			}).Build()
-		err := NewInlineRouteDryRun(c)(t.Context(), "ns", "svc", spec)
+		err := NewInlineRouteDryRun(c, c)(t.Context(), "ns", "svc", spec)
 		require.Error(t, err)
 		var rejected *v1alpha2.InlineRouteRejectedError
 		require.False(t, errors.As(err, &rejected), "a timeout must stay retryable: %v", err)
@@ -140,6 +164,6 @@ func TestInlineRouteDryRun(t *testing.T) {
 					return &meta.NoKindMatchError{GroupKind: schema.GroupKind{Group: httpRouteGV.Group, Kind: "HTTPRoute"}}
 				},
 			}).Build()
-		require.NoError(t, NewInlineRouteDryRun(c)(t.Context(), "ns", "svc", spec))
+		require.NoError(t, NewInlineRouteDryRun(c, c)(t.Context(), "ns", "svc", spec))
 	})
 }
