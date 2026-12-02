@@ -9148,10 +9148,6 @@ spec:
                               type: string
                             lora:
                               x-kubernetes-preserve-unknown-fields: true
-                            minReplicas:
-                              format: int32
-                              minimum: 0
-                              type: integer
                             name:
                               type: string
                             uri:
@@ -34938,10 +34934,6 @@ spec:
                               type: object
                             lora:
                               x-kubernetes-preserve-unknown-fields: true
-                            minReplicas:
-                              format: int32
-                              minimum: 0
-                              type: integer
                             name:
                               type: string
                             uri:
@@ -60824,10 +60816,6 @@ spec:
                               type: string
                             lora:
                               x-kubernetes-preserve-unknown-fields: true
-                            minReplicas:
-                              format: int32
-                              minimum: 0
-                              type: integer
                             name:
                               type: string
                             uri:
@@ -87497,10 +87485,6 @@ spec:
                               type: object
                             lora:
                               x-kubernetes-preserve-unknown-fields: true
-                            minReplicas:
-                              format: int32
-                              minimum: 0
-                              type: integer
                             name:
                               type: string
                             uri:
