@@ -1446,6 +1446,91 @@ func TestMergeSpecs(t *testing.T) {
 	}
 }
 
+func TestMergeSpecsSchedulerEnvOverrideReplacesBaseEnvVar(t *testing.T) {
+	base := v1alpha2.LLMInferenceServiceSpec{
+		Router: &v1alpha2.RouterSpec{
+			Scheduler: &v1alpha2.SchedulerSpec{
+				Template: &corev1.PodSpec{
+					Containers: []corev1.Container{
+						{
+							Name: "main",
+							Args: []string{"--keep-me"},
+							Env: []corev1.EnvVar{{
+								Name: "GOMEMLIMIT",
+								ValueFrom: &corev1.EnvVarSource{
+									ResourceFieldRef: &corev1.ResourceFieldSelector{
+										Resource: "limits.memory",
+										Divisor:  resource.MustParse("1"),
+									},
+								},
+							}},
+						},
+						{
+							Name: "sidecar",
+							Env: []corev1.EnvVar{{
+								Name: "GOMEMLIMIT",
+								ValueFrom: &corev1.EnvVarSource{
+									ResourceFieldRef: &corev1.ResourceFieldSelector{
+										Resource: "limits.memory",
+										Divisor:  resource.MustParse("1"),
+									},
+								},
+							}},
+						},
+					},
+				},
+			},
+		},
+	}
+	override := v1alpha2.LLMInferenceServiceSpec{
+		Router: &v1alpha2.RouterSpec{
+			Scheduler: &v1alpha2.SchedulerSpec{
+				Template: &corev1.PodSpec{
+					Containers: []corev1.Container{{
+						Name: "main",
+						Env: []corev1.EnvVar{{
+							Name:  "GOMEMLIMIT",
+							Value: "8GiB",
+						}},
+					}},
+				},
+			},
+		},
+	}
+
+	got, err := llmisvc.MergeSpecs(t.Context(), base, override)
+	if err != nil {
+		t.Fatalf("MergeSpecs() error = %v", err)
+	}
+
+	container := got.Router.Scheduler.Template.Containers[0]
+	if !slices.Contains(container.Args, "--keep-me") {
+		t.Errorf("args = %q, want base args preserved", container.Args)
+	}
+	if !slices.Contains(container.Env, corev1.EnvVar{Name: "GOMEMLIMIT", Value: "8GiB"}) {
+		t.Errorf("env = %#v, want the user value to replace the base EnvVar", container.Env)
+	}
+	for _, env := range container.Env {
+		if env.Name == "GOMEMLIMIT" && env.ValueFrom != nil {
+			t.Errorf("GOMEMLIMIT = %#v, want valueFrom removed when the user sets value", env)
+		}
+	}
+
+	sidecar := got.Router.Scheduler.Template.Containers[1]
+	var sidecarGOMEMLIMIT *corev1.EnvVar
+	for i := range sidecar.Env {
+		if sidecar.Env[i].Name == "GOMEMLIMIT" {
+			sidecarGOMEMLIMIT = &sidecar.Env[i]
+			break
+		}
+	}
+	if sidecarGOMEMLIMIT == nil || sidecarGOMEMLIMIT.ValueFrom == nil ||
+		sidecarGOMEMLIMIT.ValueFrom.ResourceFieldRef == nil ||
+		sidecarGOMEMLIMIT.ValueFrom.ResourceFieldRef.Resource != "limits.memory" {
+		t.Errorf("sidecar GOMEMLIMIT = %#v, want its limits.memory valueFrom preserved", sidecarGOMEMLIMIT)
+	}
+}
+
 func TestGetWorkloadLabelSelectorUsedAsDefaultPoolSelector(t *testing.T) {
 	// Verify that GetWorkloadLabelSelector returns the labels used as default
 	// InferencePool selector in combineBaseRefsConfig (config_merge.go:232-244).
@@ -3276,6 +3361,20 @@ spec:
               - '{{ if .GlobalConfig.TLSCipherSuites }}--tls-cipher-suites={{ .GlobalConfig.TLSCipherSuites }}{{ else }}__KSERVE_OMIT_ARG__{{ end }}'
 `
 
+const eppMaxRequestBodySizeSchedulerFixture = `apiVersion: serving.kserve.io/v1alpha1
+kind: LLMInferenceServiceConfig
+metadata:
+  name: test
+spec:
+  router:
+    scheduler:
+      template:
+        containers:
+          - name: main
+            args:
+              - '{{ eppMaxRequestBodySizeArg .GlobalConfig.EPPMaxRequestBodySize }}'
+`
+
 const tlsProfileVLLMFixture = `apiVersion: serving.kserve.io/v1alpha1
 kind: LLMInferenceServiceConfig
 metadata:
@@ -3492,6 +3591,47 @@ func TestReplaceVariables_TLSProfileScheduler(t *testing.T) {
 				if args[i] != want {
 					t.Errorf("arg[%d] = %q, want %q", i, args[i], want)
 				}
+			}
+		})
+	}
+}
+
+func TestReplaceVariables_EPPMaxRequestBodySize(t *testing.T) {
+	tests := []struct {
+		name string
+		size string
+		want []string
+	}{
+		{
+			name: "unset omits the flag",
+			want: []string{},
+		},
+		{
+			name: "configured size renders one flag",
+			size: "64MiB",
+			want: []string{"--max-request-body-size=64MiB"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			preset := &v1alpha2.LLMInferenceServiceConfig{}
+			if err := yaml.Unmarshal([]byte(eppMaxRequestBodySizeSchedulerFixture), preset); err != nil {
+				t.Fatalf("failed to unmarshal fixture: %v", err)
+			}
+
+			got, err := llmisvc.ReplaceVariables(
+				&v1alpha2.LLMInferenceService{},
+				preset,
+				&llmisvc.Config{EPPMaxRequestBodySize: tt.size},
+			)
+			if err != nil {
+				t.Fatalf("ReplaceVariables() error = %v", err)
+			}
+
+			args := got.Spec.Router.Scheduler.Template.Containers[0].Args
+			if diff := cmp.Diff(tt.want, args); diff != "" {
+				t.Errorf("args diff (-want +got):\n%s", diff)
 			}
 		})
 	}

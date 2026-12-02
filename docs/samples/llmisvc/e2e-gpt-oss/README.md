@@ -30,6 +30,20 @@ For this guide you also need:
 - Optional: Envoy-based [Gateway API](https://gateway-api.sigs.k8s.io/) and AIGatewayRoute for the AI gateway
 - Optional: Prometheus + Grafana for metrics
 
+### EPP memory and request body limits
+
+The default scheduler preset sets the EPP's `GOMEMLIMIT` environment variable to 90% of its own `limits.memory`, leaving 10% for memory the Go runtime does not track. The preset uses a `16Gi` limit, which renders `GOMEMLIMIT=15461882266` bytes. If you override the scheduler memory limit, `GOMEMLIMIT` follows 90% of the new limit. If you set `GOMEMLIMIT` yourself in `spec.router.scheduler.template`, your value wins. Use Go runtime syntax such as `8GiB` or a byte count.
+
+Omitting `GOMEMLIMIT` from a custom `spec.router.scheduler.template` does not disable it: the template is merged with the preset, so the inherited value remains. To disable the soft limit, explicitly set `GOMEMLIMIT` to Go's default, `9223372036854775807` bytes.
+
+KServe can also cap the EPP request body size cluster-wide. Edit the `ingress` object in the `inferenceservice-config` ConfigMap and add:
+
+```json
+"llmInferenceServiceEPPMaxRequestBodySize": "64MiB"
+```
+
+The value must be a positive whole-byte Kubernetes quantity, optionally with a trailing `B`. For example, `64Mi` and `64MiB` mean 67,108,864 bytes, while `64M` and `64MB` mean 64,000,000 bytes. Plain `16` means 16 bytes. Zero, negative, fractional, and invalid-unit values are rejected when KServe loads the ConfigMap. When the key is absent, KServe omits `--max-request-body-size` and the EPP has no body-size limit.
+
 ---
 
 ## 1. Create namespace

@@ -104,7 +104,7 @@ func TestPresetFiles(t *testing.T) {
 							InitContainers: []corev1.Container{
 								{
 									Name:  "llm-d-routing-sidecar",
-									Image: "ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.0.0",
+									Image: "ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.1.0",
 									Command: []string{
 										"/app/pd-sidecar",
 										"--port=8000",
@@ -192,7 +192,7 @@ func TestPresetFiles(t *testing.T) {
 							Containers: []corev1.Container{
 								{
 									Name:  "main",
-									Image: "ghcr.io/llm-d/llm-d-cuda:v0.9.0",
+									Image: "ghcr.io/llm-d/llm-d-cuda:v1.1.0",
 									Ports: []corev1.ContainerPort{
 										{
 											ContainerPort: 8001,
@@ -343,7 +343,7 @@ func TestPresetFiles(t *testing.T) {
 							Containers: []corev1.Container{
 								{
 									Name:  "main",
-									Image: "ghcr.io/llm-d/llm-d-cuda:v0.9.0",
+									Image: "ghcr.io/llm-d/llm-d-cuda:v1.1.0",
 									Ports: []corev1.ContainerPort{
 										{
 											ContainerPort: 8001,
@@ -482,7 +482,7 @@ func TestPresetFiles(t *testing.T) {
 							Containers: []corev1.Container{
 								{
 									Name:  "main",
-									Image: "ghcr.io/llm-d/llm-d-cuda:v0.9.0",
+									Image: "ghcr.io/llm-d/llm-d-cuda:v1.1.0",
 									Ports: []corev1.ContainerPort{
 										{
 											ContainerPort: 8000,
@@ -1251,6 +1251,46 @@ func TestPresetRenderingInvariants(t *testing.T) {
 
 	if checked == 0 {
 		t.Fatal("no presets checked")
+	}
+}
+
+func TestSchedulerPresetRendersGOMEMLIMITFromMemoryLimit(t *testing.T) {
+	filePath := filepath.Join(
+		kservetesting.ProjectRoot(),
+		"config", "llmisvcconfig", "config-llm-scheduler.yaml",
+	)
+	data, err := os.ReadFile(filepath.Clean(filePath))
+	if err != nil {
+		t.Fatalf("Failed to read config-llm-scheduler.yaml: %v", err)
+	}
+	config := loadConfig(t, data, filePath)
+
+	var main *corev1.Container
+	for i := range config.Spec.Router.Scheduler.Template.Containers {
+		if config.Spec.Router.Scheduler.Template.Containers[i].Name == "main" {
+			main = &config.Spec.Router.Scheduler.Template.Containers[i]
+			break
+		}
+	}
+	if main == nil {
+		t.Fatal("Expected a main container in the scheduler preset")
+	}
+
+	var env *corev1.EnvVar
+	for i := range main.Env {
+		if main.Env[i].Name == "GOMEMLIMIT" {
+			env = &main.Env[i]
+			break
+		}
+	}
+	if env == nil {
+		t.Fatal("Expected the scheduler main container to set GOMEMLIMIT")
+	}
+	if env.ValueFrom != nil {
+		t.Fatalf("Expected GOMEMLIMIT to be controller-rendered, got %#v", env)
+	}
+	if got := env.Value; got != "{{ eppGOMEMLIMIT .Spec.Router.Scheduler.Template }}" {
+		t.Errorf("GOMEMLIMIT template = %q, want the scheduler memory-limit helper", got)
 	}
 }
 
