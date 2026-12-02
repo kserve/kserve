@@ -284,10 +284,11 @@ func TestLoadConfig(t *testing.T) {
 
 func TestNewLLMISVCConfig(t *testing.T) {
 	tests := []struct {
-		name                 string
-		configMapData        map[string]string
-		wantErr              bool
-		wantDisaggregatedSet bool
+		name                     string
+		configMapData            map[string]string
+		wantErr                  bool
+		wantDisaggregatedSet     bool
+		wantPlacementEligibility bool
 	}{
 		{
 			// The key is not shipped in the default ConfigMap, so this is the
@@ -323,6 +324,13 @@ func TestNewLLMISVCConfig(t *testing.T) {
 				"llmisvc": `{"featureGates":{"disaggregatedSet":false}}`,
 			},
 			wantDisaggregatedSet: false,
+		},
+		{
+			name: "placementEligibility can be enabled",
+			configMapData: map[string]string{
+				"llmisvc": `{"featureGates":{"placementEligibility":true}}`,
+			},
+			wantPlacementEligibility: true,
 		},
 		{
 			// Decoding is deliberately tolerant of unknown fields, so a typo in a gate
@@ -365,6 +373,10 @@ func TestNewLLMISVCConfig(t *testing.T) {
 				t.Errorf("FeatureGates.DisaggregatedSet = %v, want %v",
 					got.FeatureGates.DisaggregatedSet, tt.wantDisaggregatedSet)
 			}
+			if got.FeatureGates.PlacementEligibility != tt.wantPlacementEligibility {
+				t.Errorf("FeatureGates.PlacementEligibility = %v, want %v",
+					got.FeatureGates.PlacementEligibility, tt.wantPlacementEligibility)
+			}
 		})
 	}
 }
@@ -381,6 +393,8 @@ func TestLoadConfigFeatureGates(t *testing.T) {
 		require.NoError(t, err)
 		require.False(t, got.FeatureGates.DisaggregatedSet,
 			"the DisaggregatedSet gate must be off for a cluster that never set the llmisvc key")
+		require.False(t, got.FeatureGates.PlacementEligibility,
+			"the PlacementEligibility gate must be off for a cluster that never set the llmisvc key")
 	})
 
 	t.Run("gate is propagated when enabled", func(t *testing.T) {
