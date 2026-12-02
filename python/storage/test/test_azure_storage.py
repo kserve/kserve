@@ -626,3 +626,157 @@ def test_file_share_ignore_patterns(mock_storage, mock_get_access_key, mock_make
     file_paths = [a[0] for a in arg_list]
     assert "model/weights.bin" not in file_paths
     assert len(file_paths) == 2
+
+
+def create_mock_versioned_blob(mock_storage, download_error=None):
+    """Mock a container whose listing must not be used and record download calls."""
+    mock_storage, mock_container = create_mock_blob(mock_storage, [])
+    download_calls = []
+
+    async def mock_list_blobs(name_starts_with=None, include=None):
+        raise AssertionError("list_blobs must not be called for a pinned version")
+        yield  # pragma: no cover
+
+    async def mock_download_blob(**kwargs):
+        download_calls.append(kwargs)
+        if download_error is not None:
+            raise download_error
+        stream = mock.MagicMock()
+
+        async def mock_chunks():
+            yield b"test"
+
+        stream.chunks = mock_chunks
+        return stream
+
+    mock_container.list_blobs = mock_list_blobs
+    mock_container.get_blob_client.return_value.download_blob = mock_download_blob
+    return mock_container, download_calls
+
+
+@pytest.mark.parametrize(
+    "uri, expected_uri, expected_version",
+    [
+        (
+            "https://acct.blob.core.windows.net/models/model.bin",
+            "https://acct.blob.core.windows.net/models/model.bin",
+            None,
+        ),
+        (
+            "https://acct.blob.core.windows.net/models/model.bin?versionid=2024-01-01T00%3A00%3A00.0000000Z",
+            "https://acct.blob.core.windows.net/models/model.bin",
+            "2024-01-01T00:00:00.0000000Z",
+        ),
+        (
+            "https://acct.blob.core.windows.net/models/model.bin?sv=2022&VersionId=v1&sig=abc",
+            "https://acct.blob.core.windows.net/models/model.bin?sv=2022&sig=abc",
+            "v1",
+        ),
+        (
+            "https://acct.blob.core.windows.net/models/model.bin?sv=2022&sig=abc",
+            "https://acct.blob.core.windows.net/models/model.bin?sv=2022&sig=abc",
+            None,
+        ),
+    ],
+)
+def test_split_azure_version_id(uri, expected_uri, expected_version):
+    assert Storage._split_azure_version_id(uri) == (expected_uri, expected_version)
+
+
+@pytest.mark.parametrize(
+    "query", ["versionid=", "versionid", "versionid=a&versionid=b"]
+)
+def test_split_azure_version_id_rejects_bad_values(query):
+    with pytest.raises(ValueError, match="must be given once, with a value"):
+        Storage._split_azure_version_id(
+            "https://acct.blob.core.windows.net/models/model.bin?" + query
+        )
+
+
+@mock.patch("azure.storage.blob.aio.BlobServiceClient")
+def test_blob_version_downloads_that_version(mock_storage, tmp_path):
+    mock_container, download_calls = create_mock_versioned_blob(mock_storage)
+    uri = "https://acct.blob.core.windows.net/models/llm/model.bin?sv=2022&versionid=v1&sig=abc"
+
+    out_dir = Storage._download_azure_blob(uri, str(tmp_path))
+
+    assert out_dir == str(tmp_path)
+    assert (tmp_path / "model.bin").read_bytes() == b"test"
+    mock_container.get_blob_client.assert_called_once_with("llm/model.bin")
+    assert len(download_calls) == 1
+    assert download_calls[0]["version_id"] == "v1"
+    # the SAS token still reaches the client, without versionid in it
+    account_url = mock_storage.call_args[0][0]
+    assert account_url == "https://acct.blob.core.windows.net?sv=2022&sig=abc"
+
+
+@mock.patch("azure.storage.blob.aio.BlobServiceClient")
+def test_blob_version_not_found_does_not_fall_back(mock_storage, tmp_path):
+    from azure.core.exceptions import ResourceNotFoundError
+
+    _, download_calls = create_mock_versioned_blob(
+        mock_storage, download_error=ResourceNotFoundError("version not found")
+    )
+    uri = "https://acct.blob.core.windows.net/models/model.bin?versionid=missing"
+
+    with pytest.raises(RuntimeError) as exc:
+        Storage._download_azure_blob(uri, str(tmp_path))
+
+    assert isinstance(exc.value.__cause__, ResourceNotFoundError)
+    assert len(download_calls) == 1
+    assert download_calls[0]["version_id"] == "missing"
+    assert not (tmp_path / "model.bin").exists()
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "https://acct.blob.core.windows.net/models/llm/?versionid=v1",
+        "https://acct.blob.core.windows.net/models/?versionid=v1",
+    ],
+)
+@mock.patch("azure.storage.blob.aio.BlobServiceClient")
+def test_blob_version_rejects_prefix(mock_storage, uri, tmp_path):
+    with pytest.raises(ValueError, match="cannot be used with a prefix"):
+        Storage._download_azure_blob(uri, str(tmp_path))
+    mock_storage.assert_not_called()
+
+
+@mock.patch("azure.storage.fileshare.ShareServiceClient")
+def test_file_share_rejects_version(mock_storage, tmp_path):
+    uri = "https://acct.file.core.windows.net/share/model.bin?versionid=v1"
+    with pytest.raises(ValueError, match="only supported for Azure Blob Storage"):
+        Storage._download_azure_file_share(uri, str(tmp_path))
+    mock_storage.assert_not_called()
+
+
+@mock.patch("azure.storage.blob.aio.BlobServiceClient")
+def test_blob_explicit_version_id_parameter(mock_storage, tmp_path):
+    mock_container, download_calls = create_mock_versioned_blob(mock_storage)
+    uri = "https://acct.blob.core.windows.net/models/llm/model.bin?sv=2022&sig=abc"
+
+    out_dir = Storage._download_azure_blob(uri, str(tmp_path), version_id="v2-param")
+
+    assert out_dir == str(tmp_path)
+    assert (tmp_path / "model.bin").read_bytes() == b"test"
+    mock_container.get_blob_client.assert_called_once_with("llm/model.bin")
+    assert len(download_calls) == 1
+    assert download_calls[0]["version_id"] == "v2-param"
+    account_url = mock_storage.call_args[0][0]
+    assert account_url == "https://acct.blob.core.windows.net?sv=2022&sig=abc"
+
+
+@mock.patch("azure.storage.blob.aio.BlobServiceClient")
+def test_blob_explicit_version_id_conflicts_with_uri(mock_storage, tmp_path):
+    uri = "https://acct.blob.core.windows.net/models/model.bin?versionid=v1"
+    with pytest.raises(ValueError, match="conflicts"):
+        Storage._download_azure_blob(uri, str(tmp_path), version_id="v2")
+    mock_storage.assert_not_called()
+
+
+@mock.patch("azure.storage.blob.aio.BlobServiceClient")
+def test_blob_empty_explicit_version_id_is_rejected(mock_storage, tmp_path):
+    uri = "https://acct.blob.core.windows.net/models/model.bin"
+    with pytest.raises(ValueError, match="version_id"):
+        Storage._download_azure_blob(uri, str(tmp_path), version_id="")
+    mock_storage.assert_not_called()
