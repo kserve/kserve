@@ -265,6 +265,9 @@ func routeStep(ctx context.Context, nodeName string, graph v1alpha1.InferenceGra
 		}
 		return handleSplitterORSwitchNode(ctx, route, graph, input, headers)
 	}
+	if currentNode.RouterType == v1alpha1.Fallback {
+		return routeFallbackNode(ctx, nodeName, currentNode, graph, input, headers)
+	}
 	if currentNode.RouterType == v1alpha1.Ensemble {
 		ensembleRes := make([]chan EnsembleStepOutput, len(currentNode.Steps))
 		errChan := make(chan error)
