@@ -152,7 +152,9 @@ def test_blob(mock_storage, mock_makedirs):  # pylint: disable=unused-argument
 
 @mock.patch(STORAGE_MODULE + ".os.makedirs")
 @mock.patch("azure.storage.blob.aio.BlobServiceClient")
-def test_blob_file_direct(mock_storage, mock_makedirs):  # pylint: disable=unused-argument
+def test_blob_file_direct(
+    mock_storage, mock_makedirs
+):  # pylint: disable=unused-argument
     # given
     blob_path = "https://accountname.blob.core.windows.net/container/somefile.text"
     paths = ["somefile.text"]
@@ -172,7 +174,9 @@ def test_blob_file_direct(mock_storage, mock_makedirs):  # pylint: disable=unuse
 @mock.patch(STORAGE_MODULE + ".os.makedirs")
 @mock.patch(STORAGE_MODULE + ".Storage._get_azure_storage_token")
 @mock.patch("azure.storage.blob.aio.BlobServiceClient")
-def test_secure_blob(mock_storage, mock_get_token, mock_makedirs):  # pylint: disable=unused-argument
+def test_secure_blob(
+    mock_storage, mock_get_token, mock_makedirs
+):  # pylint: disable=unused-argument
     # given
     blob_path = "https://kfsecured.blob.core.windows.net/triton/simple_string/"
     mock_get_token.return_value = "some_token"
@@ -274,7 +278,9 @@ def test_blob_no_prefix(mock_storage, mock_makedirs):  # pylint: disable=unused-
 @mock.patch(STORAGE_MODULE + ".os.makedirs")
 @mock.patch(STORAGE_MODULE + ".Storage._get_azure_storage_access_key")
 @mock.patch("azure.storage.fileshare.ShareServiceClient")
-def test_file_share(mock_storage, mock_get_access_key, mock_makedirs):  # pylint: disable=unused-argument
+def test_file_share(
+    mock_storage, mock_get_access_key, mock_makedirs
+):  # pylint: disable=unused-argument
     # given
     file_share_path = "https://kfserving.file.core.windows.net/triton/simple_string/"
     mock_get_access_key.return_value = "some_token"
@@ -307,7 +313,9 @@ def test_file_share(mock_storage, mock_get_access_key, mock_makedirs):  # pylint
 @mock.patch(STORAGE_MODULE + ".os.makedirs")
 @mock.patch(STORAGE_MODULE + ".Storage._get_azure_storage_access_key")
 @mock.patch("azure.storage.fileshare.ShareServiceClient")
-def test_deep_file_share(mock_storage, mock_get_access_key, mock_makedirs):  # pylint: disable=unused-argument
+def test_deep_file_share(
+    mock_storage, mock_get_access_key, mock_makedirs
+):  # pylint: disable=unused-argument
     file_share_path = (
         "https://accountname.file.core.windows.net/container/some/deep/blob/path"
     )
@@ -352,7 +360,9 @@ def test_deep_file_share(mock_storage, mock_get_access_key, mock_makedirs):  # p
 @mock.patch(STORAGE_MODULE + ".os.makedirs")
 @mock.patch(STORAGE_MODULE + ".Storage._get_azure_storage_access_key")
 @mock.patch("azure.storage.fileshare.ShareServiceClient")
-def test_file_share_fq_file(mock_storage, mock_get_access_key, mock_makedirs):  # pylint: disable=unused-argument
+def test_file_share_fq_file(
+    mock_storage, mock_get_access_key, mock_makedirs
+):  # pylint: disable=unused-argument
     # given
     file_share_path = "https://accountname.file.core.windows.net/container/folder/"
     paths = ["somefile.text"]
@@ -380,7 +390,9 @@ def test_file_share_fq_file(mock_storage, mock_get_access_key, mock_makedirs):  
 @mock.patch(STORAGE_MODULE + ".os.makedirs")
 @mock.patch(STORAGE_MODULE + ".Storage._get_azure_storage_access_key")
 @mock.patch("azure.storage.fileshare.ShareServiceClient")
-def test_file_share_no_prefix(mock_storage, mock_get_access_key, mock_makedirs):  # pylint: disable=unused-argument
+def test_file_share_no_prefix(
+    mock_storage, mock_get_access_key, mock_makedirs
+):  # pylint: disable=unused-argument
     # given
     file_share_path = "https://accountname.file.core.windows.net/container/"
     paths = ["somefile.text", "somefolder/somefile.text"]
@@ -520,3 +532,125 @@ def test_file_share_ignore_patterns(mock_storage, mock_get_access_key, mock_make
     file_paths = [a[0] for a in arg_list]
     assert "model/weights.bin" not in file_paths
     assert len(file_paths) == 2
+
+
+def create_mock_versioned_blob(mock_storage, download_error=None):
+    """Mock a container whose listing must not be used and record download calls."""
+    mock_storage, mock_container = create_mock_blob(mock_storage, [])
+    download_calls = []
+
+    async def mock_list_blobs(name_starts_with=None, include=None):
+        raise AssertionError("list_blobs must not be called for a pinned version")
+        yield  # pragma: no cover
+
+    async def mock_download_blob(**kwargs):
+        download_calls.append(kwargs)
+        if download_error is not None:
+            raise download_error
+        stream = mock.MagicMock()
+
+        async def mock_chunks():
+            yield b"test"
+
+        stream.chunks = mock_chunks
+        return stream
+
+    mock_container.list_blobs = mock_list_blobs
+    mock_container.get_blob_client.return_value.download_blob = mock_download_blob
+    return mock_container, download_calls
+
+
+@pytest.mark.parametrize(
+    "uri, expected_uri, expected_version",
+    [
+        (
+            "https://acct.blob.core.windows.net/models/model.bin",
+            "https://acct.blob.core.windows.net/models/model.bin",
+            None,
+        ),
+        (
+            "https://acct.blob.core.windows.net/models/model.bin?versionid=2024-01-01T00%3A00%3A00.0000000Z",
+            "https://acct.blob.core.windows.net/models/model.bin",
+            "2024-01-01T00:00:00.0000000Z",
+        ),
+        (
+            "https://acct.blob.core.windows.net/models/model.bin?sv=2022&VersionId=v1&sig=abc",
+            "https://acct.blob.core.windows.net/models/model.bin?sv=2022&sig=abc",
+            "v1",
+        ),
+        (
+            "https://acct.blob.core.windows.net/models/model.bin?sv=2022&sig=abc",
+            "https://acct.blob.core.windows.net/models/model.bin?sv=2022&sig=abc",
+            None,
+        ),
+    ],
+)
+def test_split_azure_version_id(uri, expected_uri, expected_version):
+    assert Storage._split_azure_version_id(uri) == (expected_uri, expected_version)
+
+
+@pytest.mark.parametrize(
+    "query", ["versionid=", "versionid", "versionid=a&versionid=b"]
+)
+def test_split_azure_version_id_rejects_bad_values(query):
+    with pytest.raises(ValueError, match="must be given once, with a value"):
+        Storage._split_azure_version_id(
+            "https://acct.blob.core.windows.net/models/model.bin?" + query
+        )
+
+
+@mock.patch("azure.storage.blob.aio.BlobServiceClient")
+def test_blob_version_downloads_that_version(mock_storage, tmp_path):
+    mock_container, download_calls = create_mock_versioned_blob(mock_storage)
+    uri = "https://acct.blob.core.windows.net/models/llm/model.bin?sv=2022&versionid=v1&sig=abc"
+
+    out_dir = Storage._download_azure_blob(uri, str(tmp_path))
+
+    assert out_dir == str(tmp_path)
+    assert (tmp_path / "model.bin").read_bytes() == b"test"
+    mock_container.get_blob_client.assert_called_once_with("llm/model.bin")
+    assert len(download_calls) == 1
+    assert download_calls[0]["version_id"] == "v1"
+    # the SAS token still reaches the client, without versionid in it
+    account_url = mock_storage.call_args[0][0]
+    assert account_url == "https://acct.blob.core.windows.net?sv=2022&sig=abc"
+
+
+@mock.patch("azure.storage.blob.aio.BlobServiceClient")
+def test_blob_version_not_found_does_not_fall_back(mock_storage, tmp_path):
+    from azure.core.exceptions import ResourceNotFoundError
+
+    _, download_calls = create_mock_versioned_blob(
+        mock_storage, download_error=ResourceNotFoundError("version not found")
+    )
+    uri = "https://acct.blob.core.windows.net/models/model.bin?versionid=missing"
+
+    with pytest.raises(RuntimeError) as exc:
+        Storage._download_azure_blob(uri, str(tmp_path))
+
+    assert isinstance(exc.value.__cause__, ResourceNotFoundError)
+    assert len(download_calls) == 1
+    assert download_calls[0]["version_id"] == "missing"
+    assert not (tmp_path / "model.bin").exists()
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "https://acct.blob.core.windows.net/models/llm/?versionid=v1",
+        "https://acct.blob.core.windows.net/models/?versionid=v1",
+    ],
+)
+@mock.patch("azure.storage.blob.aio.BlobServiceClient")
+def test_blob_version_rejects_prefix(mock_storage, uri, tmp_path):
+    with pytest.raises(ValueError, match="cannot be used with a prefix"):
+        Storage._download_azure_blob(uri, str(tmp_path))
+    mock_storage.assert_not_called()
+
+
+@mock.patch("azure.storage.fileshare.ShareServiceClient")
+def test_file_share_rejects_version(mock_storage, tmp_path):
+    uri = "https://acct.file.core.windows.net/share/model.bin?versionid=v1"
+    with pytest.raises(ValueError, match="only supported for Azure Blob Storage"):
+        Storage._download_azure_file_share(uri, str(tmp_path))
+    mock_storage.assert_not_called()
