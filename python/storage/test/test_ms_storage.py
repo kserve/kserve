@@ -176,3 +176,65 @@ def test_invalid_uri(mock_snapshot_download, invalid_uri, error_message):
 
     # Ensure that snapshot_download was never called
     mock_snapshot_download.assert_not_called()
+
+
+def _compat_error(exc):
+    """Raise ``exc`` the way modelscope_hub.compat does: wrapped in requests.HTTPError."""
+    import requests
+
+    def side_effect(**kwargs):
+        try:
+            raise exc
+        except Exception as e:
+            raise requests.exceptions.HTTPError(str(e)) from e
+
+    return side_effect
+
+
+@pytest.mark.parametrize(
+    "error_name, message, expected",
+    [
+        (
+            "NotExistError",
+            "The model: repo/model has no revision: no-such-rev",
+            "ModelScope resource 'repo/model' not found.",
+        ),
+        ("AuthenticationError", "Invalid token", "ModelScope authentication failed."),
+        (
+            "PermissionDeniedError",
+            "Forbidden",
+            "Access denied to ModelScope resource 'repo/model'.",
+        ),
+    ],
+)
+@mock.patch("kserve_storage.kserve_storage.ms_snapshot_download")
+def test_compat_http_errors_are_mapped(
+    mock_snapshot_download, error_name, message, expected
+):
+    from modelscope_hub import errors
+
+    mock_snapshot_download.side_effect = _compat_error(
+        getattr(errors, error_name)(message)
+    )
+    with pytest.raises(RuntimeError, match=expected):
+        Storage._download_ms("modelscope://repo/model:no-such-rev", "/tmp/models")
+
+
+@mock.patch("kserve_storage.kserve_storage.ms_snapshot_download")
+def test_hub_error_is_mapped(mock_snapshot_download):
+    from modelscope_hub.errors import HubError
+
+    mock_snapshot_download.side_effect = HubError("boom")
+    with pytest.raises(RuntimeError, match="ModelScope error"):
+        Storage._download_ms("modelscope://repo/model", "/tmp/models")
+
+
+@mock.patch("kserve_storage.kserve_storage.ms_snapshot_download")
+def test_plain_http_error_is_mapped(mock_snapshot_download):
+    import requests
+
+    mock_snapshot_download.side_effect = requests.exceptions.HTTPError(
+        "502 Bad Gateway"
+    )
+    with pytest.raises(RuntimeError, match="ModelScope error: 502 Bad Gateway"):
+        Storage._download_ms("modelscope://repo/model", "/tmp/models")

@@ -108,7 +108,7 @@ def get_storage_error_message(
         return "%s resource not found." % protocol
 
     # Access denied errors
-    access_denied_types = ("Forbidden", "AccessDenied")
+    access_denied_types = ("Forbidden", "AccessDenied", "PermissionDeniedError")
     if (
         error_type in access_denied_types
         or "access denied" in error_str
