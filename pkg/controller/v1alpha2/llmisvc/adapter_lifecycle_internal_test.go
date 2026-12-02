@@ -126,7 +126,7 @@ func TestAdapterWarmCopyTrackerPrunesRemovedAdapters(t *testing.T) {
 
 func TestRegisteredAdapterNamesMatchesShortAndQualifiedAliases(t *testing.T) {
 	qualifiedName := fullyQualifiedModelName("test-ns", "adapter-a")
-	targets := []adapterWarmTarget{{
+	targets := []adapterRegistrationTarget{{
 		name:    "adapter-a",
 		aliases: []string{"adapter-a", qualifiedName},
 	}}
@@ -140,7 +140,7 @@ func TestRegisteredAdapterNamesMatchesShortAndQualifiedAliases(t *testing.T) {
 
 func TestRegisteredAdapterNamesIgnoresAmbiguousAliases(t *testing.T) {
 	overlappingAlias := fullyQualifiedModelName("test-ns", "adapter-a")
-	targets := []adapterWarmTarget{
+	targets := []adapterRegistrationTarget{
 		{name: "adapter-a", aliases: []string{"adapter-a", overlappingAlias}},
 		{name: overlappingAlias, aliases: []string{overlappingAlias, fullyQualifiedModelName("test-ns", overlappingAlias)}},
 	}
@@ -151,13 +151,12 @@ func TestRegisteredAdapterNamesIgnoresAmbiguousAliases(t *testing.T) {
 	}
 }
 
-func TestFormerBaseModelDoesNotSatisfyAdapterWarmTarget(t *testing.T) {
+func TestFormerBaseModelDoesNotSatisfyAdapterRegistration(t *testing.T) {
 	const namespace = "test-ns"
 	const adapter = "former-base"
-	targets := []adapterWarmTarget{{
-		name:        adapter,
-		minReplicas: ptr.To(int32(1)),
-		aliases:     []string{adapter, fullyQualifiedModelName(namespace, adapter)},
+	targets := []adapterRegistrationTarget{{
+		name:    adapter,
+		aliases: []string{adapter, fullyQualifiedModelName(namespace, adapter)},
 	}}
 	known := []string{adapter}
 	tracker := newAdapterWarmCopyTracker()
@@ -206,10 +205,9 @@ func TestFormerBaseModelDoesNotSatisfyAdapterWarmTarget(t *testing.T) {
 func TestObserveAdapterPodsUpdatesWarmCopyCount(t *testing.T) {
 	tracker := newAdapterWarmCopyTracker()
 	known := []string{"adapter-a"}
-	targets := []adapterWarmTarget{{
-		name:        "adapter-a",
-		minReplicas: ptr.To(int32(1)),
-		aliases:     []string{"adapter-a", fullyQualifiedModelName("test-ns", "adapter-a")},
+	targets := []adapterRegistrationTarget{{
+		name:    "adapter-a",
+		aliases: []string{"adapter-a", fullyQualifiedModelName("test-ns", "adapter-a")},
 	}}
 	pods := []corev1.Pod{
 		{
@@ -289,7 +287,7 @@ func TestObserveAdapterPodsBoundsSweepAndConcurrency(t *testing.T) {
 	errs := observeAdapterPodsWithLimits(
 		context.Background(),
 		pods,
-		[]adapterWarmTarget{{name: "adapter-a", minReplicas: ptr.To(int32(1)), aliases: []string{"adapter-a"}}},
+		[]adapterRegistrationTarget{{name: "adapter-a", aliases: []string{"adapter-a"}}},
 		known,
 		tracker,
 		fetchModels,
@@ -327,7 +325,7 @@ func TestObserveAdapterPodsRotatesDeferredPodsAcrossSweeps(t *testing.T) {
 		pods := make([]corev1.Pod, podCount)
 		tracker := newAdapterWarmCopyTracker()
 		known := []string{"adapter-a"}
-		targets := []adapterWarmTarget{{name: "adapter-a", minReplicas: ptr.To(int32(podCount)), aliases: known}}
+		targets := []adapterRegistrationTarget{{name: "adapter-a", aliases: known}}
 		for i := range pods {
 			uid := types.UID(fmt.Sprintf("pod-%03d", i))
 			pods[i] = corev1.Pod{
@@ -539,11 +537,11 @@ func TestAdapterModelAPIClientPreservesTLSVerificationAndRejectsRedirects(t *tes
 	}
 }
 
-func TestReconcileAdapterLifecycleSkipsPollingWithoutWarmTargets(t *testing.T) {
-	for _, removeLastTarget := range []bool{false, true} {
-		name := "existing LoRA without targets"
-		if removeLastTarget {
-			name = "last target removed"
+func TestReconcileAdapterLifecycleSkipsPollingWithoutConfiguredAdapters(t *testing.T) {
+	for _, removeLastAdapter := range []bool{false, true} {
+		name := "existing LoRA without adapters"
+		if removeLastAdapter {
+			name = "last adapter removed"
 		}
 		t.Run(name, func(t *testing.T) {
 			scheme := runtime.NewScheme()
@@ -561,27 +559,19 @@ func TestReconcileAdapterLifecycleSkipsPollingWithoutWarmTargets(t *testing.T) {
 				},
 				Spec: v1alpha2.LLMInferenceServiceSpec{
 					Model: v1alpha2.LLMModelSpec{
-						LoRA: &v1alpha2.LoRASpec{Adapters: []v1alpha2.LoRAAdapterSpec{{
-							Name: ptr.To("adapter-a"),
-							MinReplicas: func() *int32 {
-								if removeLastTarget {
-									return ptr.To(int32(1))
-								}
-								return nil
-							}(),
-						}}},
+						LoRA: &v1alpha2.LoRASpec{},
 					},
 				},
 			}
 			key := client.ObjectKeyFromObject(llmSvc)
 			defer forgetAdapterLifecycleStateByKey(key)
 
-			tracker := adapterLifecycleTrackerFor(llmSvc)
-			tracker.RecordOperationResult("pod-1", "adapter-a", true)
-			if removeLastTarget {
-				llmSvc.Spec.Model.LoRA.Adapters[0].MinReplicas = nil
+			if removeLastAdapter {
+				llmSvc.Spec.Model.LoRA.Adapters = []v1alpha2.LoRAAdapterSpec{{Name: ptr.To("adapter-a")}}
+				tracker := adapterLifecycleTrackerFor(llmSvc)
+				tracker.RecordOperationResult("pod-1", "adapter-a", true)
+				llmSvc.Spec.Model.LoRA.Adapters = nil
 			}
-			llmSvc.MarkLoRAAdaptersWarmNotReady("WarmTargetNotMet", "waiting")
 
 			counted := &adapterLifecycleCountingClient{Client: fake.NewClientBuilder().WithScheme(scheme).Build()}
 			reconciler := &LLMISVCReconciler{Client: counted}
@@ -593,14 +583,11 @@ func TestReconcileAdapterLifecycleSkipsPollingWithoutWarmTargets(t *testing.T) {
 			if counted.getCalls != 0 || counted.listCalls != 0 {
 				t.Fatalf("polling API calls = get:%d list:%d, want none", counted.getCalls, counted.listCalls)
 			}
-			if condition := llmSvc.Status.GetCondition(v1alpha2.LoRAAdaptersWarm); condition != nil {
-				t.Fatalf("LoRAAdaptersWarm condition = %#v, want cleared", condition)
-			}
 			adapterLifecycleStates.Lock()
 			_, tracked := adapterLifecycleStates.byService[key]
 			adapterLifecycleStates.Unlock()
 			if tracked {
-				t.Fatal("tracker state remains after warm targets were removed")
+				t.Fatal("tracker state remains after adapters were removed")
 			}
 		})
 	}

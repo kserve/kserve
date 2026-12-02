@@ -30,7 +30,6 @@ func TestGetFailConditions(t *testing.T) {
 	svc.MarkMainWorkloadNotReady("Pending", "not scheduled")
 	svc.MarkGroupNotReady("ModelNameMismatch", "members diverge")
 	svc.MarkPerModelPathsKept("NotSetOnAllGateways", "partial setting")
-	svc.MarkLoRAAdaptersWarmNotReady("WarmTargetNotMet", "adapter target is not met")
 
 	got := GetFailConditions(svc)
 
@@ -38,5 +37,4 @@ func TestGetFailConditions(t *testing.T) {
 	assert.Contains(t, got, string(v1alpha2.MainWorkloadReady))
 	assert.NotContains(t, got, string(v1alpha2.GroupReady), "informational: routing keeps working")
 	assert.NotContains(t, got, string(v1alpha2.PerModelPathsDropped), "informational: kept paths still serve every client")
-	assert.NotContains(t, got, string(v1alpha2.LoRAAdaptersWarm), "warm-target status is informational")
 }

@@ -482,14 +482,6 @@ func ValidateLoRAAdapters(loraSpec *LoRASpec, baseModelName string, loraPath *fi
 
 	for i, adapter := range loraSpec.Adapters {
 		namePath := adaptersPath.Index(i).Child("name")
-		if adapter.MinReplicas != nil && *adapter.MinReplicas < 0 {
-			allErrs = append(allErrs, field.Invalid(
-				adaptersPath.Index(i).Child("minReplicas"),
-				*adapter.MinReplicas,
-				"minReplicas must be at least 0",
-			))
-		}
-
 		if adapter.Name == nil || *adapter.Name == "" {
 			allErrs = append(allErrs, field.Required(namePath, "adapter name is required"))
 			continue

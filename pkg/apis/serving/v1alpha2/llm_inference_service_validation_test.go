@@ -488,44 +488,6 @@ func TestValidateLoRAAdapters(t *testing.T) {
 	})
 }
 
-func TestValidateLoRAAdapterMinReplicasFieldPath(t *testing.T) {
-	t.Parallel()
-
-	validator := &LLMInferenceServiceValidator{}
-	for _, tt := range []struct {
-		name        string
-		minReplicas *int32
-		wantErr     bool
-	}{
-		{name: "unset"},
-		{name: "zero", minReplicas: ptr.To(int32(0))},
-		{name: "positive", minReplicas: ptr.To(int32(2))},
-		{name: "negative", minReplicas: ptr.To(int32(-1)), wantErr: true},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			svc := &LLMInferenceService{
-				ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"},
-				Spec: LLMInferenceServiceSpec{
-					Model: LLMModelSpec{
-						Name: ptr.To("base-model"),
-						LoRA: &LoRASpec{Adapters: []LoRAAdapterSpec{{
-							Name:        ptr.To("adapter"),
-							MinReplicas: tt.minReplicas,
-						}}},
-					},
-				},
-			}
-			errs := validator.validateLoRAAdapters(svc)
-			if tt.wantErr {
-				require.Len(t, errs, 1)
-				assert.Equal(t, "spec.model.lora.adapters[0].minReplicas", errs[0].Field)
-				return
-			}
-			assert.Empty(t, errs)
-		})
-	}
-}
-
 func TestValidateLoRAModelRoutingStrategyAnnotation(t *testing.T) {
 	validator := &LLMInferenceServiceValidator{}
 	for _, tt := range []struct {

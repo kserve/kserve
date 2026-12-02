@@ -399,51 +399,38 @@ func forgetAdapterLifecycleStateIfUIDChanged(key client.ObjectKey, currentUID ty
 	adapterLifecycleStates.Unlock()
 }
 
-type adapterWarmTarget struct {
-	name        string
-	minReplicas *int32
-	aliases     []string
+type adapterRegistrationTarget struct {
+	name    string
+	aliases []string
 }
 
-func adapterWarmTargets(llmSvc *v1alpha2.LLMInferenceService) []adapterWarmTarget {
+func adapterRegistrationTargets(llmSvc *v1alpha2.LLMInferenceService) []adapterRegistrationTarget {
 	if llmSvc.Spec.Model.LoRA == nil {
 		return nil
 	}
-	targets := make([]adapterWarmTarget, 0, len(llmSvc.Spec.Model.LoRA.Adapters))
+	targets := make([]adapterRegistrationTarget, 0, len(llmSvc.Spec.Model.LoRA.Adapters))
 	for _, adapter := range llmSvc.Spec.Model.LoRA.Adapters {
 		if adapter.Name == nil || *adapter.Name == "" {
 			continue
 		}
 		name := *adapter.Name
-		targets = append(targets, adapterWarmTarget{
-			name:        name,
-			minReplicas: adapter.MinReplicas,
-			aliases:     []string{name, fullyQualifiedModelName(llmSvc.Namespace, name)},
+		targets = append(targets, adapterRegistrationTarget{
+			name:    name,
+			aliases: []string{name, fullyQualifiedModelName(llmSvc.Namespace, name)},
 		})
 	}
 	return targets
 }
 
-func hasConfiguredAdapterWarmTargets(targets []adapterWarmTarget) bool {
-	for _, target := range targets {
-		if target.minReplicas != nil {
-			return true
-		}
-	}
-	return false
-}
-
 func (r *LLMISVCReconciler) reconcileAdapterLifecycle(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService) ctrl.Result {
 	if llmSvc.DeletionTimestamp != nil {
 		forgetAdapterLifecycleState(llmSvc)
-		llmSvc.MarkLoRAAdaptersWarmUnset()
 		return ctrl.Result{}
 	}
 
-	targets := adapterWarmTargets(llmSvc)
-	if !hasConfiguredAdapterWarmTargets(targets) {
+	targets := adapterRegistrationTargets(llmSvc)
+	if len(targets) == 0 {
 		forgetAdapterLifecycleState(llmSvc)
-		llmSvc.MarkLoRAAdaptersWarmUnset()
 		return ctrl.Result{}
 	}
 
@@ -461,7 +448,6 @@ func (r *LLMISVCReconciler) reconcileAdapterLifecycle(ctx context.Context, llmSv
 	if err := r.List(ctx, pods, client.InNamespace(llmSvc.Namespace), client.MatchingLabels(selector)); err != nil {
 		tracker.MarkAllUnknown()
 		log.FromContext(ctx).Error(err, "Failed to list workload pods for adapter registration polling")
-		markAdapterWarmTargetCondition(llmSvc, targets, tracker, true)
 		return ctrl.Result{RequeueAfter: adapterLifecyclePollInterval}
 	}
 
@@ -472,7 +458,6 @@ func (r *LLMISVCReconciler) reconcileAdapterLifecycle(ctx context.Context, llmSv
 	if clientErr != nil {
 		log.FromContext(ctx).Error(clientErr, "Failed to prepare adapter model API client")
 		markAdapterPodsUnknown(pods.Items, knownAdapters, tracker)
-		markAdapterWarmTargetCondition(llmSvc, targets, tracker, true)
 		return ctrl.Result{RequeueAfter: adapterLifecyclePollInterval}
 	}
 
@@ -484,7 +469,6 @@ func (r *LLMISVCReconciler) reconcileAdapterLifecycle(ctx context.Context, llmSv
 	for _, observationErr := range observationErrors {
 		log.FromContext(ctx).V(1).Info("Could not observe adapter registrations on pod", "pod", observationErr.pod, "error", observationErr.err)
 	}
-	markAdapterWarmTargetCondition(llmSvc, targets, tracker, len(observationErrors) > 0)
 
 	return ctrl.Result{RequeueAfter: adapterLifecyclePollInterval}
 }
@@ -603,7 +587,7 @@ type adapterObservationError struct {
 func observeAdapterPods(
 	ctx context.Context,
 	pods []corev1.Pod,
-	targets []adapterWarmTarget,
+	targets []adapterRegistrationTarget,
 	knownAdapters []string,
 	tracker *adapterWarmCopyTracker,
 	fetchModels func(context.Context, *corev1.Pod) ([]string, error),
@@ -622,7 +606,7 @@ func observeAdapterPods(
 func observeAdapterPodsWithLimits(
 	ctx context.Context,
 	pods []corev1.Pod,
-	targets []adapterWarmTarget,
+	targets []adapterRegistrationTarget,
 	knownAdapters []string,
 	tracker *adapterWarmCopyTracker,
 	fetchModels func(context.Context, *corev1.Pod) ([]string, error),
@@ -747,7 +731,7 @@ func observeAdapterPodsWithLimits(
 	return observationErrors
 }
 
-func registeredAdapterNames(targets []adapterWarmTarget, modelIDs []string) []string {
+func registeredAdapterNames(targets []adapterRegistrationTarget, modelIDs []string) []string {
 	aliasToAdapter := make(map[string]string, len(targets)*2)
 	ambiguousAliases := make(map[string]struct{})
 	for _, target := range targets {
@@ -794,40 +778,4 @@ func markAdapterPodsUnknown(pods []corev1.Pod, knownAdapters []string, tracker *
 		tracker.MarkPodUnknown(pods[i].UID, knownAdapters...)
 	}
 	tracker.RemovePodsNotIn(activePods)
-}
-
-func markAdapterWarmTargetCondition(
-	llmSvc *v1alpha2.LLMInferenceService,
-	targets []adapterWarmTarget,
-	tracker *adapterWarmCopyTracker,
-	observationFailed bool,
-) {
-	configured := false
-	for _, target := range targets {
-		if target.minReplicas == nil {
-			continue
-		}
-		configured = true
-		warmCopies := tracker.WarmCopyCount(target.name)
-		if int64(warmCopies) >= int64(*target.minReplicas) {
-			continue
-		}
-		reason := "WarmTargetNotMet"
-		if observationFailed {
-			reason = "AdapterRegistrationUnknown"
-		}
-		llmSvc.MarkLoRAAdaptersWarmNotReady(
-			reason,
-			"LoRA adapter %q has %d warm copies; minReplicas is %d",
-			target.name,
-			warmCopies,
-			*target.minReplicas,
-		)
-		return
-	}
-	if !configured {
-		llmSvc.MarkLoRAAdaptersWarmUnset()
-		return
-	}
-	llmSvc.MarkLoRAAdaptersWarmReady()
 }

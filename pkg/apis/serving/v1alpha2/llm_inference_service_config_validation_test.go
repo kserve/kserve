@@ -110,23 +110,3 @@ func TestValidateLoRAAdaptersFromConfig(t *testing.T) {
 		assert.Contains(t, err.Error(), "spec.model.lora.adapters[0].name")
 	})
 }
-
-func TestValidateLoRAAdapterMinReplicasFromConfig(t *testing.T) {
-	t.Parallel()
-
-	config := &LLMInferenceServiceConfig{
-		ObjectMeta: metav1.ObjectMeta{Name: "preset", Namespace: "default"},
-		Spec: LLMInferenceServiceSpec{
-			Model: LLMModelSpec{
-				LoRA: &LoRASpec{Adapters: []LoRAAdapterSpec{{
-					URI:         apis.URL{Scheme: "hf", Host: "adapter"},
-					Name:        ptr.To("adapter"),
-					MinReplicas: ptr.To(int32(-1)),
-				}}},
-			},
-		},
-	}
-	err := (&LLMInferenceServiceConfigValidator{}).validate(t.Context(), config)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "spec.model.lora.adapters[0].minReplicas")
-}
