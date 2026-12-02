@@ -15,6 +15,10 @@ Not rewritten, on purpose:
 
 - llm-d-cuda and llm-d-rocm. llm-d deprecated those images and there is no
   v1.0.0 tag (https://github.com/kserve/kserve/issues/6731).
+- llm-d-latency-predictor-training-server and
+  llm-d-latency-predictor-prediction-server. KServe removed that feature
+  (https://github.com/kserve/kserve/pull/6201). No current template or sample
+  references them.
 - llm-d-inference-sim-dev and any tag that is not vX.Y.Z, including digests.
   Those pins are a specific build, not the release line.
 - install/ snapshots of already-cut releases.
@@ -34,8 +38,6 @@ ALIGNED_REPOS = frozenset(
         "ghcr.io/llm-d/llm-d-router-disagg-sidecar",
         "ghcr.io/llm-d/llm-d-router-coordinator",
         "ghcr.io/llm-d/llm-d-inference-sim",
-        "ghcr.io/llm-d/llm-d-latency-predictor-training-server",
-        "ghcr.io/llm-d/llm-d-latency-predictor-prediction-server",
         "ghcr.io/llm-d/llm-d-cpu",
         "ghcr.io/llm-d/llm-d-xpu",
     }
