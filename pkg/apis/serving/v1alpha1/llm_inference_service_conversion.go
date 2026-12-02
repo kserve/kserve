@@ -376,9 +376,8 @@ func convertModelSpecFromV1Alpha2(src *v1alpha2.LLMModelSpec) LLMModelSpec {
 
 func convertLoRAAdapterSpecToV1Alpha2(src *LoRAAdapterSpec) v1alpha2.LoRAAdapterSpec {
 	dst := v1alpha2.LoRAAdapterSpec{
-		URI:         src.URI,
-		Name:        src.Name,
-		MinReplicas: src.MinReplicas,
+		URI:  src.URI,
+		Name: src.Name,
 		// Note: Criticality is preserved via annotations in ConvertTo/ConvertFrom.
 	}
 	if src.LoRA != nil {
@@ -395,9 +394,8 @@ func convertLoRAAdapterSpecToV1Alpha2(src *LoRAAdapterSpec) v1alpha2.LoRAAdapter
 
 func convertLoRAAdapterSpecFromV1Alpha2(src *v1alpha2.LoRAAdapterSpec) LoRAAdapterSpec {
 	dst := LoRAAdapterSpec{
-		URI:         src.URI,
-		Name:        src.Name,
-		MinReplicas: src.MinReplicas,
+		URI:  src.URI,
+		Name: src.Name,
 		// Note: Criticality is restored from annotations in ConvertTo/ConvertFrom.
 	}
 	if src.LoRA != nil {

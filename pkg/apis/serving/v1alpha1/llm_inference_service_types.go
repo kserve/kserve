@@ -349,13 +349,6 @@ type LoRAAdapterSpec struct {
 	// +optional
 	Name *string `json:"name,omitempty"`
 
-	// MinReplicas is the minimum number of workload pods that should report this adapter as registered.
-	// Confirming a positive target requires verified workload TLS. Set enableLLMInferenceServiceTLS
-	// to true in the ingress section of the inferenceservice-config ConfigMap to enable it.
-	// +optional
-	// +kubebuilder:validation:Minimum=0
-	MinReplicas *int32 `json:"minReplicas,omitempty"`
-
 	// Criticality defines how important it is to serve the adapter compared to other models.
 	// This is used by the Inference Gateway scheduler.
 	// +optional

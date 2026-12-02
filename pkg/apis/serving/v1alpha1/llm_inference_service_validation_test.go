@@ -24,7 +24,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -463,79 +462,6 @@ func TestValidateLoRAAdapters_V1Alpha1(t *testing.T) {
 					}
 				}
 				assert.True(t, found, "expected error containing %q, got: %v", wantStr, errs)
-			}
-		})
-	}
-}
-
-func TestValidateLoRAAdapterMinReplicasFieldPathV1Alpha1(t *testing.T) {
-	t.Parallel()
-
-	validator := &LLMInferenceServiceValidator{}
-	for _, tt := range []struct {
-		name        string
-		minReplicas *int32
-		wantErr     bool
-	}{
-		{name: "unset"},
-		{name: "zero", minReplicas: ptr.To(int32(0))},
-		{name: "positive", minReplicas: ptr.To(int32(2))},
-		{name: "negative", minReplicas: ptr.To(int32(-1)), wantErr: true},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			svc := newBaseLLMInferenceService()
-			svc.Spec.Model.LoRA = &LoRASpec{Adapters: []LoRAAdapterSpec{{
-				URI:         apis.URL{Scheme: "hf", Host: "adapter"},
-				Name:        ptr.To("adapter"),
-				MinReplicas: tt.minReplicas,
-			}}}
-			errs := validator.validateLoRAAdapters(svc)
-			if tt.wantErr {
-				require.Len(t, errs, 1)
-				assert.Contains(t, errs[0].Error(), "spec.model.lora.adapters[0].minReplicas")
-				return
-			}
-			assert.Empty(t, errs)
-		})
-	}
-}
-
-func TestValidateConfigLoRAAdapterMinReplicasV1Alpha1(t *testing.T) {
-	t.Parallel()
-
-	validator := &LLMInferenceServiceConfigValidator{}
-	for _, tt := range []struct {
-		name        string
-		minReplicas *int32
-	}{
-		{name: "unset"},
-		{name: "zero", minReplicas: ptr.To(int32(0))},
-		{name: "positive", minReplicas: ptr.To(int32(2))},
-		{name: "negative", minReplicas: ptr.To(int32(-1))},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			config := &LLMInferenceServiceConfig{
-				ObjectMeta: metav1.ObjectMeta{Name: "preset"},
-			}
-			config.Spec.Model.LoRA = &LoRASpec{Adapters: []LoRAAdapterSpec{{
-				URI:  apis.URL{Scheme: "hf", Host: "adapter"},
-				Name: ptr.To("adapter"),
-			}}}
-			previous := config.DeepCopy()
-			config.Spec.Model.LoRA.Adapters[0].MinReplicas = tt.minReplicas
-
-			_, createErr := validator.ValidateCreate(t.Context(), config)
-			_, updateErr := validator.ValidateUpdate(t.Context(), previous, config)
-			for _, err := range []error{createErr, updateErr} {
-				if ptr.Deref(tt.minReplicas, 0) >= 0 {
-					require.NoError(t, err)
-					continue
-				}
-				require.True(t, apierrors.IsInvalid(err), "expected invalid error, got %v", err)
-				var statusErr *apierrors.StatusError
-				require.ErrorAs(t, err, &statusErr)
-				require.Len(t, statusErr.ErrStatus.Details.Causes, 1)
-				assert.Equal(t, "spec.model.lora.adapters[0].minReplicas", statusErr.ErrStatus.Details.Causes[0].Field)
 			}
 		})
 	}

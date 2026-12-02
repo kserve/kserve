@@ -1692,11 +1692,6 @@ func (in *LoRAAdapterSpec) DeepCopyInto(out *LoRAAdapterSpec) {
 		*out = new(string)
 		**out = **in
 	}
-	if in.MinReplicas != nil {
-		in, out := &in.MinReplicas, &out.MinReplicas
-		*out = new(int32)
-		**out = **in
-	}
 	if in.Criticality != nil {
 		in, out := &in.Criticality, &out.Criticality
 		*out = new(Criticality)
