@@ -7,6 +7,7 @@
 #   pkg/            - shared Go library code
 #   tools/          - tf2openapi build
 #   qpext/          - queue-proxy extension (has its own go.mod)
+#   kserve-integrations/ - integrations controller manager (has its own go.mod)
 #   LICENSE         - third-party license checks
 
 # Exclude everything by default
@@ -21,6 +22,7 @@
 !pkg/
 !tools/
 !qpext/
+!kserve-integrations/
 !kernelcache/
 
 # License (used by go-licenses in all builds)

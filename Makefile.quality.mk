@@ -10,8 +10,8 @@ setup-envtest: envtest ## Before plain go test on envtest suites: fetch envtest 
 		exit 1; \
 		}
 
-fmt: ## go fmt the three Go modules (root, qpext, kernelcache/mcv). Rewrites files.
-	@for dir in . qpext kernelcache/mcv; do \
+fmt: ## go fmt the Go modules (root, qpext, kernelcache/mcv, kserve-integrations). Rewrites files.
+	@for dir in . qpext kernelcache/mcv kserve-integrations; do \
 	  echo "Formatting $$dir..."; \
 	  (cd $$dir && go fmt ./...) || exit 1; \
 	done
@@ -19,8 +19,8 @@ fmt: ## go fmt the three Go modules (root, qpext, kernelcache/mcv). Rewrites fil
 py-fmt: $(RUFF) ## ruff format python/, docs/, test/ and hack/. Rewrites files.
 	$(RUFF) format --config ruff.toml ./python ./docs ./test ./hack
 
-vet: ## Compile and vet Go code, tests included: pkg/, cmd/, qpext. kernelcache/mcv needs gpgme.
-	go vet ./pkg/... ./cmd/... && cd qpext && go vet ./...
+vet: ## Compile and vet Go code, tests included: pkg/, cmd/, qpext, kserve-integrations. kernelcache/mcv needs gpgme.
+	go vet ./pkg/... ./cmd/... && (cd qpext && go vet ./...) && (cd kserve-integrations && go vet ./...)
 	@if pkg-config --exists gpgme 2>/dev/null; then \
 		echo "Vetting kernelcache/mcv..."; \
 		(cd kernelcache/mcv && CGO_ENABLED=1 go vet ./...) || exit 1; \
@@ -28,14 +28,14 @@ vet: ## Compile and vet Go code, tests included: pkg/, cmd/, qpext. kernelcache/
 		echo "Skipping kernelcache/mcv vet (CGO dependencies not installed, covered by mcv-build-test CI)"; \
 	fi
 
-tidy: ## After changing Go dependencies: go mod tidy in the three Go modules.
-	@for dir in . qpext kernelcache/mcv; do \
+tidy: ## After changing Go dependencies: go mod tidy in the Go modules.
+	@for dir in . qpext kernelcache/mcv kserve-integrations; do \
 	  echo "Tidying $$dir..."; \
 	  (cd $$dir && go mod tidy) || exit 1; \
 	done
 
 go-lint: golangci-lint ## golangci-lint --fix on the Go modules. Rewrites files.
-	@for dir in . qpext; do \
+	@for dir in . qpext kserve-integrations; do \
 	  echo "Linting $$dir..."; \
 	  (cd $$dir && $(GOLANGCI_LINT) run --fix) || exit 1; \
 	done
@@ -144,13 +144,13 @@ TEST_TIMEOUT ?= 30m
 # -vet=off: go test's built-in vet runs a subset of the analyzers `make vet` runs,
 # and `make vet` already ran - as a prerequisite of test, or in precommit-check on CI.
 GO_TEST = KUBEBUILDER_ASSETS="$$($(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test -vet=off --timeout $(TEST_TIMEOUT) $(TEST_PKGS) -coverprofile coverage.out -coverpkg ./pkg/... ./cmd...
-test: fmt vet manifests envtest test-qpext ## Go tests (pkg/, cmd/, qpext). Runs fmt, vet, manifests first: rewrites files, needs network.
+test: fmt vet manifests envtest test-qpext test-integrations ## Go tests (pkg/, cmd/, qpext, kserve-integrations). Runs fmt, vet, manifests first: rewrites files, needs network.
 	$(GO_TEST)
 
 # The Go Test workflow runs this: precommit-check already fails on fmt, vet and
 # manifests drift, so repeating them there only costs time.
 .PHONY: test-only
-test-only: envtest test-qpext ## After precommit, and in CI: test without its fmt, vet, manifests steps. Needs network.
+test-only: envtest test-qpext test-integrations ## After precommit, and in CI: test without its fmt, vet, manifests steps. Needs network.
 	$(GO_TEST)
 
 # Run a subset of the Go tests against the envtest assets of `make test`, without
@@ -168,6 +168,9 @@ test-focus: envtest ## While iterating: run PKG=, RUN=, FOCUS= without fmt, vet,
 
 test-qpext: ## After qpext/ changes: run only the qpext module tests.
 	cd qpext && go test -v ./... -cover
+
+test-integrations: ## After kserve-integrations/ changes: run only the kserve-integrations module tests.
+	cd kserve-integrations && go test ./... -cover
 
 bump-version: ## Release prep: bump versions, uv-lock, precommit, install/. Set PRIOR_VERSION, NEW_VERSION.
 	@echo "bumping version numbers for this release"
