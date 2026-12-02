@@ -3759,6 +3759,7 @@ func TestStorageContainerCRDInjection(t *testing.T) {
 							Args:      []string{"https://foo", constants.DefaultModelLocalMountPath},
 							Resources: resourceRequirement, // from configMap instead of the CR
 							Env: []corev1.EnvVar{
+								{Name: constants.HTTPStorageURIAllowlistEnvVar, Value: "[]"},
 								{Name: "HF_HUB_ENABLE_HF_TRANSFER", Value: "1"},
 								{Name: "HF_XET_HIGH_PERFORMANCE", Value: "1"},
 								{Name: "HF_XET_NUM_CONCURRENT_RANGE_GETS", Value: "8"},

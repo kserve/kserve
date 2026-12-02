@@ -333,7 +333,7 @@ func (p *Predictor) addStorageInitializerAnnotations(ctx context.Context, predic
 			return errors.New("must provide only one of storageUri and storage.path")
 		}
 		annotations[constants.StorageInitializerSourceUriInternalAnnotationKey] = *sourceURI
-		err := isvcutils.ValidateStorageURI(ctx, sourceURI, p.client)
+		err := isvcutils.ValidateStorageURI(ctx, sourceURI, p.client, p.clientset)
 		if err != nil {
 			return fmt.Errorf("StorageURI not supported: %w", err)
 		}

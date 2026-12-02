@@ -34,6 +34,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	fakeclientset "k8s.io/client-go/kubernetes/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
@@ -2388,7 +2389,7 @@ func TestValidateStorageURIForDefaultStorageInitializer(t *testing.T) {
 	}
 	mockClient := fake.NewClientBuilder().WithScheme(s).Build()
 	for _, uri := range validUris {
-		if err := ValidateStorageURI(t.Context(), &uri, mockClient); err != nil {
+		if err := ValidateStorageURI(t.Context(), &uri, mockClient, nil); err != nil {
 			t.Errorf("%q validation failed: %s", uri, err)
 		}
 	}
@@ -2401,7 +2402,7 @@ func TestValidateStorageURIRejectsInternalHTTP(t *testing.T) {
 		"https://kubernetes.default.svc/api",
 	} {
 		t.Run(uri, func(t *testing.T) {
-			if err := ValidateStorageURI(t.Context(), &uri, nil); err == nil {
+			if err := ValidateStorageURI(t.Context(), &uri, nil, nil); err == nil {
 				t.Fatal("expected internal HTTP storage URI to be rejected")
 			}
 		})
@@ -2425,13 +2426,14 @@ func TestValidateStorageURIUsesConfiguredHTTPAllowlist(t *testing.T) {
 			StorageInitializerConfigMapKeyName: `{"httpStorageUriAllowlist":["10.20.0.0/16"]}`,
 		},
 	}
-	client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(configMap).Build()
+	client := fake.NewClientBuilder().WithScheme(scheme).Build()
+	clientset := fakeclientset.NewSimpleClientset(configMap)
 	uri := "http://10.20.1.4/model"
-	if err := ValidateStorageURI(t.Context(), &uri, client); err != nil {
+	if err := ValidateStorageURI(t.Context(), &uri, client, clientset); err != nil {
 		t.Fatalf("configured private URI was rejected: %v", err)
 	}
 	uri = "http://10.30.1.4/model"
-	if err := ValidateStorageURI(t.Context(), &uri, client); err == nil {
+	if err := ValidateStorageURI(t.Context(), &uri, client, clientset); err == nil {
 		t.Fatal("private URI outside the configured allowlist was accepted")
 	}
 }
@@ -2451,7 +2453,7 @@ func TestValidateStorageURIForCustomPrefix(t *testing.T) {
 	}
 	mockClient := fake.NewClientBuilder().WithScheme(s).Build()
 	for _, uri := range invalidUris {
-		if err := ValidateStorageURI(t.Context(), &uri, mockClient); err == nil {
+		if err := ValidateStorageURI(t.Context(), &uri, mockClient, nil); err == nil {
 			t.Errorf("%q validation failed: error expected", uri)
 		}
 	}
@@ -2493,7 +2495,7 @@ func TestValidateStorageURIForDefaultStorageInitializerCRD(t *testing.T) {
 	}
 	mockClient := fake.NewClientBuilder().WithLists(storageContainerSpecs).WithScheme(s).Build()
 	for _, uri := range validUris {
-		if err := ValidateStorageURI(t.Context(), &uri, mockClient); err != nil {
+		if err := ValidateStorageURI(t.Context(), &uri, mockClient, nil); err != nil {
 			t.Errorf("%q validation failed: %s", uri, err)
 		}
 	}

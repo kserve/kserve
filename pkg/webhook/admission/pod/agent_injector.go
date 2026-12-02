@@ -493,8 +493,12 @@ func (ag *AgentInjector) InjectAgent(pod *corev1.Pod) error {
 		log.Info("Successfully created secret volume and env", "secret", saName)
 	}
 
-	if err := injectHTTPStorageURIAllowlist(agentContainer, ag.agentConfig.HTTPStorageURIAllowlist); err != nil {
-		return err
+	// The puller watches model configs, so the Pod's initial URI cannot determine
+	// whether this agent will download an HTTP model.
+	if injectPuller {
+		if err := injectHTTPStorageURIAllowlist(agentContainer, ag.agentConfig.HTTPStorageURIAllowlist); err != nil {
+			return err
+		}
 	}
 
 	// Add container to the spec
