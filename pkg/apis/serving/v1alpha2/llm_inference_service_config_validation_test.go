@@ -34,7 +34,7 @@ func TestValidateLoRAAdaptersFromConfig(t *testing.T) {
 
 	validator := &LLMInferenceServiceConfigValidator{}
 
-	makeConfig := func(modelName *string, adapters ...LLMModelSpec) *LLMInferenceServiceConfig {
+	makeConfig := func(modelName *string, adapters ...LoRAAdapterSpec) *LLMInferenceServiceConfig {
 		return &LLMInferenceServiceConfig{
 			ObjectMeta: metav1.ObjectMeta{Name: "preset", Namespace: "default"},
 			Spec: LLMInferenceServiceSpec{
@@ -46,8 +46,8 @@ func TestValidateLoRAAdaptersFromConfig(t *testing.T) {
 			},
 		}
 	}
-	adapter := func(name, host string) LLMModelSpec {
-		return LLMModelSpec{URI: apis.URL{Scheme: "hf", Host: host}, Name: ptr.To(name)}
+	adapter := func(name, host string) LoRAAdapterSpec {
+		return LoRAAdapterSpec{URI: apis.URL{Scheme: "hf", Host: host}, Name: ptr.To(name)}
 	}
 
 	t.Run("no lora", func(t *testing.T) {
@@ -74,7 +74,7 @@ func TestValidateLoRAAdaptersFromConfig(t *testing.T) {
 	t.Run("adapter name missing", func(t *testing.T) {
 		t.Parallel()
 		err := validator.validate(t.Context(),
-			makeConfig(nil, LLMModelSpec{URI: apis.URL{Scheme: "hf", Host: "a1"}}))
+			makeConfig(nil, LoRAAdapterSpec{URI: apis.URL{Scheme: "hf", Host: "a1"}}))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "spec.model.lora.adapters[0].name")
 	})
@@ -93,6 +93,25 @@ func TestValidateLoRAAdaptersFromConfig(t *testing.T) {
 		err := validator.validate(t.Context(), config)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "spec.model.lora.maxRank")
+	})
+
+	t.Run("negative minReplicas is rejected", func(t *testing.T) {
+		t.Parallel()
+		config := makeConfig(nil, adapter("adapter-1", "a1"))
+		config.Spec.Model.LoRA.Adapters[0].MinReplicas = -1
+		err := validator.validate(t.Context(), config)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "spec.model.lora.adapters[0].minReplicas")
+	})
+
+	t.Run("lifecycle minReplicas is bounded by default capacity", func(t *testing.T) {
+		t.Parallel()
+		config := makeConfig(nil, adapter("adapter-1", "a1"))
+		config.Spec.Model.LoRA.LifecycleEnabled = true
+		config.Spec.Model.LoRA.Adapters[0].MinReplicas = 2
+		err := validator.validate(t.Context(), config)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "spec.model.lora.adapters[0].minReplicas")
 	})
 
 	// The base model name is supplied by the LLMInferenceService at merge time. A config

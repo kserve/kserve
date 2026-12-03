@@ -50,7 +50,7 @@ func withLoRAAdapter(names ...string) func(*v1alpha2.LLMInferenceService) {
 		}
 		for _, n := range names {
 			svc.Spec.Model.LoRA.Adapters = append(svc.Spec.Model.LoRA.Adapters,
-				v1alpha2.LLMModelSpec{Name: ptr.To(n)})
+				v1alpha2.LoRAAdapterSpec{Name: ptr.To(n)})
 		}
 	}
 }
