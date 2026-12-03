@@ -19,12 +19,14 @@ package pod
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
 	"github.com/kserve/kserve/pkg/constants"
+	"github.com/kserve/kserve/pkg/utils"
 )
 
 // injectHTTPStorageURIAllowlist applies the administrator policy after container
@@ -53,10 +55,22 @@ func injectHTTPStorageURIAllowlist(container *corev1.Container, allowlist []stri
 
 func hasHTTPStorageURI(storageURIs []v1beta1.StorageUri) bool {
 	for _, storageURI := range storageURIs {
-		uri := strings.ToLower(storageURI.Uri)
-		if strings.HasPrefix(uri, "http://") || strings.HasPrefix(uri, "https://") {
+		if utils.IsHTTPStorageURI(storageURI.Uri) {
 			return true
 		}
 	}
 	return false
+}
+
+// canOmitEmptyHTTPStorageURIAllowlist avoids changing an existing built-in
+// initializer's pod template when there is no policy or environment to override.
+func canOmitEmptyHTTPStorageURIAllowlist(container *corev1.Container, allowlist []string) bool {
+	image := constants.StorageInitializerContainerImage
+	if container.Image != image && !strings.HasPrefix(container.Image, image+":") && !strings.HasPrefix(container.Image, image+"@") {
+		return false
+	}
+	return len(allowlist) == 0 && len(container.EnvFrom) == 0 &&
+		!slices.ContainsFunc(container.Env, func(env corev1.EnvVar) bool {
+			return env.Name == constants.HTTPStorageURIAllowlistEnvVar
+		})
 }

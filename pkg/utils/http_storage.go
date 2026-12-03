@@ -59,6 +59,12 @@ var blockedSpecialPurposePrefixes = []netip.Prefix{
 	netip.MustParsePrefix("3fff::/20"),
 }
 
+// IsHTTPStorageURI reports whether a storage URI uses HTTP or HTTPS.
+func IsHTTPStorageURI(uri string) bool {
+	scheme, _, ok := strings.Cut(uri, "://")
+	return ok && (strings.EqualFold(scheme, "http") || strings.EqualFold(scheme, "https"))
+}
+
 // CheckHTTPStorageURI rejects http(s) URIs whose host is a blocked IP literal
 // or a well-known internal/metadata hostname. Non-http(s) URIs are ignored.
 // DNS is deliberately not resolved so admission remains offline-safe.

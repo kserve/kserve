@@ -648,8 +648,10 @@ func CommonStorageInitialization(ctx context.Context, params *StorageInitializer
 			*initContainer = merged
 		}
 
-		if hasHTTPStorageURI(params.StorageURIs) {
-			if err := injectHTTPStorageURIAllowlist(initContainer, params.Config.HTTPStorageURIAllowlist); err != nil {
+		allowlist := params.Config.HTTPStorageURIAllowlist
+		if hasHTTPStorageURI(params.StorageURIs) && (params.IsLegacyURI || params.StorageContainerSpec != nil ||
+			!canOmitEmptyHTTPStorageURIAllowlist(initContainer, allowlist)) {
+			if err := injectHTTPStorageURIAllowlist(initContainer, allowlist); err != nil {
 				return err
 			}
 		}

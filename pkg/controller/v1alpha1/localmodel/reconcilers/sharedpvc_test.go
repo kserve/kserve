@@ -333,7 +333,7 @@ func TestValidateExistingImportJobUsesForegroundDeletion(t *testing.T) {
 	trackingClient := &deleteTrackingClient{}
 	reconciler := &LocalModelNamespaceCacheReconciler{Client: trackingClient}
 
-	gotJob, pending, err := reconciler.validateExistingImportJob(context.Background(), job, cache, pvc, "new-storage-key")
+	gotJob, pending, err := reconciler.validateExistingImportJob(context.Background(), job, cache, pvc, "new-storage-key", importSpecHash(cache, nil))
 	if err != nil {
 		t.Fatalf("validateExistingImportJob() error = %v", err)
 	}
@@ -359,7 +359,7 @@ func TestValidateExistingImportJobReplacesNonCompletedJobOnSpecHashChange(t *tes
 			Annotations: map[string]string{
 				importPVCUIDAnnotation:     string(pvc.UID),
 				importStorageKeyAnnotation: "storage-key",
-				importSpecHashAnnotation:   importSpecHash(stale),
+				importSpecHashAnnotation:   importSpecHash(stale, nil),
 			},
 			OwnerReferences: []metav1.OwnerReference{{Name: cache.Name, UID: cache.UID, Controller: ptrTo(true)}},
 		},
@@ -368,7 +368,7 @@ func TestValidateExistingImportJobReplacesNonCompletedJobOnSpecHashChange(t *tes
 	trackingClient := &deleteTrackingClient{}
 	reconciler := &LocalModelNamespaceCacheReconciler{Client: trackingClient}
 
-	gotJob, pending, err := reconciler.validateExistingImportJob(context.Background(), job, cache, pvc, "storage-key")
+	gotJob, pending, err := reconciler.validateExistingImportJob(context.Background(), job, cache, pvc, "storage-key", importSpecHash(cache, nil))
 	if err != nil {
 		t.Fatalf("validateExistingImportJob() error = %v", err)
 	}
@@ -401,7 +401,7 @@ func TestValidateExistingImportJobKeepsCompletedJobOnSpecHashChange(t *testing.T
 	trackingClient := &deleteTrackingClient{}
 	reconciler := &LocalModelNamespaceCacheReconciler{Client: trackingClient}
 
-	gotJob, pending, err := reconciler.validateExistingImportJob(context.Background(), job, cache, pvc, "storage-key")
+	gotJob, pending, err := reconciler.validateExistingImportJob(context.Background(), job, cache, pvc, "storage-key", importSpecHash(cache, nil))
 	if err != nil {
 		t.Fatalf("validateExistingImportJob() error = %v", err)
 	}
@@ -416,29 +416,29 @@ func TestValidateExistingImportJobKeepsCompletedJobOnSpecHashChange(t *testing.T
 func TestImportSpecHash(t *testing.T) {
 	base := &v1alpha1.LocalModelNamespaceCache{}
 	sameAsBase := &v1alpha1.LocalModelNamespaceCache{}
-	if importSpecHash(base) != importSpecHash(sameAsBase) {
+	if importSpecHash(base, nil) != importSpecHash(sameAsBase, nil) {
 		t.Fatalf("importSpecHash() must be stable for equal specs")
 	}
 	withSA := base.DeepCopy()
 	withSA.Spec.ServiceAccountName = "sa"
-	if importSpecHash(withSA) == importSpecHash(base) {
+	if importSpecHash(withSA, nil) == importSpecHash(base, nil) {
 		t.Fatalf("importSpecHash() must change when serviceAccountName changes")
 	}
 	key := "key"
 	withStorage := base.DeepCopy()
 	withStorage.Spec.Storage = &v1alpha1.LocalModelStorageSpec{StorageKey: &key}
-	if importSpecHash(withStorage) == importSpecHash(base) {
+	if importSpecHash(withStorage, nil) == importSpecHash(base, nil) {
 		t.Fatalf("importSpecHash() must change when storage changes")
 	}
 	withPullSecret := base.DeepCopy()
 	withPullSecret.Spec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "reg-cred"}}
-	if importSpecHash(withPullSecret) == importSpecHash(base) {
+	if importSpecHash(withPullSecret, nil) == importSpecHash(base, nil) {
 		t.Fatalf("importSpecHash() must change when imagePullSecrets changes")
 	}
 	// Pin the empty-spec hash so adding a field without omitempty cannot sneak in
 	// and rewrite every existing Job annotation.
 	const emptyImportSpecHash = "ab0e10bb1d654a08e44021f12f02ca83d0dd7b30e5f80a3d636ee163d43998d3"
-	if got := importSpecHash(base); got != emptyImportSpecHash {
+	if got := importSpecHash(base, nil); got != emptyImportSpecHash {
 		t.Fatalf("empty importSpecHash() = %s, want %s", got, emptyImportSpecHash)
 	}
 }
@@ -459,7 +459,7 @@ func TestValidateExistingImportJobWaitsForTerminatingMatchingJob(t *testing.T) {
 	}
 	reconciler := &LocalModelNamespaceCacheReconciler{}
 
-	gotJob, pending, err := reconciler.validateExistingImportJob(context.Background(), job, cache, pvc, "storage-key")
+	gotJob, pending, err := reconciler.validateExistingImportJob(context.Background(), job, cache, pvc, "storage-key", importSpecHash(cache, nil))
 	if err != nil {
 		t.Fatalf("validateExistingImportJob() error = %v", err)
 	}
@@ -860,7 +860,7 @@ func TestBuildImportJobFSGroup(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewLocalModelConfig() error = %v", err)
 			}
-			job, err := reconciler.buildImportJob(context.Background(), cache, "cache-import", pvc, "key", configMap, localModelConfig)
+			job, err := reconciler.buildImportJob(context.Background(), cache, "cache-import", pvc, "key", importSpecHash(cache, nil), configMap, nil, localModelConfig)
 			if err != nil {
 				t.Fatalf("buildImportJob() error = %v", err)
 			}
@@ -1311,7 +1311,7 @@ func TestReconcileSharedPVCReportsTerminatingPVCAndKeepsRecord(t *testing.T) {
 				completed.Annotations = map[string]string{
 					importPVCUIDAnnotation:     string(pvc.UID),
 					importStorageKeyAnnotation: v1alpha1.GetStorageKey(cache.Spec.SourceModelUri),
-					importSpecHashAnnotation:   importSpecHash(cache),
+					importSpecHashAnnotation:   importSpecHash(cache, nil),
 				}
 				extra = append(extra, completed)
 			}
@@ -1375,7 +1375,7 @@ func TestReconcileSharedPVCRetriesInitialImportWithoutRecord(t *testing.T) {
 	failed.Annotations = map[string]string{
 		importPVCUIDAnnotation:     string(pvc.UID),
 		importStorageKeyAnnotation: v1alpha1.GetStorageKey(cache.Spec.SourceModelUri),
-		importSpecHashAnnotation:   importSpecHash(cache),
+		importSpecHashAnnotation:   importSpecHash(cache, nil),
 	}
 	cl, scheme := sharedPVCFixture(t, cache, pvc, failed)
 	if err := controllerutil.SetControllerReference(cache, failed, scheme); err != nil {
@@ -1422,7 +1422,7 @@ func TestReconcileSharedPVCRecordsImportWhenJobCompletes(t *testing.T) {
 	completed.Annotations = map[string]string{
 		importPVCUIDAnnotation:     string(pvc.UID),
 		importStorageKeyAnnotation: v1alpha1.GetStorageKey(cache.Spec.SourceModelUri),
-		importSpecHashAnnotation:   importSpecHash(cache),
+		importSpecHashAnnotation:   importSpecHash(cache, nil),
 	}
 	cl, scheme := sharedPVCFixture(t, cache, pvc, completed)
 	if err := controllerutil.SetControllerReference(cache, completed, scheme); err != nil {
@@ -1455,7 +1455,7 @@ func TestReconcileSharedPVCBlocksAfterTerminatingCompletedJobIsGone(t *testing.T
 	terminating.Annotations = map[string]string{
 		importPVCUIDAnnotation:     string(pvc.UID),
 		importStorageKeyAnnotation: v1alpha1.GetStorageKey(cache.Spec.SourceModelUri),
-		importSpecHashAnnotation:   importSpecHash(cache),
+		importSpecHashAnnotation:   importSpecHash(cache, nil),
 	}
 	cl, scheme := sharedPVCFixture(t, cache, pvc, terminating)
 	if err := controllerutil.SetControllerReference(cache, terminating, scheme); err != nil {
@@ -1527,4 +1527,65 @@ func TestReconcileSharedPVCConcurrentReconcilesCreateOneJob(t *testing.T) {
 	if jobs := listImportJobs(t, cl); len(jobs) != 1 {
 		t.Fatalf("expected exactly one import Job across concurrent reconciles, got %d", len(jobs))
 	}
+}
+
+func TestReconcileSharedPVCReplacesFailedHTTPImportAfterPolicyChange(t *testing.T) {
+	ctx := t.Context()
+	cache := importedSharedCache("")
+	cache.Status = v1alpha1.LocalModelCacheStatus{}
+	cache.Spec.SourceModelUri = "https://models.example/model"
+	pvc := boundSharedPVC("pvc-uid")
+	failed := jobWithCondition(batchv1.JobFailed)
+	failed.Name = importJobName(cache.Name)
+	failed.Namespace = cache.Namespace
+	failed.UID = "failed-http-job"
+	storageKey := v1alpha1.GetStorageKey(cache.Spec.SourceModelUri)
+	failed.Annotations = map[string]string{
+		importPVCUIDAnnotation:     string(pvc.UID),
+		importStorageKeyAnnotation: storageKey,
+		importSpecHashAnnotation:   importSpecHash(cache, nil),
+	}
+	cl, scheme := sharedPVCFixture(t, cache, pvc, failed)
+	if err := controllerutil.SetControllerReference(cache, failed, scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.Update(ctx, failed); err != nil {
+		t.Fatal(err)
+	}
+	reconciler := &LocalModelNamespaceCacheReconciler{Client: cl, Scheme: scheme}
+	localConfig := &v1beta1.LocalModelConfig{}
+	cm := &corev1.ConfigMap{}
+	result, err := reconciler.reconcileSharedPVC(ctx, cache, cm, localConfig, cacheConsumers{})
+	if err != nil || result.RequeueAfter != failedHTTPImportRequeueInterval {
+		t.Fatalf("expected a policy recheck for a failed HTTP Job, got (%v, %v)", result, err)
+	}
+	if imports := listImportJobs(t, cl); len(imports) != 1 || imports[0].UID != failed.UID {
+		t.Fatalf("expected unchanged policy to retain the failed Job, got %v", imports)
+	}
+
+	cm.Data = map[string]string{v1beta1.StorageInitializerConfigMapKeyName: `{"httpStorageUriAllowlist":["models.example"]}`}
+	if _, err := reconciler.reconcileSharedPVC(ctx, cache, cm, localConfig, cacheConsumers{}); err != nil {
+		t.Fatal(err)
+	}
+	if imports := listImportJobs(t, cl); len(imports) != 0 {
+		t.Fatalf("expected old Job to be removed before replacement, got %v", imports)
+	}
+	if _, err := reconciler.reconcileSharedPVC(ctx, cache, cm, localConfig, cacheConsumers{}); err != nil {
+		t.Fatal(err)
+	}
+	imports := listImportJobs(t, cl)
+	if len(imports) != 1 {
+		t.Fatalf("expected one replacement import Job, got %d", len(imports))
+	}
+	replacement := imports[0]
+	if got, want := replacement.Annotations[importSpecHashAnnotation], importSpecHash(cache, []string{"models.example"}); got != want {
+		t.Fatalf("replacement Job spec hash = %q, want %q", got, want)
+	}
+	wantEnv := corev1.EnvVar{Name: constants.HTTPStorageURIAllowlistEnvVar, Value: `["models.example"]`}
+	for _, env := range replacement.Spec.Template.Spec.Containers[0].Env {
+		if env.Name == wantEnv.Name && env.Value == wantEnv.Value {
+			return
+		}
+	}
+	t.Fatalf("replacement Job is missing the updated policy %v", wantEnv)
 }

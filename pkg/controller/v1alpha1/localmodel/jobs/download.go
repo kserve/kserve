@@ -24,7 +24,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
@@ -34,6 +33,7 @@ import (
 	"github.com/kserve/kserve/pkg/constants"
 	"github.com/kserve/kserve/pkg/credentials"
 	pkgtypes "github.com/kserve/kserve/pkg/types"
+	"github.com/kserve/kserve/pkg/utils"
 )
 
 const (
@@ -75,8 +75,7 @@ func ContainerFromConfig(config *pkgtypes.StorageInitializerConfig) *corev1.Cont
 // downloads. Non-HTTP sources are left untouched so allowlist changes do not
 // roll unrelated LocalModelCache download Jobs.
 func InjectHTTPStorageURIAllowlist(container *corev1.Container, sourceURI string, allowlist []string) error {
-	uri := strings.ToLower(sourceURI)
-	if !strings.HasPrefix(uri, "http://") && !strings.HasPrefix(uri, "https://") {
+	if !utils.IsHTTPStorageURI(sourceURI) {
 		return nil
 	}
 	if allowlist == nil {

@@ -56,3 +56,27 @@ func TestInjectHTTPStorageURIAllowlistOverridesEmptyPolicy(t *testing.T) {
 		t.Fatalf("env = %v, want explicit empty policy %v", container.Env, want)
 	}
 }
+
+func TestCanOmitEmptyHTTPStorageURIAllowlist(t *testing.T) {
+	image := constants.StorageInitializerContainerImage + ":v0.21.0"
+	for _, tt := range []struct {
+		name      string
+		container corev1.Container
+		allowlist []string
+		want      bool
+	}{
+		{name: "built-in default", container: corev1.Container{Image: image}, want: true},
+		{name: "configured policy", container: corev1.Container{Image: image}, allowlist: []string{"models.example"}},
+		{name: "custom image", container: corev1.Container{Image: "example/custom:latest"}},
+		{name: "inherited env", container: corev1.Container{Image: image, EnvFrom: []corev1.EnvFromSource{{}}}},
+		{name: "explicit env", container: corev1.Container{Image: image, Env: []corev1.EnvVar{
+			{Name: constants.HTTPStorageURIAllowlistEnvVar, Value: `["models.example"]`},
+		}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := canOmitEmptyHTTPStorageURIAllowlist(&tt.container, tt.allowlist); got != tt.want {
+				t.Fatalf("canOmitEmptyHTTPStorageURIAllowlist() = %t, want %t", got, tt.want)
+			}
+		})
+	}
+}
