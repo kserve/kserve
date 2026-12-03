@@ -30,6 +30,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/discovery"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -40,6 +41,7 @@ import (
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	kservescheme "github.com/kserve/kserve/pkg/scheme"
 	pkgtest "github.com/kserve/kserve/pkg/testing"
+	"github.com/kserve/kserve/pkg/utils"
 )
 
 func TestInfoMetricsManagerCache(t *testing.T) {
@@ -54,7 +56,9 @@ func TestInfoMetricsManagerCache(t *testing.T) {
 				filepath.Join(crdDir, "disaggregatedset.x-k8s.io_disaggregatedsets.yaml"))
 		}
 		t.Run(name, func(t *testing.T) {
-			env := pkgtest.NewEnvTest(pkgtest.WithCRDs(crds...),
+			utils.ResetAPIResourceDiscoveryCacheForTest()
+			t.Cleanup(utils.ResetAPIResourceDiscoveryCacheForTest)
+			env := pkgtest.Configure(pkgtest.WithCRDs(crds...),
 				pkgtest.WithScheme(clientgoscheme.AddToScheme, kservescheme.AddLLMISVCAPIs)).BuildEnvironment()
 			// This isolated API server does not need a routable advertised address.
 			env.ControlPlane.GetAPIServer().Configure().
@@ -63,6 +67,15 @@ func TestInfoMetricsManagerCache(t *testing.T) {
 			cfg, err := env.Start()
 			require.NoError(t, err)
 			t.Cleanup(func() { assert.NoError(t, env.Stop()) })
+
+			if !withLWS {
+				apiDiscovery, err := discovery.NewDiscoveryClientForConfig(cfg)
+				require.NoError(t, err)
+				for _, groupVersion := range []string{lwsapi.GroupVersion.String(), disaggregatedsetv1.GroupVersion.String()} {
+					_, err := apiDiscovery.ServerResourcesForGroupVersion(groupVersion)
+					require.True(t, apierrors.IsNotFound(err), "expected %s to be absent from discovery, got %v", groupVersion, err)
+				}
+			}
 
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
