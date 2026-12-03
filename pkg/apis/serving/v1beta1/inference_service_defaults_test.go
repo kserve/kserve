@@ -1860,6 +1860,62 @@ func TestSetLocalModelLabel_SharedPVCReadyHasNoWaitIntent(t *testing.T) {
 	g.Expect(isvc.Annotations).ToNot(gomega.HaveKey(constants.LocalModelCacheWaitIntentInternalAnnotationKey))
 }
 
+// CacheRequired: a bound ISVC that is still waiting keeps its wait-intent
+// annotation while the cache is ReimportBlocked (not Ready with the old
+// import record still attesting the claim). The workload has never served
+// from that record, so counting it as a consumer would block the very
+// replacement import its pods are waiting for.
+func TestSetLocalModelLabel_SharedPVCWaitIntentSticksThroughReimportBlocked(t *testing.T) {
+	g := gomega.NewGomegaWithT(t)
+	nsCaches := makeSharedPVCNSCache(false)
+	nsCaches.Items[0].Status.SharedPVCImport = &v1alpha1.SharedPVCImportStatus{PVCUID: "shared-pvc-uid"}
+	isvc := cacheRequiredISVC()
+	isvc.Annotations[constants.LocalModelCacheWaitIntentInternalAnnotationKey] = constants.LocalModelCacheWaitIntentValue
+	isvc.Labels = map[string]string{
+		constants.LocalModelLabel:          "shared-ns-cache",
+		constants.LocalModelNamespaceLabel: "default",
+	}
+	isvc.setLocalModelLabel(nil, nsCaches)
+
+	g.Expect(isvc.Labels).To(gomega.HaveKeyWithValue(constants.LocalModelLabel, "shared-ns-cache"))
+	g.Expect(isvc.Annotations).To(gomega.HaveKeyWithValue(
+		constants.LocalModelCacheWaitIntentInternalAnnotationKey, constants.LocalModelCacheWaitIntentValue))
+}
+
+// CacheRequired: once the cache reports Ready the sticky wait intent is
+// released, so the held pods are admitted.
+func TestSetLocalModelLabel_SharedPVCWaitIntentReleasedOnceReady(t *testing.T) {
+	g := gomega.NewGomegaWithT(t)
+	isvc := cacheRequiredISVC()
+	isvc.Annotations[constants.LocalModelCacheWaitIntentInternalAnnotationKey] = constants.LocalModelCacheWaitIntentValue
+	isvc.Labels = map[string]string{
+		constants.LocalModelLabel:          "shared-ns-cache",
+		constants.LocalModelNamespaceLabel: "default",
+	}
+	isvc.setLocalModelLabel(nil, makeSharedPVCNSCache(true))
+
+	g.Expect(isvc.Labels).To(gomega.HaveKeyWithValue(constants.LocalModelLabel, "shared-ns-cache"))
+	g.Expect(isvc.Annotations).ToNot(gomega.HaveKey(constants.LocalModelCacheWaitIntentInternalAnnotationKey))
+}
+
+// CacheRequired: the wait intent is never re-added once it has been cleared
+// (the cache reported Ready): a workload that served from the import record
+// legitimately counts as a consumer of a later blocked re-import.
+func TestSetLocalModelLabel_SharedPVCWaitIntentNotReaddedAfterRelease(t *testing.T) {
+	g := gomega.NewGomegaWithT(t)
+	nsCaches := makeSharedPVCNSCache(false)
+	nsCaches.Items[0].Status.SharedPVCImport = &v1alpha1.SharedPVCImportStatus{PVCUID: "shared-pvc-uid"}
+	isvc := cacheRequiredISVC()
+	isvc.Labels = map[string]string{
+		constants.LocalModelLabel:          "shared-ns-cache",
+		constants.LocalModelNamespaceLabel: "default",
+	}
+	isvc.setLocalModelLabel(nil, nsCaches)
+
+	g.Expect(isvc.Labels).To(gomega.HaveKeyWithValue(constants.LocalModelLabel, "shared-ns-cache"))
+	g.Expect(isvc.Annotations).ToNot(gomega.HaveKey(constants.LocalModelCacheWaitIntentInternalAnnotationKey))
+}
+
 // CacheRequired with no matching cache: the opt-in is preserved through the
 // internal policy annotation (the pod mutator holds the predictor's pods
 // instead of letting them download from the original source URI, and the cache

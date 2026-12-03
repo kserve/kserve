@@ -591,7 +591,15 @@ func (isvc *InferenceService) setLocalModelLabel(models *v1alpha1.LocalModelCach
 	// copy on the current claim) keeps the intent: without this, the first
 	// re-run of the selection (e.g. from the cache reconciler) would release a
 	// still-waiting workload before its cache ever turned Ready.
-	waitIntent := match.WaitIntent || sharedPVCCacheStillImporting(match, nsModels)
+	// The intent is also sticky through a blocked re-import (not Ready with
+	// the old import record still on the claim): a workload still waiting must
+	// not become a consumer of that record, because it would then block the
+	// replacement import it is waiting for. It is released only when the cache
+	// reports Ready; once cleared it is never re-added, since a workload that
+	// served from the record legitimately counts as a consumer.
+	hadWaitIntent := isvc.Annotations[constants.LocalModelCacheWaitIntentInternalAnnotationKey] == constants.LocalModelCacheWaitIntentValue
+	waitIntent := match.WaitIntent || sharedPVCCacheStillImporting(match, nsModels) ||
+		(hadWaitIntent && sharedPVCCacheNotReady(match, nsModels))
 	if waitIntent {
 		isvc.Annotations[constants.LocalModelCacheWaitIntentInternalAnnotationKey] = constants.LocalModelCacheWaitIntentValue
 	} else {
@@ -608,11 +616,18 @@ func (isvc *InferenceService) setLocalModelLabel(models *v1alpha1.LocalModelCach
 // wait intent; the bound fast-path in SelectLocalModelNamespaceCache returns
 // early without re-classifying it, so re-runs of the selection (defaulting
 // through an unrelated edit, or the cache reconciler's rebind) consult the
-// cache directly to keep the intent. Once a record appears the intent is
-// dropped: the serving gates then decide on the record (pods of a bound
-// workload are admitted by it, and a replacement import blocks on the
-// remaining consumers instead of a wait-intent annotation).
+// cache directly to keep the intent. Once a record appears the intent is no
+// longer held by this helper: pods of a bound workload are admitted by the
+// record. A workload that has not served yet keeps the intent through the
+// sticky clause in setLocalModelLabel until the cache is Ready, so it counts
+// as a consumer only after it actually used the claim.
 func sharedPVCCacheStillImporting(match *localmodelcache.CacheEntry, nsModels *v1alpha1.LocalModelNamespaceCacheList) bool {
+	return sharedPVCCacheNotReady(match, nsModels) && !sharedPVCCacheHoldsImportRecord(match, nsModels)
+}
+
+// sharedPVCCacheNotReady reports whether match refers to the namespace-scoped
+// shared-PVC cache in nsModels and that cache is not Ready to serve.
+func sharedPVCCacheNotReady(match *localmodelcache.CacheEntry, nsModels *v1alpha1.LocalModelNamespaceCacheList) bool {
 	if match == nil || match.Namespace == "" || nsModels == nil {
 		return false
 	}
@@ -621,7 +636,24 @@ func sharedPVCCacheStillImporting(match *localmodelcache.CacheEntry, nsModels *v
 		if c.Name != match.Cache || c.Namespace != match.Namespace {
 			continue
 		}
-		return c.Spec.SharedPVCMode() && !c.IsReady() && c.Status.SharedPVCImport == nil
+		return c.Spec.SharedPVCMode() && !c.IsReady()
+	}
+	return false
+}
+
+// sharedPVCCacheHoldsImportRecord reports whether the namespace-scoped cache
+// match refers to carries an import record, regardless of which claim it
+// attests (the caller already holds a binding to this cache for the current
+// claim; the bound fast-path re-run only observes the cache's own state).
+func sharedPVCCacheHoldsImportRecord(match *localmodelcache.CacheEntry, nsModels *v1alpha1.LocalModelNamespaceCacheList) bool {
+	if match == nil || match.Namespace == "" || nsModels == nil {
+		return false
+	}
+	for i := range nsModels.Items {
+		c := &nsModels.Items[i]
+		if c.Name != match.Cache || c.Namespace == match.Namespace {
+			return c.Status.SharedPVCImport != nil
+		}
 	}
 	return false
 }

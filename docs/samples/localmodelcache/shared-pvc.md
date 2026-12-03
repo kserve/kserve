@@ -206,7 +206,14 @@ metadata:
     claim that was recreated) waits for the import instead of downloading to root
     disk: the pod-creating webhook rejects its pods while the cache is not Ready, and
     an LLMInferenceService reports the wait through its `LocalModelCacheReady`
-    condition with reason `SharedPVCImportIncomplete`.
+    condition with reason `SharedPVCImportIncomplete`. The wait intent is sticky: once
+    it is recorded (a binding made while the cache was not Ready), it is kept through
+    every state where the record still attests the live claim - including
+    `ReimportBlocked`, where dropping it would count the never-served workload as a
+    consumer and permanently block the replacement import it is waiting for - and it
+    is cleared once the cache can serve it (`Ready: True`). It is never re-added
+    afterward: a binding that has served from the record keeps serving through later
+    degradation instead of waiting again.
   - a workload already bound to the claim the record attests keeps serving through
     `ReimportBlocked` and node-agent failures; the degradation shows on
     LLMInferenceService as `LocalModelCacheReady: False` with reason
