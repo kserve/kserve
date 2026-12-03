@@ -54,3 +54,21 @@ def test_zero_temperature_maps_to_greedy_decoding(temperature):
 def test_positive_temperature_is_forwarded():
     config = _build_config(0.7)
     assert config.temperature == pytest.approx(0.7)
+
+
+# generate() takes do_sample from the model's generation_config when the request
+# leaves it unset. Chat models such as Llama and Qwen ship do_sample=True, and
+# GPT-2 or OPT ship False, so the request must set it explicitly.
+@pytest.mark.parametrize("temperature", [0, 0.0])
+def test_zero_temperature_disables_sampling(temperature):
+    assert _build_config(temperature).do_sample is False
+
+
+def test_positive_temperature_enables_sampling():
+    assert _build_config(0.7).do_sample is True
+
+
+def test_unset_temperature_keeps_model_default():
+    config = _build_config(None)
+    assert "do_sample" not in config.to_diff_dict()
+    assert "temperature" not in config.to_diff_dict()
