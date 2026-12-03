@@ -387,15 +387,15 @@ func TestNewKernelCacheConfigRejectsInvalidMCVCaptureReadinessTimeout(t *testing
 	g.Expect(err).To(gomega.MatchError("kernelcache.mcvCaptureReadinessTimeoutSeconds must be greater than zero"))
 }
 
-func TestNewKernelCacheConfigAcceptsPVCDefaultMountType(t *testing.T) {
+func TestNewKernelCacheConfigAcceptsExtractDefaultMountType(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
 	configMap := &corev1.ConfigMap{Data: map[string]string{
-		KernelCacheConfigName: `{"defaultMountType":"pvc"}`,
+		KernelCacheConfigName: `{"defaultMountType":"extract"}`,
 	}}
 
 	config, err := NewKernelCacheConfig(configMap)
 	g.Expect(err).ShouldNot(gomega.HaveOccurred())
-	g.Expect(config.DefaultMountType).To(gomega.Equal("pvc"))
+	g.Expect(config.DefaultMountType).To(gomega.Equal("extract"))
 }
 
 func TestNewKernelCacheConfigUsesConfiguredMCVCaptureReadinessTimeout(t *testing.T) {
@@ -479,7 +479,7 @@ func TestNewKernelCacheConfigRejectsInvalidValues(t *testing.T) {
 		{
 			name:        "invalid mount type",
 			config:      `{"defaultMountType":"hostPath"}`,
-			expectedErr: `kernelcache.defaultMountType must be oci or pvc, got "hostPath"`,
+			expectedErr: `kernelcache.defaultMountType must be oci or extract, got "hostPath"`,
 		},
 		{
 			name:        "invalid readiness timeout",

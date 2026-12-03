@@ -746,7 +746,7 @@ func NewKernelCacheConfig(isvcConfigMap *corev1.ConfigMap) (*KernelCacheConfig, 
 	}
 	if kernelCacheConfig.DefaultMountType != "" &&
 		!v1alpha1.IsSupportedKernelCacheMountType(v1alpha1.KernelCacheMountType(kernelCacheConfig.DefaultMountType)) {
-		return nil, fmt.Errorf("kernelcache.defaultMountType must be oci or pvc, got %q", kernelCacheConfig.DefaultMountType)
+		return nil, fmt.Errorf("kernelcache.defaultMountType must be oci or extract, got %q", kernelCacheConfig.DefaultMountType)
 	}
 	if kernelCacheConfig.MCVCaptureReadinessTimeoutSeconds <= 0 {
 		return nil, errors.New("kernelcache.mcvCaptureReadinessTimeoutSeconds must be greater than zero")

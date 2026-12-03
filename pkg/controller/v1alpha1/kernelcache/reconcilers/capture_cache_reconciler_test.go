@@ -305,7 +305,7 @@ func TestKernelCacheReconcilerAutomaticallySelectsUniqueNodeGroup(t *testing.T) 
 	require.NotNil(t, capture.Status.Artifact)
 }
 
-func TestKernelCacheReconcilerCreatesPVCCacheWithoutNodeGroup(t *testing.T) {
+func TestKernelCacheReconcilerCreatesExtractCacheWithoutNodeGroup(t *testing.T) {
 	reconciler, k8sClient, _, request := newCaptureNodeGroupHarness(t,
 		"gpu-node",
 		"",
@@ -318,19 +318,19 @@ func TestKernelCacheReconcilerCreatesPVCCacheWithoutNodeGroup(t *testing.T) {
 		Name:      constants.InferenceServiceConfigMapName,
 		Namespace: constants.KServeNamespace,
 	}, configMap))
-	configMap.Data["kernelcache"] = `{"enabled":true,"defaultMountType":"pvc"}`
+	configMap.Data["kernelcache"] = `{"enabled":true,"defaultMountType":"extract"}`
 	require.NoError(t, k8sClient.Update(t.Context(), configMap))
 
 	_, err := reconciler.Reconcile(t.Context(), request)
 	require.NoError(t, err)
 	cache := &v1alpha1.KernelCache{}
 	require.NoError(t, k8sClient.Get(t.Context(), request.NamespacedName, cache))
-	require.Equal(t, v1alpha1.KernelCacheMountTypePVC, cache.Spec.MountType)
+	require.Equal(t, v1alpha1.KernelCacheMountTypeExtract, cache.Spec.MountType)
 	require.Nil(t, cache.Spec.NodeGroupRef)
 	require.Empty(t, cache.Annotations[constants.KernelCacheNodeGroupSelectionSourceAnnotationKey])
 }
 
-func TestKernelCacheReconcilerOmitsNodeGroupOnPVCCacheEvenWhenOneMatches(t *testing.T) {
+func TestKernelCacheReconcilerOmitsNodeGroupOnExtractCacheEvenWhenOneMatches(t *testing.T) {
 	reconciler, k8sClient, _, request := newCaptureNodeGroupHarness(t,
 		"gpu-node",
 		"",
@@ -346,14 +346,14 @@ func TestKernelCacheReconcilerOmitsNodeGroupOnPVCCacheEvenWhenOneMatches(t *test
 		Name:      constants.InferenceServiceConfigMapName,
 		Namespace: constants.KServeNamespace,
 	}, configMap))
-	configMap.Data["kernelcache"] = `{"enabled":true,"defaultMountType":"pvc","defaultNodeGroup":"fallback"}`
+	configMap.Data["kernelcache"] = `{"enabled":true,"defaultMountType":"extract","defaultNodeGroup":"fallback"}`
 	require.NoError(t, k8sClient.Update(t.Context(), configMap))
 
 	_, err := reconciler.Reconcile(t.Context(), request)
 	require.NoError(t, err)
 	cache := &v1alpha1.KernelCache{}
 	require.NoError(t, k8sClient.Get(t.Context(), request.NamespacedName, cache))
-	require.Equal(t, v1alpha1.KernelCacheMountTypePVC, cache.Spec.MountType)
+	require.Equal(t, v1alpha1.KernelCacheMountTypeExtract, cache.Spec.MountType)
 	require.Nil(t, cache.Spec.NodeGroupRef)
 	require.Empty(t, cache.Annotations[constants.KernelCacheNodeGroupSelectionSourceAnnotationKey])
 }
@@ -363,9 +363,9 @@ func TestCaptureMountTypeDefaultsToOCI(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, v1alpha1.KernelCacheMountTypeOCI, mountType)
 
-	mountType, err = captureMountType(&v1beta1.KernelCacheConfig{DefaultMountType: "pvc"})
+	mountType, err = captureMountType(&v1beta1.KernelCacheConfig{DefaultMountType: "extract"})
 	require.NoError(t, err)
-	require.Equal(t, v1alpha1.KernelCacheMountTypePVC, mountType)
+	require.Equal(t, v1alpha1.KernelCacheMountTypeExtract, mountType)
 
 	_, err = captureMountType(&v1beta1.KernelCacheConfig{DefaultMountType: "hostPath"})
 	require.EqualError(t, err, `invalid kernelcache.defaultMountType "hostPath"`)

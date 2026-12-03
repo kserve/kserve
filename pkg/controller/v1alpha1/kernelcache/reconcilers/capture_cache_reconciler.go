@@ -74,10 +74,10 @@ func (r *KernelCacheReconciler) reconcileCaptureKernelCache(ctx context.Context,
 	if err != nil {
 		return err
 	}
-	// pvc caches are extracted in-pod and become Ready without node preparation,
+	// extract caches are unpacked in-pod and become Ready without node preparation,
 	// so a missing or unmatched node group must not block KernelCache creation.
 	var selection *nodeGroupSelection
-	if mountType != v1alpha1.KernelCacheMountTypePVC {
+	if mountType != v1alpha1.KernelCacheMountTypeExtract {
 		selected, err := r.captureNodeGroup(ctx, capture, config)
 		if err != nil {
 			var selectionErr *nodeGroupSelectionError
@@ -272,8 +272,8 @@ func captureMountType(config *v1beta1.KernelCacheConfig) (v1alpha1.KernelCacheMo
 		return v1alpha1.KernelCacheMountType(v1beta1.DefaultKernelCacheMountType), nil
 	case string(v1alpha1.KernelCacheMountTypeOCI):
 		return v1alpha1.KernelCacheMountTypeOCI, nil
-	case string(v1alpha1.KernelCacheMountTypePVC):
-		return v1alpha1.KernelCacheMountTypePVC, nil
+	case string(v1alpha1.KernelCacheMountTypeExtract):
+		return v1alpha1.KernelCacheMountTypeExtract, nil
 	default:
 		return "", fmt.Errorf("invalid kernelcache.defaultMountType %q", config.DefaultMountType)
 	}

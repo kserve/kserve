@@ -114,13 +114,13 @@ func (r *KernelCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, err
 	}
 
-	if mountType == v1alpha1.KernelCacheMountTypePVC {
+	if mountType == v1alpha1.KernelCacheMountTypeExtract {
 		if len(kernelCache.Spec.Artifact.CachePaths) > 0 {
 			ociPaths := make([]string, 0, len(kernelCache.Spec.Artifact.CachePaths))
 			for _, cachePath := range kernelCache.Spec.Artifact.CachePaths {
 				ociPaths = append(ociPaths, cachePath.OCIPath)
 			}
-			if _, err := kernelcacheutil.ResolvePVCOCIPath(ociPaths); err != nil {
+			if _, err := kernelcacheutil.ResolveExtractOCIPath(ociPaths); err != nil {
 				return ctrl.Result{}, r.updateStatus(ctx, kernelCache, v1alpha1.KernelCacheStateError, 0, reasonConfigError, err.Error(), mountType)
 			}
 		}

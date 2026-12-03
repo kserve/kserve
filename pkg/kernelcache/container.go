@@ -92,10 +92,10 @@ func ResolveOCIPath(requested string) (string, error) {
 	return requested, nil
 }
 
-// ResolvePVCOCIPath resolves the single OCI path that the pvc mount type
-// extracts. The pvc extractor writes the artifact into one directory, so
+// ResolveExtractOCIPath resolves the single OCI path that the extract mount type
+// unpacks. The extractor init container writes the artifact into one directory, so
 // cache paths that resolve to different OCI paths cannot use that mount type.
-func ResolvePVCOCIPath(requested []string) (string, error) {
+func ResolveExtractOCIPath(requested []string) (string, error) {
 	var resolved string
 	for _, ociPath := range requested {
 		current, err := ResolveOCIPath(ociPath)
@@ -107,7 +107,7 @@ func ResolvePVCOCIPath(requested []string) (string, error) {
 			continue
 		}
 		if resolved != current {
-			return "", fmt.Errorf("pvc mount type supports a single ociPath, got %q and %q", resolved, current)
+			return "", fmt.Errorf("extract mount type supports a single ociPath, got %q and %q", resolved, current)
 		}
 	}
 	if resolved == "" {

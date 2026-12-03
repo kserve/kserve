@@ -48,11 +48,11 @@ type KernelCacheSpec struct {
 	Artifact KernelCacheArtifact `json:"artifact"`
 
 	// MountType selects the cache delivery mode. oci mounts the artifact with
-	// ImageVolume. pvc extracts it into an emptyDir inside the pod, for clusters
+	// ImageVolume. extract unpacks it into an emptyDir inside the pod, for clusters
 	// without ImageVolume. The default is oci.
 	// +optional
 	// +kubebuilder:default=oci
-	// +kubebuilder:validation:Enum=oci;pvc
+	// +kubebuilder:validation:Enum=oci;extract
 	MountType KernelCacheMountType `json:"mountType,omitempty"`
 
 	// NodeGroupRef references the cluster-scoped KernelCacheNodeGroup where this cache is prepared.

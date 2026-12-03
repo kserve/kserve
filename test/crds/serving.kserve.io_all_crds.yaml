@@ -158502,7 +158502,7 @@ spec:
                 default: oci
                 enum:
                 - oci
-                - pvc
+                - extract
                 type: string
               nodeGroupRef:
                 properties:
@@ -158583,7 +158583,7 @@ spec:
               mountType:
                 enum:
                 - oci
-                - pvc
+                - extract
                 type: string
               state:
                 enum:

@@ -25,8 +25,8 @@ func TestResolveKernelCacheMountType(t *testing.T) {
 		deflt   string
 		want    KernelCacheMountType
 	}{
-		{name: "keeps explicit pvc", current: KernelCacheMountTypePVC, deflt: "oci", want: KernelCacheMountTypePVC},
-		{name: "uses default pvc", current: "", deflt: "pvc", want: KernelCacheMountTypePVC},
+		{name: "keeps explicit extract", current: KernelCacheMountTypeExtract, deflt: "oci", want: KernelCacheMountTypeExtract},
+		{name: "uses default extract", current: "", deflt: "extract", want: KernelCacheMountTypeExtract},
 		{name: "defaults to oci", current: "", deflt: "", want: KernelCacheMountTypeOCI},
 	}
 	for _, test := range tests {
@@ -39,8 +39,8 @@ func TestResolveKernelCacheMountType(t *testing.T) {
 }
 
 func TestIsSupportedKernelCacheMountType(t *testing.T) {
-	if !IsSupportedKernelCacheMountType(KernelCacheMountTypeOCI) || !IsSupportedKernelCacheMountType(KernelCacheMountTypePVC) {
-		t.Fatal("expected oci and pvc to be supported")
+	if !IsSupportedKernelCacheMountType(KernelCacheMountTypeOCI) || !IsSupportedKernelCacheMountType(KernelCacheMountTypeExtract) {
+		t.Fatal("expected oci and extract to be supported")
 	}
 	if IsSupportedKernelCacheMountType("hostPath") || IsSupportedKernelCacheMountType("") {
 		t.Fatal("expected unknown and empty mount types to be rejected")

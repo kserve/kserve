@@ -363,7 +363,7 @@ func TestKernelCacheNodeGroupNameUsesDefault(t *testing.T) {
 	}
 }
 
-func TestKernelCacheReconcilerMarksPVCReadyWithoutNodePreparation(t *testing.T) {
+func TestKernelCacheReconcilerMarksExtractReadyWithoutNodePreparation(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := v1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
@@ -381,7 +381,7 @@ func TestKernelCacheReconcilerMarksPVCReadyWithoutNodePreparation(t *testing.T) 
 	cache := &v1alpha1.KernelCache{
 		ObjectMeta: metav1.ObjectMeta{Name: "cache", Namespace: "team"},
 		Spec: v1alpha1.KernelCacheSpec{
-			MountType: v1alpha1.KernelCacheMountTypePVC,
+			MountType: v1alpha1.KernelCacheMountTypeExtract,
 			Artifact: v1alpha1.KernelCacheArtifact{
 				ImageReference: "registry.example/cache@sha256:" + strings.Repeat("a", 64),
 				Identity: v1alpha1.KernelCacheIdentity{Factors: map[string]string{
@@ -404,7 +404,7 @@ func TestKernelCacheReconcilerMarksPVCReadyWithoutNodePreparation(t *testing.T) 
 	if err := k8sClient.Get(t.Context(), client.ObjectKeyFromObject(cache), updated); err != nil {
 		t.Fatal(err)
 	}
-	if updated.Status.State != v1alpha1.KernelCacheStateReady || updated.Status.MountType != v1alpha1.KernelCacheMountTypePVC {
+	if updated.Status.State != v1alpha1.KernelCacheStateReady || updated.Status.MountType != v1alpha1.KernelCacheMountTypeExtract {
 		t.Fatalf("unexpected KernelCache status: %#v", updated.Status)
 	}
 	if updated.Status.Counts == nil || updated.Status.Counts.NodeCount != 0 || updated.Status.Counts.NodesReady != 0 {
@@ -426,6 +426,96 @@ func TestKernelCacheReconcilerMarksPVCReadyWithoutNodePreparation(t *testing.T) 
 	}
 	if len(jobs.Items) != 0 {
 		t.Fatalf("expected no prefetch Jobs, got %d", len(jobs.Items))
+	}
+}
+
+func TestKernelCacheReconcilerVerifiesExtractCacheBeforeReady(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		trusted      bool
+		wantState    v1alpha1.KernelCacheState
+		wantReason   string
+		wantVerified v1alpha1.KernelCacheArtifactSecurityState
+	}{
+		{name: "trusted signature", trusted: true, wantState: v1alpha1.KernelCacheStateReady, wantReason: reasonCacheReady, wantVerified: v1alpha1.KernelCacheArtifactSecurityStateSucceeded},
+		{name: "untrusted signature", trusted: false, wantState: v1alpha1.KernelCacheStateError, wantReason: reasonVerificationFailed, wantVerified: v1alpha1.KernelCacheArtifactSecurityStateFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			scheme := runtime.NewScheme()
+			if err := v1alpha1.AddToScheme(scheme); err != nil {
+				t.Fatal(err)
+			}
+			if err := corev1.AddToScheme(scheme); err != nil {
+				t.Fatal(err)
+			}
+			if err := batchv1.AddToScheme(scheme); err != nil {
+				t.Fatal(err)
+			}
+
+			trustedCA := securityfixture.NewCA(t)
+			signingCA := trustedCA
+			if !tc.trusted {
+				signingCA = securityfixture.NewCA(t, securityfixture.WithCACommonName("kserve-kernelcache-untrusted-test-ca"))
+			}
+			leafKey, leafPEM := signingCA.IssueLeaf(t)
+			host := securityfixture.StartRegistry(t)
+			ref, digest := securityfixture.PushImage(t, host, "kc/extract")
+			securityfixture.Sign(t, ref, digest, leafKey, leafPEM, signingCA.CertPEM)
+
+			cache := &v1alpha1.KernelCache{
+				ObjectMeta: metav1.ObjectMeta{Name: "cache", Namespace: "team"},
+				Spec: v1alpha1.KernelCacheSpec{
+					MountType: v1alpha1.KernelCacheMountTypeExtract,
+					Artifact: v1alpha1.KernelCacheArtifact{
+						ImageReference: host + "/kc/extract@" + digest,
+						Identity: v1alpha1.KernelCacheIdentity{Factors: map[string]string{
+							"runtimeImage": "registry.example/vllm@sha256:" + strings.Repeat("b", 64),
+						}},
+					},
+				},
+			}
+			trustBundle := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "kernel-cache-ca", Namespace: "kserve"},
+				Data:       map[string][]byte{"ca.crt": trustedCA.CertPEM},
+			}
+			configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: constants.InferenceServiceConfigMapName, Namespace: constants.KServeNamespace}, Data: map[string]string{
+				"kernelcache": `{"enabled":true,"jobNamespace":"jobs","prefetchImage":"example/prefetch:latest","artifactSecurity":{"mode":"cert","cert":{"signingProfileRef":"kserve/kernel-cache-signer","trustBundle":"kserve/kernel-cache-ca","subjectRegexp":"^spiffe://kserve-test/.*$"}}}`,
+			}}
+			k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(cache).WithObjects(cache, trustBundle, configMap).Build()
+			reconciler := &KernelCacheReconciler{Client: k8sClient}
+
+			if _, err := reconciler.Reconcile(t.Context(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(cache)}); err != nil {
+				t.Fatal(err)
+			}
+
+			updated := &v1alpha1.KernelCache{}
+			if err := k8sClient.Get(t.Context(), client.ObjectKeyFromObject(cache), updated); err != nil {
+				t.Fatal(err)
+			}
+			if updated.Status.State != tc.wantState || updated.Status.MountType != v1alpha1.KernelCacheMountTypeExtract {
+				t.Fatalf("unexpected KernelCache status: %#v", updated.Status)
+			}
+			if updated.Status.Verification == nil || updated.Status.Verification.State != tc.wantVerified || updated.Status.Verification.Verified != tc.trusted {
+				t.Fatalf("unexpected verification status: %#v", updated.Status.Verification)
+			}
+			foundReason := false
+			for _, condition := range updated.Status.Conditions {
+				if condition.Type == kernelCacheReadyConditionType && condition.Reason == tc.wantReason {
+					foundReason = true
+				}
+			}
+			if !foundReason {
+				t.Fatalf("expected Ready condition reason %q, got %#v", tc.wantReason, updated.Status.Conditions)
+			}
+
+			jobs := &batchv1.JobList{}
+			if err := k8sClient.List(t.Context(), jobs); err != nil {
+				t.Fatal(err)
+			}
+			if len(jobs.Items) != 0 {
+				t.Fatalf("expected no prefetch Jobs, got %d", len(jobs.Items))
+			}
+		})
 	}
 }
 
@@ -466,7 +556,7 @@ func TestKernelCacheReconcilerRejectsUnknownMountType(t *testing.T) {
 	}
 }
 
-func TestKernelCacheReconcilerRejectsPVCWithMultipleOCIPaths(t *testing.T) {
+func TestKernelCacheReconcilerRejectsExtractWithMultipleOCIPaths(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := v1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
@@ -478,7 +568,7 @@ func TestKernelCacheReconcilerRejectsPVCWithMultipleOCIPaths(t *testing.T) {
 	cache := &v1alpha1.KernelCache{
 		ObjectMeta: metav1.ObjectMeta{Name: "cache", Namespace: "team"},
 		Spec: v1alpha1.KernelCacheSpec{
-			MountType: v1alpha1.KernelCacheMountTypePVC,
+			MountType: v1alpha1.KernelCacheMountTypeExtract,
 			Artifact: v1alpha1.KernelCacheArtifact{
 				ImageReference: "registry.example/cache@sha256:" + strings.Repeat("a", 64),
 				CachePaths: []v1alpha1.KernelCachePath{

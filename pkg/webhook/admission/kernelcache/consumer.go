@@ -117,7 +117,7 @@ func (m *PodMutator) findKernelCacheSelectionWithConfig(
 	}
 	candidates := mergeKernelCacheCandidates(
 		readyKernelCacheCandidates(nodes, pod.Namespace),
-		pvcKernelCacheCandidates(caches, cfg),
+		extractKernelCacheCandidates(caches, cfg),
 	)
 	if len(candidates) == 0 {
 		return nil, false, nil
@@ -284,7 +284,7 @@ func injectKernelCacheMount(pod *corev1.Pod, kernelCache *v1alpha1.KernelCache, 
 	if findContainerIndex(pod.Spec.InitContainers, kernelCacheLinkerName) < 0 {
 		pod.Spec.InitContainers = append([]corev1.Container{linker}, pod.Spec.InitContainers...)
 	}
-	if mountType == v1alpha1.KernelCacheMountTypePVC {
+	if mountType == v1alpha1.KernelCacheMountTypeExtract {
 		if err := addKernelCacheExtractor(pod, kernelCache, cfg, resolvedCachePaths); err != nil {
 			return err
 		}
@@ -316,7 +316,7 @@ func kernelCacheSourceVolume(kernelCache *v1alpha1.KernelCache, mountType v1alph
 			PullPolicy: corev1.PullIfNotPresent,
 		}
 		return volume, nil
-	case v1alpha1.KernelCacheMountTypePVC:
+	case v1alpha1.KernelCacheMountTypeExtract:
 		volume.EmptyDir = &corev1.EmptyDirVolumeSource{}
 		return volume, nil
 	default:
@@ -362,7 +362,7 @@ func kernelCacheExtractorDir(cachePaths []v1alpha1.KernelCachePath) (string, err
 	for _, cachePath := range cachePaths {
 		ociPaths = append(ociPaths, cachePath.OCIPath)
 	}
-	ociPath, err := kernelcacheutil.ResolvePVCOCIPath(ociPaths)
+	ociPath, err := kernelcacheutil.ResolveExtractOCIPath(ociPaths)
 	if err != nil {
 		return "", err
 	}

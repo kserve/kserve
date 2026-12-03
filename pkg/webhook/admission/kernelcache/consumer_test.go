@@ -117,7 +117,7 @@ func TestInjectKernelCacheMountRejectsUnresolvedEnvironment(t *testing.T) {
 	require.ErrorContains(t, err, "VLLM_CACHE_ROOT uses valueFrom")
 }
 
-func TestInjectKernelCacheMountPVCExtractsIntoEmptyDir(t *testing.T) {
+func TestInjectKernelCacheMountExtractUnpacksIntoEmptyDir(t *testing.T) {
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: "model-pod", Namespace: "team"},
 		Spec: corev1.PodSpec{Containers: []corev1.Container{{
@@ -127,7 +127,7 @@ func TestInjectKernelCacheMountPVCExtractsIntoEmptyDir(t *testing.T) {
 	cache := &v1alpha1.KernelCache{
 		ObjectMeta: metav1.ObjectMeta{Name: "manual-cache", Namespace: "team"},
 		Spec: v1alpha1.KernelCacheSpec{
-			MountType: v1alpha1.KernelCacheMountTypePVC,
+			MountType: v1alpha1.KernelCacheMountTypeExtract,
 			Artifact: v1alpha1.KernelCacheArtifact{
 				ImageReference: "registry.example/cache@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 				CachePaths: []v1alpha1.KernelCachePath{{
@@ -172,7 +172,7 @@ func TestInjectKernelCacheMountPVCExtractsIntoEmptyDir(t *testing.T) {
 	require.Contains(t, linker.Args, "/root/.cache/vllm")
 }
 
-func TestInjectKernelCacheMountPVCRejectsMultipleOCIPaths(t *testing.T) {
+func TestInjectKernelCacheMountExtractRejectsMultipleOCIPaths(t *testing.T) {
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: "model-pod", Namespace: "team"},
 		Spec: corev1.PodSpec{Containers: []corev1.Container{{
@@ -182,7 +182,7 @@ func TestInjectKernelCacheMountPVCRejectsMultipleOCIPaths(t *testing.T) {
 	cache := &v1alpha1.KernelCache{
 		ObjectMeta: metav1.ObjectMeta{Name: "manual-cache", Namespace: "team"},
 		Spec: v1alpha1.KernelCacheSpec{
-			MountType: v1alpha1.KernelCacheMountTypePVC,
+			MountType: v1alpha1.KernelCacheMountTypeExtract,
 			Artifact: v1alpha1.KernelCacheArtifact{
 				ImageReference: "registry.example/cache@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 				CachePaths: []v1alpha1.KernelCachePath{
@@ -194,7 +194,7 @@ func TestInjectKernelCacheMountPVCRejectsMultipleOCIPaths(t *testing.T) {
 	}
 
 	err := injectKernelCacheMount(pod, cache, &v1beta1.KernelCacheConfig{})
-	require.ErrorContains(t, err, "pvc mount type supports a single ociPath")
+	require.ErrorContains(t, err, "extract mount type supports a single ociPath")
 }
 
 func TestInjectKernelCacheMountRejectsUnknownMountType(t *testing.T) {
@@ -228,7 +228,7 @@ func TestKernelCacheExtractorDirRequiresSinglePath(t *testing.T) {
 	require.ErrorContains(t, err, "no cache paths")
 }
 
-func TestInjectKernelCacheMountPVCExtractorUsesRegistryConfig(t *testing.T) {
+func TestInjectKernelCacheMountExtractorUsesRegistryConfig(t *testing.T) {
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: "model-pod", Namespace: "team"},
 		Spec: corev1.PodSpec{Containers: []corev1.Container{{
@@ -238,7 +238,7 @@ func TestInjectKernelCacheMountPVCExtractorUsesRegistryConfig(t *testing.T) {
 	cache := &v1alpha1.KernelCache{
 		ObjectMeta: metav1.ObjectMeta{Name: "manual-cache", Namespace: "team"},
 		Spec: v1alpha1.KernelCacheSpec{
-			MountType: v1alpha1.KernelCacheMountTypePVC,
+			MountType: v1alpha1.KernelCacheMountTypeExtract,
 			Artifact: v1alpha1.KernelCacheArtifact{
 				ImageReference: "registry.example:5000/cache@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 				CachePaths:     []v1alpha1.KernelCachePath{{OCIPath: "io.vllm.cache"}},
@@ -276,7 +276,7 @@ func TestInjectKernelCacheMountPVCExtractorUsesRegistryConfig(t *testing.T) {
 	require.NotContains(t, linker.VolumeMounts, corev1.VolumeMount{Name: "mcv-registry-access", MountPath: "/var/run/secrets/mcv-registry", ReadOnly: true})
 }
 
-func TestInjectKernelCacheMountPVCExtractorUsesInsecureRegistry(t *testing.T) {
+func TestInjectKernelCacheMountExtractorUsesInsecureRegistry(t *testing.T) {
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: "model-pod", Namespace: "team"},
 		Spec: corev1.PodSpec{Containers: []corev1.Container{{
@@ -293,7 +293,7 @@ func TestInjectKernelCacheMountPVCExtractorUsesInsecureRegistry(t *testing.T) {
 		},
 	}
 	cfg := &v1beta1.KernelCacheConfig{
-		DefaultMountType: string(v1alpha1.KernelCacheMountTypePVC),
+		DefaultMountType: string(v1alpha1.KernelCacheMountTypeExtract),
 		Registry:         v1beta1.KernelCacheRegistryConfig{Insecure: true},
 	}
 
