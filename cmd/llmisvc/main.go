@@ -241,15 +241,20 @@ func main() {
 	}
 
 	// Register custom Prometheus metrics collectors for LLMInferenceService metrics.
-	// All replicas emit the same cluster-level series from LLMInferenceService status. When
+	// All replicas emit the same cluster-level series from the manager cache. When
 	// Prometheus scrapes llmisvc-controller-manager-service, kube-proxy load-balances across
 	// pods but each scrape produces one target sample, so series are not duplicated. If
 	// scraping individual pods, aggregate with max() rather than sum(). Metrics are served
 	// with controller-runtime TLS and the built-in auth filter on the metrics port.
-	setupLog.Info("Registering custom Prometheus metrics collectors")
-	client := mgr.GetClient()
-	ctrlmetrics.Registry.MustRegister(llmisvc.NewInfoMetricsCollector(client))
-	ctrlmetrics.Registry.MustRegister(llmisvc.NewWorkloadMetricsCollector(client))
+	if metricsServerOptions.BindAddress != "0" {
+		if err := llmisvc.SetupInfoMetricsCache(ctx, mgr); err != nil {
+			setupLog.Error(err, "unable to set up info metrics cache")
+			os.Exit(1)
+		}
+		setupLog.Info("Registering custom Prometheus metrics collectors")
+		ctrlmetrics.Registry.MustRegister(llmisvc.NewInfoMetricsCollector(mgr.GetCache()))
+		ctrlmetrics.Registry.MustRegister(llmisvc.NewWorkloadMetricsCollector(mgr.GetClient()))
+	}
 
 	// Register webhooks: validation (v1alpha1, v1alpha2) and conversion
 	v1alpha2LLMValidator := &v1alpha2.LLMInferenceServiceValidator{}
