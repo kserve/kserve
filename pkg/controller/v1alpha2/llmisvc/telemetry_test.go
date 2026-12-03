@@ -703,7 +703,7 @@ func TestCollectPodInfoMetrics(t *testing.T) {
 		families, err := registry.Gather()
 		require.NoError(t, err)
 		for _, family := range families {
-			if family.GetName() != "kserve_llmisvc_pod_info" {
+			if family.GetName() != "kserve_llminferenceservice_pod_info" {
 				continue
 			}
 			out := make(map[string]map[string]string)
