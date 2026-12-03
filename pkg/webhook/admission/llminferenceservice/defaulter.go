@@ -179,7 +179,34 @@ func applyDefaults(
 // cache's import record for the current claim instead of downloading from the
 // original source URI. The resolved policy is mirrored onto the internal
 // policy annotation so it propagates to the serving pod template.
+//
+// This entry point runs on the stored spec as the admission webhook sees it.
+// A spec with baseRefs defers part of itself to LLMInferenceServiceConfig
+// objects that only the controller renders: the model URI and LoRA adapters
+// inherited from base configs are invisible here, so bindings the visible
+// spec cannot explain are preserved instead of cleared (see
+// SetLocalModelLabelFromRenderedSpec for the counterpart that owns them).
 func SetLocalModelLabel(llmSvc *v1alpha2.LLMInferenceService, models *v1alpha1.LocalModelCacheList, nsModels *v1alpha1.LocalModelNamespaceCacheList) {
+	setLocalModelLabel(llmSvc, models, nsModels, false)
+}
+
+// SetLocalModelLabelFromRenderedSpec runs the same selection for callers that
+// hold the fully rendered spec (base configs merged in): every adapter and the
+// model URI are visible, so the selection owns the whole binding and releases
+// metadata nothing explains anymore. The llmisvc reconciler uses it to
+// re-bind CacheRequired workloads: the metadata-only patch it persists goes
+// through UPDATE admission, where the defaulting webhook re-runs the selection
+// on the stored (unmerged) spec and must not undo the reconciler's binding.
+func SetLocalModelLabelFromRenderedSpec(llmSvc *v1alpha2.LLMInferenceService, models *v1alpha1.LocalModelCacheList, nsModels *v1alpha1.LocalModelNamespaceCacheList) {
+	setLocalModelLabel(llmSvc, models, nsModels, true)
+}
+
+func setLocalModelLabel(
+	llmSvc *v1alpha2.LLMInferenceService,
+	models *v1alpha1.LocalModelCacheList,
+	nsModels *v1alpha1.LocalModelNamespaceCacheList,
+	specRendered bool,
+) {
 	isvcNodeGroup, isvcNodeGroupExists := llmSvc.Annotations[constants.NodeGroupAnnotationKey]
 
 	// A malformed non-empty value is already rejected by admission validation;
@@ -197,16 +224,29 @@ func SetLocalModelLabel(llmSvc *v1alpha2.LLMInferenceService, models *v1alpha1.L
 		BoundNamespace:  llmSvc.Labels[constants.LocalModelNamespaceLabel],
 		CacheRequired:   cacheRequired,
 	}
+	// A spec with baseRefs defers part of itself to
+	// LLMInferenceServiceConfig objects that only the controller renders: the
+	// UPDATE admission pass on the controller's metadata-only binding patch
+	// sees the stored (unmerged) spec, so the model URI and LoRA adapters
+	// inherited from base configs are invisible here. Recomputing bindings
+	// from that partial spec would clear metadata the reconciler just
+	// persisted, once per patch round. Instead, metadata the visible spec
+	// cannot explain is preserved: the reconciler's selection, running on the
+	// rendered spec, owns releasing or rebinding it.
+	preserveUnexplained := !specRendered && len(llmSvc.Spec.BaseRefs) > 0
+
 	setLocalModelCachePolicyInternalAnnotation(llmSvc, cacheRequired)
 	if mode == kservevalidation.ModelExpressModeNative {
 		clearBaseLocalModelMetadata(llmSvc)
 	} else if match := localmodelcache.MatchCacheForURI(baseSelection, models, nsModels); match != nil {
 		applyBaseLocalModelCache(llmSvc, match)
-	} else {
+	} else if !preserveUnexplained {
 		clearBaseLocalModelMetadata(llmSvc)
 	}
+	// preserveUnexplained && no match: keep the existing base binding; the
+	// model URI may be inherited from a base config defaulting cannot render.
 
-	setLoRALocalModelMetadata(llmSvc, models, nsModels, isvcNodeGroup, isvcNodeGroupExists, cacheRequired)
+	setLoRALocalModelMetadata(llmSvc, models, nsModels, isvcNodeGroup, isvcNodeGroupExists, cacheRequired, preserveUnexplained)
 }
 
 func applyBaseLocalModelCache(llmSvc *v1alpha2.LLMInferenceService, match *localmodelcache.CacheEntry) {
@@ -236,8 +276,15 @@ func setLoRALocalModelMetadata(
 	nodeGroup string,
 	nodeGroupExists bool,
 	cacheRequired bool,
+	preserveUnexplained bool,
 ) {
 	if llmSvc.Spec.Model.LoRA == nil || len(llmSvc.Spec.Model.LoRA.Adapters) == 0 {
+		if preserveUnexplained {
+			// Adapters may be inherited through base configs the defaulting
+			// webhook cannot render: preserve the annotation for the
+			// reconciler's selection on the rendered spec to refresh or clear.
+			return
+		}
 		clearLoRALocalModelMetadata(llmSvc)
 		return
 	}
@@ -251,6 +298,24 @@ func setLoRALocalModelMetadata(
 	}
 
 	entries := make(map[string]localmodelcache.CacheEntry)
+	if preserveUnexplained {
+		// Entries for adapters the visible spec does not name may be
+		// inherited through base configs: carry them over untouched instead
+		// of dropping them from the rewritten annotation. The reconciler
+		// recomputes from the rendered spec and drops entries for adapters
+		// that were truly removed.
+		visible := make(map[string]struct{}, len(llmSvc.Spec.Model.LoRA.Adapters))
+		for _, adapter := range llmSvc.Spec.Model.LoRA.Adapters {
+			if adapter.Name != nil {
+				visible[*adapter.Name] = struct{}{}
+			}
+		}
+		for name, bound := range boundEntries {
+			if _, ok := visible[name]; !ok {
+				entries[name] = bound
+			}
+		}
+	}
 	for _, adapter := range llmSvc.Spec.Model.LoRA.Adapters {
 		if adapter.Name == nil {
 			continue

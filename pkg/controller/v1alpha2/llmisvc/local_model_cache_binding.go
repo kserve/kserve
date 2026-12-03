@@ -44,6 +44,13 @@ import (
 // here binds the workload as soon as a matching cache appears; the persist
 // step patches only metadata because llmSvc carries the merged (rendered)
 // spec at this point in the reconcile, which must not be written back.
+//
+// The selection runs through SetLocalModelLabelFromRenderedSpec: llmSvc.Spec
+// is the rendered spec here (base configs merged in), so the selection owns
+// the whole binding. The metadata-only patch goes through UPDATE admission,
+// where the defaulting webhook re-runs the same selection on the stored
+// (unmerged) spec and preserves the bindings it cannot explain (see
+// SetLocalModelLabel).
 func (r *LLMISVCReconciler) ensureLocalModelCacheBinding(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService) error {
 	if _, localModelDisabled := llmSvc.Annotations[constants.DisableLocalModelKey]; localModelDisabled {
 		return nil
@@ -81,7 +88,7 @@ func (r *LLMISVCReconciler) ensureLocalModelCacheBinding(ctx context.Context, ll
 	}
 
 	labelsBefore, annotationsBefore := maps.Clone(llmSvc.Labels), maps.Clone(llmSvc.Annotations)
-	llmisvcwebhook.SetLocalModelLabel(llmSvc, models, nsModels)
+	llmisvcwebhook.SetLocalModelLabelFromRenderedSpec(llmSvc, models, nsModels)
 	if reflect.DeepEqual(labelsBefore, llmSvc.Labels) && reflect.DeepEqual(annotationsBefore, llmSvc.Annotations) {
 		// No matching cache yet: keep waiting for one (fail closed).
 		return nil

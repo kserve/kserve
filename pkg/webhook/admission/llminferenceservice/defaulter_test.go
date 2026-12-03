@@ -858,6 +858,91 @@ func TestSetLocalModelLabel_SharedPVCNotReadyRecordsUnboundLoRAAdapter(t *testin
 	assert.NotContains(t, defaultPolicy.Annotations, constants.LocalModelLoRAAnnotationKey)
 }
 
+// A spec with baseRefs defers its model and adapters to
+// LLMInferenceServiceConfig objects that only the controller renders. The
+// mutating webhook also runs on the UPDATE triggered by the controller's
+// metadata-only binding patch, with the stored (unmerged) spec: the bindings
+// the reconciler persisted for inherited base model and adapters are
+// preserved instead of being cleared, so the patch round does not undo them.
+func TestSetLocalModelLabel_BaseRefsPreservesInheritedBindings(t *testing.T) {
+	llmSvc := &v1alpha2.LLMInferenceService{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-llm", Namespace: "default"},
+		Spec: v1alpha2.LLMInferenceServiceSpec{
+			BaseRefs: []corev1.LocalObjectReference{{Name: "base-config"}},
+		},
+	}
+	llmSvc.Labels = map[string]string{
+		constants.LocalModelLabel:          "shared-cache",
+		constants.LocalModelNamespaceLabel: "default",
+	}
+	llmSvc.Annotations = map[string]string{
+		constants.LocalModelSourceUriAnnotationKey: "hf://org/inherited",
+		constants.LocalModelPVCNameAnnotationKey:   "shared-pvc",
+		constants.LocalModelLoRAAnnotationKey:      `{"inherited-adapter":{"cache":"shared-adapter-cache","namespace":"default"}}`,
+	}
+
+	SetLocalModelLabel(llmSvc, nil, sharedPVCNSCacheList("shared-adapter-cache", "hf://org/adapter", true))
+
+	assert.Equal(t, "shared-cache", llmSvc.Labels[constants.LocalModelLabel])
+	assert.Equal(t, "default", llmSvc.Labels[constants.LocalModelNamespaceLabel])
+	assert.Equal(t, "hf://org/inherited", llmSvc.Annotations[constants.LocalModelSourceUriAnnotationKey])
+	assert.Equal(t, "shared-pvc", llmSvc.Annotations[constants.LocalModelPVCNameAnnotationKey])
+	entries := parseLoRAAnnotation(t, llmSvc)
+	assert.Equal(t, "shared-adapter-cache", entries["inherited-adapter"].Cache)
+}
+
+// On the stored spec of a baseRefs workload, adapters visible to the spec are
+// still selected normally, while entries for adapters the spec does not name
+// (inherited from base configs) are carried over untouched in the rewritten
+// annotation instead of being dropped.
+func TestSetLocalModelLabel_BaseRefsKeepsUnseenAdapterEntries(t *testing.T) {
+	overrideAdapter, _ := apis.ParseURL("hf://org/adapter")
+	llmSvc := &v1alpha2.LLMInferenceService{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-llm", Namespace: "default"},
+		Spec: v1alpha2.LLMInferenceServiceSpec{
+			BaseRefs: []corev1.LocalObjectReference{{Name: "base-config"}},
+			Model: v1alpha2.LLMModelSpec{
+				LoRA: &v1alpha2.LoRASpec{Adapters: []v1alpha2.LLMModelSpec{{
+					Name: ptr.To("override-adapter"),
+					URI:  *overrideAdapter,
+				}}},
+			},
+		},
+	}
+	llmSvc.Annotations = map[string]string{
+		constants.LocalModelLoRAAnnotationKey: `{"inherited-adapter":{"cache":"other-cache","namespace":"default"}}`,
+	}
+
+	SetLocalModelLabel(llmSvc, nil, sharedPVCNSCacheList("shared-adapter-cache", "hf://org/adapter", true))
+
+	entries := parseLoRAAnnotation(t, llmSvc)
+	assert.Equal(t, "shared-adapter-cache", entries["override-adapter"].Cache)
+	assert.Equal(t, "other-cache", entries["inherited-adapter"].Cache)
+}
+
+// The reconciler's selection runs on the rendered spec (base configs merged
+// in): it owns the whole binding, so entries the rendered spec cannot explain
+// are dropped there - an adapter removed from its base config stops being
+// held against its cache - and inherited adapters, now visible, are rebound
+// normally.
+func TestSetLocalModelLabelFromRenderedSpec_DropsStaleAdapterEntries(t *testing.T) {
+	myAdapter, _ := apis.ParseURL("hf://org/adapter")
+	llmSvc := newLLMSvcWithLoRA("hf://org/inherited", v1alpha2.LLMModelSpec{
+		Name: ptr.To("my-adapter"),
+		URI:  *myAdapter,
+	})
+	llmSvc.Spec.BaseRefs = []corev1.LocalObjectReference{{Name: "base-config"}}
+	llmSvc.Annotations = map[string]string{
+		constants.LocalModelLoRAAnnotationKey: `{"removed-adapter":{"cache":"gone-cache","namespace":"default"}}`,
+	}
+
+	SetLocalModelLabelFromRenderedSpec(llmSvc, nil, sharedPVCNSCacheList("shared-adapter-cache", "hf://org/adapter", true))
+
+	entries := parseLoRAAnnotation(t, llmSvc)
+	assert.Equal(t, "shared-adapter-cache", entries["my-adapter"].Cache)
+	assert.NotContains(t, entries, "removed-adapter")
+}
+
 func TestDefault_V1Alpha1Object_Disabled_CleansStaleMetadata(t *testing.T) {
 	defaulter := newDefaulterForDefaultTests(t, true)
 	llmSvc := newLLMSvcV1("s3://mybucket/mymodel")
