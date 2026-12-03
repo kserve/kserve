@@ -87,6 +87,9 @@ _HF_PREFIX = "hf://"
 _MS_PREFIX = "modelscope://"
 _OCI_PREFIX = "oci://"
 _GIT_RE = r"https://.+\.git"
+# A pinned Git version must be a full SHA-1 commit ID. Branches, tags and short
+# SHAs can move or become ambiguous, so they don't count as pinned.
+_GIT_COMMIT_SHA_RE = re.compile(r"[0-9a-f]{40}")
 _SHARED_ADDRESS_SPACE = ipaddress.ip_network("100.64.0.0/10")
 _SENSITIVE_REDIRECT_HEADERS = {"authorization", "cookie", "proxy-authorization"}
 
@@ -201,6 +204,10 @@ def _pinned_http_get(uri: str, **kwargs):
     if last_error is not None:
         raise last_error
     raise RuntimeError(f"Unable to safely resolve HTTP storage URI host: {uri}")
+
+
+class _GitCommitError(RuntimeError):
+    """A pinned Git commit could not be fetched or checked out."""
 
 
 class _GuardedHTTPPoolMixin:
@@ -1820,13 +1827,26 @@ class Storage(object):
         return out_dir
 
     @staticmethod
-    def _download_git_repo(uri: str, out_dir: str) -> str:
+    def _download_git_repo(uri: str, out_dir: str, commit: Optional[str] = None) -> str:
         """
         Supports authentication via:
         - Username in URL: https://username@host/repo.git
         - Username from GIT_USERNAME environment variable
         - Password from GIT_PASSWORD environment variable (from Kubernetes secret)
+
+        Without ``commit``, the latest commit of the default branch is cloned.
+        With ``commit`` (a full 40-character lowercase SHA-1), exactly that
+        commit is fetched and checked out. If it can't be fetched, the download
+        fails; it never falls back to the latest commit.
         """
+        if commit is not None and not (
+            isinstance(commit, str) and _GIT_COMMIT_SHA_RE.fullmatch(commit)
+        ):
+            raise ValueError(
+                "Git commit must be a full 40-character lowercase hex SHA, got %r"
+                % (commit,)
+            )
+
         from dulwich import porcelain
         from dulwich.client import default_urllib3_manager
         from dulwich.config import StackedConfig, env_config
@@ -1868,6 +1888,19 @@ class Storage(object):
             base_url=clean_uri,
         )
 
+        if commit is not None:
+            Storage._fetch_git_commit(
+                uri,
+                clean_uri,
+                out_dir,
+                commit,
+                config,
+                pool_manager,
+                username,
+                password,
+            )
+            return out_dir
+
         try:
             clone_kwargs = {
                 "config": config,
@@ -1888,6 +1921,99 @@ class Storage(object):
             raise_storage_error("Git", uri, e, clean_uri)
 
         return out_dir
+
+    @staticmethod
+    def _fetch_git_commit(
+        uri: str,
+        clean_uri: str,
+        out_dir: str,
+        commit: str,
+        config,
+        pool_manager,
+        username: Optional[str],
+        password: Optional[str],
+    ) -> None:
+        """Fetch one commit (depth 1) into out_dir and check it out on a detached HEAD.
+
+        On any failure, everything this function created is removed, so a failed
+        pinned download never leaves a partial or different model behind.
+        """
+        from dulwich.client import (
+            HTTPProxyUnauthorized,
+            HTTPUnauthorized,
+            get_transport_and_path,
+        )
+        from dulwich.errors import GitProtocolError
+        from dulwich.objects import Commit
+        from dulwich.refs import HEADREF
+        from dulwich.repo import Repo
+
+        logger.info("Fetching Git commit %s from %s", commit, clean_uri)
+        sha = commit.encode("ascii")
+        created_out_dir = not os.path.exists(out_dir)
+        git_dir = os.path.join(out_dir, ".git")
+        repo = None
+        try:
+            transport_kwargs = {"config": config, "pool_manager": pool_manager}
+            if username:
+                transport_kwargs["username"] = username
+            if password:
+                transport_kwargs["password"] = password
+            client, path = get_transport_and_path(clean_uri, **transport_kwargs)
+
+            os.makedirs(out_dir, exist_ok=True)
+            repo = Repo.init(out_dir)
+            try:
+                client.fetch(
+                    path,
+                    repo,
+                    determine_wants=lambda refs, depth=None: [sha],
+                    depth=1,
+                )
+            except (HTTPUnauthorized, HTTPProxyUnauthorized):
+                raise
+            except GitProtocolError as e:
+                # Servers report a missing or refused SHA differently: "not our
+                # ref", an HTTP error, or just closing the connection.
+                raise _GitCommitError(
+                    "Git commit %s could not be fetched from %s. The commit may "
+                    "not exist, or the server may not allow fetching a commit by "
+                    "SHA: %s" % (commit, clean_uri, e)
+                ) from e
+
+            if sha not in repo.object_store:
+                raise _GitCommitError(
+                    "Git commit %s was not returned by %s" % (commit, clean_uri)
+                )
+            obj = repo[sha]
+            if not isinstance(obj, Commit):
+                raise _GitCommitError(
+                    "Git object %s is a %s, not a commit"
+                    % (commit, obj.type_name.decode())
+                )
+
+            # Detach HEAD at the commit rather than moving a branch to it.
+            del repo.refs[HEADREF]
+            repo.refs[HEADREF] = sha
+            repo.get_worktree().reset_index(obj.tree)
+
+            if repo.head() != sha:
+                raise _GitCommitError(
+                    "Git checkout ended at %s instead of commit %s"
+                    % (repo.head().decode(), commit)
+                )
+            repo.close()
+            logger.info("Git commit %s checked out", commit)
+        except BaseException as e:
+            if repo is not None:
+                repo.close()
+            if created_out_dir:
+                shutil.rmtree(out_dir, ignore_errors=True)
+            else:
+                shutil.rmtree(git_dir, ignore_errors=True)
+            if isinstance(e, _GitCommitError) or not isinstance(e, Exception):
+                raise
+            raise_storage_error("Git", uri, e, clean_uri)
 
     @staticmethod
     def _download_local(
