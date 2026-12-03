@@ -23,10 +23,18 @@ import (
 	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"knative.dev/pkg/apis"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	disaggregatedsetv1 "sigs.k8s.io/lws/api/disaggregatedset/v1"
+	lwsapi "sigs.k8s.io/lws/api/leaderworkerset/v1"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/constants"
@@ -561,6 +569,8 @@ func TestCollectInfoMetrics(t *testing.T) {
 
 func TestCollectInfoMetricsCPULabels(t *testing.T) {
 	cpuSvc := withAcceleratorAnnotation(cpuLLMInferenceService("opt-125m-cpu", "test-ns"))
+	cpuSvc.UID = "service-uid"
+	cpuSvc.Labels = map[string]string{"observability.serving.kserve.io/org_id": "org-123456"}
 	parsed := collectAndParse(t, []v1alpha2.LLMInferenceService{*cpuSvc})
 
 	require.Len(t, parsed, 1)
@@ -569,6 +579,8 @@ func TestCollectInfoMetricsCPULabels(t *testing.T) {
 	uri := testModelURI("facebook", "opt-125m")
 	assert.Equal(t, "test-ns", labels["namespace"])
 	assert.Equal(t, "opt-125m-cpu", labels["name"])
+	assert.Equal(t, "service-uid", labels["llmisvc_uid"])
+	assert.Equal(t, "org-123456", labels["org_id"])
 	assert.Equal(t, "cpu", labels["accelerator"])
 	assert.Equal(t, "opt-125m-cpu", labels["model_name"])
 	assert.Equal(t, uri.String(), labels["model_uri"])
@@ -617,12 +629,118 @@ func TestCollectInfoMetricsFallbackWithoutAnnotation(t *testing.T) {
 	})
 }
 
-func TestDescribe(t *testing.T) {
-	collector := &InfoMetricsCollector{}
-	ch := make(chan *prometheus.Desc, 1)
-	collector.Describe(ch)
-	desc := <-ch
-	assert.Equal(t, infoDesc, desc)
+func TestCollectPodInfoMetrics(t *testing.T) {
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{
+		appsv1.AddToScheme, corev1.AddToScheme, v1alpha2.AddToScheme, disaggregatedsetv1.AddToScheme, lwsapi.AddToScheme,
+	} {
+		require.NoError(t, add(scheme))
+	}
+
+	service := cpuLLMInferenceService("model", "serving")
+	service.UID = "model-uid"
+	service.Labels = map[string]string{"observability.serving.kserve.io/org_id": "tenant"}
+	other := cpuLLMInferenceService("other", "serving")
+	other.UID = "other-uid"
+	otherServiceRef := metav1.NewControllerRef(other, v1alpha2.LLMInferenceServiceGVK)
+	staleServiceRef := *otherServiceRef
+	staleServiceRef.UID = "previous-other-uid"
+	serviceRef := metav1.NewControllerRef(service, v1alpha2.LLMInferenceServiceGVK)
+
+	objectMeta := func(name string, owner *metav1.OwnerReference) metav1.ObjectMeta {
+		return metav1.ObjectMeta{
+			Name: name, Namespace: service.Namespace, UID: types.UID(name + "-uid"),
+			OwnerReferences: []metav1.OwnerReference{*owner},
+			Labels: map[string]string{
+				constants.KubernetesPartOfLabelKey:  constants.LLMInferenceServicePartOfValue,
+				constants.KubernetesAppNameLabelKey: other.Name,
+			},
+		}
+	}
+	ownerRef := func(object client.Object, version schema.GroupVersion, kind string) *metav1.OwnerReference {
+		return metav1.NewControllerRef(object, version.WithKind(kind))
+	}
+	pod := func(name, component, role string, owner *metav1.OwnerReference) *corev1.Pod {
+		meta := objectMeta(name, owner)
+		meta.Labels[constants.KubernetesComponentLabelKey] = component
+		meta.Labels[constants.LLMDRoleLabelKey] = role
+		meta.Labels["observability.serving.kserve.io/org_id"] = "pod-label-is-ignored"
+		return &corev1.Pod{ObjectMeta: meta}
+	}
+	deployment := &appsv1.Deployment{ObjectMeta: objectMeta("deployment", serviceRef)}
+	rs := &appsv1.ReplicaSet{ObjectMeta: objectMeta("replicaset", ownerRef(deployment, appsv1.SchemeGroupVersion, "Deployment"))}
+	decodePod := pod("decode", constants.LLMComponentWorkload, constants.LLMDRoleDecode, ownerRef(rs, appsv1.SchemeGroupVersion, "ReplicaSet"))
+	schedulerDeployment := &appsv1.Deployment{ObjectMeta: objectMeta("scheduler-deployment", otherServiceRef)}
+	schedulerRS := &appsv1.ReplicaSet{ObjectMeta: objectMeta("scheduler-replicaset", ownerRef(schedulerDeployment, appsv1.SchemeGroupVersion, "Deployment"))}
+	schedulerPod := pod("scheduler", constants.LLMComponentRouterScheduler, "", ownerRef(schedulerRS, appsv1.SchemeGroupVersion, "ReplicaSet"))
+
+	disaggregated := &disaggregatedsetv1.DisaggregatedSet{ObjectMeta: objectMeta("disaggregated", serviceRef)}
+	lws := &lwsapi.LeaderWorkerSet{ObjectMeta: objectMeta("lws", ownerRef(disaggregated, disaggregatedsetv1.GroupVersion, "DisaggregatedSet"))}
+	sts := &appsv1.StatefulSet{ObjectMeta: objectMeta("leaders", ownerRef(lws, lwsapi.GroupVersion, "LeaderWorkerSet"))}
+	leaderPod := pod("leader", constants.LLMComponentWorkloadLeaderPrefill, constants.LLMDRolePrefill, ownerRef(sts, appsv1.SchemeGroupVersion, "StatefulSet"))
+	workers := &appsv1.StatefulSet{ObjectMeta: objectMeta("workers", ownerRef(leaderPod, corev1.SchemeGroupVersion, "Pod"))}
+	workerPod := pod("worker", constants.LLMComponentWorkloadWorkerPrefill, "", ownerRef(workers, appsv1.SchemeGroupVersion, "StatefulSet"))
+
+	orphanDeployment := &appsv1.Deployment{ObjectMeta: objectMeta("orphan-deployment", &staleServiceRef)}
+	wrongDeployment := ownerRef(deployment, appsv1.SchemeGroupVersion, "Deployment")
+	wrongDeployment.UID = "previous-deployment-uid"
+	staleRS := &appsv1.ReplicaSet{ObjectMeta: objectMeta("stale-rs", wrongDeployment)}
+	stalePod := pod("stale", constants.LLMComponentWorkload, "", ownerRef(staleRS, appsv1.SchemeGroupVersion, "ReplicaSet"))
+	orphanRS := &appsv1.ReplicaSet{ObjectMeta: objectMeta("orphan-rs", ownerRef(orphanDeployment, appsv1.SchemeGroupVersion, "Deployment"))}
+	orphanPod := pod("orphan", constants.LLMComponentWorkload, "", ownerRef(orphanRS, appsv1.SchemeGroupVersion, "ReplicaSet"))
+	unrelatedPod := pod("unrelated", constants.LLMComponentWorkload, "", serviceRef)
+	unrelatedPod.OwnerReferences = nil
+
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		service, other, deployment, rs, decodePod, schedulerDeployment, schedulerRS, schedulerPod,
+		disaggregated, lws, sts, leaderPod, workers, workerPod,
+		orphanDeployment, orphanRS, orphanPod, staleRS, stalePod, unrelatedPod,
+	).Build()
+	registry := prometheus.NewPedanticRegistry()
+	require.NoError(t, registry.Register(NewInfoMetricsCollector(c)))
+	gatherPods := func() map[string]map[string]string {
+		t.Helper()
+		families, err := registry.Gather()
+		require.NoError(t, err)
+		for _, family := range families {
+			if family.GetName() != "kserve_llmisvc_pod_info" {
+				continue
+			}
+			out := make(map[string]map[string]string)
+			for _, metric := range family.GetMetric() {
+				require.Equal(t, float64(1), metric.GetGauge().GetValue())
+				labels := metricLabels(t, metric)
+				require.NotContains(t, out, labels["pod"])
+				out[labels["pod"]] = labels
+			}
+			return out
+		}
+		t.Fatal("pod info metric family not found")
+		return nil
+	}
+	expected := map[string]map[string]string{}
+	for _, p := range []*corev1.Pod{decodePod, schedulerPod, leaderPod, workerPod} {
+		owner := service
+		if p == schedulerPod {
+			owner = other
+		}
+		expected[p.Name] = map[string]string{
+			"namespace": p.Namespace, "org_id": owner.Labels["observability.serving.kserve.io/org_id"],
+			"llmisvc_name": owner.Name, "llmisvc_uid": string(owner.UID),
+			"component": p.Labels[constants.KubernetesComponentLabelKey], "role": p.Labels[constants.LLMDRoleLabelKey],
+			"pod": p.Name, "pod_uid": string(p.UID),
+		}
+	}
+	assert.Equal(t, expected, gatherPods())
+
+	require.NoError(t, c.Delete(t.Context(), decodePod))
+	delete(expected, decodePod.Name)
+	assert.Equal(t, expected, gatherPods())
+
+	replacement := pod(decodePod.Name, constants.LLMComponentWorkload, constants.LLMDRoleDecode, ownerRef(rs, appsv1.SchemeGroupVersion, "ReplicaSet"))
+	replacement.UID = "replacement-uid"
+	require.NoError(t, c.Create(t.Context(), replacement))
+	assert.Equal(t, "replacement-uid", gatherPods()[replacement.Name]["pod_uid"])
 }
 
 func TestResolveModelName(t *testing.T) {

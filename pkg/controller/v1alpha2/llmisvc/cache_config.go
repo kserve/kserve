@@ -17,16 +17,21 @@ limitations under the License.
 package llmisvc
 
 import (
+	"context"
+	"fmt"
+
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	resourcev1 "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
 	igwapi "sigs.k8s.io/gateway-api-inference-extension/api/v1"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 	disaggregatedsetv1 "sigs.k8s.io/lws/api/disaggregatedset/v1"
@@ -37,6 +42,7 @@ import (
 	igwapiv1alpha2 "github.com/kserve/kserve/pkg/apis/gie/v1alpha2pool"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
+	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/constants"
 	"github.com/kserve/kserve/pkg/utils"
 )
@@ -53,10 +59,31 @@ func NewCacheOptions() cache.Options {
 				constants.KServeNamespace: {FieldSelector: fields.OneTermEqualSelector("metadata.name", constants.InferenceServiceConfigMapName)},
 			}},
 			&appsv1.Deployment{}:                     {Label: selector},
+			&appsv1.ReplicaSet{}:                     {Label: selector},
+			&appsv1.StatefulSet{}:                    {Label: selector},
 			&corev1.Pod{}:                            {Label: selector},
 			&autoscalingv2.HorizontalPodAutoscaler{}: {Label: selector},
 		},
 	}
+}
+
+// SetupInfoMetricsCache starts the required informers on every manager replica,
+// independently of the reconciler's leader election.
+func SetupInfoMetricsCache(ctx context.Context, mgr manager.Manager) error {
+	c := mgr.GetCache()
+	for _, obj := range []client.Object{
+		&v1alpha2.LLMInferenceService{}, &corev1.Pod{}, &appsv1.Deployment{}, &appsv1.ReplicaSet{}, &appsv1.StatefulSet{},
+	} {
+		if _, err := c.GetInformer(ctx, obj, cache.BlockUntilSynced(false)); err != nil {
+			return fmt.Errorf("set up info metrics informer for %T: %w", obj, err)
+		}
+	}
+	for _, obj := range []client.Object{&lwsapi.LeaderWorkerSet{}, &disaggregatedsetv1.DisaggregatedSet{}} {
+		if _, err := c.GetInformer(ctx, obj, cache.BlockUntilSynced(false)); err != nil && !meta.IsNoMatchError(err) {
+			return fmt.Errorf("set up info metrics informer for %T: %w", obj, err)
+		}
+	}
+	return nil
 }
 
 // NewClientOptions makes lookup-only resources explicit. Their reads must not
