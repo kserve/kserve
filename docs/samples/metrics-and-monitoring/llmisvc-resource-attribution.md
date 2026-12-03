@@ -8,7 +8,7 @@ example with `honor_labels: true` (`honorLabels: true` in a ServiceMonitor).
 Otherwise, conflicting target labels can put the workload labels under
 `exported_namespace` and `exported_pod`.
 
-`kserve_llmisvc_pod_info` is a gauge of `1` for each observed Pod whose
+`kserve_llminferenceservice_pod_info` is a gauge of `1` for each observed Pod whose
 controller-owner chain resolves to an LLMInferenceService. It covers
 Deployments (including the managed scheduler and tokenizer), LeaderWorkerSets
 and DisaggregatedSets. It does not cover externally managed or shared Pods
@@ -46,7 +46,7 @@ recording rule:
 - record: kserve:llmisvc_pod_owner
   expr: |
     max by (namespace, pod, pod_uid, llmisvc_name, llmisvc_uid, org_id, component, role) (
-      kserve_llmisvc_pod_info
+      kserve_llminferenceservice_pod_info
     )
 ```
 

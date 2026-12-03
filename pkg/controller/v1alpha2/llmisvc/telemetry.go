@@ -58,7 +58,7 @@ var (
 		nil,
 	)
 	podInfoDesc = prometheus.NewDesc(
-		"kserve_llmisvc_pod_info",
+		"kserve_llminferenceservice_pod_info",
 		"Info metric (value=1) for each Pod owned by an LLMInferenceService.",
 		[]string{labelNamespace, labelOrgID, labelLLMIsvcName, labelLLMIsvcUID, "component", "role", "pod", "pod_uid"},
 		nil,
