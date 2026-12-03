@@ -63,6 +63,12 @@ var (
 		[]string{labelNamespace, labelOrgID, labelLLMIsvcName, labelLLMIsvcUID, "component", "role", "pod", "pod_uid"},
 		nil,
 	)
+	podInventoryUpDesc = prometheus.NewDesc(
+		"kserve_llminferenceservice_pod_inventory_up",
+		"Whether LLMInferenceService Pod inventory collection completed without cache read errors (1 for success, 0 for failure).",
+		nil,
+		nil,
+	)
 )
 
 // InfoMetricsCollector implements prometheus.Collector to expose
@@ -83,6 +89,7 @@ func NewInfoMetricsCollector(reader client.Reader) *InfoMetricsCollector {
 func (c *InfoMetricsCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- infoDesc
 	ch <- podInfoDesc
+	ch <- podInventoryUpDesc
 }
 
 // Collect implements prometheus.Collector.
@@ -97,6 +104,7 @@ func (c *InfoMetricsCollector) Collect(ch chan<- prometheus.Metric) {
 	if err := c.reader.List(ctx, llmisvcs, client.UnsafeDisableDeepCopy); err != nil {
 		logger.Error(err, "failed to list LLMInferenceServices for info metrics collection")
 		c.emitLast(ch)
+		ch <- mustGauge(podInventoryUpDesc, 0)
 		return
 	}
 
@@ -108,7 +116,11 @@ func (c *InfoMetricsCollector) Collect(ch chan<- prometheus.Metric) {
 	for _, m := range next {
 		ch <- m
 	}
-	c.collectPodInfo(ctx, llmisvcs.Items, ch)
+	up := 0.0
+	if c.collectPodInfo(ctx, llmisvcs.Items, ch) {
+		up = 1
+	}
+	ch <- mustGauge(podInventoryUpDesc, up)
 }
 
 func (c *InfoMetricsCollector) emitLast(ch chan<- prometheus.Metric) {
@@ -144,15 +156,15 @@ func collectInfoMetrics(items []v1alpha2.LLMInferenceService) []prometheus.Metri
 	return out
 }
 
-func (c *InfoMetricsCollector) collectPodInfo(ctx context.Context, services []v1alpha2.LLMInferenceService, ch chan<- prometheus.Metric) {
+func (c *InfoMetricsCollector) collectPodInfo(ctx context.Context, services []v1alpha2.LLMInferenceService, ch chan<- prometheus.Metric) bool {
 	if len(services) == 0 {
-		return
+		return true
 	}
 	logger := log.FromContext(ctx).WithName("metrics")
 	pods := &corev1.PodList{}
 	if err := c.reader.List(ctx, pods, client.UnsafeDisableDeepCopy, client.MatchingLabels(ChildResourcesLabelSelector.MatchLabels)); err != nil {
 		logger.Error(err, "failed to list Pods for info metrics collection")
-		return
+		return false
 	}
 
 	resolver := podOwnerResolver{
@@ -174,6 +186,7 @@ func (c *InfoMetricsCollector) collectPodInfo(ctx context.Context, services []v1
 		ch <- mustGauge(podInfoDesc, 1, pod.Namespace, svc.Labels[observabilityOrgIDLabel], svc.Name, string(svc.UID),
 			pod.Labels[constants.KubernetesComponentLabelKey], pod.Labels[constants.LLMDRoleLabelKey], pod.Name, string(pod.UID))
 	}
+	return !resolver.readFailed
 }
 
 type podOwnerKey struct {
@@ -183,9 +196,10 @@ type podOwnerKey struct {
 }
 
 type podOwnerResolver struct {
-	reader   client.Reader
-	services map[client.ObjectKey]*v1alpha2.LLMInferenceService
-	resolved map[podOwnerKey]*v1alpha2.LLMInferenceService
+	reader     client.Reader
+	services   map[client.ObjectKey]*v1alpha2.LLMInferenceService
+	resolved   map[podOwnerKey]*v1alpha2.LLMInferenceService
+	readFailed bool
 }
 
 func (r *podOwnerResolver) serviceFor(ctx context.Context, child client.Object) *v1alpha2.LLMInferenceService {
@@ -226,8 +240,9 @@ func (r *podOwnerResolver) serviceFor(ctx context.Context, child client.Object) 
 	default:
 		return nil
 	}
-	if err := r.reader.Get(ctx, key, owner); err != nil {
+	if err := r.reader.Get(ctx, key, owner, client.UnsafeDisableDeepCopy); err != nil {
 		if !apierrors.IsNotFound(err) {
+			r.readFailed = true
 			log.FromContext(ctx).WithName("metrics").Error(err, "failed to resolve Pod owner for info metrics", "owner", key, "kind", ref.Kind)
 		}
 		return nil
