@@ -1,0 +1,164 @@
+/*
+Copyright 2026 The KServe Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package llmisvc
+
+import (
+	"context"
+	"maps"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+	disaggregatedsetv1 "sigs.k8s.io/lws/api/disaggregatedset/v1"
+	lwsapi "sigs.k8s.io/lws/api/leaderworkerset/v1"
+
+	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
+	kservescheme "github.com/kserve/kserve/pkg/scheme"
+	pkgtest "github.com/kserve/kserve/pkg/testing"
+)
+
+func TestInfoMetricsManagerCache(t *testing.T) {
+	pkgtest.SetupTestLogger()
+	for _, withLWS := range []bool{false, true} {
+		name := "without optional APIs"
+		crds := []string{filepath.Join(pkgtest.ProjectRoot(), "config", "crd", "full", "llmisvc", "serving.kserve.io_llminferenceservices.yaml")}
+		if withLWS {
+			name = "with optional APIs"
+			crdDir := filepath.Join(pkgtest.ProjectRoot(), "test", "crds")
+			crds = append(crds, filepath.Join(crdDir, "leaderworkerset.x-k8s.io_leaderworkersets.yaml"),
+				filepath.Join(crdDir, "disaggregatedset.x-k8s.io_disaggregatedsets.yaml"))
+		}
+		t.Run(name, func(t *testing.T) {
+			env := pkgtest.NewEnvTest(pkgtest.WithCRDs(crds...),
+				pkgtest.WithScheme(clientgoscheme.AddToScheme, kservescheme.AddLLMISVCAPIs)).BuildEnvironment()
+			// This isolated API server does not need a routable advertised address.
+			env.ControlPlane.GetAPIServer().Configure().
+				Set("advertise-address", "127.0.0.1").
+				Set("endpoint-reconciler-type", "none")
+			cfg, err := env.Start()
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, env.Stop()) })
+
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			opts, err := NewClientOptions(cfg)
+			require.NoError(t, err)
+			mgr, err := ctrl.NewManager(cfg, ctrl.Options{
+				Scheme: env.Scheme, Cache: NewCacheOptions(opts), Client: opts,
+				Metrics: metricsserver.Options{BindAddress: "0"},
+			})
+			require.NoError(t, err)
+			require.NoError(t, SetupInfoMetricsCache(ctx, mgr, opts))
+
+			// envtest has no workload controllers; create their owner references explicitly.
+			apiClient, err := client.New(cfg, client.Options{Scheme: env.Scheme})
+			require.NoError(t, err)
+			svc := cpuLLMInferenceService("model", "default")
+			require.NoError(t, apiClient.Create(ctx, svc))
+			meta := func(name string, owner *metav1.OwnerReference) metav1.ObjectMeta {
+				return metav1.ObjectMeta{
+					Name: name, Namespace: svc.Namespace, Labels: maps.Clone(ChildResourcesLabelSelector.MatchLabels),
+					OwnerReferences: []metav1.OwnerReference{*owner},
+				}
+			}
+			svcRef := metav1.NewControllerRef(svc, v1alpha2.LLMInferenceServiceGVK)
+			template := corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": svc.Name}},
+				Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: "example.com/model:latest"}}},
+			}
+			selector := &metav1.LabelSelector{MatchLabels: template.Labels}
+			deploy := &appsv1.Deployment{ObjectMeta: meta("deployment", svcRef),
+				Spec: appsv1.DeploymentSpec{Selector: selector, Template: template}}
+			require.NoError(t, apiClient.Create(ctx, deploy))
+			rs := &appsv1.ReplicaSet{ObjectMeta: meta("rs", metav1.NewControllerRef(deploy, appsv1.SchemeGroupVersion.WithKind("Deployment"))),
+				Spec: appsv1.ReplicaSetSpec{Selector: selector, Template: template}}
+			require.NoError(t, apiClient.Create(ctx, rs))
+			owner := metav1.NewControllerRef(rs, appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))
+
+			var unlabeled []client.Object
+			if withLWS {
+				lwsSpec := lwsapi.LeaderWorkerSetSpec{
+					LeaderWorkerTemplate: lwsapi.LeaderWorkerTemplate{WorkerTemplate: template},
+					StartupPolicy:        lwsapi.LeaderCreatedStartupPolicy,
+					RolloutStrategy:      lwsapi.RolloutStrategy{Type: lwsapi.RollingUpdateStrategyType},
+				}
+				ds := &disaggregatedsetv1.DisaggregatedSet{ObjectMeta: meta("set", svcRef), Spec: disaggregatedsetv1.DisaggregatedSetSpec{
+					Roles: []disaggregatedsetv1.DisaggregatedRoleSpec{{Name: "decode", LeaderWorkerSetTemplateSpec: lwsapi.LeaderWorkerSetTemplateSpec{Spec: lwsSpec}}},
+				}}
+				require.NoError(t, apiClient.Create(ctx, ds))
+				lws := &lwsapi.LeaderWorkerSet{ObjectMeta: meta("lws", metav1.NewControllerRef(ds, disaggregatedsetv1.GroupVersion.WithKind("DisaggregatedSet"))), Spec: lwsSpec}
+				require.NoError(t, apiClient.Create(ctx, lws))
+				sts := &appsv1.StatefulSet{ObjectMeta: meta("sts", metav1.NewControllerRef(lws, lwsapi.GroupVersion.WithKind("LeaderWorkerSet"))),
+					Spec: appsv1.StatefulSetSpec{ServiceName: "lws", Selector: selector, Template: template}}
+				require.NoError(t, apiClient.Create(ctx, sts))
+				owner = metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))
+				unlabeled = append(unlabeled,
+					&disaggregatedsetv1.DisaggregatedSet{ObjectMeta: metav1.ObjectMeta{Name: "other-set", Namespace: svc.Namespace}, Spec: ds.Spec},
+					&lwsapi.LeaderWorkerSet{ObjectMeta: metav1.ObjectMeta{Name: "other-lws", Namespace: svc.Namespace}, Spec: lws.Spec},
+				)
+			}
+
+			pod := &corev1.Pod{ObjectMeta: meta("owned", owner), Spec: template.Spec}
+			require.NoError(t, apiClient.Create(ctx, pod))
+			unlabeled = append(unlabeled, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "other-pod", Namespace: svc.Namespace}, Spec: template.Spec})
+			for _, obj := range unlabeled {
+				require.NoError(t, apiClient.Create(ctx, obj))
+			}
+
+			managerErr := make(chan error, 1)
+			go func() { managerErr <- mgr.Start(ctx) }()
+			t.Cleanup(func() {
+				cancel()
+				assert.NoError(t, <-managerErr)
+			})
+			require.True(t, mgr.GetCache().WaitForCacheSync(ctx))
+			r := &LLMISVCReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader()}
+			for _, obj := range unlabeled {
+				key := client.ObjectKeyFromObject(obj)
+				require.True(t, apierrors.IsNotFound(mgr.GetCache().Get(ctx, key, obj)), "unlabeled %T must not enter the cache", obj)
+				if _, isPod := obj.(*corev1.Pod); !isPod {
+					require.NoError(t, r.Get(ctx, key, obj), "reconciliation can still check an unlabeled %T by name", obj)
+				}
+			}
+
+			registry := prometheus.NewPedanticRegistry()
+			require.NoError(t, registry.Register(NewInfoMetricsCollector(mgr.GetCache())))
+			families, err := registry.Gather()
+			require.NoError(t, err)
+			for _, family := range families {
+				if family.GetName() == "kserve_llminferenceservice_pod_info" {
+					require.Len(t, family.GetMetric(), 1)
+					labels := metricLabels(t, family.GetMetric()[0])
+					assert.Equal(t, string(pod.UID), labels["pod_uid"])
+					assert.Equal(t, string(svc.UID), labels["llmisvc_uid"])
+					return
+				}
+			}
+			t.Fatal("pod info metric family not found")
+		})
+	}
+}

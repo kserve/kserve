@@ -1,0 +1,57 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: llmisvc-metrics-scraper
+  namespace: kserve
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: llmisvc-metrics-reader
+rules:
+  - nonResourceURLs: ["/metrics"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: llmisvc-metrics-scraper
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: llmisvc-metrics-reader
+subjects:
+  - kind: ServiceAccount
+    name: llmisvc-metrics-scraper
+    namespace: kserve
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: llmisvc-controller
+  namespace: kserve
+spec:
+  selector:
+    matchLabels:
+      control-plane: llmisvc-controller-manager
+  endpoints:
+    - port: https
+      path: /metrics
+      scheme: https
+      honorLabels: true
+      # Some installs use the same control-plane label and port name for webhooks.
+      relabelings:
+        - action: keep
+          sourceLabels: [__meta_kubernetes_service_name]
+          regex: llmisvc-controller-manager-service
+      tlsConfig:
+        serverName: llmisvc-controller-manager-service.kserve.svc
+        ca:
+          configMap:
+            name: llmisvc-metrics-ca
+            key: ca.crt
+      authorization:
+        type: Bearer
+        credentials:
+          name: llmisvc-metrics-scraper-token
+          key: token

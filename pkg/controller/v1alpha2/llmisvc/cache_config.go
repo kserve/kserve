@@ -19,6 +19,8 @@ package llmisvc
 import (
 	"context"
 	"fmt"
+	"reflect"
+	"slices"
 
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
@@ -47,9 +49,11 @@ import (
 	"github.com/kserve/kserve/pkg/utils"
 )
 
-func NewCacheOptions() cache.Options {
+// NewCacheOptions uses the discovery results from NewClientOptions to configure
+// filters without requiring optional CRDs to be installed.
+func NewCacheOptions(clientOpts client.Options) cache.Options {
 	selector, _ := metav1.LabelSelectorAsSelector(&ChildResourcesLabelSelector)
-	return cache.Options{
+	opts := cache.Options{
 		ReaderFailOnMissingInformer: true,
 		ByObject: map[client.Object]cache.ByObject{
 			&corev1.Secret{}: {Label: selector},
@@ -65,11 +69,29 @@ func NewCacheOptions() cache.Options {
 			&autoscalingv2.HorizontalPodAutoscaler{}: {Label: selector},
 		},
 	}
+	for _, obj := range cachedMetricsOwnerKinds(clientOpts) {
+		opts.ByObject[obj] = cache.ByObject{Label: selector}
+	}
+	return opts
+}
+
+func cachedMetricsOwnerKinds(clientOpts client.Options) []client.Object {
+	kinds := []client.Object{&lwsapi.LeaderWorkerSet{}, &disaggregatedsetv1.DisaggregatedSet{}}
+	if clientOpts.Cache == nil {
+		return kinds
+	}
+	// controller-runtime resolves every ByObject kind at startup. Omit optional
+	// APIs that discovery in NewClientOptions marked as unavailable.
+	return slices.DeleteFunc(kinds, func(obj client.Object) bool {
+		return slices.ContainsFunc(clientOpts.Cache.DisableFor, func(disabled client.Object) bool {
+			return reflect.TypeOf(obj) == reflect.TypeOf(disabled)
+		})
+	})
 }
 
 // SetupInfoMetricsCache starts the required informers on every manager replica,
 // independently of the reconciler's leader election.
-func SetupInfoMetricsCache(ctx context.Context, mgr manager.Manager) error {
+func SetupInfoMetricsCache(ctx context.Context, mgr manager.Manager, clientOpts client.Options) error {
 	c := mgr.GetCache()
 	for _, obj := range []client.Object{
 		&v1alpha2.LLMInferenceService{}, &corev1.Pod{}, &appsv1.Deployment{}, &appsv1.ReplicaSet{}, &appsv1.StatefulSet{},
@@ -78,7 +100,7 @@ func SetupInfoMetricsCache(ctx context.Context, mgr manager.Manager) error {
 			return fmt.Errorf("set up info metrics informer for %T: %w", obj, err)
 		}
 	}
-	for _, obj := range []client.Object{&lwsapi.LeaderWorkerSet{}, &disaggregatedsetv1.DisaggregatedSet{}} {
+	for _, obj := range cachedMetricsOwnerKinds(clientOpts) {
 		if _, err := c.GetInformer(ctx, obj, cache.BlockUntilSynced(false)); err != nil && !meta.IsNoMatchError(err) {
 			return fmt.Errorf("set up info metrics informer for %T: %w", obj, err)
 		}
