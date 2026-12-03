@@ -997,3 +997,40 @@ async def test_grpc_server_reloads_a_rotated_certificate(tmp_path):
         await first.close()
         await server.stop()
         await task
+
+
+@pytest.mark.asyncio
+async def test_grpc_server_treats_an_empty_ca_as_no_client_auth(tmp_path):
+    """An empty CA string means no client authentication, matching the
+    validation that already treats it as unset."""
+    cert_path, key_path = _write_tls_certificate(tmp_path)
+    model_server = ModelServer()
+    port = _free_port()
+    server = GRPCServer(
+        port,
+        model_server.dataplane,
+        model_server.model_repository_extension,
+        kwargs={
+            "grpc_max_send_message_length": 8 * 1024 * 1024,
+            "grpc_max_receive_message_length": 8 * 1024 * 1024,
+        },
+        grace_period=0,
+        ssl_certfile=str(cert_path),
+        ssl_keyfile=str(key_path),
+        ssl_ca_cert="",
+    )
+    task = asyncio.create_task(server.start(1))
+    channel = grpc.aio.secure_channel(
+        f"127.0.0.1:{port}",
+        grpc.ssl_channel_credentials(root_certificates=cert_path.read_bytes()),
+        options=[("grpc.ssl_target_name_override", "localhost")],
+    )
+    try:
+        response = await _wait_until_live(
+            grpc_predict_v2_pb2_grpc.GRPCInferenceServiceStub(channel)
+        )
+        assert response.live
+    finally:
+        await channel.close()
+        await server.stop()
+        await task

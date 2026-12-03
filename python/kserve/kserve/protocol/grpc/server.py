@@ -103,7 +103,7 @@ class GRPCServer:
             return last
 
         return grpc.dynamic_ssl_server_credentials(
-            last, fetch, require_client_authentication=self._ssl_ca_cert is not None
+            last, fetch, require_client_authentication=bool(self._ssl_ca_cert)
         )
 
     async def start(self, max_workers):
