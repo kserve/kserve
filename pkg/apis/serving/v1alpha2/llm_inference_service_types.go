@@ -380,8 +380,7 @@ type LoRASpec struct {
 	// LifecycleEnabled opts in to dynamic adapter lifecycle management.
 	// When false or omitted, the existing static adapter behavior is used.
 	// +optional
-	// +kubebuilder:default=false
-	LifecycleEnabled bool `json:"lifecycleEnabled,omitempty"`
+	LifecycleEnabled *bool `json:"lifecycleEnabled,omitempty"`
 
 	// Adapters is a list of LoRA (Low-Rank Adaptation) adapters to attach to the base model.
 	// Each adapter is specified by name and URI (supports hf://, s3://, and pvc:// schemes).

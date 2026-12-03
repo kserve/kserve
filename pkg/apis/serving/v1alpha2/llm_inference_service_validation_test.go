@@ -372,7 +372,7 @@ func TestValidateLoRAAdapters(t *testing.T) {
 	t.Run("omitted lifecycle values default to disabled and zero minimum", func(t *testing.T) {
 		var loraSpec LoRASpec
 		require.NoError(t, json.Unmarshal([]byte(`{}`), &loraSpec))
-		assert.False(t, loraSpec.LifecycleEnabled)
+		assert.Nil(t, loraSpec.LifecycleEnabled)
 
 		var adapter LoRAAdapterSpec
 		require.NoError(t, json.Unmarshal([]byte(`{}`), &adapter))
@@ -492,46 +492,13 @@ func TestValidateLoRAAdapters(t *testing.T) {
 		assert.Equal(t, "spec.model.lora.adapters[0].minReplicas", errs[0].Field)
 	})
 
-	t.Run("minReplicas within explicit adapter capacity is valid", func(t *testing.T) {
-		adapter := makeAdapter("adapter-1", "adapter-1")
-		adapter.MinReplicas = 2
-		errs := validator.validateLoRAAdapters(makeSvc("base", &LoRASpec{
-			LifecycleEnabled: true,
-			MaxAdapters:      ptr.To(int32(2)),
-			Adapters:         []LoRAAdapterSpec{adapter},
-		}))
-		assert.Empty(t, errs)
-	})
-
-	t.Run("minReplicas above explicit adapter capacity is invalid", func(t *testing.T) {
+	t.Run("minReplicas is independent of per-process adapter capacity", func(t *testing.T) {
 		adapter := makeAdapter("adapter-1", "adapter-1")
 		adapter.MinReplicas = 3
 		errs := validator.validateLoRAAdapters(makeSvc("base", &LoRASpec{
-			LifecycleEnabled: true,
-			MaxAdapters:      ptr.To(int32(2)),
+			LifecycleEnabled: ptr.To(true),
+			MaxAdapters:      ptr.To(int32(1)),
 			Adapters:         []LoRAAdapterSpec{adapter},
-		}))
-		require.Len(t, errs, 1)
-		assert.Equal(t, "spec.model.lora.adapters[0].minReplicas", errs[0].Field)
-	})
-
-	t.Run("minReplicas above default capacity is invalid", func(t *testing.T) {
-		adapter := makeAdapter("adapter-1", "adapter-1")
-		adapter.MinReplicas = 2
-		errs := validator.validateLoRAAdapters(makeSvc("base", &LoRASpec{
-			LifecycleEnabled: true,
-			Adapters:         []LoRAAdapterSpec{adapter},
-		}))
-		require.Len(t, errs, 1)
-		assert.Equal(t, "spec.model.lora.adapters[0].minReplicas", errs[0].Field)
-	})
-
-	t.Run("disabled lifecycle does not enforce adapter capacity", func(t *testing.T) {
-		adapter := makeAdapter("adapter-1", "adapter-1")
-		adapter.MinReplicas = 2
-		errs := validator.validateLoRAAdapters(makeSvc("base", &LoRASpec{
-			MaxAdapters: ptr.To(int32(1)),
-			Adapters:    []LoRAAdapterSpec{adapter},
 		}))
 		assert.Empty(t, errs)
 	})

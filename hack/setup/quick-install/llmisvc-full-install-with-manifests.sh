@@ -9163,7 +9163,6 @@ spec:
                           x-kubernetes-preserve-unknown-fields: true
                         type: array
                       lifecycleEnabled:
-                        default: false
                         type: boolean
                       maxAdapters:
                         format: int32
@@ -34957,7 +34956,6 @@ spec:
                           x-kubernetes-preserve-unknown-fields: true
                         type: array
                       lifecycleEnabled:
-                        default: false
                         type: boolean
                       maxAdapters:
                         format: int32
@@ -60847,7 +60845,6 @@ spec:
                           x-kubernetes-preserve-unknown-fields: true
                         type: array
                       lifecycleEnabled:
-                        default: false
                         type: boolean
                       maxAdapters:
                         format: int32
@@ -87524,7 +87521,6 @@ spec:
                           x-kubernetes-preserve-unknown-fields: true
                         type: array
                       lifecycleEnabled:
-                        default: false
                         type: boolean
                       maxAdapters:
                         format: int32

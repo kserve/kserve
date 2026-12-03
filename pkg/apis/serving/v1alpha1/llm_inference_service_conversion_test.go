@@ -644,7 +644,7 @@ func TestLLMInferenceServiceConversion_PreservesLoRASpecFields(t *testing.T) {
 				URI:  apis.URL{Scheme: "hf", Host: "meta-llama/Llama-2-7b"},
 				Name: &modelName,
 				LoRA: &LoRASpec{
-					LifecycleEnabled: true,
+					LifecycleEnabled: ptr.To(true),
 					Adapters: []LoRAAdapterSpec{
 						{
 							URI:         apis.URL{Scheme: "hf", Host: "my-org/my-adapter"},
@@ -667,7 +667,8 @@ func TestLLMInferenceServiceConversion_PreservesLoRASpecFields(t *testing.T) {
 
 	// Verify LoRA fields in v1alpha2
 	require.NotNil(t, dst.Spec.Model.LoRA)
-	assert.True(t, dst.Spec.Model.LoRA.LifecycleEnabled)
+	require.NotNil(t, dst.Spec.Model.LoRA.LifecycleEnabled)
+	assert.True(t, *dst.Spec.Model.LoRA.LifecycleEnabled)
 	assert.Len(t, dst.Spec.Model.LoRA.Adapters, 1)
 	assert.Equal(t, int32(2), dst.Spec.Model.LoRA.Adapters[0].MinReplicas)
 	require.NotNil(t, dst.Spec.Model.LoRA.MaxRank)
@@ -684,7 +685,8 @@ func TestLLMInferenceServiceConversion_PreservesLoRASpecFields(t *testing.T) {
 
 	// Verify LoRA fields round-trip correctly
 	require.NotNil(t, restored.Spec.Model.LoRA)
-	assert.True(t, restored.Spec.Model.LoRA.LifecycleEnabled)
+	require.NotNil(t, restored.Spec.Model.LoRA.LifecycleEnabled)
+	assert.True(t, *restored.Spec.Model.LoRA.LifecycleEnabled)
 	assert.Len(t, restored.Spec.Model.LoRA.Adapters, 1)
 	assert.Equal(t, adapterName, *restored.Spec.Model.LoRA.Adapters[0].Name)
 	assert.Equal(t, int32(2), restored.Spec.Model.LoRA.Adapters[0].MinReplicas)
@@ -694,6 +696,28 @@ func TestLLMInferenceServiceConversion_PreservesLoRASpecFields(t *testing.T) {
 	assert.Equal(t, int32(4), *restored.Spec.Model.LoRA.MaxAdapters)
 	require.NotNil(t, restored.Spec.Model.LoRA.MaxCpuAdapters)
 	assert.Equal(t, int32(8), *restored.Spec.Model.LoRA.MaxCpuAdapters)
+}
+
+func TestLLMInferenceServiceConversion_PreservesExplicitLifecycleOptOut(t *testing.T) {
+	src := &LLMInferenceService{
+		Spec: LLMInferenceServiceSpec{
+			Model: LLMModelSpec{
+				LoRA: &LoRASpec{LifecycleEnabled: ptr.To(false)},
+			},
+		},
+	}
+
+	dst := &v1alpha2.LLMInferenceService{}
+	require.NoError(t, src.ConvertTo(dst))
+	require.NotNil(t, dst.Spec.Model.LoRA)
+	require.NotNil(t, dst.Spec.Model.LoRA.LifecycleEnabled)
+	assert.False(t, *dst.Spec.Model.LoRA.LifecycleEnabled)
+
+	restored := &LLMInferenceService{}
+	require.NoError(t, restored.ConvertFrom(dst))
+	require.NotNil(t, restored.Spec.Model.LoRA)
+	require.NotNil(t, restored.Spec.Model.LoRA.LifecycleEnabled)
+	assert.False(t, *restored.Spec.Model.LoRA.LifecycleEnabled)
 }
 
 func TestLLMInferenceServiceConversion_StatusRoundtrip_V1Alpha1ToV1Alpha2(t *testing.T) {

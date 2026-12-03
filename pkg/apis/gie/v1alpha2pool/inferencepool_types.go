@@ -22,6 +22,7 @@ limitations under the License.
 //
 // These types are vendored from sigs.k8s.io/gateway-api-inference-extension@v1.4.0/apix/v1alpha2/.
 // They should be removed once v1alpha2 InferencePool support is fully deprecated.
+// +k8s:deepcopy-gen=package
 package v1alpha2pool
 
 import (
@@ -62,6 +63,8 @@ type LabelValue string
 
 // InferencePool is the Schema for the InferencePools API.
 // +kubebuilder:object:root=true
+// +k8s:deepcopy-gen=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 type InferencePool struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -74,6 +77,8 @@ type InferencePool struct {
 // InferencePoolList contains a list of InferencePool.
 //
 // +kubebuilder:object:root=true
+// +k8s:deepcopy-gen=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 type InferencePoolList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
@@ -81,6 +86,7 @@ type InferencePoolList struct {
 }
 
 // InferencePoolSpec defines the desired state of InferencePool
+// +k8s:deepcopy-gen=true
 type InferencePoolSpec struct {
 	// Selector defines a map of labels to watch model server Pods
 	// that should be included in the InferencePool.
@@ -94,6 +100,7 @@ type InferencePoolSpec struct {
 }
 
 // Extension specifies how to configure an extension that runs the endpoint picker.
+// +k8s:deepcopy-gen=true
 type Extension struct {
 	// Group is the group of the referent.
 	Group *Group `json:"group,omitempty"`
@@ -124,6 +131,7 @@ const (
 )
 
 // InferencePoolStatus defines the observed state of InferencePool.
+// +k8s:deepcopy-gen=true
 type InferencePoolStatus struct {
 	// Parents is a list of parent resources (usually Gateways) that are
 	// associated with the InferencePool, and the status of the InferencePool with respect to
@@ -132,6 +140,7 @@ type InferencePoolStatus struct {
 }
 
 // PoolStatus defines the observed state of InferencePool from a Gateway.
+// +k8s:deepcopy-gen=true
 type PoolStatus struct {
 	// GatewayRef indicates the gateway that observed state of InferencePool.
 	GatewayRef ParentGatewayReference `json:"parentRef"`
@@ -164,6 +173,7 @@ const (
 
 // ParentGatewayReference identifies an API object including its namespace,
 // defaulting to Gateway.
+// +k8s:deepcopy-gen=true
 type ParentGatewayReference struct {
 	Group     *Group     `json:"group"`
 	Kind      *Kind      `json:"kind"`

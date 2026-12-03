@@ -474,23 +474,10 @@ func ValidateLoRAAdapters(loraSpec *LoRASpec, baseModelName string, loraPath *fi
 	}
 
 	adaptersPath := loraPath.Child("adapters")
-	maxAdapters := len(loraSpec.Adapters)
-	if loraSpec.MaxAdapters != nil {
-		maxAdapters = int(*loraSpec.MaxAdapters)
-	}
 	for i, adapter := range loraSpec.Adapters {
 		minReplicasPath := adaptersPath.Index(i).Child("minReplicas")
 		if adapter.MinReplicas < 0 {
 			allErrs = append(allErrs, field.Invalid(minReplicasPath, adapter.MinReplicas, "minReplicas must be non-negative"))
-			continue
-		}
-
-		if loraSpec.LifecycleEnabled && int(adapter.MinReplicas) > maxAdapters {
-			allErrs = append(allErrs, field.Invalid(
-				minReplicasPath,
-				adapter.MinReplicas,
-				"minReplicas must not exceed the adapter capacity when lifecycleEnabled is true",
-			))
 		}
 	}
 
