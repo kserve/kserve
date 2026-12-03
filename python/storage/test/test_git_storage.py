@@ -288,3 +288,69 @@ def test_pinned_download_rejects_non_commit_object(mock_transport, tmp_path):
         Storage._download_git_repo(URI, str(out_dir), commit=blob.id.decode())
 
     assert not out_dir.exists()
+
+
+# --- Cleanup never touches existing content ---
+
+
+def test_pinned_download_refuses_existing_repo_and_keeps_it(git_server, tmp_path):
+    url, shas = git_server
+    out_dir = str(tmp_path / "model")
+    Storage._download_git_repo(url, out_dir)  # existing unpinned clone
+    before = sorted(os.listdir(out_dir))
+
+    with pytest.raises(ValueError, match="empty"):
+        Storage._download_git_repo(url, out_dir, commit="f" * 40)
+
+    assert sorted(os.listdir(out_dir)) == before
+    assert _read_model(out_dir) == b"v3"
+    with Repo(out_dir) as repo:
+        assert repo.head() == shas[2].encode()
+
+
+@mock.patch("dulwich.client.get_transport_and_path")
+def test_pinned_download_refuses_non_empty_dir_before_network(mock_transport, tmp_path):
+    out_dir = tmp_path / "model"
+    out_dir.mkdir()
+    (out_dir / "keep.txt").write_text("keep")
+
+    with pytest.raises(ValueError, match="empty"):
+        Storage._download_git_repo(URI, str(out_dir), commit=SHA)
+
+    mock_transport.assert_not_called()
+    assert os.listdir(out_dir) == ["keep.txt"]
+
+
+@pytest.mark.parametrize("create_out_dir", [False, True])
+def test_checkout_failure_after_writing_files_leaves_nothing(
+    git_server, tmp_path, create_out_dir
+):
+    from dulwich.worktree import WorkTree
+
+    url, shas = git_server
+    out_dir = tmp_path / "model"
+    if create_out_dir:
+        out_dir.mkdir()
+    real_reset_index = WorkTree.reset_index
+
+    def reset_index_then_fail(self, *args, **kwargs):
+        real_reset_index(self, *args, **kwargs)  # files are written
+        raise OSError(28, "No space left on device")
+
+    with mock.patch.object(WorkTree, "reset_index", reset_index_then_fail):
+        with pytest.raises(RuntimeError):
+            Storage._download_git_repo(url, str(out_dir), commit=shas[0])
+
+    if create_out_dir:
+        assert os.listdir(out_dir) == []
+    else:
+        assert not out_dir.exists()
+
+
+def test_pinned_download_leaves_no_staging_dir(git_server, tmp_path):
+    url, shas = git_server
+    out_dir = str(tmp_path / "model")
+
+    Storage._download_git_repo(url, out_dir, commit=shas[0])
+
+    assert sorted(os.listdir(out_dir)) == [".git", "model.txt"]

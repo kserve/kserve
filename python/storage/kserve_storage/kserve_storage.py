@@ -1935,8 +1935,10 @@ class Storage(object):
     ) -> None:
         """Fetch one commit (depth 1) into out_dir and check it out on a detached HEAD.
 
-        On any failure, everything this function created is removed, so a failed
-        pinned download never leaves a partial or different model behind.
+        out_dir must be missing or empty, so a failed download never touches
+        existing content. All work happens in a staging directory inside out_dir,
+        and files are moved into place only after the checkout succeeds. On any
+        failure, everything this function created is removed.
         """
         from dulwich.client import (
             HTTPProxyUnauthorized,
@@ -1948,10 +1950,19 @@ class Storage(object):
         from dulwich.refs import HEADREF
         from dulwich.repo import Repo
 
+        if os.path.exists(out_dir) and (
+            not os.path.isdir(out_dir) or os.listdir(out_dir)
+        ):
+            raise ValueError(
+                "Output directory %s must be empty to download a pinned Git commit"
+                % out_dir
+            )
+
         logger.info("Fetching Git commit %s from %s", commit, clean_uri)
         sha = commit.encode("ascii")
         created_out_dir = not os.path.exists(out_dir)
-        git_dir = os.path.join(out_dir, ".git")
+        staging_dir = None
+        moved = []
         repo = None
         try:
             transport_kwargs = {"config": config, "pool_manager": pool_manager}
@@ -1962,7 +1973,9 @@ class Storage(object):
             client, path = get_transport_and_path(clean_uri, **transport_kwargs)
 
             os.makedirs(out_dir, exist_ok=True)
-            repo = Repo.init(out_dir)
+            # Inside out_dir so the final moves are renames on one filesystem.
+            staging_dir = tempfile.mkdtemp(prefix=".kserve-git-", dir=out_dir)
+            repo = Repo.init(staging_dir)
             try:
                 client.fetch(
                     path,
@@ -2003,6 +2016,12 @@ class Storage(object):
                     % (repo.head().decode(), commit)
                 )
             repo.close()
+            repo = None
+
+            for name in os.listdir(staging_dir):
+                os.replace(os.path.join(staging_dir, name), os.path.join(out_dir, name))
+                moved.append(name)
+            os.rmdir(staging_dir)
             logger.info("Git commit %s checked out", commit)
         except BaseException as e:
             if repo is not None:
@@ -2010,7 +2029,18 @@ class Storage(object):
             if created_out_dir:
                 shutil.rmtree(out_dir, ignore_errors=True)
             else:
-                shutil.rmtree(git_dir, ignore_errors=True)
+                # out_dir was empty, so only what this call created is in it.
+                if staging_dir is not None:
+                    shutil.rmtree(staging_dir, ignore_errors=True)
+                for name in moved:
+                    target = os.path.join(out_dir, name)
+                    if os.path.isdir(target) and not os.path.islink(target):
+                        shutil.rmtree(target, ignore_errors=True)
+                    elif os.path.lexists(target):
+                        try:
+                            os.remove(target)
+                        except OSError:
+                            pass
             if isinstance(e, _GitCommitError) or not isinstance(e, Exception):
                 raise
             raise_storage_error("Git", uri, e, clean_uri)
