@@ -226,7 +226,7 @@ func main() {
 		LeaderElection:         options.enableLeaderElection,
 		LeaderElectionID:       "llminferenceservice-kserve-controller-manager",
 		Controller:             ctrlconfig.Controller{MaxConcurrentReconciles: options.maxConcurrentReconciles},
-		Cache:                  llmisvc.NewCacheOptions(),
+		Cache:                  llmisvc.NewCacheOptions(clientOpts),
 		Client:                 clientOpts,
 	}
 
@@ -247,7 +247,7 @@ func main() {
 	// scraping individual pods, aggregate with max() rather than sum(). Metrics are served
 	// with controller-runtime TLS and the built-in auth filter on the metrics port.
 	if metricsServerOptions.BindAddress != "0" {
-		if err := llmisvc.SetupInfoMetricsCache(ctx, mgr); err != nil {
+		if err := llmisvc.SetupInfoMetricsCache(ctx, mgr, clientOpts); err != nil {
 			setupLog.Error(err, "unable to set up info metrics cache")
 			os.Exit(1)
 		}

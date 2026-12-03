@@ -17,6 +17,8 @@ limitations under the License.
 package llmisvc
 
 import (
+	"context"
+	"errors"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -33,6 +35,7 @@ import (
 	"knative.dev/pkg/apis"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	disaggregatedsetv1 "sigs.k8s.io/lws/api/disaggregatedset/v1"
 	lwsapi "sigs.k8s.io/lws/api/leaderworkerset/v1"
 
@@ -741,6 +744,75 @@ func TestCollectPodInfoMetrics(t *testing.T) {
 	replacement.UID = "replacement-uid"
 	require.NoError(t, c.Create(t.Context(), replacement))
 	assert.Equal(t, "replacement-uid", gatherPods()[replacement.Name]["pod_uid"])
+}
+
+func TestPodInventoryHealth(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, appsv1.AddToScheme(scheme))
+	require.NoError(t, v1alpha2.AddToScheme(scheme))
+	svc := cpuLLMInferenceService("model", "serving")
+	svc.UID = "service-uid"
+	rs := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "rs", Namespace: svc.Namespace, UID: "rs-uid",
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(svc, v1alpha2.LLMInferenceServiceGVK)},
+	}}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "pod", Namespace: svc.Namespace, UID: "pod-uid",
+		Labels:          ChildResourcesLabelSelector.MatchLabels,
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(rs, appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))},
+	}}
+	injected := errors.New("cache read failed")
+	var failServices, failPods, failOwner bool
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(svc, rs, pod).WithInterceptorFuncs(interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			switch list.(type) {
+			case *v1alpha2.LLMInferenceServiceList:
+				if failServices {
+					return injected
+				}
+			case *corev1.PodList:
+				if failPods {
+					return injected
+				}
+			}
+			return c.List(ctx, list, opts...)
+		},
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if failOwner {
+				return injected
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	}).Build()
+	registry := prometheus.NewPedanticRegistry()
+	require.NoError(t, registry.Register(NewInfoMetricsCollector(c)))
+	assertHealth := func(wantHealth float64, wantPod bool) {
+		t.Helper()
+		families, err := registry.Gather()
+		require.NoError(t, err)
+		metrics := map[string][]*dto.Metric{}
+		for _, family := range families {
+			metrics[family.GetName()] = family.GetMetric()
+		}
+		health := metrics["kserve_llminferenceservice_pod_inventory_up"]
+		require.Len(t, health, 1)
+		assert.Empty(t, health[0].GetLabel())
+		assert.Equal(t, wantHealth, health[0].GetGauge().GetValue())
+		assert.Equal(t, wantPod, len(metrics["kserve_llminferenceservice_pod_info"]) == 1)
+	}
+
+	assertHealth(1, true)
+	failServices = true
+	assertHealth(0, false)
+	failServices, failPods = false, true
+	assertHealth(0, false)
+	failPods, failOwner = false, true
+	assertHealth(0, false)
+	failOwner = false
+	assertHealth(1, true)
+	require.NoError(t, c.Delete(t.Context(), rs))
+	assertHealth(1, false) // An owner deleted between observations is not a cache failure.
+	require.NoError(t, c.Delete(t.Context(), pod))
+	assertHealth(1, false)
 }
 
 func TestResolveModelName(t *testing.T) {
