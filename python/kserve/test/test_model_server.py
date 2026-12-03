@@ -138,3 +138,39 @@ async def test_model_server_stop_unloads_models_when_server_stop_fails():
     server.stop(signal.SIGTERM)
     await _wait_until(lambda: "model stopped" in events)
     assert events == ["model stopped"]
+
+
+def test_model_server_accepts_grpc_tls_configuration():
+    server = ModelServer(
+        grpc_ssl_certfile="/etc/tls/private/grpc.crt",
+        grpc_ssl_keyfile="/etc/tls/private/grpc.key",
+        grpc_ssl_ca_cert="/etc/tls/private/ca.crt",
+    )
+    assert server.grpc_ssl_certfile == "/etc/tls/private/grpc.crt"
+    assert server.grpc_ssl_keyfile == "/etc/tls/private/grpc.key"
+    assert server.grpc_ssl_ca_cert == "/etc/tls/private/ca.crt"
+
+
+@pytest.mark.parametrize(
+    "grpc_ssl_certfile,grpc_ssl_keyfile",
+    [
+        ("/etc/tls/private/grpc.crt", None),
+        (None, "/etc/tls/private/grpc.key"),
+    ],
+)
+def test_model_server_rejects_partial_grpc_tls_configuration(
+    grpc_ssl_certfile, grpc_ssl_keyfile
+):
+    with pytest.raises(
+        ValueError,
+        match="grpc_ssl_certfile and grpc_ssl_keyfile must be configured together",
+    ):
+        ModelServer(
+            grpc_ssl_certfile=grpc_ssl_certfile,
+            grpc_ssl_keyfile=grpc_ssl_keyfile,
+        )
+
+
+def test_model_server_rejects_grpc_ca_without_certificate():
+    with pytest.raises(ValueError, match="grpc_ssl_ca_cert requires"):
+        ModelServer(grpc_ssl_ca_cert="/etc/tls/private/ca.crt")

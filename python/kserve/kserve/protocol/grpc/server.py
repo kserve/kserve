@@ -15,7 +15,9 @@
 import asyncio
 import multiprocessing
 from concurrent import futures
+from pathlib import Path
 
+import grpc
 from grpc import aio
 from opentelemetry.instrumentation.grpc import aio_server_interceptor, filters
 
@@ -37,6 +39,9 @@ class GRPCServer:
         model_repository_extension: ModelRepositoryExtension,
         kwargs: dict,
         grace_period: int = 30,
+        ssl_certfile: str | None = None,
+        ssl_keyfile: str | None = None,
+        ssl_ca_cert: str | None = None,
     ):
         self._port = port
         self._data_plane = data_plane
@@ -44,6 +49,45 @@ class GRPCServer:
         self._server = None
         self._grace_period = grace_period
         self._kwargs = kwargs
+        self._ssl_certfile = ssl_certfile
+        self._ssl_keyfile = ssl_keyfile
+        self._ssl_ca_cert = ssl_ca_cert
+
+    def _server_credentials(self) -> grpc.ServerCredentials | None:
+        """TLS credentials for the gRPC server, or None to serve plaintext.
+
+        Certificates are read again on every handshake, so a rotated certificate
+        or key is used without restarting the server, as on the REST side. A
+        failed reread keeps the last good credentials rather than taking the
+        server down mid-rotation."""
+        if not (self._ssl_certfile and self._ssl_keyfile):
+            return None
+
+        def read() -> grpc.ServerCertificateConfiguration:
+            cert = Path(self._ssl_certfile).read_bytes()
+            key = Path(self._ssl_keyfile).read_bytes()
+            roots = Path(self._ssl_ca_cert).read_bytes() if self._ssl_ca_cert else None
+            return grpc.ssl_server_certificate_configuration(
+                [(key, cert)], root_certificates=roots
+            )
+
+        last = read()  # an unreadable certificate or key fails at startup
+
+        def fetch() -> grpc.ServerCertificateConfiguration:
+            nonlocal last
+            try:
+                last = read()
+            except OSError as e:
+                logger.warning(
+                    "Could not reload the gRPC TLS certificate, keeping the "
+                    "previous one: %s",
+                    e,
+                )
+            return last
+
+        return grpc.dynamic_ssl_server_credentials(
+            last, fetch, require_client_authentication=self._ssl_ca_cert is not None
+        )
 
     async def start(self, max_workers):
         inference_servicer = InferenceServicer(
@@ -88,9 +132,14 @@ class GRPCServer:
         )
 
         listen_addr = f"[::]:{self._port}"
-        self._server.add_insecure_port(listen_addr)
+        credentials = self._server_credentials()
+        if credentials is not None:
+            self._server.add_secure_port(listen_addr, credentials)
+            logger.info("Starting gRPC server with TLS on %s", listen_addr)
+        else:
+            self._server.add_insecure_port(listen_addr)
+            logger.info("Starting gRPC server on %s", listen_addr)
         logger.info(f"Starting gRPC server with {max_workers} workers")
-        logger.info("Starting gRPC server on %s", listen_addr)
         await self._server.start()
         await self._server.wait_for_termination()
 
@@ -109,6 +158,9 @@ class GRPCProcess(multiprocessing.Process):
         data_plane: DataPlane,
         model_repository_extension: ModelRepositoryExtension,
         kwargs: dict,
+        ssl_certfile: str | None = None,
+        ssl_keyfile: str | None = None,
+        ssl_ca_cert: str | None = None,
     ):
         super().__init__()
         self._data_plane = data_plane
@@ -117,6 +169,9 @@ class GRPCProcess(multiprocessing.Process):
         self._max_threads = max_threads
         self._server = None
         self._kwargs = kwargs
+        self._ssl_certfile = ssl_certfile
+        self._ssl_keyfile = ssl_keyfile
+        self._ssl_ca_cert = ssl_ca_cert
 
     def stop(self):
         if self._server:
@@ -128,5 +183,8 @@ class GRPCProcess(multiprocessing.Process):
             self._data_plane,
             self._model_repository_extension,
             kwargs=self._kwargs,
+            ssl_certfile=self._ssl_certfile,
+            ssl_keyfile=self._ssl_keyfile,
+            ssl_ca_cert=self._ssl_ca_cert,
         )
         asyncio.run(self._server.start(self._max_threads))
