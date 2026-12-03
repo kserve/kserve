@@ -324,6 +324,29 @@ class TestOpenAIParamsConversion:
         )
         assert converted_params == expected_params
 
+    @pytest.mark.parametrize(
+        "limits, expected_max_tokens",
+        [
+            ({}, None),
+            ({"max_tokens": 40}, 40),
+            ({"max_completion_tokens": 40}, 40),
+            ({"max_tokens": 10, "max_completion_tokens": 40}, 40),
+        ],
+    )
+    def test_convert_params_max_tokens(self, limits, expected_max_tokens):
+        chat_request = ChatCompletionRequest(
+            model="test-model",
+            messages=[{"role": "user", "content": "hi"}],
+            **limits,
+        )
+        converted_params = (
+            OpenAIChatAdapterModel.chat_completion_params_to_completion_params(
+                chat_request, prompt="hi"
+            )
+        )
+        # An unset limit must stay unset, not become the completions default of 16.
+        assert converted_params.max_tokens == expected_max_tokens
+
 
 class TestOpenAIProxyModelCompletion:
     @pytest.mark.asyncio
