@@ -36,7 +36,7 @@ from kserve.protocol.grpc import (
     grpc_predict_v2_pb2_grpc,
     servicer,
 )
-from kserve.protocol.grpc.server import GRPCServer
+from kserve.protocol.grpc.server import GRPCProcess, GRPCServer
 from kserve.protocol.infer_type import serialize_byte_tensor, InferResponse
 from kserve.utils.utils import get_predict_response
 
@@ -920,5 +920,80 @@ async def test_grpc_server_requires_a_client_certificate_when_a_ca_is_configured
     finally:
         await channel.close()
         await anonymous.close()
+        await server.stop()
+        await task
+
+
+def test_grpc_server_rejects_partial_tls_configuration():
+    """Direct callers get the same certificate, key and CA checks as the CLI,
+    so a partial configuration cannot fall back to an insecure port."""
+    with pytest.raises(ValueError, match="ssl_certfile and ssl_keyfile"):
+        GRPCServer(8081, None, None, kwargs={}, ssl_certfile="server.crt")
+    with pytest.raises(ValueError, match="ssl_certfile and ssl_keyfile"):
+        GRPCProcess(8081, 1, None, None, kwargs={}, ssl_keyfile="server.key")
+    with pytest.raises(ValueError, match="requires ssl_certfile"):
+        GRPCServer(8081, None, None, kwargs={}, ssl_ca_cert="ca.crt")
+
+
+@pytest.mark.asyncio
+async def test_grpc_server_reloads_a_rotated_certificate(tmp_path):
+    """A replaced certificate is used on the next handshake, and when the
+    replacement cannot be read the last good certificate keeps serving."""
+    cert_path, key_path = _write_tls_certificate(tmp_path)
+    model_server = ModelServer()
+    port = _free_port()
+    server = GRPCServer(
+        port,
+        model_server.dataplane,
+        model_server.model_repository_extension,
+        kwargs={
+            "grpc_max_send_message_length": 8 * 1024 * 1024,
+            "grpc_max_receive_message_length": 8 * 1024 * 1024,
+        },
+        grace_period=0,
+        ssl_certfile=str(cert_path),
+        ssl_keyfile=str(key_path),
+    )
+    task = asyncio.create_task(server.start(1))
+
+    def secure_channel(certificate: bytes):
+        return grpc.aio.secure_channel(
+            f"127.0.0.1:{port}",
+            grpc.ssl_channel_credentials(root_certificates=certificate),
+            options=[("grpc.ssl_target_name_override", "localhost")],
+        )
+
+    first = secure_channel(cert_path.read_bytes())
+    try:
+        response = await _wait_until_live(
+            grpc_predict_v2_pb2_grpc.GRPCInferenceServiceStub(first)
+        )
+        assert response.live
+
+        # Rotate the certificate in place: a fresh channel must trust the new one.
+        rotated_cert_path, rotated_key_path = _write_tls_certificate(tmp_path)
+        rotated_certificate = rotated_cert_path.read_bytes()
+        second = secure_channel(rotated_certificate)
+        try:
+            response = await _wait_until_live(
+                grpc_predict_v2_pb2_grpc.GRPCInferenceServiceStub(second)
+            )
+            assert response.live
+        finally:
+            await second.close()
+
+        # An unreadable replacement keeps the last good certificate serving.
+        rotated_cert_path.unlink()
+        rotated_key_path.unlink()
+        third = secure_channel(rotated_certificate)
+        try:
+            response = await _wait_until_live(
+                grpc_predict_v2_pb2_grpc.GRPCInferenceServiceStub(third)
+            )
+            assert response.live
+        finally:
+            await third.close()
+    finally:
+        await first.close()
         await server.stop()
         await task

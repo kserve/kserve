@@ -31,6 +31,22 @@ from .interceptors import ExceptionToStatusInterceptor, LoggingInterceptor
 from .servicer import InferenceServicer
 
 
+def _validate_tls_config(
+    ssl_certfile: str | None, ssl_keyfile: str | None, ssl_ca_cert: str | None
+) -> None:
+    """Reject a partial TLS configuration instead of serving plaintext.
+
+    Callers other than ModelServer construct these classes directly, so the
+    certificate, key and CA checks cannot live only in the CLI layer: without
+    them a lone certificate or CA would fall back to an insecure port."""
+    if bool(ssl_certfile) != bool(ssl_keyfile):
+        raise ValueError(
+            "grpc ssl_certfile and ssl_keyfile must be configured together"
+        )
+    if ssl_ca_cert and not ssl_certfile:
+        raise ValueError("grpc ssl_ca_cert requires ssl_certfile and ssl_keyfile")
+
+
 class GRPCServer:
     def __init__(
         self,
@@ -43,6 +59,7 @@ class GRPCServer:
         ssl_keyfile: str | None = None,
         ssl_ca_cert: str | None = None,
     ):
+        _validate_tls_config(ssl_certfile, ssl_keyfile, ssl_ca_cert)
         self._port = port
         self._data_plane = data_plane
         self._model_repository_extension = model_repository_extension
@@ -77,7 +94,7 @@ class GRPCServer:
             nonlocal last
             try:
                 last = read()
-            except OSError as e:
+            except (OSError, ValueError) as e:
                 logger.warning(
                     "Could not reload the gRPC TLS certificate, keeping the "
                     "previous one: %s",
@@ -163,6 +180,7 @@ class GRPCProcess(multiprocessing.Process):
         ssl_ca_cert: str | None = None,
     ):
         super().__init__()
+        _validate_tls_config(ssl_certfile, ssl_keyfile, ssl_ca_cert)
         self._data_plane = data_plane
         self._model_repository_extension = model_repository_extension
         self._port = port
