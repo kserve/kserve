@@ -196,28 +196,33 @@ def _compat_error(exc):
     [
         (
             "NotExistError",
-            "The model: repo/model has no revision: no-such-rev",
-            "ModelScope resource 'repo/model' not found.",
+            "The model: repo/author-model has no revision: no-such-rev",
+            "ModelScope resource 'repo/author-model' not found.",
         ),
-        ("AuthenticationError", "Invalid token", "ModelScope authentication failed."),
+        (
+            "AuthenticationError",
+            "Invalid token",
+            "ModelScope authentication failed. Set MODELSCOPE_API_TOKEN or log in to ModelScope.",
+        ),
         (
             "PermissionDeniedError",
-            "Forbidden",
-            "Access denied to ModelScope resource 'repo/model'.",
+            "Forbidden: repo/author-model",
+            "Access denied to ModelScope resource 'repo/author-model'. Verify permissions.",
         ),
     ],
 )
 @mock.patch("kserve_storage.kserve_storage.ms_snapshot_download")
 def test_compat_http_errors_are_mapped(
-    mock_snapshot_download, error_name, message, expected
+    mock_snapshot_download, error_name, message, expected, tmp_path
 ):
     from modelscope_hub import errors
 
     mock_snapshot_download.side_effect = _compat_error(
         getattr(errors, error_name)(message)
     )
-    with pytest.raises(RuntimeError, match=expected):
-        Storage._download_ms("modelscope://repo/model:no-such-rev", "/tmp/models")
+    with pytest.raises(RuntimeError) as exc_info:
+        Storage.download("modelscope://repo/author-model:no-such-rev", str(tmp_path))
+    assert str(exc_info.value) == expected
 
 
 @mock.patch("kserve_storage.kserve_storage.ms_snapshot_download")
