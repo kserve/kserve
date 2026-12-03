@@ -2,18 +2,17 @@
 
 ## Scrape the controller securely
 
-The [controller ServiceMonitor and RBAC sample](llmisvc-controller-servicemonitor.yaml)
-is an opt-in install for Prometheus Operator. It scrapes only
-`llmisvc-controller-manager-service` on its `https` port (8443 by default).
-This endpoint is separate from vLLM and scheduler metrics. The scraping
-identity has `get` on the non-resource URL `/metrics`; it does not need
-permission to read inference workloads from the Kubernetes API.
+With Prometheus Operator, you can use the
+[controller ServiceMonitor and RBAC sample](llmisvc-controller-servicemonitor.yaml)
+to scrape `llmisvc-controller-manager-service` on its `https` port (8443 by
+default). vLLM and scheduler metrics use separate endpoints. The scraper
+only needs `get` on the non-resource URL `/metrics`.
 
 1. Issue a TLS server certificate with the DNS SAN
    `llmisvc-controller-manager-service.kserve.svc` from a CA you trust. Use
-   your issuer's serving certificate chain and private key for `metrics-tls.crt`
-   and `metrics-tls.key`, and the CA bundle for `metrics-ca.crt`. The controller's
-   default ephemeral self-signed certificate is not suitable for this monitor.
+   `metrics-tls.crt` for the serving certificate chain, `metrics-tls.key` for
+   the private key, and `metrics-ca.crt` for the CA bundle. This monitor cannot
+   verify the controller's default ephemeral self-signed certificate.
 
    ```bash
    kubectl -n kserve create secret tls llmisvc-metrics-tls \
@@ -22,10 +21,10 @@ permission to read inference workloads from the Kubernetes API.
      --from-file=ca.crt=metrics-ca.crt
    ```
 
-2. Mount `llmisvc-metrics-tls` read-only under `/etc/kserve/metrics-tls` on the
-   controller's `manager` container. Append
-   `--metrics-cert-path=/etc/kserve/metrics-tls` to its args and keep HTTPS
-   enabled. For Helm, add this to your release values:
+2. Mount `llmisvc-metrics-tls` read-only at `/etc/kserve/metrics-tls` in the
+   controller's `manager` container. Keep HTTPS enabled and add
+   `--metrics-cert-path=/etc/kserve/metrics-tls` to the container args. For Helm,
+   add these release values:
 
    ```yaml
    kserve:
@@ -42,16 +41,14 @@ permission to read inference workloads from the Kubernetes API.
              readOnly: true
    ```
 
-   For a manifest install, apply the equivalent args, volume and volume mount
-   in your Deployment overlay. Roll out the controller with the new settings
-   before scraping.
+   For a manifest install, put the same settings in your Deployment overlay.
+   Roll out the controller before scraping.
 
-3. Ensure your Prometheus instance selects the ServiceMonitor and its
-   namespace. If using a Helm release with a `serviceMonitorSelector`, add
-   the required labels to the sample's ServiceMonitor. If your KServe
-   namespace or controller Service name differs, update the sample's namespaces,
-   selector, relabeling and TLS server name to match, and issue the certificate
-   for that name.
+3. Check that Prometheus selects the ServiceMonitor and its namespace. If your
+   Helm release sets `serviceMonitorSelector`, label the ServiceMonitor to match
+   it. If you use a different KServe namespace or controller Service name,
+   update the sample's namespaces, selector, relabeling and TLS server name.
+   Issue the certificate for the updated TLS server name.
 
    From the repository root, apply the sample and provision the bearer token:
 
@@ -65,34 +62,33 @@ permission to read inference workloads from the Kubernetes API.
      | kubectl apply --server-side -f -
    ```
 
-   For ongoing scraping, automate the token refresh before the TokenRequest
-   expires (the API server determines the actual lifetime). Restrict access to
-   the token Secret to your monitoring stack and the identity that rotates it.
+   Automate token rotation before the token expires. The API server sets the
+   actual token lifetime. Allow only your monitoring stack and the identity
+   that rotates the token to access the Secret.
 
-The sample uses `honorLabels: true` so `namespace` and `pod` identify the
-workload, not the controller target. Do not enable Prometheus Operator's
-`overrideHonorLabels` for this scraper. Without label preservation, Prometheus
-can rename the workload labels to `exported_namespace` and `exported_pod`,
-and the joins below will not work. Exclude the controller Service from any
-generic annotation-based scrape job so it is only scraped with these settings.
+With `honorLabels: true`, Prometheus keeps the workload's `namespace` and `pod`
+labels when they conflict with the controller target's labels. Leave Prometheus
+Operator's `overrideHonorLabels` off for this scraper. Otherwise, Prometheus
+can rename those labels to `exported_namespace` and `exported_pod`, which breaks
+the joins below. Exclude the controller Service from generic annotation-based
+scrape jobs.
 
 ## Inventory metrics
 
-`kserve_llminferenceservice_pod_info` is a gauge of `1` for each observed Pod whose
-controller-owner chain resolves to an LLMInferenceService. It covers
-Deployments (including the managed scheduler and tokenizer), LeaderWorkerSets
-and DisaggregatedSets. It does not cover externally managed or shared Pods
-without a single LLMInferenceService owner. Leave the KServe-managed
+`kserve_llminferenceservice_pod_info` is `1` for each observed Pod whose
+controller-owner chain leads to an LLMInferenceService. This includes Pods from
+LeaderWorkerSets, DisaggregatedSets and Deployments such as the managed scheduler
+and tokenizer. Externally managed or shared Pods without a single
+LLMInferenceService owner are outside that inventory. Leave the KServe-managed
 `app.kubernetes.io/part-of=llminferenceservice` label intact so the controller
-can observe the Pod. The `component` and `role` labels come from the Pod's
-`app.kubernetes.io/component` and `llm-d.ai/role` labels respectively, and are
-empty if the Pod has no corresponding label.
+can see the Pod. On the metric, `component` comes from `app.kubernetes.io/component`
+and `role` comes from `llm-d.ai/role`. Each is empty if the Pod lacks that label.
 
-The gauge carries `namespace`, `llmisvc_name`, `llmisvc_uid`, `pod` and `pod_uid`
-to distinguish recreated services and Pods. The existing
-`kserve_llminferenceservice_info` gauge retains its labels and adds
-`llmisvc_uid`, so you can join the two on `namespace` and `llmisvc_uid`.
-Both gauges also expose `org_id`, taken only from the service's
+The gauge has `namespace`, `llmisvc_name`, `llmisvc_uid`, `pod` and `pod_uid`.
+The UIDs distinguish services and Pods recreated with the same names. The
+existing `kserve_llminferenceservice_info` gauge keeps its labels and adds
+`llmisvc_uid`. Join the two on `namespace` and `llmisvc_uid`.
+Both gauges get `org_id` only from the service's
 `observability.serving.kserve.io/org_id` metadata label:
 
 ```yaml
@@ -101,23 +97,23 @@ metadata:
     observability.serving.kserve.io/org_id: org-123456
 ```
 
-`org_id` is empty if the label is unset. It is not a trusted billing identity
-unless your cluster controls who can set it, for example through admission
-policy. Other labels under that prefix are not exported.
+`org_id` is empty if the label is unset. Before using it for billing, control
+who can set it, for example with an admission policy. KServe does not export
+other labels under that prefix.
 
-`kserve_llminferenceservice_pod_inventory_up` is `0` if a service or Pod list
-or an owner lookup fails, and `1` for successful collection, including an
-empty inventory. A deleted or no-longer-matching owner is not a read error.
-Some verified Pods may still be emitted during a partial failure. Check this
-gauge as well as Prometheus `up`, which only reports whether the endpoint was
-scraped successfully.
+`kserve_llminferenceservice_pod_inventory_up` is `0` if the collector fails to
+list services or Pods or hits an error looking up an owner. It is `1` on success,
+even if the inventory is empty. A deleted owner or one that no longer matches
+does not count as an error. The collector can still report Pods it verified
+during a partial failure. Check this gauge alongside Prometheus `up`, which
+reports whether Prometheus could scrape the endpoint.
 
 ## Example PromQL joins
 
-The examples assume a single cluster. When querying multiple clusters, include
-a common cluster label in recording rules, joins and aggregations. Scrape one
-controller target per cluster, or remove duplicate replica/target labels with a
-recording rule:
+These queries assume one cluster. For multiple clusters, include a common
+cluster label in recording rules, joins and aggregations. If you scrape more
+than one controller target per cluster, use a recording rule to deduplicate
+the samples from those targets:
 
 ```yaml
 - record: kserve:llmisvc_pod_owner
@@ -129,13 +125,13 @@ recording rule:
 
 ### CPU and memory requests and limits
 
-These examples use the upstream
-[kube-state-metrics v2.17 Pod metric schema](https://github.com/kubernetes/kube-state-metrics/blob/v2.17.0/docs/metrics/workload/pod-metrics.md).
-The container request and limit metrics expose the Pod UID as `uid` by
-default; no label allowlist or `kube_pod_info` join is needed. If your scrape
-or recording rules drop `uid`, preserve it from the raw series rather than
-recovering it by Pod name alone. Copy KServe's `pod_uid` to `uid` for the join.
-For example, total CPU requests (cores) and memory limits (bytes) per service:
+In the upstream
+[kube-state-metrics v2.17 Pod metric schema](https://github.com/kubernetes/kube-state-metrics/blob/v2.17.0/docs/metrics/workload/pod-metrics.md),
+the container request and limit metrics include the Pod UID as `uid` by
+default. You don't need a label allowlist or a `kube_pod_info` join. If your
+scrape or recording rules drop `uid`, keep it from the raw series to avoid
+matching by Pod name alone. The following queries copy KServe's `pod_uid` to
+`uid` to total CPU requests (cores) and memory limits (bytes) per service:
 
 ```promql
 sum by (namespace, llmisvc_name, llmisvc_uid, org_id) (
@@ -153,15 +149,14 @@ sum by (namespace, llmisvc_name, llmisvc_uid, org_id) (
 )
 ```
 
-Use the other resource/unit and metric combinations for memory requests and CPU
-limits. These are container totals; they do not include scheduler accounting
-for init containers or Pod overhead.
+Swap the resource and unit filters to get memory requests or CPU limits. These
+container totals exclude scheduler accounting for init containers and Pod overhead.
 
 ### CPU and memory usage
 
-For cAdvisor, join on `namespace` and `pod` if Pod UID is not available. These
-joins cannot distinguish a reused Pod name during scrape or staleness overlap;
-prefer UID-based joins if your exporter exposes the UID.
+For cAdvisor, join on the Pod UID when the exporter provides it. Otherwise,
+join on `namespace` and `pod`. A name-based join cannot distinguish two Pods
+with the same name if old and new samples overlap during scraping or staleness.
 
 ```promql
 sum by (namespace, llmisvc_name, llmisvc_uid, org_id) (
@@ -177,13 +172,13 @@ for the `rate(...)` expression to get working set memory in bytes.
 
 ### GPU count, model and utilization
 
-For device-plugin GPU requests, sum the appropriate kube-state-metrics
-extended resource. The exporter
+To count GPUs requested through a device plugin, sum the corresponding
+kube-state-metrics extended resource. The exporter
 [sanitizes extended resource names](https://github.com/kubernetes/kube-state-metrics/blob/v2.17.0/internal/store/pod.go),
 so `nvidia.com/gpu` and `amd.com/gpu` appear as `nvidia_com_gpu` and
-`amd_com_gpu` in Prometheus. These are counts of requested resources, not
-necessarily of physical devices. For MIG instances or DRA allocations use the
-relevant resource name or a device-allocation exporter, respectively.
+`amd_com_gpu` in Prometheus. The request count can differ from the physical
+device count. For MIG instances, use the relevant resource name. For DRA
+allocations, use a device-allocation exporter.
 
 ```promql
 sum by (namespace, llmisvc_name, llmisvc_uid, org_id, resource) (
@@ -193,9 +188,9 @@ sum by (namespace, llmisvc_name, llmisvc_uid, org_id, resource) (
 )
 ```
 
-For example, with NVIDIA DCGM Exporter reporting GPU utilization and Kubernetes
-Pod mapping, this attaches service identity to each reported utilization series
-(percent), preserving the exporter's device and model labels:
+If NVIDIA DCGM Exporter reports GPU utilization and maps devices to Kubernetes
+Pods, this query adds service identity to each utilization series (percent).
+The exporter's device and model labels stay on the series:
 
 ```promql
 DCGM_FI_DEV_GPU_UTIL{namespace!="",pod!=""}
@@ -214,8 +209,7 @@ group by (namespace, llmisvc_name, llmisvc_uid, org_id, modelName) (
 )
 ```
 
-AMD and other device exporters use their own metric and label names. Use their
-per-Pod allocation or usage series after normalizing the Pod labels, and include
-the Pod UID in the join if available. A node-only GPU series cannot by itself
-identify which Pod uses the GPU. KServe supplies ownership metadata; it does not
-measure resource usage or define pricing.
+For AMD and other device exporters, normalize the Pod labels on their per-Pod
+allocation or usage metrics before joining. Include the Pod UID if the exporter
+provides it. A node-level GPU series alone cannot tell you which Pod uses the
+GPU. KServe reports ownership. It does not measure resource usage or set prices.
