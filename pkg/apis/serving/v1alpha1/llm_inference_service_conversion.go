@@ -143,6 +143,7 @@ func convertSpecToV1Alpha2(src *LLMInferenceServiceSpec) v1alpha2.LLMInferenceSe
 	dst := v1alpha2.LLMInferenceServiceSpec{
 		Model:    convertModelSpecToV1Alpha2(&src.Model),
 		Runtime:  src.Runtime,
+		Suspend:  src.Suspend,
 		BaseRefs: src.BaseRefs,
 	}
 
@@ -184,6 +185,7 @@ func convertSpecFromV1Alpha2(src *v1alpha2.LLMInferenceServiceSpec) LLMInference
 	dst := LLMInferenceServiceSpec{
 		Model:    convertModelSpecFromV1Alpha2(&src.Model),
 		Runtime:  src.Runtime,
+		Suspend:  src.Suspend,
 		BaseRefs: src.BaseRefs,
 	}
 
