@@ -66,7 +66,11 @@ func NewCacheOptions() (cache.Options, error) {
 // NewClientOptions uses direct reads for resources without guaranteed informers.
 // This also keeps pre-existing, unlabeled resources visible during upgrades,
 // including orphan cleanup. Watches still use the filtered cache.
-func NewClientOptions(cfg *rest.Config) (client.Options, error) {
+// additionalCacheBypassTypes appends caller-specific resources to the default list.
+func NewClientOptions(
+	cfg *rest.Config,
+	additionalCacheBypassTypes ...client.Object,
+) (client.Options, error) {
 	disableFor := []client.Object{
 		// These are read during reconciliation/admission but have no watches.
 		&appsv1.Deployment{}, &corev1.Service{},
@@ -110,6 +114,7 @@ func NewClientOptions(cfg *rest.Config) (client.Options, error) {
 	if !ksvcFound {
 		disableFor = append(disableFor, &knservingv1.Service{})
 	}
+	disableFor = append(disableFor, additionalCacheBypassTypes...)
 
 	return client.Options{Cache: &client.CacheOptions{DisableFor: disableFor}}, nil
 }

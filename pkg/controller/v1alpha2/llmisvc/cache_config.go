@@ -61,7 +61,11 @@ func NewCacheOptions() cache.Options {
 
 // NewClientOptions makes lookup-only resources explicit. Their reads must not
 // start cluster-wide informers when ReaderFailOnMissingInformer is enabled.
-func NewClientOptions(cfg *rest.Config) (client.Options, error) {
+// additionalCacheBypassTypes appends caller-specific resources to the default list.
+func NewClientOptions(
+	cfg *rest.Config,
+	additionalCacheBypassTypes ...client.Object,
+) (client.Options, error) {
 	disableFor := []client.Object{
 		// ServiceAccounts are watched by the controller (enqueueOnServiceAccountChange),
 		// so they stay cached; only true lookup-only types read direct.
@@ -101,6 +105,7 @@ func NewClientOptions(cfg *rest.Config) (client.Options, error) {
 			disableFor = append(disableFor, optional.obj)
 		}
 	}
+	disableFor = append(disableFor, additionalCacheBypassTypes...)
 
 	return client.Options{Cache: &client.CacheOptions{DisableFor: disableFor}}, nil
 }

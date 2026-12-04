@@ -49,9 +49,15 @@ func NewCacheOptions(currentNode string) (cache.Options, error) {
 	}, nil
 }
 
-func NewClientOptions() client.Options {
-	return client.Options{Cache: &client.CacheOptions{DisableFor: []client.Object{
+// NewClientOptions returns client cache options with caller-specific types appended
+// to the default direct-read list.
+func NewClientOptions(additionalCacheBypassTypes ...client.Object) client.Options {
+	defaultDisableFor := []client.Object{
 		// These lookups do not drive reconciliation; do not create per-agent informers.
 		&corev1.Node{}, &v1alpha1.LocalModelNodeGroup{}, &v1alpha1.ClusterStorageContainer{},
-	}}}
+	}
+	disableFor := make([]client.Object, 0, len(defaultDisableFor)+len(additionalCacheBypassTypes))
+	disableFor = append(disableFor, defaultDisableFor...)
+	disableFor = append(disableFor, additionalCacheBypassTypes...)
+	return client.Options{Cache: &client.CacheOptions{DisableFor: disableFor}}
 }
