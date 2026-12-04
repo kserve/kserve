@@ -1057,7 +1057,9 @@ func (r *LLMISVCReconciler) EvaluateInferencePoolConditions(ctx context.Context,
 // call the EPP without any Gateway API object. The pool then says nothing about readiness,
 // so InferencePoolReady is left unset, as GatewaysReady and HTTPRoutesReady are when they
 // have nothing to evaluate. This asks the spec and not the resolved gateways, which are
-// also empty when resolution found nothing.
+// also empty when resolution found nothing. The cost is that no condition then looks at
+// the pool: one that nothing attaches, or that a gateway rejects, still reads Ready=True.
+// Gating on it instead would wait forever whenever nothing writes status.parents.
 func evaluateRoutelessPool(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, namespace, name string, copies ...poolAcceptance) {
 	if !llmSvc.Spec.Router.Gateway.HasRefs() {
 		llmSvc.MarkInferencePoolReadyUnset()
