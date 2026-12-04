@@ -43,8 +43,10 @@ func NewCacheOptions() cache.Options {
 	}
 }
 
-func NewClientOptions() client.Options {
-	return client.Options{Cache: &client.CacheOptions{DisableFor: []client.Object{
+// NewClientOptions returns client cache options with caller-specific types appended
+// to the default direct-read list.
+func NewClientOptions(additionalCacheBypassTypes ...client.Object) client.Options {
+	defaultDisableFor := []client.Object{
 		// Name-conflict checks must see Jobs without our cache labels.
 		&batchv1.Job{},
 		// Typed volume reads must not create a second, full-object informer.
@@ -53,5 +55,9 @@ func NewClientOptions() client.Options {
 		// watches Secrets in this binary, so keep those reads direct.
 		&corev1.Secret{},
 		&v1alpha1.ClusterStorageContainer{},
-	}}}
+	}
+	disableFor := make([]client.Object, 0, len(defaultDisableFor)+len(additionalCacheBypassTypes))
+	disableFor = append(disableFor, defaultDisableFor...)
+	disableFor = append(disableFor, additionalCacheBypassTypes...)
+	return client.Options{Cache: &client.CacheOptions{DisableFor: disableFor}}
 }
