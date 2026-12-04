@@ -88,18 +88,22 @@ The gauge has `namespace`, `llmisvc_name`, `llmisvc_uid`, `pod` and `pod_uid`.
 The UIDs distinguish services and Pods recreated with the same names. The
 existing `kserve_llminferenceservice_info` gauge keeps its labels and adds
 `llmisvc_uid`. Join the two on `namespace` and `llmisvc_uid`.
-Both gauges get `org_id` only from the service's
-`observability.serving.kserve.io/org_id` metadata label:
+Both gauges export metadata labels from the owning LLMInferenceService whose
+keys start with `observability.serving.kserve.io/`. For example:
 
 ```yaml
 metadata:
   labels:
     observability.serving.kserve.io/org_id: org-123456
+    observability.serving.kserve.io/cost-center: platform
 ```
 
-`org_id` is empty if the label is unset. Before using it for billing, control
-who can set it, for example with an admission policy. KServe does not export
-other labels under that prefix.
+These become `org_id` and `cost_center` in Prometheus. KServe strips the prefix,
+replaces dots and hyphens with underscores, and adds a leading underscore to
+names that start with a digit. It skips names reserved by either metric or by
+Prometheus (`__`), and skips all labels that map to the same name. Services
+without prefixed labels emit only the built-in labels. Before using an exported
+label for billing, control who can set it, for example with an admission policy.
 
 `kserve_llminferenceservice_pod_inventory_up` is `0` if the collector fails to
 list services or Pods or hits an error looking up an owner. It is `1` on success,
@@ -109,6 +113,10 @@ during a partial failure. Check this gauge alongside Prometheus `up`, which
 reports whether Prometheus could scrape the endpoint.
 
 ## Example PromQL joins
+
+These queries use `org_id` as an example. To carry another observability label
+through a query, include its Prometheus name in the recording rule and in the
+join and grouping where needed.
 
 These queries assume one cluster. For multiple clusters, include a common
 cluster label in recording rules, joins and aggregations. If you scrape more
