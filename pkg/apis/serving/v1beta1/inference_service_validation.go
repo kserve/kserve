@@ -595,6 +595,12 @@ func validateScalingHPACompExtension(compExtSpec *ComponentExtensionSpec) error 
 				if metricSpec.Resource == nil {
 					return errors.New("metricSpec.Resource is not set for resource metric source type")
 				}
+				// CPU utilization can use a default, but an explicit AverageValue needs a quantity.
+				if metricSpec.Resource.Name == ResourceMetricCPU && metricSpec.Resource.Target.Type == AverageValueMetricType {
+					if err := validateScaleTarget(metricSpec.Resource.Target); err != nil {
+						return err
+					}
+				}
 			default:
 				return fmt.Errorf("invalid HPA metric source type with value [%s],"+
 					"valid metric source types are Resource", metricType)
