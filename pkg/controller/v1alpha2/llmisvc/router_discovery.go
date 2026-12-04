@@ -40,6 +40,7 @@ import (
 	igwapi "sigs.k8s.io/gateway-api-inference-extension/api/v1"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
+	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/constants"
 )
 
@@ -851,6 +852,129 @@ func resolvedGatewayKeys(resolved []ResolvedGateway) []types.NamespacedName {
 		keys = append(keys, types.NamespacedName{Name: string(rg.ParentRef.Name), Namespace: ns})
 	}
 	return keys
+}
+
+// gatewaySet indexes gateway keys so that each pool parent is matched in constant time.
+func gatewaySet(gateways []types.NamespacedName) map[types.NamespacedName]struct{} {
+	set := make(map[types.NamespacedName]struct{}, len(gateways))
+	for _, gw := range gateways {
+		set[gw] = struct{}{}
+	}
+	return set
+}
+
+// poolAcceptance is what one copy of an InferencePool says about the gateways in scope.
+// It is built in a single pass over the copy's parents.
+type poolAcceptance struct {
+	// listed counts the parent entries that belong to gateways in scope.
+	listed int
+	// rejected is the Accepted condition of the first such entry that is not True for
+	// the pool's current generation.
+	rejected *metav1.Condition
+	// pending is set when such an entry has no Accepted condition yet.
+	pending bool
+}
+
+func (a *poolAcceptance) record(conditions []metav1.Condition, conditionType string, generation int64) {
+	a.listed++
+	cond := meta.FindStatusCondition(conditions, conditionType)
+	if cond == nil {
+		a.pending = true
+		return
+	}
+	stale := cond.ObservedGeneration > 0 && cond.ObservedGeneration < generation
+	if (cond.Status != metav1.ConditionTrue || stale) && a.rejected == nil {
+		a.rejected = cond
+	}
+}
+
+// accepted reports whether the copy lists a gateway in scope and every such entry accepts it.
+func (a *poolAcceptance) accepted() bool {
+	return a.listed > 0 && a.rejected == nil && !a.pending
+}
+
+// v1PoolAcceptance checks each parent of a v1 pool once against the gateways in scope.
+func v1PoolAcceptance(pool *igwapi.InferencePool, inScope map[types.NamespacedName]struct{}) poolAcceptance {
+	var a poolAcceptance
+	for _, parent := range pool.Status.Parents {
+		if _, ok := inScope[v1ParentKey(parent, pool.Namespace)]; ok {
+			a.record(parent.Conditions, string(igwapi.InferencePoolConditionAccepted), pool.Generation)
+		}
+	}
+	return a
+}
+
+func v1ParentKey(parent igwapi.ParentStatus, defaultNS string) types.NamespacedName {
+	key := types.NamespacedName{Name: string(parent.ParentRef.Name), Namespace: defaultNS}
+	if parent.ParentRef.Namespace != "" {
+		key.Namespace = string(parent.ParentRef.Namespace)
+	}
+	return key
+}
+
+// uniqueResolvedGateways keeps the first entry for each Gateway. A Gateway reached
+// through several parentRefs or gateway refs, one per listener, resolves once per
+// reference, but readiness evaluation must see it only once.
+func uniqueResolvedGateways(resolved []ResolvedGateway) []ResolvedGateway {
+	seen := make(map[types.NamespacedName]struct{}, len(resolved))
+	unique := make([]ResolvedGateway, 0, len(resolved))
+	for _, rg := range resolved {
+		key := types.NamespacedName{Namespace: rg.Gateway.Namespace, Name: rg.Gateway.Name}
+		if _, ok := seen[key]; !ok {
+			seen[key] = struct{}{}
+			unique = append(unique, rg)
+		}
+	}
+	return unique
+}
+
+// resolveSpecRefGateways resolves the Gateways named in spec.router.gateway.refs into
+// the same ResolvedGateway shape that DiscoverGateways produces for HTTPRoute parents.
+// The ref is turned into a synthetic ParentReference (carrying SectionName when the user
+// pinned a listener) so that spec-referenced gateways are indistinguishable from
+// route-derived ones to every downstream consumer: readiness evaluation, InferencePool
+// parent matching, and observed status.
+//
+// Gateways that no longer exist are skipped rather than failing resolution -
+// validateRouterReferences already reports missing refs via the RefsInvalid condition,
+// and failing here would mask that clearer message. GatewayClass is left unset because
+// nothing consumes it.
+func (r *LLMISVCReconciler) resolveSpecRefGateways(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService) ([]ResolvedGateway, error) {
+	if llmSvc.Spec.Router == nil || !llmSvc.Spec.Router.Gateway.HasRefs() {
+		return nil, nil
+	}
+
+	logger := log.FromContext(ctx)
+	resolved := make([]ResolvedGateway, 0, len(llmSvc.Spec.Router.Gateway.Refs))
+
+	for _, ref := range llmSvc.Spec.Router.Gateway.Refs {
+		ns := string(ref.Namespace)
+		if ns == "" {
+			ns = llmSvc.GetNamespace()
+		}
+
+		gateway := &gwapiv1.Gateway{}
+		if err := r.Get(ctx, types.NamespacedName{Namespace: ns, Name: string(ref.Name)}, gateway); err != nil {
+			if apierrors.IsNotFound(err) {
+				logger.V(2).Info("Referenced Gateway not found, skipping", "gateway", ns+"/"+string(ref.Name))
+				continue
+			}
+			return nil, fmt.Errorf("failed to get Gateway %s/%s: %w", ns, string(ref.Name), err)
+		}
+
+		resolved = append(resolved, ResolvedGateway{
+			Gateway: gateway,
+			ParentRef: gwapiv1.ParentReference{
+				Group:       ptr.To(gwapiv1.Group(gwapiv1.GroupName)),
+				Kind:        ptr.To(gwapiv1.Kind("Gateway")),
+				Name:        ref.Name,
+				Namespace:   ptr.To(gwapiv1.Namespace(ns)),
+				SectionName: ref.SectionName,
+			},
+		})
+	}
+
+	return resolved, nil
 }
 
 func filterRelevantV1Parents(parents []igwapi.ParentStatus, gateways []types.NamespacedName, defaultNS string) []igwapi.ParentStatus {
