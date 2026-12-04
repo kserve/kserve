@@ -101,6 +101,17 @@ func IsInferencePoolV1Alpha2ReadyForGateways(pool *igwapiv1alpha2.InferencePool,
 	return true
 }
 
+// attachedV1Alpha2Gateways is attachedV1Gateways for the v1alpha2 pool.
+func attachedV1Alpha2Gateways(pool *igwapiv1alpha2.InferencePool, gateways []types.NamespacedName) []types.NamespacedName {
+	attached := make([]types.NamespacedName, 0, len(gateways))
+	for _, gw := range gateways {
+		if hasMatchingV1Alpha2PoolParent(gw, pool.Status.Parents, pool.Namespace) {
+			attached = append(attached, gw)
+		}
+	}
+	return attached
+}
+
 func v1alpha2ParentKey(parent igwapiv1alpha2.PoolStatus, defaultNS string) types.NamespacedName {
 	key := types.NamespacedName{Name: string(parent.GatewayRef.Name), Namespace: defaultNS}
 	if parent.GatewayRef.Namespace != nil {

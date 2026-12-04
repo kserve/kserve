@@ -477,6 +477,7 @@ func (r *LLMISVCReconciler) updateRoutingStatus(ctx context.Context, llmSvc *v1a
 
 	if utils.GetForceStopRuntime(llmSvc) {
 		llmSvc.Status.Router = nil
+		llmSvc.Status.URL = nil
 		llmSvc.Status.Address = nil //nolint:staticcheck // retained for schema compatibility
 		llmSvc.Status.Addresses = nil
 		llmSvc.MarkHTTPRoutesNotReady("Stopped", "Service is stopped")
@@ -518,7 +519,9 @@ func (r *LLMISVCReconciler) updateRoutingStatus(ctx context.Context, llmSvc *v1a
 		}
 		// External URLs are deliberately not synthesized here: without the attaching
 		// route, the hostname and path it serves are unknowable, and a fabricated
-		// address is worse than none.
+		// address is worse than none. A URL left from a route the service no longer has
+		// is cleared for the same reason.
+		llmSvc.Status.URL = nil
 		llmSvc.Status.Addresses = []v1alpha2.SourcedAddress{{
 			Addressable: duckv1.Addressable{
 				URL: urlFn(network.GetServiceHostname(
@@ -849,12 +852,12 @@ func (r *LLMISVCReconciler) EvaluateInferencePoolConditions(ctx context.Context,
 	// none does, so this scope is populated even in BYO-gateway deployments that have no
 	// managed HTTPRoute.
 	//
-	// Every gateway in scope has to accept the pool. Without a route that means every
-	// ref: with gateway.refs [a, b] and an external route that attaches the pool only to
-	// a, the service stays at WaitingForGateway until b accepts it too. This is intended,
-	// since the user declared both and KServe cannot see which one the external route
-	// uses. The route path avoids the same wait by leaving refs out of the scope.
+	// Every gateway in scope has to accept the pool. Without a route, the external route
+	// that attaches the pool is invisible to KServe, so a ref is only in scope once it
+	// shows up in the pool's parents: with gateway.refs [a, b] and an external route that
+	// attaches the pool only to a, b never gets a parent entry and must not be waited for.
 	gatewayKeys := resolvedGatewayKeys(resolvedGWs)
+	routeless := llmSvc.Spec.Router.Route == nil
 
 	// For referenced pools (external), only check that pool
 	if llmSvc.Spec.Router.Scheduler.Pool != nil && llmSvc.Spec.Router.Scheduler.Pool.Ref != nil && llmSvc.Spec.Router.Scheduler.Pool.Ref.Name != "" {
@@ -878,6 +881,9 @@ func (r *LLMISVCReconciler) EvaluateInferencePoolConditions(ctx context.Context,
 				Name:  gwapiv1.ObjectName(llmSvc.Spec.Router.EPPServiceName(llmSvc)),
 			},
 		)
+		if routeless {
+			gatewayKeys = attachedV1Gateways(curr, gatewayKeys)
+		}
 		return r.evaluateInferencePoolCondition(ctx, llmSvc, curr, gatewayKeys)
 	}
 
@@ -892,7 +898,11 @@ func (r *LLMISVCReconciler) EvaluateInferencePoolConditions(ctx context.Context,
 	// stale parent entries from previously-referenced gateways can block readiness.
 	v1Pool := &igwapi.InferencePool{}
 	v1Err := r.Get(ctx, types.NamespacedName{Namespace: poolNamespace, Name: poolName}, v1Pool)
-	v1Ready := v1Err == nil && IsInferencePoolReadyForGateways(v1Pool, gatewayKeys)
+	v1GatewayKeys := gatewayKeys
+	if routeless {
+		v1GatewayKeys = attachedV1Gateways(v1Pool, gatewayKeys)
+	}
+	v1Ready := v1Err == nil && IsInferencePoolReadyForGateways(v1Pool, v1GatewayKeys)
 
 	// A ready legacy pool cannot establish readiness for multiple target ports.
 	// It may remain from an earlier single-port configuration of this service.
@@ -908,13 +918,17 @@ func (r *LLMISVCReconciler) EvaluateInferencePoolConditions(ctx context.Context,
 			}
 			return fmt.Errorf("failed to fetch v1 Inference Pool %s/%s: %w", poolNamespace, poolName, v1Err)
 		}
-		return r.evaluateInferencePoolCondition(ctx, llmSvc, v1Pool, gatewayKeys)
+		return r.evaluateInferencePoolCondition(ctx, llmSvc, v1Pool, v1GatewayKeys)
 	}
 
 	// Check v1alpha2 pool - treat CRD-not-installed as "version unavailable" (not an error)
 	v1alpha2Pool := &igwapiv1alpha2.InferencePool{}
 	v1alpha2Err := r.Get(ctx, types.NamespacedName{Namespace: poolNamespace, Name: poolName}, v1alpha2Pool)
-	v1alpha2Ready := v1alpha2Err == nil && IsInferencePoolV1Alpha2ReadyForGateways(v1alpha2Pool, gatewayKeys)
+	v1alpha2GatewayKeys := gatewayKeys
+	if routeless {
+		v1alpha2GatewayKeys = attachedV1Alpha2Gateways(v1alpha2Pool, gatewayKeys)
+	}
+	v1alpha2Ready := v1alpha2Err == nil && IsInferencePoolV1Alpha2ReadyForGateways(v1alpha2Pool, v1alpha2GatewayKeys)
 
 	// Record the pool and EPP service refs in status - the pool name is deterministic
 	// regardless of whether the pool is ready or even exists yet.
@@ -956,17 +970,21 @@ func (r *LLMISVCReconciler) EvaluateInferencePoolConditions(ctx context.Context,
 
 	// Neither is ready - report status from the one that exists (prefer v1 since it's the target)
 	if v1Err == nil {
-		return r.evaluateInferencePoolCondition(ctx, llmSvc, v1Pool, gatewayKeys)
+		return r.evaluateInferencePoolCondition(ctx, llmSvc, v1Pool, v1GatewayKeys)
 	}
 
 	if v1alpha2Err == nil {
-		relevant := filterRelevantV1Alpha2Parents(v1alpha2Pool.Status.Parents, gatewayKeys, v1alpha2Pool.Namespace)
+		if !expectsPoolAcceptance(llmSvc) {
+			llmSvc.MarkInferencePoolReadyUnset()
+			return nil
+		}
+		relevant := filterRelevantV1Alpha2Parents(v1alpha2Pool.Status.Parents, v1alpha2GatewayKeys, v1alpha2Pool.Namespace)
 		if len(relevant) == 0 {
 			llmSvc.MarkInferencePoolNotReady("WaitingForGateway",
 				"Inference Pool %s/%s exists but no Gateway controller has accepted it yet", poolNamespace, poolName)
 			return nil
 		}
-		for _, gw := range gatewayKeys {
+		for _, gw := range v1alpha2GatewayKeys {
 			if !hasMatchingV1Alpha2PoolParent(gw, relevant, v1alpha2Pool.Namespace) {
 				llmSvc.MarkInferencePoolNotReady("WaitingForGateway",
 					"Inference Pool %s/%s is not yet accepted by gateway %s/%s",
@@ -1004,9 +1022,24 @@ func (r *LLMISVCReconciler) EvaluateInferencePoolConditions(ctx context.Context,
 	return err
 }
 
+// expectsPoolAcceptance reports whether some gateway is expected to accept the service's
+// InferencePool. With neither a route nor gateway refs the spec names none, and there may
+// be none: a standalone gateway can call the EPP without any Gateway API object. The pool
+// then says nothing about readiness, so InferencePoolReady is left unset, as GatewaysReady
+// and HTTPRoutesReady are when they have nothing to evaluate. This asks the spec and not
+// the resolved gateways, which are also empty when resolution found nothing.
+func expectsPoolAcceptance(llmSvc *v1alpha2.LLMInferenceService) bool {
+	return llmSvc.Spec.Router.Route != nil || llmSvc.Spec.Router.Gateway.HasRefs()
+}
+
 // evaluateInferencePoolCondition evaluates a single v1 InferencePool and updates the condition.
 // Only pool parents matching the given gateway keys are considered.
 func (r *LLMISVCReconciler) evaluateInferencePoolCondition(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, curr *igwapi.InferencePool, gateways []types.NamespacedName) error {
+	if !expectsPoolAcceptance(llmSvc) {
+		llmSvc.MarkInferencePoolReadyUnset()
+		return nil
+	}
+
 	relevant := filterRelevantV1Parents(curr.Status.Parents, gateways, curr.Namespace)
 	if len(relevant) == 0 {
 		llmSvc.MarkInferencePoolNotReady("WaitingForGateway",

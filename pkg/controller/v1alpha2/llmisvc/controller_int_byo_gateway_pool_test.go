@@ -201,6 +201,95 @@ var _ = Describe("LLMInferenceService Controller", func() {
 					"the parent from the newly referenced gateway must satisfy readiness despite the stale one")
 			}).WithContext(ctx).Should(Succeed())
 		})
+
+		// The external route decides which of the referenced gateways attaches the
+		// pool, and KServe cannot see that route. A ref it leaves out never shows up
+		// in the pool's parents, so waiting for it would never end.
+		It("should not wait for a referenced gateway that does not attach the pool", func(ctx SpecContext) {
+			svcName := "test-byo-gw-unattached-ref"
+			testNs := NewTestNamespace(ctx, envTest)
+
+			attached := Gateway("byo-gw-attached",
+				InNamespace[*gwapiv1.Gateway](testNs.Name),
+				WithListener(gwapiv1.HTTPProtocolType),
+			)
+			unattached := Gateway("byo-gw-unattached",
+				InNamespace[*gwapiv1.Gateway](testNs.Name),
+				WithListener(gwapiv1.HTTPProtocolType),
+			)
+			Expect(envTest.Client.Create(ctx, attached)).To(Succeed())
+			Expect(envTest.Client.Create(ctx, unattached)).To(Succeed())
+			ensureGatewayReady(ctx, envTest.Client, attached)
+			ensureGatewayReady(ctx, envTest.Client, unattached)
+
+			llmSvc := LLMInferenceService(svcName,
+				InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
+				WithModelURI("hf://facebook/opt-125m"),
+				WithGatewayRefs(
+					LLMGatewayRef(attached.Name, testNs.Name),
+					LLMGatewayRef(unattached.Name, testNs.Name),
+				),
+				WithManagedScheduler(),
+			)
+
+			Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
+			defer func() {
+				testNs.DeleteAndWait(ctx, llmSvc)
+			}()
+
+			Eventually(func(g Gomega, ctx context.Context) {
+				g.Expect(ensureSchedulerDeploymentReady(ctx, envTest.Client, llmSvc)).To(Succeed())
+			}).WithContext(ctx).Should(Succeed())
+
+			acceptPoolFromGateway(ctx, envTest.Client,
+				client.ObjectKey{Name: svcName + "-inference-pool", Namespace: testNs.Name},
+				igwapi.ParentReference{
+					Group:     ptr.To(igwapi.Group("gateway.networking.k8s.io")),
+					Kind:      igwapi.Kind("Gateway"),
+					Name:      igwapi.ObjectName(attached.Name),
+					Namespace: igwapi.Namespace(testNs.Name),
+				},
+			)
+
+			Eventually(llmSvcStatus).WithContext(ctx).WithArguments(llmSvc).Should(SatisfyAll(
+				HaveCondition(string(v1alpha2.InferencePoolReady), "True"),
+				HaveCondition(string(v1alpha2.RouterReady), "True"),
+			))
+		})
+	})
+
+	Context("Managed scheduler with neither a route nor gateway refs", func() {
+		// Nothing in the spec says which gateway would accept the pool, or whether one
+		// exists at all: a standalone gateway can call the EPP directly. There is no
+		// acceptance to wait for, so the pool must not gate readiness.
+		It("should become ready without a gateway accepting the pool", func(ctx SpecContext) {
+			svcName := "test-scheduler-only"
+			testNs := NewTestNamespace(ctx, envTest)
+
+			llmSvc := LLMInferenceService(svcName,
+				InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
+				WithModelURI("hf://facebook/opt-125m"),
+				WithManagedScheduler(),
+			)
+
+			Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
+			defer func() {
+				testNs.DeleteAndWait(ctx, llmSvc)
+			}()
+
+			Eventually(func(g Gomega, ctx context.Context) {
+				g.Expect(ensureSchedulerDeploymentReady(ctx, envTest.Client, llmSvc)).To(Succeed())
+			}).WithContext(ctx).Should(Succeed())
+
+			Eventually(func(g Gomega, ctx context.Context) {
+				current := &v1alpha2.LLMInferenceService{}
+				g.Expect(envTest.Get(ctx, client.ObjectKeyFromObject(llmSvc), current)).To(Succeed())
+				g.Expect(current.Status).To(HaveCondition(string(v1alpha2.SchedulerWorkloadReady), "True"))
+				g.Expect(current.Status).To(HaveCondition(string(v1alpha2.RouterReady), "True"))
+				g.Expect(current.Status.GetCondition(v1alpha2.InferencePoolReady)).To(BeNil(),
+					"pool acceptance is not evaluated, so it must not be reported either way")
+			}).WithContext(ctx).Should(Succeed())
+		})
 	})
 })
 
@@ -233,7 +322,8 @@ var _ = Describe("LLMInferenceService Controller", func() {
 			testNs := NewTestNamespace(ctx, envTest)
 
 			gwName := "byo-gw-unprogrammed"
-			// Created but never programmed: no Accepted/Programmed conditions.
+			// Never programmed: the CRD defaults Accepted and Programmed to Unknown, and
+			// nothing here moves them.
 			gw := Gateway(gwName,
 				InNamespace[*gwapiv1.Gateway](testNs.Name),
 				WithListener(gwapiv1.HTTPProtocolType),
@@ -255,8 +345,11 @@ var _ = Describe("LLMInferenceService Controller", func() {
 			Eventually(func(g Gomega, ctx context.Context) {
 				current := &v1alpha2.LLMInferenceService{}
 				g.Expect(envTest.Get(ctx, client.ObjectKeyFromObject(llmSvc), current)).To(Succeed())
-				g.Expect(current.Status).To(HaveCondition(string(v1alpha2.GatewaysReady), "False"),
-					"an unprogrammed referenced Gateway must not report ready")
+				cond := current.Status.GetCondition(v1alpha2.GatewaysReady)
+				g.Expect(cond).ToNot(BeNil())
+				g.Expect(cond.IsFalse()).To(BeTrue(), "an unprogrammed referenced Gateway must not report ready")
+				// A Gateway the cache has not seen yet is also False, as RefsInvalid.
+				g.Expect(cond.Reason).To(Equal("GatewaysNotReady"))
 			}).WithContext(ctx).Should(Succeed())
 		})
 

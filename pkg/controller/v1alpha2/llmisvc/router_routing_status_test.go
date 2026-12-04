@@ -23,11 +23,13 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
+	"knative.dev/pkg/apis"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
+	"github.com/kserve/kserve/pkg/constants"
 	"github.com/kserve/kserve/pkg/controller/v1alpha2/llmisvc"
 	. "github.com/kserve/kserve/pkg/controller/v1alpha2/llmisvc/fixture"
 )
@@ -349,4 +351,46 @@ func TestSpecRefGatewaysNotReadyNamesEachGatewayOnce(t *testing.T) {
 	g.Expect(cond).ToNot(BeNil())
 	g.Expect(cond.IsFalse()).To(BeTrue())
 	g.Expect(cond.Message).To(Equal("The following Gateways are not ready: [ns-a/gw-1]"))
+}
+
+// Regression: status.url was only written when a route exists, so it outlived the
+// HTTPRoute it pointed at when the route was removed or the service was stopped.
+func TestStatusURLClearedWithoutRoute(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(*v1alpha2.LLMInferenceService)
+	}{
+		{
+			name:   "gateway refs without a route",
+			mutate: func(*v1alpha2.LLMInferenceService) {},
+		},
+		{
+			name:   "neither a route nor gateway refs",
+			mutate: func(llmSvc *v1alpha2.LLMInferenceService) { llmSvc.Spec.Router.Gateway = nil },
+		},
+		{
+			name:   "no router",
+			mutate: func(llmSvc *v1alpha2.LLMInferenceService) { llmSvc.Spec.Router = nil },
+		},
+		{
+			name: "stopped with a route",
+			mutate: func(llmSvc *v1alpha2.LLMInferenceService) {
+				llmSvc.Spec.Router.Route = &v1alpha2.GatewayRoutesSpec{}
+				llmSvc.Annotations = map[string]string{constants.StopAnnotationKey: "true"}
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			reconciler, llmSvc := specRefRoutingFixture(g, LLMGatewayRef("gw-1", "ns-a"))
+			llmSvc.Status.URL = apis.HTTP("203.0.113.1")
+			tt.mutate(llmSvc)
+
+			_, err := llmisvc.UpdateRoutingStatusForTest(t.Context(), reconciler, llmSvc)
+			g.Expect(err).ToNot(HaveOccurred())
+			g.Expect(llmSvc.Status.URL).To(BeNil())
+		})
+	}
 }

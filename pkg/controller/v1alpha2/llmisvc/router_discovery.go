@@ -854,6 +854,18 @@ func resolvedGatewayKeys(resolved []ResolvedGateway) []types.NamespacedName {
 	return keys
 }
 
+// attachedV1Gateways returns the gateways that appear among the pool's parents, whether
+// they accepted the pool or not.
+func attachedV1Gateways(pool *igwapi.InferencePool, gateways []types.NamespacedName) []types.NamespacedName {
+	attached := make([]types.NamespacedName, 0, len(gateways))
+	for _, gw := range gateways {
+		if hasMatchingV1PoolParent(gw, pool.Status.Parents, pool.Namespace) {
+			attached = append(attached, gw)
+		}
+	}
+	return attached
+}
+
 // uniqueResolvedGateways keeps the first entry for each Gateway. A Gateway reached
 // through several parentRefs or gateway refs, one per listener, resolves once per
 // reference, but readiness evaluation must see it only once.
