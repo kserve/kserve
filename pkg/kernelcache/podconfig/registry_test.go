@@ -180,3 +180,12 @@ func TestPullRegistryInsecure(t *testing.T) {
 	require.NoError(t, ApplyPullRegistry(&corev1.PodSpec{}, &container, v1beta1.KernelCacheRegistryConfig{Insecure: true}))
 	require.Equal(t, []corev1.EnvVar{{Name: kernelcacheutil.RegistryInsecureEnv, Value: "true"}}, container.Env)
 }
+
+func TestValidatePullRegistryRejectsServiceAccountToken(t *testing.T) {
+	require.NoError(t, ValidatePullRegistry(v1beta1.KernelCacheRegistryConfig{}))
+	require.NoError(t, ValidatePullRegistry(v1beta1.KernelCacheRegistryConfig{Auth: v1beta1.KernelCacheRegistryAuth{Type: v1beta1.KernelCacheRegistryAuthTypeNone}}))
+	require.NoError(t, ValidatePullRegistry(v1beta1.KernelCacheRegistryConfig{Insecure: true}))
+
+	err := ValidatePullRegistry(captureRegistryTestConfig())
+	require.ErrorContains(t, err, v1beta1.KernelCacheRegistryAuthTypeServiceAccountToken)
+}
