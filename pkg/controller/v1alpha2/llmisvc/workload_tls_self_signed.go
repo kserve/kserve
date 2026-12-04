@@ -28,6 +28,7 @@ import (
 	"maps"
 	"math/big"
 	"net"
+	"runtime"
 	"slices"
 	"sort"
 	"time"
@@ -37,6 +38,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/selection"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"knative.dev/pkg/kmeta"
 	"knative.dev/pkg/network"
@@ -58,6 +60,12 @@ const (
 // reconcileSelfSignedCertsSecret reconciles the secret containing self-signed certs used by the server to serve TLS.
 // These self-signed certs are used for cluster internal communication encryption by the workload and the scheduler.
 // The certificates are automatically renewed before expiration to ensure continuous secure communication.
+//
+// Generating a certificate requires an RSA key generation which can take well over a minute on
+// constrained nodes. Doing that inline would stall the controller worker for the whole duration,
+// so new certificates are generated in the background: this method dispatches the generation and
+// returns errCertGenerationInProgress until the certificate Secret has been written. Reconciliations
+// that can reuse an existing certificate take the fast path below and never block.
 func (r *LLMISVCReconciler) reconcileSelfSignedCertsSecret(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, schedulerConfig *SchedulerConfig) error {
 	log.FromContext(ctx).Info("Reconciling self-signed certificates secret")
 
@@ -69,26 +77,176 @@ func (r *LLMISVCReconciler) reconcileSelfSignedCertsSecret(ctx context.Context, 
 
 	// Generating a new certificate is quite slow and expensive as it generates a new certificate, check if the current
 	// self-signed certificate (if any) is expired before creating a new one.
-	certFunc := r.createWorkloadCertificate(ctx, dnsNames, ips)
-	if curr := r.getExistingSelfSignedCertificate(ctx, llmSvc); curr != nil && !ShouldRecreateCertificate(curr, dnsNames, ips, schedulerConfig.ExpirationAnnotations) {
-		certFunc = func() (*certBundle, error) {
+	curr := r.getExistingSelfSignedCertificate(ctx, llmSvc)
+	if curr != nil && !ShouldRecreateCertificate(curr, dnsNames, ips, schedulerConfig.ExpirationAnnotations) {
+		// A valid certificate also clears any failure history: the service has
+		// recovered, and a later reissue must not inherit its backoff.
+		r.clearCertGenerationFailure(types.NamespacedName{Namespace: llmSvc.GetNamespace(), Name: llmSvc.GetName()})
+		expected, err := r.expectedSelfSignedCertsSecret(llmSvc, func() (*certBundle, error) {
 			return &certBundle{Key: curr.Data["tls.key"], Cert: curr.Data["tls.crt"], CACert: curr.Data["ca.crt"]}, nil
+		}, schedulerConfig)
+		if err != nil {
+			return fmt.Errorf("failed to get expected self-signed certificate secret: %w", err)
 		}
-	}
 
-	expected, err := r.expectedSelfSignedCertsSecret(llmSvc, certFunc, schedulerConfig)
-	if err != nil {
-		return fmt.Errorf("failed to get expected self-signed certificate secret: %w", err)
+		if utils.GetForceStopRuntime(llmSvc) {
+			return Delete(ctx, r, llmSvc, expected)
+		}
+
+		if err := Reconcile(ctx, r, llmSvc, &corev1.Secret{}, expected, NewSemanticCertificateSecretIsEqual(schedulerConfig.ExpirationAnnotations)); err != nil {
+			return fmt.Errorf("failed to reconcile self-signed TLS certificate: %w", err)
+		}
+		return nil
 	}
 
 	if utils.GetForceStopRuntime(llmSvc) {
-		return Delete(ctx, r, llmSvc, expected)
+		// A force-stopped runtime must not get a new certificate. A stale secret
+		// that failed the reuse check above (e.g. expired) is deleted by name;
+		// Delete only needs the object key, so a metadata-only stub suffices.
+		return Delete(ctx, r, llmSvc, &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      kmeta.ChildName(llmSvc.GetName(), "-kserve-self-signed-certs"),
+				Namespace: llmSvc.GetNamespace(),
+			},
+		})
 	}
 
-	if err := Reconcile(ctx, r, llmSvc, &corev1.Secret{}, expected, NewSemanticCertificateSecretIsEqual(schedulerConfig.ExpirationAnnotations)); err != nil {
-		return fmt.Errorf("failed to reconcile self-signed TLS certificate: %w", err)
+	r.startCertGeneration(ctx, llmSvc.DeepCopy(), dnsNames, ips, schedulerConfig)
+	return errCertGenerationInProgress
+}
+
+// certGenerationTimeout bounds the API writes of a single background
+// certificate generation, starting once a generation slot is held: queued work
+// must not burn its budget while it waits. RSA key generation itself cannot be
+// interrupted (rsa.GenerateKey takes no context), so an exceptionally slow key
+// outlives the budget and only the subsequent Secret write fails on the
+// expired context.
+const certGenerationTimeout = 10 * time.Minute
+
+// certGenerationRetryAfter returns how long to wait before re-checking a
+// background certificate generation for a service. Consecutive failures grow
+// the delay exponentially up to DefaultCertGenerationRetryCap, so a persistent
+// failure (for example a Secret quota) cannot burn a fresh RSA-4096 key
+// generation on every requeue: each failed attempt discards its key when the
+// Secret write fails again.
+func (r *LLMISVCReconciler) certGenerationRetryAfter(key types.NamespacedName) time.Duration {
+	r.certGenMu.Lock()
+	defer r.certGenMu.Unlock()
+	failures := r.certGenFailures[key]
+	if failures == 0 {
+		return DefaultCertGenerationRequeueAfter
 	}
-	return nil
+	// Long outages would overflow the shift; cap them at the maximum delay.
+	shift := min(failures, 30)
+	if backoff := DefaultCertGenerationRequeueAfter << shift; backoff > 0 && backoff < DefaultCertGenerationRetryCap {
+		return backoff
+	}
+	return DefaultCertGenerationRetryCap
+}
+
+// recordCertGenerationFailure counts a consecutive background certificate
+// generation failure for a service; certGenerationRetryAfter grows with the
+// count. A success clears it via clearCertGenerationFailure.
+func (r *LLMISVCReconciler) recordCertGenerationFailure(key types.NamespacedName) {
+	r.certGenMu.Lock()
+	defer r.certGenMu.Unlock()
+	if r.certGenFailures == nil {
+		r.certGenFailures = make(map[types.NamespacedName]int)
+	}
+	r.certGenFailures[key]++
+}
+
+// clearCertGenerationFailure forgets the failure history of a service whose
+// certificate generation succeeded (or whose certificate is valid again).
+func (r *LLMISVCReconciler) clearCertGenerationFailure(key types.NamespacedName) {
+	r.certGenMu.Lock()
+	defer r.certGenMu.Unlock()
+	delete(r.certGenFailures, key)
+}
+
+// emitCertGenerationWarning surfaces a background certificate generation
+// failure on the service. The goroutine runs outside controller-runtime's
+// panic recovery, so a reconciler without an event recorder must not crash
+// the manager on top of the certificate failure.
+func (r *LLMISVCReconciler) emitCertGenerationWarning(llmSvc *v1alpha2.LLMInferenceService, reason, messageFmt string, args ...any) {
+	if r.EventRecorder == nil {
+		return
+	}
+	r.Eventf(llmSvc, corev1.EventTypeWarning, reason, messageFmt, args...)
+}
+
+// startCertGeneration kicks off background generation of the self-signed serving
+// certificate for llmSvc, unless one is already running for it. At most one
+// generation per CPU available to the controller runs at any time across all
+// services; the rest queue off the reconcile path instead of blocking a worker.
+// When generation succeeds the goroutine writes the certificate Secret, which
+// is owned by llmSvc and therefore re-enqueues its reconciliation through the
+// Owns(&Secret{}) watch. Failures are logged, emit a Warning event on llmSvc
+// (the dispatching reconcile already returned, so nothing else would surface
+// them) and clear the in-flight entry so that the next reconciliation retries
+// the generation.
+func (r *LLMISVCReconciler) startCertGeneration(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, dnsNames []string, ips []string, schedulerConfig *SchedulerConfig) {
+	key := types.NamespacedName{Namespace: llmSvc.GetNamespace(), Name: llmSvc.GetName()}
+
+	r.certGenMu.Lock()
+	defer r.certGenMu.Unlock()
+	if r.certGenInProgress == nil {
+		r.certGenInProgress = make(map[types.NamespacedName]struct{})
+	}
+	if r.certGenSlots == nil {
+		slots := runtime.GOMAXPROCS(0)
+		if slots < 1 {
+			slots = 1
+		}
+		r.certGenSlots = make(chan struct{}, slots)
+	}
+	if _, running := r.certGenInProgress[key]; running {
+		return
+	}
+	r.certGenInProgress[key] = struct{}{}
+	slots := r.certGenSlots
+
+	go func() {
+		defer func() {
+			r.certGenMu.Lock()
+			delete(r.certGenInProgress, key)
+			r.certGenMu.Unlock()
+		}()
+
+		// Wait here, off the reconcile workers, for a generation slot: key
+		// generation is CPU-bound, and bulk service creation must not stack
+		// unbounded parallel work on the controller.
+		slots <- struct{}{}
+		defer func() { <-slots }()
+
+		// The reconciliation context is cancelled as soon as this round
+		// returns; keep its values (logging) but detach its cancellation, and
+		// bound the generation itself.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), certGenerationTimeout)
+		defer cancel()
+
+		logger := log.Log.WithValues("llmisvc", key.String())
+		logger.Info("Generating self-signed certificate in the background")
+
+		certFunc := r.createWorkloadCertificate(ctx, dnsNames, ips)
+		expected, err := r.expectedSelfSignedCertsSecret(llmSvc, certFunc, schedulerConfig)
+		if err != nil {
+			logger.Error(err, "Failed to generate self-signed TLS certificate")
+			r.recordCertGenerationFailure(key)
+			r.emitCertGenerationWarning(llmSvc, "SelfSignedCertGenerationFailed",
+				"Failed to generate self-signed TLS certificate: %v", err)
+			return
+		}
+
+		if err := Reconcile(ctx, r, llmSvc, &corev1.Secret{}, expected, NewSemanticCertificateSecretIsEqual(schedulerConfig.ExpirationAnnotations)); err != nil {
+			logger.Error(err, "Failed to reconcile self-signed TLS certificate")
+			r.recordCertGenerationFailure(key)
+			r.emitCertGenerationWarning(llmSvc, "SelfSignedCertReconcileFailed",
+				"Failed to reconcile self-signed TLS certificate: %v", err)
+			return
+		}
+		r.clearCertGenerationFailure(key)
+	}()
 }
 
 // certBundle holds TLS certificate material.
