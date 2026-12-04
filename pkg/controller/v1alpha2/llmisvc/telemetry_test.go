@@ -648,6 +648,10 @@ func TestCollectPodInfoMetrics(t *testing.T) {
 		"observability.serving.kserve.io/pod_uid":     "not-a-pod",
 		"observability.serving.kserve.io/team-name":   "one",
 		"observability.serving.kserve.io/team_name":   "two",
+		"observability.serving.kserve.io/job":         "workload-job",
+		"observability.serving.kserve.io/instance":    "workload-instance",
+		"observability.serving.kserve.io/service":     "workload-service",
+		"observability.serving.kserve.io/endpoint":    "workload-endpoint",
 		"other.example.com/internal":                  "not-exported",
 	}
 	other := cpuLLMInferenceService("other", "serving")
@@ -726,6 +730,10 @@ func TestCollectPodInfoMetrics(t *testing.T) {
 	assert.NotContains(t, serviceLabels[service.Name], "team_name")
 	assert.NotContains(t, serviceLabels[service.Name], "pod_uid")
 	assert.NotContains(t, serviceLabels[service.Name], "internal")
+	assert.NotContains(t, serviceLabels[service.Name], "job")
+	assert.NotContains(t, serviceLabels[service.Name], "instance")
+	assert.NotContains(t, serviceLabels[service.Name], "service")
+	assert.NotContains(t, serviceLabels[service.Name], "endpoint")
 	assert.Equal(t, "search", serviceLabels[other.Name]["_2nd_project"])
 	assert.NotContains(t, serviceLabels[other.Name], "org_id")
 

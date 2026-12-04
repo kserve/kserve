@@ -1,13 +1,13 @@
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: llmisvc-metrics-scraper
+  name: kserve-llmisvc-metrics-scraper
   namespace: kserve
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: llmisvc-metrics-reader
+  name: kserve-llmisvc-metrics-reader
 rules:
   - nonResourceURLs: ["/metrics"]
     verbs: ["get"]
@@ -15,20 +15,20 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: llmisvc-metrics-scraper
+  name: kserve-llmisvc-metrics-scraper
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: llmisvc-metrics-reader
+  name: kserve-llmisvc-metrics-reader
 subjects:
   - kind: ServiceAccount
-    name: llmisvc-metrics-scraper
+    name: kserve-llmisvc-metrics-scraper
     namespace: kserve
 ---
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
-  name: llmisvc-controller
+  name: kserve-llmisvc-controller
   namespace: kserve
 spec:
   selector:
@@ -48,10 +48,10 @@ spec:
         serverName: llmisvc-controller-manager-service.kserve.svc
         ca:
           configMap:
-            name: llmisvc-metrics-ca
+            name: kserve-llmisvc-metrics-ca
             key: ca.crt
       authorization:
         type: Bearer
         credentials:
-          name: llmisvc-metrics-scraper-token
+          name: kserve-llmisvc-metrics-scraper-token
           key: token

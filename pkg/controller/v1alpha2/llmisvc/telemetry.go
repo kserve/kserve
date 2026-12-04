@@ -18,6 +18,7 @@ package llmisvc
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -27,9 +28,11 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	disaggregatedsetv1 "sigs.k8s.io/lws/api/disaggregatedset/v1"
@@ -51,9 +54,10 @@ const (
 )
 
 var (
-	infoLabels     = []string{labelNamespace, "name", labelLLMIsvcUID, "accelerator", "model_name", "model_uri"}
-	podInfoLabels  = []string{labelNamespace, labelLLMIsvcName, labelLLMIsvcUID, "component", "role", "pod", "pod_uid"}
-	labelSanitizer = strings.NewReplacer("-", "_", ".", "_")
+	infoLabels            = []string{labelNamespace, "name", labelLLMIsvcUID, "accelerator", "model_name", "model_uri"}
+	podInfoLabels         = []string{labelNamespace, labelLLMIsvcName, labelLLMIsvcUID, "component", "role", "pod", "pod_uid"}
+	prometheusTargetNames = []string{"job", "instance", "service", "endpoint"}
+	labelSanitizer        = strings.NewReplacer("-", "_", ".", "_")
 
 	podInventoryUpDesc = prometheus.NewDesc(
 		"kserve_llminferenceservice_pod_inventory_up",
@@ -67,14 +71,24 @@ var (
 // deployment-inventory metrics for LLMInferenceServices.
 // Metrics are pulled on-demand during Prometheus scrape rather than pushed during reconciliation.
 type InfoMetricsCollector struct {
-	reader client.Reader
-	mu     sync.Mutex
-	last   []prometheus.Metric
+	reader            client.Reader
+	cacheSynced       func() bool
+	unavailableOwners map[schema.GroupVersionKind]struct{}
+	mu                sync.Mutex
+	last              []prometheus.Metric
 }
 
 // NewInfoMetricsCollector creates a new collector for LLMInferenceService info metrics.
 func NewInfoMetricsCollector(reader client.Reader) *InfoMetricsCollector {
-	return &InfoMetricsCollector{reader: reader}
+	return newInfoMetricsCollector(reader, nil, nil)
+}
+
+func newInfoMetricsCollector(reader client.Reader, unavailableOwners map[schema.GroupVersionKind]struct{}, cacheSynced func() bool) *InfoMetricsCollector {
+	return &InfoMetricsCollector{
+		reader:            reader,
+		unavailableOwners: unavailableOwners,
+		cacheSynced:       cacheSynced,
+	}
 }
 
 // Describe leaves the collector unchecked because each service can export a
@@ -85,6 +99,11 @@ func (c *InfoMetricsCollector) Describe(chan<- *prometheus.Desc) {}
 // A failed service list re-emits the last successful service inventory.
 // Pod ownership is only emitted when it can be verified on the current scrape.
 func (c *InfoMetricsCollector) Collect(ch chan<- prometheus.Metric) {
+	if c.cacheSynced != nil && !c.cacheSynced() {
+		ch <- mustGauge(podInventoryUpDesc, 0)
+		return
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	logger := log.FromContext(ctx).WithName("metrics")
@@ -161,7 +180,7 @@ func observabilityLabels(svc *v1alpha2.LLMInferenceService) prometheus.Labels {
 		if name[0] >= '0' && name[0] <= '9' {
 			name = "_" + name
 		}
-		if strings.HasPrefix(name, "__") || slices.Contains(infoLabels, name) || slices.Contains(podInfoLabels, name) {
+		if strings.HasPrefix(name, "__") || slices.Contains(infoLabels, name) || slices.Contains(podInfoLabels, name) || slices.Contains(prometheusTargetNames, name) {
 			log.Log.WithName("metrics").V(1).Info("skipping reserved observability label", "service", client.ObjectKeyFromObject(svc), "label", key)
 			continue
 		}
@@ -197,9 +216,10 @@ func (c *InfoMetricsCollector) collectPodInfo(ctx context.Context, services []v1
 	}
 
 	resolver := podOwnerResolver{
-		reader:   c.reader,
-		services: make(map[client.ObjectKey]*v1alpha2.LLMInferenceService, len(services)),
-		resolved: make(map[podOwnerKey]*v1alpha2.LLMInferenceService),
+		reader:            c.reader,
+		services:          make(map[client.ObjectKey]*v1alpha2.LLMInferenceService, len(services)),
+		resolved:          make(map[podOwnerKey]*v1alpha2.LLMInferenceService),
+		unavailableOwners: c.unavailableOwners,
 	}
 	for i := range services {
 		svc := &services[i]
@@ -235,10 +255,11 @@ type podOwnerKey struct {
 }
 
 type podOwnerResolver struct {
-	reader     client.Reader
-	services   map[client.ObjectKey]*v1alpha2.LLMInferenceService
-	resolved   map[podOwnerKey]*v1alpha2.LLMInferenceService
-	readFailed bool
+	reader            client.Reader
+	services          map[client.ObjectKey]*v1alpha2.LLMInferenceService
+	resolved          map[podOwnerKey]*v1alpha2.LLMInferenceService
+	unavailableOwners map[schema.GroupVersionKind]struct{}
+	readFailed        bool
 }
 
 func (r *podOwnerResolver) serviceFor(ctx context.Context, child client.Object) *v1alpha2.LLMInferenceService {
@@ -280,7 +301,10 @@ func (r *podOwnerResolver) serviceFor(ctx context.Context, child client.Object) 
 		return nil
 	}
 	if err := r.reader.Get(ctx, key, owner, client.UnsafeDisableDeepCopy); err != nil {
-		if !apierrors.IsNotFound(err) {
+		if r.optionalOwnerUnavailable(err) {
+			return nil
+		}
+		if !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
 			r.readFailed = true
 			log.FromContext(ctx).WithName("metrics").Error(err, "failed to resolve Pod owner for info metrics", "owner", key, "kind", ref.Kind)
 		}
@@ -292,6 +316,18 @@ func (r *podOwnerResolver) serviceFor(ctx context.Context, child client.Object) 
 	svc := r.serviceFor(ctx, owner)
 	r.resolved[ownerKey] = svc
 	return svc
+}
+
+func (r *podOwnerResolver) optionalOwnerUnavailable(err error) bool {
+	if meta.IsNoMatchError(err) {
+		return true
+	}
+	var notCached *cache.ErrResourceNotCached
+	if !errors.As(err, &notCached) {
+		return false
+	}
+	_, unavailable := r.unavailableOwners[notCached.GVK]
+	return unavailable
 }
 
 // RecordAcceleratorAnnotation resolves the accelerator type from the effective

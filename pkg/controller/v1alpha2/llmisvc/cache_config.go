@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"sync/atomic"
 
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
@@ -30,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -87,6 +89,50 @@ func cachedMetricsOwnerKinds(clientOpts client.Options) []client.Object {
 			return reflect.TypeOf(obj) == reflect.TypeOf(disabled)
 		})
 	})
+}
+
+func unavailableMetricsOwnerGVKs(clientOpts client.Options) map[schema.GroupVersionKind]struct{} {
+	if clientOpts.Cache == nil {
+		return nil
+	}
+	optionalOwners := []struct {
+		gvk schema.GroupVersionKind
+		obj client.Object
+	}{
+		{lwsapi.GroupVersion.WithKind("LeaderWorkerSet"), &lwsapi.LeaderWorkerSet{}},
+		{disaggregatedsetv1.GroupVersion.WithKind("DisaggregatedSet"), &disaggregatedsetv1.DisaggregatedSet{}},
+	}
+	var unavailable map[schema.GroupVersionKind]struct{}
+	for _, optional := range optionalOwners {
+		disabled := slices.ContainsFunc(clientOpts.Cache.DisableFor, func(disabled client.Object) bool {
+			return reflect.TypeOf(optional.obj) == reflect.TypeOf(disabled)
+		})
+		if !disabled {
+			continue
+		}
+		if unavailable == nil {
+			unavailable = make(map[schema.GroupVersionKind]struct{})
+		}
+		unavailable[optional.gvk] = struct{}{}
+	}
+	return unavailable
+}
+
+// NewManagerInfoMetricsCollector wires the collector to the manager cache and
+// keeps inventory health at zero until that cache has completed its initial sync.
+func NewManagerInfoMetricsCollector(mgr manager.Manager, clientOpts client.Options) (*InfoMetricsCollector, error) {
+	ready := &atomic.Bool{}
+	collector := newInfoMetricsCollector(mgr.GetCache(), unavailableMetricsOwnerGVKs(clientOpts), ready.Load)
+	err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
+		if mgr.GetCache().WaitForCacheSync(ctx) {
+			ready.Store(true)
+		}
+		return nil
+	}))
+	if err != nil {
+		return nil, fmt.Errorf("set up info metrics cache readiness runnable: %w", err)
+	}
+	return collector, nil
 }
 
 // SetupInfoMetricsCache starts the required informers on every manager replica,

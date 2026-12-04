@@ -15,13 +15,13 @@ only needs `get` on the non-resource URL `/metrics`.
    verify the controller's default ephemeral self-signed certificate.
 
    ```bash
-   kubectl -n kserve create secret tls llmisvc-metrics-tls \
+   kubectl -n kserve create secret tls kserve-llmisvc-metrics-tls \
      --cert=metrics-tls.crt --key=metrics-tls.key
-   kubectl -n kserve create configmap llmisvc-metrics-ca \
+   kubectl -n kserve create configmap kserve-llmisvc-metrics-ca \
      --from-file=ca.crt=metrics-ca.crt
    ```
 
-2. Mount `llmisvc-metrics-tls` read-only at `/etc/kserve/metrics-tls` in the
+2. Mount `kserve-llmisvc-metrics-tls` read-only at `/etc/kserve/metrics-tls` in the
    controller's `manager` container. Keep HTTPS enabled and add
    `--metrics-cert-path=/etc/kserve/metrics-tls` to the container args. For Helm,
    add these release values:
@@ -34,7 +34,7 @@ only needs `get` on the non-resource URL `/metrics`.
          extraVolumes:
            - name: metrics-tls
              secret:
-               secretName: llmisvc-metrics-tls
+              secretName: kserve-llmisvc-metrics-tls
          extraVolumeMounts:
            - name: metrics-tls
              mountPath: /etc/kserve/metrics-tls
@@ -55,9 +55,9 @@ only needs `get` on the non-resource URL `/metrics`.
    ```bash
    kubectl apply -f docs/samples/metrics-and-monitoring/llmisvc-controller-servicemonitor.yaml
    set -o pipefail
-   kubectl -n kserve create token llmisvc-metrics-scraper --duration=1h \
+   kubectl -n kserve create token kserve-llmisvc-metrics-scraper --duration=1h \
      | tr -d '\n' \
-     | kubectl -n kserve create secret generic llmisvc-metrics-scraper-token \
+     | kubectl -n kserve create secret generic kserve-llmisvc-metrics-scraper-token \
          --from-file=token=/dev/stdin --dry-run=client -o yaml \
      | kubectl apply --server-side -f -
    ```

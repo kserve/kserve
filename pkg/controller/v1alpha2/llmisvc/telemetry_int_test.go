@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
@@ -87,6 +88,8 @@ func TestInfoMetricsManagerCache(t *testing.T) {
 			})
 			require.NoError(t, err)
 			require.NoError(t, SetupInfoMetricsCache(ctx, mgr, opts))
+			collector, err := NewManagerInfoMetricsCollector(mgr, opts)
+			require.NoError(t, err)
 
 			// envtest has no workload controllers; create their owner references explicitly.
 			apiClient, err := client.New(cfg, client.Options{Scheme: env.Scheme})
@@ -118,6 +121,7 @@ func TestInfoMetricsManagerCache(t *testing.T) {
 			owner := metav1.NewControllerRef(rs, appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))
 
 			var unlabeled []client.Object
+			var foreignLWS *lwsapi.LeaderWorkerSet
 			if withLWS {
 				lwsSpec := lwsapi.LeaderWorkerSetSpec{
 					LeaderWorkerTemplate: lwsapi.LeaderWorkerTemplate{WorkerTemplate: template},
@@ -130,6 +134,10 @@ func TestInfoMetricsManagerCache(t *testing.T) {
 				require.NoError(t, apiClient.Create(ctx, ds))
 				lws := &lwsapi.LeaderWorkerSet{ObjectMeta: meta("lws", metav1.NewControllerRef(ds, disaggregatedsetv1.GroupVersion.WithKind("DisaggregatedSet"))), Spec: lwsSpec}
 				require.NoError(t, apiClient.Create(ctx, lws))
+				foreignLWS = &lwsapi.LeaderWorkerSet{
+					ObjectMeta: metav1.ObjectMeta{Name: mainLWSName(svc), Namespace: svc.Namespace},
+					Spec:       lwsSpec,
+				}
 				sts := &appsv1.StatefulSet{
 					ObjectMeta: meta("sts", metav1.NewControllerRef(lws, lwsapi.GroupVersion.WithKind("LeaderWorkerSet"))),
 					Spec:       appsv1.StatefulSetSpec{ServiceName: "lws", Selector: selector, Template: template},
@@ -139,14 +147,37 @@ func TestInfoMetricsManagerCache(t *testing.T) {
 				unlabeled = append(unlabeled,
 					&disaggregatedsetv1.DisaggregatedSet{ObjectMeta: metav1.ObjectMeta{Name: "other-set", Namespace: svc.Namespace}, Spec: ds.Spec},
 					&lwsapi.LeaderWorkerSet{ObjectMeta: metav1.ObjectMeta{Name: "other-lws", Namespace: svc.Namespace}, Spec: lws.Spec},
+					foreignLWS,
 				)
 			}
 
 			pod := &corev1.Pod{ObjectMeta: meta("owned", owner), Spec: template.Spec}
 			require.NoError(t, apiClient.Create(ctx, pod))
+			if !withLWS {
+				missingLWS := &lwsapi.LeaderWorkerSet{ObjectMeta: metav1.ObjectMeta{
+					Name: "missing-lws", Namespace: svc.Namespace, UID: "missing-lws-uid",
+				}}
+				optionalOwnerPod := &corev1.Pod{
+					ObjectMeta: meta("optional-owner", metav1.NewControllerRef(missingLWS, lwsapi.GroupVersion.WithKind("LeaderWorkerSet"))),
+					Spec:       template.Spec,
+				}
+				require.NoError(t, apiClient.Create(ctx, optionalOwnerPod))
+			}
 			unlabeled = append(unlabeled, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "other-pod", Namespace: svc.Namespace}, Spec: template.Spec})
 			for _, obj := range unlabeled {
 				require.NoError(t, apiClient.Create(ctx, obj))
+			}
+			if withLWS {
+				require.NoError(t, apiClient.Get(ctx, client.ObjectKeyFromObject(foreignLWS), foreignLWS))
+			}
+
+			registry := prometheus.NewPedanticRegistry()
+			require.NoError(t, registry.Register(collector))
+			families, err := registry.Gather()
+			require.NoError(t, err)
+			assertPodInventoryHealth(t, families, 0)
+			for _, family := range families {
+				assert.NotContains(t, []string{"kserve_llminferenceservice_info", "kserve_llminferenceservice_pod_info"}, family.GetName())
 			}
 
 			managerErr := make(chan error, 1)
@@ -165,10 +196,37 @@ func TestInfoMetricsManagerCache(t *testing.T) {
 				}
 			}
 
-			registry := prometheus.NewPedanticRegistry()
-			require.NoError(t, registry.Register(NewInfoMetricsCollector(mgr.GetCache())))
-			families, err := registry.Gather()
+			if withLWS {
+				svc.Spec.Worker = svc.Spec.Template.DeepCopy()
+				expectedLWS := &lwsapi.LeaderWorkerSet{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      mainLWSName(svc),
+						Namespace: svc.Namespace,
+						OwnerReferences: []metav1.OwnerReference{
+							*metav1.NewControllerRef(svc, v1alpha2.LLMInferenceServiceGVK),
+						},
+					},
+					Spec: foreignLWS.Spec,
+				}
+				err := Reconcile(ctx, r, svc, &lwsapi.LeaderWorkerSet{}, expectedLWS, semanticLWSIsEqual)
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "it is not controlled by")
+				persistedForeign := &lwsapi.LeaderWorkerSet{}
+				require.NoError(t, apiClient.Get(ctx, client.ObjectKey{Name: mainLWSName(svc), Namespace: svc.Namespace}, persistedForeign))
+				require.Equal(t, foreignLWS.UID, persistedForeign.UID)
+				require.Equal(t, foreignLWS.Spec, persistedForeign.Spec)
+			}
+
+			require.Eventually(t, func() bool {
+				synced, err := registry.Gather()
+				if err != nil {
+					return false
+				}
+				return findPodInventoryHealth(t, synced) == 1
+			}, 10*time.Second, 100*time.Millisecond, "inventory health should become ready after cache sync")
+			families, err = registry.Gather()
 			require.NoError(t, err)
+			assertPodInventoryHealth(t, families, 1)
 			for _, family := range families {
 				if family.GetName() == "kserve_llminferenceservice_pod_info" {
 					require.Len(t, family.GetMetric(), 1)
@@ -181,4 +239,30 @@ func TestInfoMetricsManagerCache(t *testing.T) {
 			t.Fatal("pod info metric family not found")
 		})
 	}
+}
+
+func assertPodInventoryHealth(t *testing.T, families []*dto.MetricFamily, want float64) {
+	t.Helper()
+	for _, family := range families {
+		if family.GetName() != "kserve_llminferenceservice_pod_inventory_up" {
+			continue
+		}
+		require.Len(t, family.GetMetric(), 1)
+		assert.Empty(t, family.GetMetric()[0].GetLabel())
+		assert.Equal(t, want, family.GetMetric()[0].GetGauge().GetValue())
+		return
+	}
+	t.Fatal("pod inventory health metric family not found")
+}
+
+func findPodInventoryHealth(t *testing.T, families []*dto.MetricFamily) float64 {
+	t.Helper()
+	for _, family := range families {
+		if family.GetName() != "kserve_llminferenceservice_pod_inventory_up" {
+			continue
+		}
+		require.Len(t, family.GetMetric(), 1)
+		return family.GetMetric()[0].GetGauge().GetValue()
+	}
+	return -1
 }

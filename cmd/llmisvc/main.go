@@ -251,8 +251,13 @@ func main() {
 			setupLog.Error(err, "unable to set up info metrics cache")
 			os.Exit(1)
 		}
+		infoMetricsCollector, err := llmisvc.NewManagerInfoMetricsCollector(mgr, clientOpts)
+		if err != nil {
+			setupLog.Error(err, "unable to set up info metrics collector")
+			os.Exit(1)
+		}
 		setupLog.Info("Registering custom Prometheus metrics collectors")
-		ctrlmetrics.Registry.MustRegister(llmisvc.NewInfoMetricsCollector(mgr.GetCache()))
+		ctrlmetrics.Registry.MustRegister(infoMetricsCollector)
 		ctrlmetrics.Registry.MustRegister(llmisvc.NewWorkloadMetricsCollector(mgr.GetClient()))
 	}
 
