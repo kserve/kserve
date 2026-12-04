@@ -100,15 +100,20 @@ func TestInfoMetricsManagerCache(t *testing.T) {
 				}
 			}
 			svcRef := metav1.NewControllerRef(svc, v1alpha2.LLMInferenceServiceGVK)
-			template := corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": svc.Name}},
-				Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: "example.com/model:latest"}}},
+			template := corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": svc.Name}},
+				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: "example.com/model:latest"}}},
 			}
 			selector := &metav1.LabelSelector{MatchLabels: template.Labels}
-			deploy := &appsv1.Deployment{ObjectMeta: meta("deployment", svcRef),
-				Spec: appsv1.DeploymentSpec{Selector: selector, Template: template}}
+			deploy := &appsv1.Deployment{
+				ObjectMeta: meta("deployment", svcRef),
+				Spec:       appsv1.DeploymentSpec{Selector: selector, Template: template},
+			}
 			require.NoError(t, apiClient.Create(ctx, deploy))
-			rs := &appsv1.ReplicaSet{ObjectMeta: meta("rs", metav1.NewControllerRef(deploy, appsv1.SchemeGroupVersion.WithKind("Deployment"))),
-				Spec: appsv1.ReplicaSetSpec{Selector: selector, Template: template}}
+			rs := &appsv1.ReplicaSet{
+				ObjectMeta: meta("rs", metav1.NewControllerRef(deploy, appsv1.SchemeGroupVersion.WithKind("Deployment"))),
+				Spec:       appsv1.ReplicaSetSpec{Selector: selector, Template: template},
+			}
 			require.NoError(t, apiClient.Create(ctx, rs))
 			owner := metav1.NewControllerRef(rs, appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))
 
@@ -125,8 +130,10 @@ func TestInfoMetricsManagerCache(t *testing.T) {
 				require.NoError(t, apiClient.Create(ctx, ds))
 				lws := &lwsapi.LeaderWorkerSet{ObjectMeta: meta("lws", metav1.NewControllerRef(ds, disaggregatedsetv1.GroupVersion.WithKind("DisaggregatedSet"))), Spec: lwsSpec}
 				require.NoError(t, apiClient.Create(ctx, lws))
-				sts := &appsv1.StatefulSet{ObjectMeta: meta("sts", metav1.NewControllerRef(lws, lwsapi.GroupVersion.WithKind("LeaderWorkerSet"))),
-					Spec: appsv1.StatefulSetSpec{ServiceName: "lws", Selector: selector, Template: template}}
+				sts := &appsv1.StatefulSet{
+					ObjectMeta: meta("sts", metav1.NewControllerRef(lws, lwsapi.GroupVersion.WithKind("LeaderWorkerSet"))),
+					Spec:       appsv1.StatefulSetSpec{ServiceName: "lws", Selector: selector, Template: template},
+				}
 				require.NoError(t, apiClient.Create(ctx, sts))
 				owner = metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))
 				unlabeled = append(unlabeled,

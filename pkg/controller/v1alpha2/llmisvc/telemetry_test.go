@@ -753,10 +753,12 @@ func TestPodInventoryHealth(t *testing.T) {
 	require.NoError(t, v1alpha2.AddToScheme(scheme))
 	svc := cpuLLMInferenceService("model", "serving")
 	svc.UID = "service-uid"
-	rs := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "rs", Namespace: svc.Namespace, UID: "rs-uid",
+	rs := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{
+		Name: "rs", Namespace: svc.Namespace, UID: "rs-uid",
 		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(svc, v1alpha2.LLMInferenceServiceGVK)},
 	}}
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "pod", Namespace: svc.Namespace, UID: "pod-uid",
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name: "pod", Namespace: svc.Namespace, UID: "pod-uid",
 		Labels:          ChildResourcesLabelSelector.MatchLabels,
 		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(rs, appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))},
 	}}
