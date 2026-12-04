@@ -197,7 +197,10 @@ func InferenceServiceCfgMapWithUrlScheme(ns, urlScheme string) *corev1.ConfigMap
 func SharedConfigPresets(ns string) []*v1alpha2.LLMInferenceServiceConfig {
 	configDir := filepath.Join(testing.ProjectRoot(), "config", "llmisvcconfig")
 	var configs []*v1alpha2.LLMInferenceServiceConfig
-	err := filepath.Walk(configDir, func(path string, info os.FileInfo, err error) error {
+	root, err := os.OpenRoot(configDir)
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	defer root.Close()
+	err = filepath.Walk(configDir, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
@@ -205,7 +208,11 @@ func SharedConfigPresets(ns string) []*v1alpha2.LLMInferenceServiceConfig {
 			return nil
 		}
 
-		data, err := os.ReadFile(filepath.Clean(path)) //nolint:gosec // G122: new check; test fixture reads the repo's own config files
+		relPath, err := filepath.Rel(configDir, path)
+		if err != nil {
+			return err
+		}
+		data, err := root.ReadFile(relPath)
 		if err != nil {
 			return err
 		}
