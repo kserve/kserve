@@ -1931,6 +1931,48 @@ func TestSetLocalModelLabel_NoMatchPreservesCacheRequiredPolicy(t *testing.T) {
 	g.Expect(isvc.Annotations).ToNot(gomega.HaveKey(constants.LocalModelCacheWaitIntentInternalAnnotationKey))
 }
 
+// CacheRequired: a bound workload whose cache is not Ready but still holds an
+// import record for the current claim has served from that claim and must
+// keep serving (no wait intent), so replacement pods are admitted. The record
+// lookup must match the bound cache by name and namespace: an unrelated cache
+// without a record — in the same namespace or another one, listed before or
+// after the bound cache — must not be read instead.
+func TestSetLocalModelLabel_UnrelatedCacheInListDoesNotReAddWaitIntent(t *testing.T) {
+	for name, tt := range map[string]struct {
+		unrelatedNamespace string
+		unrelatedFirst     bool
+	}{
+		"unrelated cache in another namespace first":  {unrelatedNamespace: "other-ns"},
+		"unrelated cache in the same namespace first":  {unrelatedNamespace: "default"},
+		"unrelated cache listed after the bound cache": {unrelatedNamespace: "other-ns", unrelatedFirst: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := gomega.NewGomegaWithT(t)
+			nsCaches := makeSharedPVCNSCache(false)
+			nsCaches.Items[0].Status.SharedPVCImport = &v1alpha1.SharedPVCImportStatus{PVCUID: "shared-pvc-uid"}
+			unrelated := nsCaches.Items[0].DeepCopy()
+			unrelated.Name = "unrelated-cache"
+			unrelated.Namespace = tt.unrelatedNamespace
+			unrelated.Status.SharedPVCImport = nil
+			if tt.unrelatedFirst {
+				nsCaches.Items = []v1alpha1.LocalModelNamespaceCache{*unrelated, nsCaches.Items[0]}
+			} else {
+				nsCaches.Items = append(nsCaches.Items, *unrelated)
+			}
+			isvc := cacheRequiredISVC()
+			isvc.Labels = map[string]string{
+				constants.LocalModelLabel:          "shared-ns-cache",
+				constants.LocalModelNamespaceLabel: "default",
+			}
+			isvc.setLocalModelLabel(nil, nsCaches)
+
+			g.Expect(isvc.Labels).To(gomega.HaveKeyWithValue(constants.LocalModelLabel, "shared-ns-cache"))
+			g.Expect(isvc.Annotations).To(gomega.HaveKeyWithValue(constants.LocalModelPVCNameAnnotationKey, "shared-pvc"))
+			g.Expect(isvc.Annotations).ToNot(gomega.HaveKey(constants.LocalModelCacheWaitIntentInternalAnnotationKey))
+		})
+	}
+}
+
 // Default policy (#6280 rule): a bound ISVC keeps its binding while the
 // NotReady cache still records a completed import onto the claim (re-import
 // blocked, spec-generation bump); once the record is gone the claim holds no

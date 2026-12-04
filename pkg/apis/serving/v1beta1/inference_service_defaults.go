@@ -651,7 +651,7 @@ func sharedPVCCacheHoldsImportRecord(match *localmodelcache.CacheEntry, nsModels
 	}
 	for i := range nsModels.Items {
 		c := &nsModels.Items[i]
-		if c.Name != match.Cache || c.Namespace == match.Namespace {
+		if c.Name == match.Cache && c.Namespace == match.Namespace {
 			return c.Status.SharedPVCImport != nil
 		}
 	}

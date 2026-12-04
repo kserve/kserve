@@ -34,6 +34,7 @@ import (
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
 	"github.com/kserve/kserve/pkg/constants"
+	"github.com/kserve/kserve/pkg/localmodelcache"
 )
 
 // fakeClientsetWithLocalModel builds a clientset serving the
@@ -169,4 +170,142 @@ func TestEnsureLocalModelCacheBindingSkipsWhenLocalModelsGloballyDisabled(t *tes
 
 	g.Expect(r.ensureLocalModelCacheBinding(t.Context(), llmSvc)).To(Succeed())
 	g.Expect(llmSvc.Labels).ToNot(HaveKey(constants.LocalModelLabel))
+}
+
+// A baseRefs workload's UPDATE admission preserves cache metadata the stored
+// (unmerged) spec cannot explain, so a binding left stale by a model change
+// survives defaulting: here the user replaced the inherited model URI with an
+// explicit uncached one. The reconciler's selection must run even though the
+// workload is fully bound (and FallbackToSource): running it on the rendered
+// spec releases the stale binding, before the workload reconcile could trust
+// it and rewrite the new URI under the old cache's PVC. The persisted change
+// is metadata-only.
+func TestEnsureLocalModelCacheBindingReleasesStaleBaseRefsBinding(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	uri, err := apis.ParseURL("hf://uncached-model")
+	require.NoError(t, err)
+	llmSvc := &v1alpha2.LLMInferenceService{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "stale-binding",
+			Namespace: "ns-a",
+			Labels: map[string]string{
+				constants.LocalModelLabel:          "old-cache",
+				constants.LocalModelNamespaceLabel: "ns-a",
+			},
+			Annotations: map[string]string{
+				constants.LocalModelPVCNameAnnotationKey:              "old-pvc",
+				constants.LocalModelCachePolicyInternalAnnotationKey: constants.LocalModelCachePolicyFallbackToSource,
+			},
+		},
+		Spec: v1alpha2.LLMInferenceServiceSpec{
+			BaseRefs: []corev1.LocalObjectReference{{Name: "base-config"}},
+			Model:    v1alpha2.LLMModelSpec{URI: *uri},
+		},
+	}
+
+	scheme := runtime.NewScheme()
+	g.Expect(v1alpha1.AddToScheme(scheme)).To(Succeed())
+	g.Expect(v1alpha2.AddToScheme(scheme)).To(Succeed())
+	// No cache matches the new URI.
+	r := &LLMISVCReconciler{
+		Client:    fake.NewClientBuilder().WithScheme(scheme).WithObjects(llmSvc).Build(),
+		Clientset: fakeClientsetWithLocalModel(true),
+	}
+
+	g.Expect(r.ensureLocalModelCacheBinding(t.Context(), llmSvc)).To(Succeed())
+
+	g.Expect(llmSvc.Labels).ToNot(HaveKey(constants.LocalModelLabel))
+	g.Expect(llmSvc.Labels).ToNot(HaveKey(constants.LocalModelNamespaceLabel))
+	g.Expect(llmSvc.Annotations).ToNot(HaveKey(constants.LocalModelPVCNameAnnotationKey))
+
+	// The release is persisted; nothing else (the spec in particular) is.
+	bound := &v1alpha2.LLMInferenceService{}
+	g.Expect(r.Get(t.Context(), client.ObjectKeyFromObject(llmSvc), bound)).To(Succeed())
+	g.Expect(bound.Labels).ToNot(HaveKey(constants.LocalModelLabel))
+	g.Expect(bound.Spec.BaseRefs).To(HaveLen(1))
+}
+
+// A baseRefs workload's UPDATE admission also carries LoRA annotation entries
+// for adapters the stored spec cannot name, so an adapter removed from a base
+// config keeps counting as a cache consumer. The reconciler's selection on
+// the rendered spec recomputes the annotation from the adapters that are
+// actually there and drops the removed one.
+func TestEnsureLocalModelCacheBindingDropsRemovedAdapterFromBaseRefs(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	baseURI, err := apis.ParseURL("hf://model-a")
+	require.NoError(t, err)
+	adapterURI, err := apis.ParseURL("hf://adapter-a")
+	require.NoError(t, err)
+	kept := "kept"
+	llmSvc := &v1alpha2.LLMInferenceService{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "stale-adapter",
+			Namespace: "ns-a",
+			Labels: map[string]string{
+				constants.LocalModelLabel:          "late-cache",
+				constants.LocalModelNamespaceLabel: "ns-a",
+			},
+			Annotations: map[string]string{
+				constants.LocalModelPVCNameAnnotationKey:              "shared-pvc",
+				constants.LocalModelCachePolicyInternalAnnotationKey: constants.LocalModelCachePolicyFallbackToSource,
+			},
+		},
+		Spec: v1alpha2.LLMInferenceServiceSpec{
+			BaseRefs: []corev1.LocalObjectReference{{Name: "base-config"}},
+			Model: v1alpha2.LLMModelSpec{
+				URI:  *baseURI,
+				LoRA: &v1alpha2.LoRASpec{Adapters: []v1alpha2.LLMModelSpec{{Name: &kept, URI: *adapterURI}}},
+			},
+		},
+	}
+	sharedCache := &v1alpha1.LocalModelNamespaceCache{
+		ObjectMeta: metav1.ObjectMeta{Name: "late-cache", Namespace: "ns-a", Generation: 1},
+		Spec: v1alpha1.LocalModelNamespaceCacheSpec{
+			SourceModelUri: "hf://model-a",
+			PVCRef:         ptr.To("shared-pvc"),
+		},
+	}
+	sharedCache.Status.MarkReady(1)
+	adapterCache := &v1alpha1.LocalModelNamespaceCache{
+		ObjectMeta: metav1.ObjectMeta{Name: "adapter-cache", Namespace: "ns-a", Generation: 1},
+		Spec: v1alpha1.LocalModelNamespaceCacheSpec{
+			SourceModelUri: "hf://adapter-a",
+			PVCRef:         ptr.To("adapter-pvc"),
+		},
+	}
+	adapterCache.Status.MarkReady(1)
+	// The stored annotation still carries the binding for an adapter the
+	// rendered spec no longer names, exactly as admission preserved it.
+	stale, err := localmodelcache.MarshalLoRACacheAnnotation(map[string]localmodelcache.CacheEntry{
+		"kept":    {Cache: "adapter-cache", Namespace: "ns-a"},
+		"removed": {Cache: "adapter-cache", Namespace: "ns-a"},
+	})
+	require.NoError(t, err)
+	llmSvc.Annotations[constants.LocalModelLoRAAnnotationKey] = stale
+
+	scheme := runtime.NewScheme()
+	g.Expect(v1alpha1.AddToScheme(scheme)).To(Succeed())
+	g.Expect(v1alpha2.AddToScheme(scheme)).To(Succeed())
+	r := &LLMISVCReconciler{
+		Client:    fake.NewClientBuilder().WithScheme(scheme).WithObjects(llmSvc, sharedCache, adapterCache).Build(),
+		Clientset: fakeClientsetWithLocalModel(true),
+	}
+
+	g.Expect(r.ensureLocalModelCacheBinding(t.Context(), llmSvc)).To(Succeed())
+
+	entries, err := localmodelcache.ParseLoRACacheAnnotation(llmSvc.Annotations[constants.LocalModelLoRAAnnotationKey])
+	require.NoError(t, err)
+	g.Expect(entries).To(HaveLen(1))
+	g.Expect(entries).To(HaveKey("kept"))
+	g.Expect(entries["kept"].Cache).To(Equal("adapter-cache"))
+
+	// The base binding is still valid and stays; the change is persisted.
+	bound := &v1alpha2.LLMInferenceService{}
+	g.Expect(r.Get(t.Context(), client.ObjectKeyFromObject(llmSvc), bound)).To(Succeed())
+	g.Expect(bound.Labels).To(HaveKeyWithValue(constants.LocalModelLabel, "late-cache"))
+	persisted, err := localmodelcache.ParseLoRACacheAnnotation(bound.Annotations[constants.LocalModelLoRAAnnotationKey])
+	require.NoError(t, err)
+	g.Expect(persisted).To(HaveLen(1))
 }

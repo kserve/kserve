@@ -35,15 +35,25 @@ import (
 )
 
 // ensureLocalModelCacheBinding re-runs the local model cache selection that
-// the admission defaulter performs, for CacheRequired workloads that are
-// still waiting without a binding. A workload created before its matching
-// cache existed never received one from defaulting: reconciliation faithfully
-// fails closed waiting for a cache (resolveBaseModelCachePVC /
-// rewriteLoRAAdaptersFromLocalModelCache), but nothing re-selects, so the
-// workload only recovers when its spec is edited again. Running the selection
-// here binds the workload as soon as a matching cache appears; the persist
-// step patches only metadata because llmSvc carries the merged (rendered)
-// spec at this point in the reconcile, which must not be written back.
+// the admission defaulter performs. Two kinds of workload need it:
+//
+//   - A CacheRequired workload that was created before its matching cache
+//     existed never received a binding from defaulting: reconciliation
+//     faithfully fails closed waiting for a cache (resolveBaseModelCachePVC /
+//     rewriteLoRAAdaptersFromLocalModelCache), but nothing re-selects, so the
+//     workload only recovers when its spec is edited again. Running the
+//     selection here binds the workload as soon as a matching cache appears.
+//
+//   - A workload with baseRefs, fully bound or not: admission preserves cache
+//     metadata its stored (unmerged) spec cannot explain, so a stale binding
+//     (the model URI changed to an uncached one, an adapter removed) survives
+//     UPDATE admission and would otherwise be trusted by the workload
+//     reconcile. The refresh below runs on the rendered spec, which sees
+//     everything, and releases or rebinds the stale metadata first.
+//
+// The persist step in both cases patches only metadata because llmSvc carries
+// the merged (rendered) spec at this point in the reconcile, which must not
+// be written back.
 //
 // The selection runs through SetLocalModelLabelFromRenderedSpec: llmSvc.Spec
 // is the rendered spec here (base configs merged in), so the selection owns
@@ -74,7 +84,22 @@ func (r *LLMISVCReconciler) ensureLocalModelCacheBinding(ctx context.Context, ll
 	// A malformed annotation already fails closed in attachModelArtifacts;
 	// treating it as required here keeps the selection fail-closed too.
 	cacheRequired, _ := kservevalidation.LocalModelCachePolicyRequired(llmSvc.Annotations)
-	if !cacheRequired || localModelCacheFullyBound(llmSvc) {
+	// Admission on a spec with baseRefs preserves cache metadata the stored
+	// (unmerged) spec cannot explain — including bindings the rendered spec
+	// no longer justifies (the model URI was changed to an uncached one, or
+	// an adapter was removed). For those workloads the selection below runs
+	// on the rendered spec, which sees everything, so the refresh must not
+	// short-circuit there: it releases or rebinds the stale metadata before
+	// the workload reconcile trusts it. The selection is idempotent (the
+	// persist step only fires when metadata actually changed), so running it
+	// for every fully-bound or FallbackToSource baseRefs workload does not
+	// churn. Without baseRefs, admission owns the whole selection and the
+	// original short-circuits stand.
+	needsRefresh := len(llmSvc.Spec.BaseRefs) > 0
+	if !cacheRequired && !needsRefresh {
+		return nil
+	}
+	if localModelCacheFullyBound(llmSvc) && !needsRefresh {
 		return nil
 	}
 
