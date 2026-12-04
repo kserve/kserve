@@ -18,6 +18,7 @@ package llmisvc
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -45,24 +46,15 @@ const (
 	acceleratorGPU     = "gpu"
 	acceleratorUnknown = "unknown"
 
-	observabilityOrgIDLabel = "observability.serving.kserve.io/org_id"
-	labelOrgID              = "org_id"
-	labelLLMIsvcUID         = "llmisvc_uid"
+	observabilityLabelPrefix = "observability.serving.kserve.io/"
+	labelLLMIsvcUID          = "llmisvc_uid"
 )
 
 var (
-	infoDesc = prometheus.NewDesc(
-		"kserve_llminferenceservice_info",
-		"Info metric (value=1) for each active LLMInferenceService, labeled by identity, accelerator type and model.",
-		[]string{labelNamespace, "name", labelLLMIsvcUID, labelOrgID, "accelerator", "model_name", "model_uri"},
-		nil,
-	)
-	podInfoDesc = prometheus.NewDesc(
-		"kserve_llminferenceservice_pod_info",
-		"Info metric (value=1) for each Pod owned by an LLMInferenceService.",
-		[]string{labelNamespace, labelOrgID, labelLLMIsvcName, labelLLMIsvcUID, "component", "role", "pod", "pod_uid"},
-		nil,
-	)
+	infoLabels     = []string{labelNamespace, "name", labelLLMIsvcUID, "accelerator", "model_name", "model_uri"}
+	podInfoLabels  = []string{labelNamespace, labelLLMIsvcName, labelLLMIsvcUID, "component", "role", "pod", "pod_uid"}
+	labelSanitizer = strings.NewReplacer("-", "_", ".", "_")
+
 	podInventoryUpDesc = prometheus.NewDesc(
 		"kserve_llminferenceservice_pod_inventory_up",
 		"Whether LLMInferenceService Pod inventory collection completed without cache read errors (1 for success, 0 for failure).",
@@ -85,12 +77,9 @@ func NewInfoMetricsCollector(reader client.Reader) *InfoMetricsCollector {
 	return &InfoMetricsCollector{reader: reader}
 }
 
-// Describe implements prometheus.Collector.
-func (c *InfoMetricsCollector) Describe(ch chan<- *prometheus.Desc) {
-	ch <- infoDesc
-	ch <- podInfoDesc
-	ch <- podInventoryUpDesc
-}
+// Describe leaves the collector unchecked because each service can export a
+// different set of observability labels, which can also change between scrapes.
+func (c *InfoMetricsCollector) Describe(chan<- *prometheus.Desc) {}
 
 // Collect implements prometheus.Collector.
 // A failed service list re-emits the last successful service inventory.
@@ -143,17 +132,57 @@ func collectInfoMetrics(items []v1alpha2.LLMInferenceService) []prometheus.Metri
 		if accelerator == "" {
 			accelerator = resolveAccelerator(isvc)
 		}
+		infoDesc := prometheus.NewDesc(
+			"kserve_llminferenceservice_info",
+			"Info metric (value=1) for each active LLMInferenceService, labeled by identity, accelerator type and model.",
+			infoLabels, observabilityLabels(isvc),
+		)
 		out = append(out, mustGauge(infoDesc, 1,
 			isvc.Namespace,
 			isvc.Name,
 			string(isvc.UID),
-			isvc.Labels[observabilityOrgIDLabel],
 			accelerator,
 			resolveModelName(isvc),
 			isvc.Spec.Model.URI.String(),
 		))
 	}
 	return out
+}
+
+func observabilityLabels(svc *v1alpha2.LLMInferenceService) prometheus.Labels {
+	var exported prometheus.Labels
+	var conflicts map[string]struct{}
+	for key, value := range svc.Labels {
+		suffix, ok := strings.CutPrefix(key, observabilityLabelPrefix)
+		if !ok || suffix == "" {
+			continue
+		}
+		name := labelSanitizer.Replace(suffix)
+		if name[0] >= '0' && name[0] <= '9' {
+			name = "_" + name
+		}
+		if strings.HasPrefix(name, "__") || slices.Contains(infoLabels, name) || slices.Contains(podInfoLabels, name) {
+			log.Log.WithName("metrics").V(1).Info("skipping reserved observability label", "service", client.ObjectKeyFromObject(svc), "label", key)
+			continue
+		}
+		if _, conflict := conflicts[name]; conflict {
+			continue
+		}
+		if _, duplicate := exported[name]; duplicate {
+			delete(exported, name)
+			if conflicts == nil {
+				conflicts = make(map[string]struct{})
+			}
+			conflicts[name] = struct{}{}
+			log.Log.WithName("metrics").V(1).Info("skipping colliding observability labels", "service", client.ObjectKeyFromObject(svc), "metricLabel", name)
+			continue
+		}
+		if exported == nil {
+			exported = make(prometheus.Labels)
+		}
+		exported[name] = value
+	}
+	return exported
 }
 
 func (c *InfoMetricsCollector) collectPodInfo(ctx context.Context, services []v1alpha2.LLMInferenceService, ch chan<- prometheus.Metric) bool {
@@ -177,13 +206,23 @@ func (c *InfoMetricsCollector) collectPodInfo(ctx context.Context, services []v1
 		resolver.services[client.ObjectKeyFromObject(svc)] = svc
 	}
 
+	descs := make(map[*v1alpha2.LLMInferenceService]*prometheus.Desc)
 	for i := range pods.Items {
 		pod := &pods.Items[i]
 		svc := resolver.serviceFor(ctx, pod)
 		if svc == nil {
 			continue
 		}
-		ch <- mustGauge(podInfoDesc, 1, pod.Namespace, svc.Labels[observabilityOrgIDLabel], svc.Name, string(svc.UID),
+		desc := descs[svc]
+		if desc == nil {
+			desc = prometheus.NewDesc(
+				"kserve_llminferenceservice_pod_info",
+				"Info metric (value=1) for each Pod owned by an LLMInferenceService.",
+				podInfoLabels, observabilityLabels(svc),
+			)
+			descs[svc] = desc
+		}
+		ch <- mustGauge(desc, 1, pod.Namespace, svc.Name, string(svc.UID),
 			pod.Labels[constants.KubernetesComponentLabelKey], pod.Labels[constants.LLMDRoleLabelKey], pod.Name, string(pod.UID))
 	}
 	return !resolver.readFailed

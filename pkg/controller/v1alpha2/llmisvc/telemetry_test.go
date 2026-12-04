@@ -642,9 +642,17 @@ func TestCollectPodInfoMetrics(t *testing.T) {
 
 	service := cpuLLMInferenceService("model", "serving")
 	service.UID = "model-uid"
-	service.Labels = map[string]string{"observability.serving.kserve.io/org_id": "tenant"}
+	service.Labels = map[string]string{
+		"observability.serving.kserve.io/org_id":      "tenant",
+		"observability.serving.kserve.io/cost-center": "platform",
+		"observability.serving.kserve.io/pod_uid":     "not-a-pod",
+		"observability.serving.kserve.io/team-name":   "one",
+		"observability.serving.kserve.io/team_name":   "two",
+		"other.example.com/internal":                  "not-exported",
+	}
 	other := cpuLLMInferenceService("other", "serving")
 	other.UID = "other-uid"
+	other.Labels = map[string]string{"observability.serving.kserve.io/2nd.project": "search"}
 	otherServiceRef := metav1.NewControllerRef(other, v1alpha2.LLMInferenceServiceGVK)
 	staleServiceRef := *otherServiceRef
 	staleServiceRef.UID = "previous-other-uid"
@@ -701,6 +709,26 @@ func TestCollectPodInfoMetrics(t *testing.T) {
 	).Build()
 	registry := prometheus.NewPedanticRegistry()
 	require.NoError(t, registry.Register(NewInfoMetricsCollector(c)))
+	families, err := registry.Gather()
+	require.NoError(t, err)
+	serviceLabels := make(map[string]map[string]string)
+	for _, family := range families {
+		if family.GetName() == "kserve_llminferenceservice_info" {
+			for _, metric := range family.GetMetric() {
+				labels := metricLabels(t, metric)
+				serviceLabels[labels["name"]] = labels
+			}
+		}
+	}
+	require.Len(t, serviceLabels, 2)
+	assert.Equal(t, "tenant", serviceLabels[service.Name]["org_id"])
+	assert.Equal(t, "platform", serviceLabels[service.Name]["cost_center"])
+	assert.NotContains(t, serviceLabels[service.Name], "team_name")
+	assert.NotContains(t, serviceLabels[service.Name], "pod_uid")
+	assert.NotContains(t, serviceLabels[service.Name], "internal")
+	assert.Equal(t, "search", serviceLabels[other.Name]["_2nd_project"])
+	assert.NotContains(t, serviceLabels[other.Name], "org_id")
+
 	gatherPods := func() map[string]map[string]string {
 		t.Helper()
 		families, err := registry.Gather()
@@ -728,10 +756,16 @@ func TestCollectPodInfoMetrics(t *testing.T) {
 			owner = other
 		}
 		expected[p.Name] = map[string]string{
-			"namespace": p.Namespace, "org_id": owner.Labels["observability.serving.kserve.io/org_id"],
+			"namespace":    p.Namespace,
 			"llmisvc_name": owner.Name, "llmisvc_uid": string(owner.UID),
 			"component": p.Labels[constants.KubernetesComponentLabelKey], "role": p.Labels[constants.LLMDRoleLabelKey],
 			"pod": p.Name, "pod_uid": string(p.UID),
+		}
+		if owner == service {
+			expected[p.Name]["org_id"] = "tenant"
+			expected[p.Name]["cost_center"] = "platform"
+		} else {
+			expected[p.Name]["_2nd_project"] = "search"
 		}
 	}
 	assert.Equal(t, expected, gatherPods())
@@ -744,6 +778,14 @@ func TestCollectPodInfoMetrics(t *testing.T) {
 	replacement.UID = "replacement-uid"
 	require.NoError(t, c.Create(t.Context(), replacement))
 	assert.Equal(t, "replacement-uid", gatherPods()[replacement.Name]["pod_uid"])
+
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(service), service))
+	delete(service.Labels, "observability.serving.kserve.io/org_id")
+	service.Labels["observability.serving.kserve.io/project"] = "inference"
+	require.NoError(t, c.Update(t.Context(), service))
+	updatedLabels := gatherPods()[replacement.Name]
+	assert.NotContains(t, updatedLabels, "org_id")
+	assert.Equal(t, "inference", updatedLabels["project"])
 }
 
 func TestPodInventoryHealth(t *testing.T) {
