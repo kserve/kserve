@@ -265,6 +265,11 @@ func SetAvailableResourcesForApi(groupVersion string, resources *metav1.APIResou
 	gvResourcesCache.Store(groupVersion, resources)
 }
 
+// ResetAPIResourceDiscoveryCacheForTest clears cached discovery between test clusters.
+func ResetAPIResourceDiscoveryCacheForTest() {
+	gvResourcesCache.Clear()
+}
+
 func GetEnvVarValue(envVars []corev1.EnvVar, key string) (string, bool) {
 	for _, envVar := range envVars {
 		if envVar.Name == key {

@@ -17,16 +17,27 @@ limitations under the License.
 package llmisvc
 
 import (
+	"context"
+	"errors"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"knative.dev/pkg/apis"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	disaggregatedsetv1 "sigs.k8s.io/lws/api/disaggregatedset/v1"
+	lwsapi "sigs.k8s.io/lws/api/leaderworkerset/v1"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/constants"
@@ -561,6 +572,8 @@ func TestCollectInfoMetrics(t *testing.T) {
 
 func TestCollectInfoMetricsCPULabels(t *testing.T) {
 	cpuSvc := withAcceleratorAnnotation(cpuLLMInferenceService("opt-125m-cpu", "test-ns"))
+	cpuSvc.UID = "service-uid"
+	cpuSvc.Labels = map[string]string{"observability.serving.kserve.io/org_id": "org-123456"}
 	parsed := collectAndParse(t, []v1alpha2.LLMInferenceService{*cpuSvc})
 
 	require.Len(t, parsed, 1)
@@ -569,6 +582,8 @@ func TestCollectInfoMetricsCPULabels(t *testing.T) {
 	uri := testModelURI("facebook", "opt-125m")
 	assert.Equal(t, "test-ns", labels["namespace"])
 	assert.Equal(t, "opt-125m-cpu", labels["name"])
+	assert.Equal(t, "service-uid", labels["llmisvc_uid"])
+	assert.Equal(t, "org-123456", labels["org_id"])
 	assert.Equal(t, "cpu", labels["accelerator"])
 	assert.Equal(t, "opt-125m-cpu", labels["model_name"])
 	assert.Equal(t, uri.String(), labels["model_uri"])
@@ -617,12 +632,239 @@ func TestCollectInfoMetricsFallbackWithoutAnnotation(t *testing.T) {
 	})
 }
 
-func TestDescribe(t *testing.T) {
-	collector := &InfoMetricsCollector{}
-	ch := make(chan *prometheus.Desc, 1)
-	collector.Describe(ch)
-	desc := <-ch
-	assert.Equal(t, infoDesc, desc)
+func TestCollectPodInfoMetrics(t *testing.T) {
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{
+		appsv1.AddToScheme, corev1.AddToScheme, v1alpha2.AddToScheme, disaggregatedsetv1.AddToScheme, lwsapi.AddToScheme,
+	} {
+		require.NoError(t, add(scheme))
+	}
+
+	service := cpuLLMInferenceService("model", "serving")
+	service.UID = "model-uid"
+	service.Labels = map[string]string{
+		"observability.serving.kserve.io/org_id":      "tenant",
+		"observability.serving.kserve.io/cost-center": "platform",
+		"observability.serving.kserve.io/pod_uid":     "not-a-pod",
+		"observability.serving.kserve.io/team-name":   "one",
+		"observability.serving.kserve.io/team_name":   "two",
+		"observability.serving.kserve.io/job":         "workload-job",
+		"observability.serving.kserve.io/instance":    "workload-instance",
+		"observability.serving.kserve.io/service":     "workload-service",
+		"observability.serving.kserve.io/endpoint":    "workload-endpoint",
+		"other.example.com/internal":                  "not-exported",
+	}
+	other := cpuLLMInferenceService("other", "serving")
+	other.UID = "other-uid"
+	other.Labels = map[string]string{"observability.serving.kserve.io/2nd.project": "search"}
+	otherServiceRef := metav1.NewControllerRef(other, v1alpha2.LLMInferenceServiceGVK)
+	staleServiceRef := *otherServiceRef
+	staleServiceRef.UID = "previous-other-uid"
+	serviceRef := metav1.NewControllerRef(service, v1alpha2.LLMInferenceServiceGVK)
+
+	objectMeta := func(name string, owner *metav1.OwnerReference) metav1.ObjectMeta {
+		return metav1.ObjectMeta{
+			Name: name, Namespace: service.Namespace, UID: types.UID(name + "-uid"),
+			OwnerReferences: []metav1.OwnerReference{*owner},
+			Labels: map[string]string{
+				constants.KubernetesPartOfLabelKey:  constants.LLMInferenceServicePartOfValue,
+				constants.KubernetesAppNameLabelKey: other.Name,
+			},
+		}
+	}
+	ownerRef := func(object client.Object, version schema.GroupVersion, kind string) *metav1.OwnerReference {
+		return metav1.NewControllerRef(object, version.WithKind(kind))
+	}
+	pod := func(name, component, role string, owner *metav1.OwnerReference) *corev1.Pod {
+		meta := objectMeta(name, owner)
+		meta.Labels[constants.KubernetesComponentLabelKey] = component
+		meta.Labels[constants.LLMDRoleLabelKey] = role
+		meta.Labels["observability.serving.kserve.io/org_id"] = "pod-label-is-ignored"
+		return &corev1.Pod{ObjectMeta: meta}
+	}
+	deployment := &appsv1.Deployment{ObjectMeta: objectMeta("deployment", serviceRef)}
+	rs := &appsv1.ReplicaSet{ObjectMeta: objectMeta("replicaset", ownerRef(deployment, appsv1.SchemeGroupVersion, "Deployment"))}
+	decodePod := pod("decode", constants.LLMComponentWorkload, constants.LLMDRoleDecode, ownerRef(rs, appsv1.SchemeGroupVersion, "ReplicaSet"))
+	schedulerDeployment := &appsv1.Deployment{ObjectMeta: objectMeta("scheduler-deployment", otherServiceRef)}
+	schedulerRS := &appsv1.ReplicaSet{ObjectMeta: objectMeta("scheduler-replicaset", ownerRef(schedulerDeployment, appsv1.SchemeGroupVersion, "Deployment"))}
+	schedulerPod := pod("scheduler", constants.LLMComponentRouterScheduler, "", ownerRef(schedulerRS, appsv1.SchemeGroupVersion, "ReplicaSet"))
+
+	disaggregated := &disaggregatedsetv1.DisaggregatedSet{ObjectMeta: objectMeta("disaggregated", serviceRef)}
+	lws := &lwsapi.LeaderWorkerSet{ObjectMeta: objectMeta("lws", ownerRef(disaggregated, disaggregatedsetv1.GroupVersion, "DisaggregatedSet"))}
+	sts := &appsv1.StatefulSet{ObjectMeta: objectMeta("leaders", ownerRef(lws, lwsapi.GroupVersion, "LeaderWorkerSet"))}
+	leaderPod := pod("leader", constants.LLMComponentWorkloadLeaderPrefill, constants.LLMDRolePrefill, ownerRef(sts, appsv1.SchemeGroupVersion, "StatefulSet"))
+	workers := &appsv1.StatefulSet{ObjectMeta: objectMeta("workers", ownerRef(leaderPod, corev1.SchemeGroupVersion, "Pod"))}
+	workerPod := pod("worker", constants.LLMComponentWorkloadWorkerPrefill, "", ownerRef(workers, appsv1.SchemeGroupVersion, "StatefulSet"))
+
+	orphanDeployment := &appsv1.Deployment{ObjectMeta: objectMeta("orphan-deployment", &staleServiceRef)}
+	wrongDeployment := ownerRef(deployment, appsv1.SchemeGroupVersion, "Deployment")
+	wrongDeployment.UID = "previous-deployment-uid"
+	staleRS := &appsv1.ReplicaSet{ObjectMeta: objectMeta("stale-rs", wrongDeployment)}
+	stalePod := pod("stale", constants.LLMComponentWorkload, "", ownerRef(staleRS, appsv1.SchemeGroupVersion, "ReplicaSet"))
+	orphanRS := &appsv1.ReplicaSet{ObjectMeta: objectMeta("orphan-rs", ownerRef(orphanDeployment, appsv1.SchemeGroupVersion, "Deployment"))}
+	orphanPod := pod("orphan", constants.LLMComponentWorkload, "", ownerRef(orphanRS, appsv1.SchemeGroupVersion, "ReplicaSet"))
+	unrelatedPod := pod("unrelated", constants.LLMComponentWorkload, "", serviceRef)
+	unrelatedPod.OwnerReferences = nil
+
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		service, other, deployment, rs, decodePod, schedulerDeployment, schedulerRS, schedulerPod,
+		disaggregated, lws, sts, leaderPod, workers, workerPod,
+		orphanDeployment, orphanRS, orphanPod, staleRS, stalePod, unrelatedPod,
+	).Build()
+	registry := prometheus.NewPedanticRegistry()
+	require.NoError(t, registry.Register(NewInfoMetricsCollector(c)))
+	families, err := registry.Gather()
+	require.NoError(t, err)
+	serviceLabels := make(map[string]map[string]string)
+	for _, family := range families {
+		if family.GetName() == "kserve_llminferenceservice_info" {
+			for _, metric := range family.GetMetric() {
+				labels := metricLabels(t, metric)
+				serviceLabels[labels["name"]] = labels
+			}
+		}
+	}
+	require.Len(t, serviceLabels, 2)
+	assert.Equal(t, "tenant", serviceLabels[service.Name]["org_id"])
+	assert.Equal(t, "platform", serviceLabels[service.Name]["cost_center"])
+	assert.NotContains(t, serviceLabels[service.Name], "team_name")
+	assert.NotContains(t, serviceLabels[service.Name], "pod_uid")
+	assert.NotContains(t, serviceLabels[service.Name], "internal")
+	assert.NotContains(t, serviceLabels[service.Name], "job")
+	assert.NotContains(t, serviceLabels[service.Name], "instance")
+	assert.NotContains(t, serviceLabels[service.Name], "service")
+	assert.NotContains(t, serviceLabels[service.Name], "endpoint")
+	assert.Equal(t, "search", serviceLabels[other.Name]["_2nd_project"])
+	assert.NotContains(t, serviceLabels[other.Name], "org_id")
+
+	gatherPods := func() map[string]map[string]string {
+		t.Helper()
+		families, err := registry.Gather()
+		require.NoError(t, err)
+		for _, family := range families {
+			if family.GetName() != "kserve_llminferenceservice_pod_info" {
+				continue
+			}
+			out := make(map[string]map[string]string)
+			for _, metric := range family.GetMetric() {
+				require.Equal(t, float64(1), metric.GetGauge().GetValue())
+				labels := metricLabels(t, metric)
+				require.NotContains(t, out, labels["pod"])
+				out[labels["pod"]] = labels
+			}
+			return out
+		}
+		t.Fatal("pod info metric family not found")
+		return nil
+	}
+	expected := map[string]map[string]string{}
+	for _, p := range []*corev1.Pod{decodePod, schedulerPod, leaderPod, workerPod} {
+		owner := service
+		if p == schedulerPod {
+			owner = other
+		}
+		expected[p.Name] = map[string]string{
+			"namespace":    p.Namespace,
+			"llmisvc_name": owner.Name, "llmisvc_uid": string(owner.UID),
+			"component": p.Labels[constants.KubernetesComponentLabelKey], "role": p.Labels[constants.LLMDRoleLabelKey],
+			"pod": p.Name, "pod_uid": string(p.UID),
+		}
+		if owner == service {
+			expected[p.Name]["org_id"] = "tenant"
+			expected[p.Name]["cost_center"] = "platform"
+		} else {
+			expected[p.Name]["_2nd_project"] = "search"
+		}
+	}
+	assert.Equal(t, expected, gatherPods())
+
+	require.NoError(t, c.Delete(t.Context(), decodePod))
+	delete(expected, decodePod.Name)
+	assert.Equal(t, expected, gatherPods())
+
+	replacement := pod(decodePod.Name, constants.LLMComponentWorkload, constants.LLMDRoleDecode, ownerRef(rs, appsv1.SchemeGroupVersion, "ReplicaSet"))
+	replacement.UID = "replacement-uid"
+	require.NoError(t, c.Create(t.Context(), replacement))
+	assert.Equal(t, "replacement-uid", gatherPods()[replacement.Name]["pod_uid"])
+
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(service), service))
+	delete(service.Labels, "observability.serving.kserve.io/org_id")
+	service.Labels["observability.serving.kserve.io/project"] = "inference"
+	require.NoError(t, c.Update(t.Context(), service))
+	updatedLabels := gatherPods()[replacement.Name]
+	assert.NotContains(t, updatedLabels, "org_id")
+	assert.Equal(t, "inference", updatedLabels["project"])
+}
+
+func TestPodInventoryHealth(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, appsv1.AddToScheme(scheme))
+	require.NoError(t, v1alpha2.AddToScheme(scheme))
+	svc := cpuLLMInferenceService("model", "serving")
+	svc.UID = "service-uid"
+	rs := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{
+		Name: "rs", Namespace: svc.Namespace, UID: "rs-uid",
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(svc, v1alpha2.LLMInferenceServiceGVK)},
+	}}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name: "pod", Namespace: svc.Namespace, UID: "pod-uid",
+		Labels:          ChildResourcesLabelSelector.MatchLabels,
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(rs, appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))},
+	}}
+	injected := errors.New("cache read failed")
+	var failServices, failPods, failOwner bool
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(svc, rs, pod).WithInterceptorFuncs(interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			switch list.(type) {
+			case *v1alpha2.LLMInferenceServiceList:
+				if failServices {
+					return injected
+				}
+			case *corev1.PodList:
+				if failPods {
+					return injected
+				}
+			}
+			return c.List(ctx, list, opts...)
+		},
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if failOwner {
+				return injected
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	}).Build()
+	registry := prometheus.NewPedanticRegistry()
+	require.NoError(t, registry.Register(NewInfoMetricsCollector(c)))
+	assertHealth := func(wantHealth float64, wantPod bool) {
+		t.Helper()
+		families, err := registry.Gather()
+		require.NoError(t, err)
+		metrics := map[string][]*dto.Metric{}
+		for _, family := range families {
+			metrics[family.GetName()] = family.GetMetric()
+		}
+		health := metrics["kserve_llminferenceservice_pod_inventory_up"]
+		require.Len(t, health, 1)
+		assert.Empty(t, health[0].GetLabel())
+		assert.Equal(t, wantHealth, health[0].GetGauge().GetValue())
+		assert.Equal(t, wantPod, len(metrics["kserve_llminferenceservice_pod_info"]) == 1)
+	}
+
+	assertHealth(1, true)
+	failServices = true
+	assertHealth(0, false)
+	failServices, failPods = false, true
+	assertHealth(0, false)
+	failPods, failOwner = false, true
+	assertHealth(0, false)
+	failOwner = false
+	assertHealth(1, true)
+	require.NoError(t, c.Delete(t.Context(), rs))
+	assertHealth(1, false) // An owner deleted between observations is not a cache failure.
+	require.NoError(t, c.Delete(t.Context(), pod))
+	assertHealth(1, false)
 }
 
 func TestResolveModelName(t *testing.T) {
