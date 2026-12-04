@@ -609,7 +609,7 @@ func TestKernelCacheReconcilerRejectsExtractWithMultipleOCIPaths(t *testing.T) {
 	}
 }
 
-func TestKernelCacheReconcilerRejectsExtractWithServiceAccountTokenRegistry(t *testing.T) {
+func TestKernelCacheReconcilerMarksExtractReadyWithServiceAccountTokenRegistry(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := v1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
@@ -649,17 +649,10 @@ func TestKernelCacheReconcilerRejectsExtractWithServiceAccountTokenRegistry(t *t
 	if err := k8sClient.Get(t.Context(), client.ObjectKeyFromObject(cache), updated); err != nil {
 		t.Fatal(err)
 	}
-	if updated.Status.State != v1alpha1.KernelCacheStateError || updated.Status.MountType != v1alpha1.KernelCacheMountTypeExtract {
-		t.Fatalf("expected Error state for extract mount type, got %#v", updated.Status)
-	}
-	found := false
-	for _, condition := range updated.Status.Conditions {
-		if condition.Reason == reasonConfigError && strings.Contains(condition.Message, "serviceAccountToken") {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("expected ConfigError condition naming serviceAccountToken, got %#v", updated.Status.Conditions)
+	// Extractor pull credentials come from a Pod-scoped access Secret, so a
+	// registry that uses serviceAccountToken auth does not block extract caches.
+	if updated.Status.State != v1alpha1.KernelCacheStateReady || updated.Status.MountType != v1alpha1.KernelCacheMountTypeExtract {
+		t.Fatalf("expected Ready state for extract mount type, got %#v", updated.Status)
 	}
 
 	jobs := &batchv1.JobList{}

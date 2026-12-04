@@ -24,7 +24,6 @@ import (
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
 	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
 	kernelcacheutil "github.com/kserve/kserve/pkg/kernelcache"
-	"github.com/kserve/kserve/pkg/kernelcache/podconfig"
 )
 
 type kernelCacheMatch string
@@ -155,8 +154,7 @@ func cacheCanMountToPod(cache *v1alpha1.KernelCache, pod *corev1.Pod) bool {
 
 // cacheMountTypeAllowsUse reports whether the cache can be mounted with its
 // resolved mount type. An extract cache whose paths resolve to more than one OCI
-// path, or whose registry needs credentials the extractor cannot get, is skipped
-// so the pod starts without a cache instead of being denied or failing to pull.
+// path is skipped so the pod starts without a cache instead of being denied.
 func cacheMountTypeAllowsUse(cache *v1alpha1.KernelCache, cfg *v1beta1.KernelCacheConfig) bool {
 	defaultMountType := ""
 	if cfg != nil {
@@ -164,9 +162,6 @@ func cacheMountTypeAllowsUse(cache *v1alpha1.KernelCache, cfg *v1beta1.KernelCac
 	}
 	if v1alpha1.ResolveKernelCacheMountType(cache.Spec.MountType, defaultMountType) != v1alpha1.KernelCacheMountTypeExtract {
 		return true
-	}
-	if cfg != nil && podconfig.ValidatePullRegistry(cfg.Registry) != nil {
-		return false
 	}
 	ociPaths := make([]string, 0, len(cache.Spec.Artifact.CachePaths))
 	for _, cachePath := range cache.Spec.Artifact.CachePaths {

@@ -34,7 +34,6 @@ import (
 	kernelcacheutil "github.com/kserve/kserve/pkg/kernelcache"
 	kernelcacheconfig "github.com/kserve/kserve/pkg/kernelcache/config"
 	"github.com/kserve/kserve/pkg/kernelcache/nodegroup"
-	"github.com/kserve/kserve/pkg/kernelcache/podconfig"
 )
 
 // KernelCacheReconciler prepares KernelCache artifacts on the selected nodes
@@ -99,11 +98,6 @@ func (r *KernelCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 	if !config.Enabled {
 		return ctrl.Result{}, r.updateStatus(ctx, kernelCache, v1alpha1.KernelCacheStatePending, 0, reasonFeatureDisabled, "kernel cache is disabled in inferenceservice-config", mountType)
-	}
-	if mountType == v1alpha1.KernelCacheMountTypeExtract {
-		if err := podconfig.ValidatePullRegistry(config.Registry); err != nil {
-			return ctrl.Result{}, r.updateStatus(ctx, kernelCache, v1alpha1.KernelCacheStateError, 0, reasonConfigError, err.Error(), mountType)
-		}
 	}
 	verified, err := r.reconcileArtifactVerification(ctx, kernelCache, config)
 	if err != nil {

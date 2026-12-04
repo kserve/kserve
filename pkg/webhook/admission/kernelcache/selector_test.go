@@ -508,7 +508,7 @@ func TestSelectKernelCacheExtractSkipsMultipleOCIPaths(t *testing.T) {
 	require.True(t, cacheMountTypeAllowsUse(&cache, &v1beta1.KernelCacheConfig{DefaultMountType: string(v1alpha1.KernelCacheMountTypeOCI)}))
 }
 
-func TestSelectKernelCacheExtractSkipsServiceAccountTokenRegistry(t *testing.T) {
+func TestSelectKernelCacheExtractAllowsServiceAccountTokenRegistry(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, v1alpha1.AddToScheme(scheme))
 	pod := selectionPod("registry.example/vllm@sha256:" + strings.Repeat("b", 64))
@@ -517,7 +517,6 @@ func TestSelectKernelCacheExtractSkipsServiceAccountTokenRegistry(t *testing.T) 
 	}
 	requested, err := identityForPod(pod, pod.Annotations[constants.StorageInitializerSourceUriInternalAnnotationKey])
 	require.NoError(t, err)
-	// Ready before the registry switched to serviceAccountToken auth.
 	cache := readyCache("extract-cache", requested)
 	cache.Spec.MountType = v1alpha1.KernelCacheMountTypeExtract
 	mutator := &PodMutator{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(&cache).Build()}
@@ -535,8 +534,9 @@ func TestSelectKernelCacheExtractSkipsServiceAccountTokenRegistry(t *testing.T) 
 
 	selection, found, err := mutator.findKernelCacheSelectionWithConfig(context.Background(), pod, tokenConfig)
 	require.NoError(t, err)
-	require.False(t, found)
-	require.Nil(t, selection)
+	require.True(t, found)
+	require.NotNil(t, selection)
+	require.Equal(t, "extract-cache", selection.cache.Name)
 
 	ociCache := cache.DeepCopy()
 	ociCache.Spec.MountType = v1alpha1.KernelCacheMountTypeOCI

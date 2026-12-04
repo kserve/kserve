@@ -17,6 +17,7 @@ limitations under the License.
 package kernelcache
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -26,6 +27,7 @@ import (
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
 	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
 	"github.com/kserve/kserve/pkg/constants"
+	"github.com/kserve/kserve/pkg/kernelcache/registryauth"
 )
 
 func TestInjectKernelCacheMountResolvesOptionalContainerPath(t *testing.T) {
@@ -259,7 +261,14 @@ func TestInjectKernelCacheMountExtractorUsesRegistryConfig(t *testing.T) {
 
 	extractor := pod.Spec.InitContainers[0]
 	require.Equal(t, kernelCacheExtractorName, extractor.Name)
-	require.Equal(t, []corev1.EnvVar{{Name: "MCV_REGISTRY_CA_FILE", Value: "/var/run/secrets/mcv-registry/ca.crt"}}, extractor.Env)
+	accessSecretName := pod.Annotations[registryauth.AccessSecretAnnotation]
+	require.True(t, strings.HasPrefix(accessSecretName, registryauth.AccessNamePrefix), "annotation %q", accessSecretName)
+	require.Greater(t, len(accessSecretName), len(registryauth.AccessNamePrefix))
+	require.Equal(t, []corev1.EnvVar{
+		{Name: "MCV_REGISTRY_ACCESS_FILE", Value: "/var/run/secrets/mcv-registry/access.json"},
+		{Name: "MCV_REGISTRY_ALLOWED_ENDPOINT", Value: "registry.example:5000"},
+		{Name: "MCV_REGISTRY_CA_FILE", Value: "/var/run/secrets/mcv-registry/ca.crt"},
+	}, extractor.Env)
 	require.Contains(t, extractor.VolumeMounts, corev1.VolumeMount{Name: "mcv-registry-access", MountPath: "/var/run/secrets/mcv-registry", ReadOnly: true})
 	var registry *corev1.Volume
 	for i := range pod.Spec.Volumes {
@@ -268,8 +277,9 @@ func TestInjectKernelCacheMountExtractorUsesRegistryConfig(t *testing.T) {
 		}
 	}
 	require.NotNil(t, registry)
-	require.Len(t, registry.Projected.Sources, 1)
-	require.Equal(t, "registry-ca", registry.Projected.Sources[0].ConfigMap.Name)
+	require.Len(t, registry.Projected.Sources, 2)
+	require.Equal(t, accessSecretName, registry.Projected.Sources[0].Secret.Name)
+	require.Equal(t, "registry-ca", registry.Projected.Sources[1].ConfigMap.Name)
 
 	linker := pod.Spec.InitContainers[1]
 	require.Empty(t, linker.Env)

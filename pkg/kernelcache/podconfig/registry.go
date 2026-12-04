@@ -49,7 +49,7 @@ func ApplyCaptureRegistry(pod *corev1.PodSpec, container *corev1.Container, cfg 
 			return errors.New("registry.endpoint must be a registry host with optional port")
 		}
 		if secretName == "" {
-			return errors.New("capture registry access Secret name is required")
+			return errors.New("registry access Secret name is required")
 		}
 		sources = append(sources, corev1.VolumeProjection{Secret: &corev1.SecretProjection{
 			LocalObjectReference: corev1.LocalObjectReference{Name: secretName}, Optional: ptr.To(true),
@@ -113,24 +113,17 @@ func ApplyCaptureRegistry(pod *corev1.PodSpec, container *corev1.Container, cfg 
 	return nil
 }
 
-// ValidatePullRegistry reports whether an in-pod MCV pull can authenticate to
-// the configured registry. The extractor runs under the workload Pod's
-// ServiceAccount and no pull access Secret is minted for it, so a registry that
-// requires serviceAccountToken credentials would leave the Pod failing its init
-// container instead of starting without the cache.
-func ValidatePullRegistry(cfg v1beta1.KernelCacheRegistryConfig) error {
-	if cfg.Auth.Type == v1beta1.KernelCacheRegistryAuthTypeServiceAccountToken {
-		return fmt.Errorf("extract mount type does not support registry.auth.type %s yet; use mountType oci for this registry", v1beta1.KernelCacheRegistryAuthTypeServiceAccountToken)
+// ApplyPullRegistry configures an in-pod MCV pull, such as the extractor init
+// container. Besides the registry CA bundle and insecure setting, a registry
+// that uses serviceAccountToken authentication gets the Pod-scoped pull access
+// Secret named by secretName, which the controller fills with a short-lived
+// pull token. An empty secretName leaves pull credentials to the default
+// keychain.
+func ApplyPullRegistry(pod *corev1.PodSpec, container *corev1.Container, cfg v1beta1.KernelCacheRegistryConfig, secretName string) error {
+	if secretName == "" {
+		cfg.Auth = v1beta1.KernelCacheRegistryAuth{}
 	}
-	return nil
-}
-
-// ApplyPullRegistry mounts the registry CA bundle and insecure setting for an
-// MCV pull. Deferred registry access Secrets are minted per capture, so pulls
-// keep using the default keychain for credentials.
-func ApplyPullRegistry(pod *corev1.PodSpec, container *corev1.Container, cfg v1beta1.KernelCacheRegistryConfig) error {
-	cfg.Auth = v1beta1.KernelCacheRegistryAuth{}
-	return ApplyCaptureRegistry(pod, container, cfg, "")
+	return ApplyCaptureRegistry(pod, container, cfg, secretName)
 }
 
 func registryEnvToAdd(container *corev1.Container, env []corev1.EnvVar) ([]corev1.EnvVar, error) {

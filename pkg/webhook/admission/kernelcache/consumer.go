@@ -26,6 +26,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/util/uuid"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
@@ -33,6 +34,7 @@ import (
 	"github.com/kserve/kserve/pkg/constants"
 	kernelcacheutil "github.com/kserve/kserve/pkg/kernelcache"
 	"github.com/kserve/kserve/pkg/kernelcache/podconfig"
+	"github.com/kserve/kserve/pkg/kernelcache/registryauth"
 )
 
 const (
@@ -349,8 +351,24 @@ func addKernelCacheExtractor(pod *corev1.Pod, kernelCache *v1alpha1.KernelCache,
 		}},
 	}
 	if cfg != nil {
-		if err := podconfig.ApplyPullRegistry(&pod.Spec, &extractor, cfg.Registry); err != nil {
+		accessSecretName := ""
+		if cfg.Registry.Auth.Type == v1beta1.KernelCacheRegistryAuthTypeServiceAccountToken {
+			// The Pod has no UID yet at admission, so the Pod-scoped pull access
+			// Secret gets a random name that the controller creates once the Pod
+			// exists. The Secret is owned by the Pod for garbage collection.
+			accessSecretName = pod.Annotations[registryauth.AccessSecretAnnotation]
+			if accessSecretName == "" {
+				accessSecretName = registryauth.AccessNamePrefix + string(uuid.NewUUID())
+			}
+		}
+		if err := podconfig.ApplyPullRegistry(&pod.Spec, &extractor, cfg.Registry, accessSecretName); err != nil {
 			return err
+		}
+		if accessSecretName != "" {
+			if pod.Annotations == nil {
+				pod.Annotations = map[string]string{}
+			}
+			pod.Annotations[registryauth.AccessSecretAnnotation] = accessSecretName
 		}
 	}
 	pod.Spec.InitContainers = append([]corev1.Container{extractor}, pod.Spec.InitContainers...)
