@@ -395,6 +395,10 @@ async def test_bloom_completion_streaming(bloom_model: HuggingfaceGenerativeMode
         ([[7, 7, 7, 1, 2, 0], [7, 7, 7, 1, 2, 3]], 0, [True, False]),
         ([[7, 7, 7, 1, 2, 3]], [0, 3], [True]),
         ([[7, 7, 7, 1, 2, 3]], None, [False]),
+        # EOS id only in the prompt, none generated
+        ([[0, 7, 7, 1, 2, 4]], 0, [False]),
+        ([[0, 3, 7, 1, 2, 4]], [0, 3], [False]),
+        ([[0, 7, 7, 1, 2, 4], [0, 7, 7, 1, 2, 0]], 0, [False, True]),
     ],
 )
 def test_eos_reached_ignores_prompt(outputs, eos_token_id, expected):
