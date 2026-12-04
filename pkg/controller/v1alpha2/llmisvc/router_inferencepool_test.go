@@ -119,8 +119,12 @@ func TestMultiPortPoolCannotUseLegacyReadiness(t *testing.T) {
 // gateway to wait for. Every kind of pool has to follow the same rule.
 func TestInferencePoolReadinessWithoutRoute(t *testing.T) {
 	const ns = "test-ns"
-	accepted := func(gateway string) parentVerdict { return parentVerdict{gateway, metav1.ConditionTrue} }
-	rejected := func(gateway string) parentVerdict { return parentVerdict{gateway, metav1.ConditionFalse} }
+	accepted := func(gateway string) parentVerdict {
+		return parentVerdict{gateway: gateway, accepted: metav1.ConditionTrue}
+	}
+	rejected := func(gateway string) parentVerdict {
+		return parentVerdict{gateway: gateway, accepted: metav1.ConditionFalse}
+	}
 
 	tests := []struct {
 		name    string
@@ -148,6 +152,20 @@ func TestInferencePoolReadinessWithoutRoute(t *testing.T) {
 			name:       "not ready when an attached ref rejects the pool",
 			refs:       []string{"a", "b"},
 			parents:    []parentVerdict{accepted("a"), rejected("b")},
+			wantStatus: corev1.ConditionFalse,
+			wantReason: "InferencePoolNotReady",
+		},
+		{
+			name:       "not ready while an attached ref has not set Accepted",
+			refs:       []string{"a", "b"},
+			parents:    []parentVerdict{accepted("a"), {gateway: "b"}},
+			wantStatus: corev1.ConditionFalse,
+			wantReason: "InferencePoolNotReady",
+		},
+		{
+			name:       "not ready when an attached ref accepted an older pool generation",
+			refs:       []string{"a", "b"},
+			parents:    []parentVerdict{accepted("a"), {gateway: "b", accepted: metav1.ConditionTrue, stale: true}},
 			wantStatus: corev1.ConditionFalse,
 			wantReason: "InferencePoolNotReady",
 		},
@@ -226,19 +244,7 @@ func TestInferencePoolReadinessWithoutRoute(t *testing.T) {
 				if !tt.route {
 					svc.Spec.Router.Route = nil
 				}
-				var resolved []ResolvedGateway
-				for _, name := range tt.refs {
-					if svc.Spec.Router.Gateway == nil {
-						svc.Spec.Router.Gateway = &v1alpha2.GatewaySpec{}
-					}
-					svc.Spec.Router.Gateway.Refs = append(svc.Spec.Router.Gateway.Refs, v1alpha2.GatewayObjectReference{
-						UntypedObjectReference: v1alpha2.UntypedObjectReference{Name: gwapiv1.ObjectName(name), Namespace: ns},
-					})
-					resolved = append(resolved, ResolvedGateway{
-						Gateway:   &gwapiv1.Gateway{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}},
-						ParentRef: gwapiv1.ParentReference{Name: gwapiv1.ObjectName(name)},
-					})
-				}
+				resolved := addGatewayRefs(svc, ns, tt.refs...)
 
 				require.NoError(t, r.EvaluateInferencePoolConditions(t.Context(), svc, resolved))
 
@@ -255,6 +261,121 @@ func TestInferencePoolReadinessWithoutRoute(t *testing.T) {
 			})
 		}
 	}
+}
+
+// Without a route, a managed single-port pool has a v1 and a v1alpha2 copy, and KServe cannot
+// tell which copy each gateway serves. Every listing of a referenced gateway counts, on either
+// copy, so a gateway rejecting one copy is not hidden by another gateway accepting the other.
+func TestInferencePoolReadinessWithoutRouteAcrossPoolVersions(t *testing.T) {
+	const ns = "test-ns"
+	accepted := func(gateway string) parentVerdict {
+		return parentVerdict{gateway: gateway, accepted: metav1.ConditionTrue}
+	}
+	rejected := func(gateway string) parentVerdict {
+		return parentVerdict{gateway: gateway, accepted: metav1.ConditionFalse}
+	}
+
+	tests := []struct {
+		name         string
+		v1, v1alpha2 []parentVerdict
+		wantStatus   corev1.ConditionStatus
+		wantReason   string
+	}{
+		{
+			name:       "ready when each ref accepts the copy it attaches",
+			v1:         []parentVerdict{accepted("a")},
+			v1alpha2:   []parentVerdict{accepted("b")},
+			wantStatus: corev1.ConditionTrue,
+		},
+		{
+			name:       "not ready when a ref rejects the v1alpha2 copy",
+			v1:         []parentVerdict{accepted("a")},
+			v1alpha2:   []parentVerdict{rejected("b")},
+			wantStatus: corev1.ConditionFalse,
+			wantReason: "InferencePoolNotReady",
+		},
+		{
+			name:       "not ready when a ref rejects the v1 copy",
+			v1:         []parentVerdict{rejected("a")},
+			v1alpha2:   []parentVerdict{accepted("b")},
+			wantStatus: corev1.ConditionFalse,
+			wantReason: "InferencePoolNotReady",
+		},
+		{
+			name:       "not ready when one gateway rejects one of the two copies it lists",
+			v1:         []parentVerdict{accepted("a")},
+			v1alpha2:   []parentVerdict{rejected("a")},
+			wantStatus: corev1.ConditionFalse,
+			wantReason: "InferencePoolNotReady",
+		},
+		{
+			name:       "ready when one gateway accepts both copies",
+			v1:         []parentVerdict{accepted("a")},
+			v1alpha2:   []parentVerdict{accepted("a")},
+			wantStatus: corev1.ConditionTrue,
+		},
+		{
+			name:       "ignores a rejection from an unreferenced gateway",
+			v1:         []parentVerdict{accepted("a")},
+			v1alpha2:   []parentVerdict{rejected("old")},
+			wantStatus: corev1.ConditionTrue,
+		},
+		{
+			name:       "waits when neither copy lists a ref",
+			v1:         []parentVerdict{accepted("old")},
+			wantStatus: corev1.ConditionFalse,
+			wantReason: "WaitingForGateway",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			scheme := runtime.NewScheme()
+			require.NoError(t, igwapi.Install(scheme))
+			require.NoError(t, igwapiv1alpha2.Install(scheme))
+			v1Copy := v1Pool("test-llm-inference-pool")(tt.v1)
+			v1Copy.SetNamespace(ns)
+			v1alpha2Copy := v1alpha2Pool("test-llm-inference-pool")(tt.v1alpha2)
+			v1alpha2Copy.SetNamespace(ns)
+			r := &LLMISVCReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(v1Copy, v1alpha2Copy).Build()}
+
+			svc := invalidRouteService()
+			svc.Spec.Router.Scheduler = managedPoolScheduler(8000)
+			svc.Spec.Router.Route = nil
+			resolved := addGatewayRefs(svc, ns, "a", "b")
+
+			require.NoError(t, r.EvaluateInferencePoolConditions(t.Context(), svc, resolved))
+
+			cond := svc.Status.GetCondition(v1alpha2.InferencePoolReady)
+			require.NotNil(t, cond)
+			require.Equal(t, tt.wantStatus, cond.Status, cond.Message)
+			if tt.wantStatus == corev1.ConditionFalse {
+				require.Equal(t, tt.wantReason, cond.Reason)
+			}
+			if tt.wantReason == "InferencePoolNotReady" {
+				require.Contains(t, cond.Message, `Accepted="False"`, "the rejection must be surfaced")
+			}
+		})
+	}
+}
+
+// addGatewayRefs adds a spec.router.gateway.refs entry per name and returns the gateways
+// the resolver would produce for them.
+func addGatewayRefs(svc *v1alpha2.LLMInferenceService, ns string, names ...string) []ResolvedGateway {
+	resolved := make([]ResolvedGateway, 0, len(names))
+	for _, name := range names {
+		if svc.Spec.Router.Gateway == nil {
+			svc.Spec.Router.Gateway = &v1alpha2.GatewaySpec{}
+		}
+		svc.Spec.Router.Gateway.Refs = append(svc.Spec.Router.Gateway.Refs, v1alpha2.GatewayObjectReference{
+			UntypedObjectReference: v1alpha2.UntypedObjectReference{Name: gwapiv1.ObjectName(name), Namespace: gwapiv1.Namespace(ns)},
+		})
+		resolved = append(resolved, ResolvedGateway{
+			Gateway:   &gwapiv1.Gateway{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}},
+			ParentRef: gwapiv1.ParentReference{Name: gwapiv1.ObjectName(name)},
+		})
+	}
+	return resolved
 }
 
 // A service that waits for no gateway must still report a pool it cannot find.
@@ -277,19 +398,32 @@ func TestInferencePoolFetchErrorWithoutRouteOrRefs(t *testing.T) {
 	}
 }
 
+// testPoolGeneration is the generation of every pool these tests build.
+const testPoolGeneration = 2
+
 // parentVerdict is a gateway's Accepted status on a pool.
 type parentVerdict struct {
-	gateway  string
+	gateway string
+	// accepted is empty when the gateway has listed the pool but not set Accepted yet.
 	accepted metav1.ConditionStatus
+	// stale marks an Accepted condition observed for an older pool generation.
+	stale bool
 }
 
 func (p parentVerdict) conditions() []metav1.Condition {
-	return []metav1.Condition{{Type: string(igwapi.InferencePoolConditionAccepted), Status: p.accepted, Reason: "Test"}}
+	if p.accepted == "" {
+		return nil
+	}
+	observed := int64(testPoolGeneration)
+	if p.stale {
+		observed--
+	}
+	return []metav1.Condition{{Type: string(igwapi.InferencePoolConditionAccepted), Status: p.accepted, Reason: "Test", ObservedGeneration: observed}}
 }
 
 func v1Pool(name string) func([]parentVerdict) client.Object {
 	return func(parents []parentVerdict) client.Object {
-		pool := &igwapi.InferencePool{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		pool := &igwapi.InferencePool{ObjectMeta: metav1.ObjectMeta{Name: name, Generation: testPoolGeneration}}
 		for _, p := range parents {
 			pool.Status.Parents = append(pool.Status.Parents, igwapi.ParentStatus{
 				ParentRef: igwapi.ParentReference{Name: igwapi.ObjectName(p.gateway)}, Conditions: p.conditions(),
@@ -301,7 +435,7 @@ func v1Pool(name string) func([]parentVerdict) client.Object {
 
 func v1alpha2Pool(name string) func([]parentVerdict) client.Object {
 	return func(parents []parentVerdict) client.Object {
-		pool := &igwapiv1alpha2.InferencePool{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		pool := &igwapiv1alpha2.InferencePool{ObjectMeta: metav1.ObjectMeta{Name: name, Generation: testPoolGeneration}}
 		for _, p := range parents {
 			pool.Status.Parents = append(pool.Status.Parents, igwapiv1alpha2.PoolStatus{
 				GatewayRef: igwapiv1alpha2.ParentGatewayReference{Name: igwapiv1alpha2.ObjectName(p.gateway)}, Conditions: p.conditions(),

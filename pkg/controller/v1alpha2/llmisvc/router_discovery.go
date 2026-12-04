@@ -854,16 +854,62 @@ func resolvedGatewayKeys(resolved []ResolvedGateway) []types.NamespacedName {
 	return keys
 }
 
-// attachedV1Gateways returns the gateways that appear among the pool's parents, whether
-// they accepted the pool or not.
-func attachedV1Gateways(pool *igwapi.InferencePool, gateways []types.NamespacedName) []types.NamespacedName {
-	attached := make([]types.NamespacedName, 0, len(gateways))
+// gatewaySet indexes gateway keys so that each pool parent is matched in constant time.
+func gatewaySet(gateways []types.NamespacedName) map[types.NamespacedName]struct{} {
+	set := make(map[types.NamespacedName]struct{}, len(gateways))
 	for _, gw := range gateways {
-		if hasMatchingV1PoolParent(gw, pool.Status.Parents, pool.Namespace) {
-			attached = append(attached, gw)
+		set[gw] = struct{}{}
+	}
+	return set
+}
+
+// poolAcceptance is what one copy of an InferencePool says about the gateways in scope.
+// It is built in a single pass over the copy's parents.
+type poolAcceptance struct {
+	// listed counts the parent entries that belong to gateways in scope.
+	listed int
+	// rejected is the Accepted condition of the first such entry that is not True for
+	// the pool's current generation.
+	rejected *metav1.Condition
+	// pending is set when such an entry has no Accepted condition yet.
+	pending bool
+}
+
+func (a *poolAcceptance) record(conditions []metav1.Condition, conditionType string, generation int64) {
+	a.listed++
+	cond := meta.FindStatusCondition(conditions, conditionType)
+	if cond == nil {
+		a.pending = true
+		return
+	}
+	stale := cond.ObservedGeneration > 0 && cond.ObservedGeneration < generation
+	if (cond.Status != metav1.ConditionTrue || stale) && a.rejected == nil {
+		a.rejected = cond
+	}
+}
+
+// accepted reports whether the copy lists a gateway in scope and every such entry accepts it.
+func (a *poolAcceptance) accepted() bool {
+	return a.listed > 0 && a.rejected == nil && !a.pending
+}
+
+// v1PoolAcceptance checks each parent of a v1 pool once against the gateways in scope.
+func v1PoolAcceptance(pool *igwapi.InferencePool, inScope map[types.NamespacedName]struct{}) poolAcceptance {
+	var a poolAcceptance
+	for _, parent := range pool.Status.Parents {
+		if _, ok := inScope[v1ParentKey(parent, pool.Namespace)]; ok {
+			a.record(parent.Conditions, string(igwapi.InferencePoolConditionAccepted), pool.Generation)
 		}
 	}
-	return attached
+	return a
+}
+
+func v1ParentKey(parent igwapi.ParentStatus, defaultNS string) types.NamespacedName {
+	key := types.NamespacedName{Name: string(parent.ParentRef.Name), Namespace: defaultNS}
+	if parent.ParentRef.Namespace != "" {
+		key.Namespace = string(parent.ParentRef.Namespace)
+	}
+	return key
 }
 
 // uniqueResolvedGateways keeps the first entry for each Gateway. A Gateway reached
