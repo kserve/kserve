@@ -23,10 +23,12 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
+	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/constants"
 )
 
@@ -112,6 +114,12 @@ func (l *LLMInferenceServiceConfigValidator) validate(ctx context.Context, confi
 	}
 
 	allErrs = append(allErrs, l.validateScheduler(config)...)
+	// A config may leave the base model name for the service to supply.
+	allErrs = append(allErrs, v1alpha2.ValidateLoRAAdapters(
+		convertLoRASpecToV1Alpha2(config.Spec.Model.LoRA),
+		ptr.Deref(config.Spec.Model.Name, ""),
+		field.NewPath("spec", "model", "lora"),
+	)...)
 
 	if len(allErrs) > 0 {
 		return apierrors.NewInvalid(

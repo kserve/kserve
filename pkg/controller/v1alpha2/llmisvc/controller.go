@@ -230,6 +230,22 @@ func (r *LLMISVCReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	logger.Info("Starting reconciliation")
 	original := &v1alpha2.LLMInferenceService{}
 	if err := r.Get(ctx, req.NamespacedName, original); err != nil {
+		if apierrors.IsNotFound(err) {
+			if r.APIReader == nil {
+				forgetAdapterLifecycleStateByKey(req.NamespacedName)
+			} else {
+				current := &v1alpha2.LLMInferenceService{}
+				readerErr := r.APIReader.Get(ctx, req.NamespacedName, current)
+				switch {
+				case apierrors.IsNotFound(readerErr):
+					forgetAdapterLifecycleStateByKey(req.NamespacedName)
+				case readerErr != nil:
+					return ctrl.Result{}, fmt.Errorf("failed to confirm LLMInferenceService after cached NotFound: %w", readerErr)
+				default:
+					forgetAdapterLifecycleStateIfUIDChanged(req.NamespacedName, current.UID)
+				}
+			}
+		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
@@ -244,6 +260,7 @@ func (r *LLMISVCReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		}
 	} else {
 		// Resource is being deleted, perform cleanup
+		forgetAdapterLifecycleState(original)
 		logger.Info("Marked for deletion, finalizing resources")
 		if controllerutil.ContainsFinalizer(original, finalizerName) {
 			done, cleanupErr := r.finalize(ctx, original)
@@ -286,6 +303,7 @@ func (r *LLMISVCReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	cleanupErr := r.reconcileTerminatingGroupBackends(ctx, resource)
 	reconcileErr := r.reconcile(ctx, resource)
 	reconciler.PostProcessReconcile(ctx, resource, original)
+	adapterLifecycleResult := r.reconcileAdapterLifecycle(ctx, resource)
 
 	if err := errors.Join(cleanupErr, reconcileErr); err != nil {
 		logger.Error(err, "Failed to reconcile LLMInferenceService")
@@ -304,7 +322,11 @@ func (r *LLMISVCReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return ctrl.Result{}, fmt.Errorf("failed to clean up terminating group backends: %w", cleanupErr)
 	}
 
-	return ctrl.Result{}, reconcileErr
+	if reconcileErr != nil {
+		return ctrl.Result{}, reconcileErr
+	}
+
+	return adapterLifecycleResult, nil
 }
 
 // reconcile handles the core business logic of reconciling an LLMInferenceService

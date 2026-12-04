@@ -755,13 +755,13 @@ func loRASpec(t *testing.T, nameToURI ...string) v1alpha2.LLMInferenceServiceSpe
 	if err != nil {
 		t.Fatal(err)
 	}
-	adapters := make([]v1alpha2.LLMModelSpec, 0, len(nameToURI)/2)
+	adapters := make([]v1alpha2.LoRAAdapterSpec, 0, len(nameToURI)/2)
 	for i := 0; i < len(nameToURI); i += 2 {
 		uri, err := apis.ParseURL(nameToURI[i+1])
 		if err != nil {
 			t.Fatal(err)
 		}
-		adapters = append(adapters, v1alpha2.LLMModelSpec{Name: ptr.To(nameToURI[i]), URI: *uri})
+		adapters = append(adapters, v1alpha2.LoRAAdapterSpec{Name: ptr.To(nameToURI[i]), URI: *uri})
 	}
 	return v1alpha2.LLMInferenceServiceSpec{
 		Model: v1alpha2.LLMModelSpec{URI: *base, LoRA: &v1alpha2.LoRASpec{Adapters: adapters}},
