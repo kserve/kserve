@@ -1105,6 +1105,78 @@ func TestDataParallelPresetsWithoutParallelism(t *testing.T) {
 	}
 }
 
+// TestDataParallelLeaderOmitsStartRank guards the multi-node launch flags. The
+// leader is always data-parallel rank 0, and vLLM infers hybrid load balancing
+// from a non-headless process that passes a start rank, then rejects the
+// headless workers. Workers keep the flag.
+func TestDataParallelLeaderOmitsStartRank(t *testing.T) {
+	presetsDir := filepath.Join(kservetesting.ProjectRoot(), "config", "llmisvcconfig")
+
+	tests := []struct {
+		name           string
+		file           string
+		prefill        bool
+		dataLocal      int32
+		headlessWorker bool
+	}{
+		{name: "worker-data-parallel", file: "config-llm-worker-data-parallel.yaml", dataLocal: 1, headlessWorker: true},
+		{name: "decode-worker-data-parallel", file: "config-llm-decode-worker-data-parallel.yaml", dataLocal: 1, headlessWorker: true},
+		{name: "prefill-worker-data-parallel", file: "config-llm-prefill-worker-data-parallel.yaml", prefill: true, dataLocal: 1, headlessWorker: true},
+		// Two local ranks select the multi-port branch, which also used to pass
+		// the start rank to the leader.
+		{name: "decode-worker-data-parallel-multi-port", file: "config-llm-decode-worker-data-parallel-multi-port.yaml", dataLocal: 2},
+		{name: "prefill-worker-data-parallel-multi-port", file: "config-llm-prefill-worker-data-parallel-multi-port.yaml", prefill: true, dataLocal: 2},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := os.ReadFile(filepath.Clean(filepath.Join(presetsDir, tc.file)))
+			if err != nil {
+				t.Fatalf("read %s: %v", tc.file, err)
+			}
+			config := loadConfig(t, data, tc.file)
+
+			parallelism := &v1alpha2.ParallelismSpec{
+				Data:      ptr.To(2 * tc.dataLocal),
+				DataLocal: ptr.To(tc.dataLocal),
+			}
+			llmSvc := &v1alpha2.LLMInferenceService{
+				ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "ns"},
+				Spec: v1alpha2.LLMInferenceServiceSpec{
+					Model: v1alpha2.LLMModelSpec{Name: ptr.To("model")},
+				},
+			}
+			if tc.prefill {
+				llmSvc.Spec.Prefill = &v1alpha2.WorkloadSpec{Parallelism: parallelism}
+			} else {
+				llmSvc.Spec.Parallelism = parallelism
+			}
+
+			got, err := llmisvc.ReplaceVariables(llmSvc, config, &llmisvc.Config{})
+			if err != nil {
+				t.Fatalf("ReplaceVariables: %v", err)
+			}
+
+			leaderPod, workerPod := got.Spec.Template, got.Spec.Worker
+			if tc.prefill {
+				leaderPod, workerPod = got.Spec.Prefill.Template, got.Spec.Prefill.Worker
+			}
+			leaderCmd := strings.Join(findMainContainerForPresetTest(t, leaderPod.Containers).Command, " ")
+			workerCmd := strings.Join(findMainContainerForPresetTest(t, workerPod.Containers).Command, " ")
+
+			if strings.Contains(leaderCmd, "--data-parallel-start-rank") {
+				t.Error("leader must not pass --data-parallel-start-rank")
+			}
+			if !strings.Contains(workerCmd, "--data-parallel-start-rank") {
+				t.Error("worker must pass --data-parallel-start-rank")
+			}
+			if headless := strings.Contains(workerCmd, "--headless"); headless != tc.headlessWorker {
+				t.Errorf("worker --headless = %t, want %t", headless, tc.headlessWorker)
+			}
+		})
+	}
+}
+
 // TestPresetRenderingIsIndifferentToEmptyParallelism pins the invariant behind the
 // nil-safe parallelism guards: for every shipped preset, an unset parallelism block
 // must render exactly what an empty one renders.
