@@ -206,6 +206,12 @@ data:
         "memoryLimit": "{{ .Values.kserve.inferenceservice.resources.limits.memory }}",
         "memoryRequest": "{{ .Values.kserve.inferenceservice.resources.requests.memory }}"
       }
+      {{- with .Values.kserve.inferenceservice.serviceAnnotationDisallowedList }},
+      "serviceAnnotationDisallowedList": {{ toJson . }}
+      {{- end }}
+      {{- with .Values.kserve.inferenceservice.serviceLabelDisallowedList }},
+      "serviceLabelDisallowedList": {{ toJson . }}
+      {{- end }}
     }
 
   opentelemetryCollector: |-

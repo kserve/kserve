@@ -39,6 +39,8 @@ $ helm install kserve-localmodel-resources oci://ghcr.io/kserve/charts/kserve-lo
 | kserve.inferenceservice.resources.limits.memory | string | `"2Gi"` |  |
 | kserve.inferenceservice.resources.requests.cpu | string | `"1"` |  |
 | kserve.inferenceservice.resources.requests.memory | string | `"2Gi"` |  |
+| kserve.inferenceservice.serviceAnnotationDisallowedList | list | `[]` |  |
+| kserve.inferenceservice.serviceLabelDisallowedList | list | `[]` |  |
 | kserve.kernelcache.abandonedCapturePolicy | string | `"retain"` |  |
 | kserve.kernelcache.artifactSecurity.cert.signingProfileRef | string | `"kernelcache-signer"` |  |
 | kserve.kernelcache.artifactSecurity.cert.subjectRegexp | string | `"spiffe://kserve/kernelcache-signer"` |  |
