@@ -76,6 +76,7 @@ class V1beta1PredictorSpec(object):
         'lightgbm': 'V1beta1LightGBMSpec',
         'logger': 'V1beta1LoggerSpec',
         'max_replicas': 'int',
+        'min_ready_seconds': 'int',
         'min_replicas': 'int',
         'model': 'V1beta1ModelSpec',
         'name': 'str',
@@ -151,6 +152,7 @@ class V1beta1PredictorSpec(object):
         'lightgbm': 'lightgbm',
         'logger': 'logger',
         'max_replicas': 'maxReplicas',
+        'min_ready_seconds': 'minReadySeconds',
         'min_replicas': 'minReplicas',
         'model': 'model',
         'name': 'name',
@@ -196,7 +198,7 @@ class V1beta1PredictorSpec(object):
         'xgboost': 'xgboost'
     }
 
-    def __init__(self, active_deadline_seconds=None, affinity=None, annotations=None, auto_scaling=None, automount_service_account_token=None, batcher=None, canary_traffic_percent=None, container_concurrency=None, containers=None, deployment_strategy=None, dns_config=None, dns_policy=None, enable_service_links=None, ephemeral_containers=None, eviction_responders=None, host_aliases=None, host_ipc=None, host_network=None, host_pid=None, host_users=None, hostname=None, hostname_override=None, huggingface=None, image_pull_secrets=None, init_containers=None, labels=None, lightgbm=None, logger=None, max_replicas=None, min_replicas=None, model=None, name=None, node_name=None, node_selector=None, onnx=None, os=None, overhead=None, paddle=None, pmml=None, preemption_policy=None, priority=None, priority_class_name=None, pytorch=None, readiness_gates=None, resource_claims=None, resources=None, restart_policy=None, runtime_class_name=None, scale_metric=None, scale_metric_type=None, scale_target=None, scheduler_name=None, scheduling_gates=None, scheduling_group=None, security_context=None, service_account=None, service_account_name=None, set_hostname_as_fqdn=None, share_process_namespace=None, sklearn=None, storage_container_name=None, storage_uris=None, subdomain=None, tensorflow=None, termination_grace_period_seconds=None, timeout=None, tolerations=None, topology_spread_constraints=None, triton=None, volumes=None, worker_spec=None, xgboost=None, local_vars_configuration=None):  # noqa: E501
+    def __init__(self, active_deadline_seconds=None, affinity=None, annotations=None, auto_scaling=None, automount_service_account_token=None, batcher=None, canary_traffic_percent=None, container_concurrency=None, containers=None, deployment_strategy=None, dns_config=None, dns_policy=None, enable_service_links=None, ephemeral_containers=None, eviction_responders=None, host_aliases=None, host_ipc=None, host_network=None, host_pid=None, host_users=None, hostname=None, hostname_override=None, huggingface=None, image_pull_secrets=None, init_containers=None, labels=None, lightgbm=None, logger=None, max_replicas=None, min_ready_seconds=None, min_replicas=None, model=None, name=None, node_name=None, node_selector=None, onnx=None, os=None, overhead=None, paddle=None, pmml=None, preemption_policy=None, priority=None, priority_class_name=None, pytorch=None, readiness_gates=None, resource_claims=None, resources=None, restart_policy=None, runtime_class_name=None, scale_metric=None, scale_metric_type=None, scale_target=None, scheduler_name=None, scheduling_gates=None, scheduling_group=None, security_context=None, service_account=None, service_account_name=None, set_hostname_as_fqdn=None, share_process_namespace=None, sklearn=None, storage_container_name=None, storage_uris=None, subdomain=None, tensorflow=None, termination_grace_period_seconds=None, timeout=None, tolerations=None, topology_spread_constraints=None, triton=None, volumes=None, worker_spec=None, xgboost=None, local_vars_configuration=None):  # noqa: E501
         """V1beta1PredictorSpec - a model defined in OpenAPI"""  # noqa: E501
         if local_vars_configuration is None:
             local_vars_configuration = Configuration()
@@ -231,6 +233,7 @@ class V1beta1PredictorSpec(object):
         self._lightgbm = None
         self._logger = None
         self._max_replicas = None
+        self._min_ready_seconds = None
         self._min_replicas = None
         self._model = None
         self._name = None
@@ -334,6 +337,8 @@ class V1beta1PredictorSpec(object):
             self.logger = logger
         if max_replicas is not None:
             self.max_replicas = max_replicas
+        if min_ready_seconds is not None:
+            self.min_ready_seconds = min_ready_seconds
         if min_replicas is not None:
             self.min_replicas = min_replicas
         if model is not None:
@@ -1071,6 +1076,29 @@ class V1beta1PredictorSpec(object):
         """
 
         self._max_replicas = max_replicas
+
+    @property
+    def min_ready_seconds(self):
+        """Gets the min_ready_seconds of this V1beta1PredictorSpec.  # noqa: E501
+
+        Minimum number of seconds a newly created pod must be ready without any of its containers crashing before it is considered available, so a rollout keeps the old pod until then. Only applicable for raw deployment mode.  # noqa: E501
+
+        :return: The min_ready_seconds of this V1beta1PredictorSpec.  # noqa: E501
+        :rtype: int
+        """
+        return self._min_ready_seconds
+
+    @min_ready_seconds.setter
+    def min_ready_seconds(self, min_ready_seconds):
+        """Sets the min_ready_seconds of this V1beta1PredictorSpec.
+
+        Minimum number of seconds a newly created pod must be ready without any of its containers crashing before it is considered available, so a rollout keeps the old pod until then. Only applicable for raw deployment mode.  # noqa: E501
+
+        :param min_ready_seconds: The min_ready_seconds of this V1beta1PredictorSpec.  # noqa: E501
+        :type: int
+        """
+
+        self._min_ready_seconds = min_ready_seconds
 
     @property
     def min_replicas(self):

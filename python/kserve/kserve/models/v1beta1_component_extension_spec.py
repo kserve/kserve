@@ -56,6 +56,7 @@ class V1beta1ComponentExtensionSpec(object):
         'labels': 'dict(str, str)',
         'logger': 'V1beta1LoggerSpec',
         'max_replicas': 'int',
+        'min_ready_seconds': 'int',
         'min_replicas': 'int',
         'scale_metric': 'str',
         'scale_metric_type': 'str',
@@ -73,6 +74,7 @@ class V1beta1ComponentExtensionSpec(object):
         'labels': 'labels',
         'logger': 'logger',
         'max_replicas': 'maxReplicas',
+        'min_ready_seconds': 'minReadySeconds',
         'min_replicas': 'minReplicas',
         'scale_metric': 'scaleMetric',
         'scale_metric_type': 'scaleMetricType',
@@ -80,7 +82,7 @@ class V1beta1ComponentExtensionSpec(object):
         'timeout': 'timeout'
     }
 
-    def __init__(self, annotations=None, auto_scaling=None, batcher=None, canary_traffic_percent=None, container_concurrency=None, deployment_strategy=None, labels=None, logger=None, max_replicas=None, min_replicas=None, scale_metric=None, scale_metric_type=None, scale_target=None, timeout=None, local_vars_configuration=None):  # noqa: E501
+    def __init__(self, annotations=None, auto_scaling=None, batcher=None, canary_traffic_percent=None, container_concurrency=None, deployment_strategy=None, labels=None, logger=None, max_replicas=None, min_ready_seconds=None, min_replicas=None, scale_metric=None, scale_metric_type=None, scale_target=None, timeout=None, local_vars_configuration=None):  # noqa: E501
         """V1beta1ComponentExtensionSpec - a model defined in OpenAPI"""  # noqa: E501
         if local_vars_configuration is None:
             local_vars_configuration = Configuration()
@@ -95,6 +97,7 @@ class V1beta1ComponentExtensionSpec(object):
         self._labels = None
         self._logger = None
         self._max_replicas = None
+        self._min_ready_seconds = None
         self._min_replicas = None
         self._scale_metric = None
         self._scale_metric_type = None
@@ -120,6 +123,8 @@ class V1beta1ComponentExtensionSpec(object):
             self.logger = logger
         if max_replicas is not None:
             self.max_replicas = max_replicas
+        if min_ready_seconds is not None:
+            self.min_ready_seconds = min_ready_seconds
         if min_replicas is not None:
             self.min_replicas = min_replicas
         if scale_metric is not None:
@@ -329,6 +334,29 @@ class V1beta1ComponentExtensionSpec(object):
         """
 
         self._max_replicas = max_replicas
+
+    @property
+    def min_ready_seconds(self):
+        """Gets the min_ready_seconds of this V1beta1ComponentExtensionSpec.  # noqa: E501
+
+        Minimum number of seconds a newly created pod must be ready without any of its containers crashing before it is considered available, so a rollout keeps the old pod until then. Only applicable for raw deployment mode.  # noqa: E501
+
+        :return: The min_ready_seconds of this V1beta1ComponentExtensionSpec.  # noqa: E501
+        :rtype: int
+        """
+        return self._min_ready_seconds
+
+    @min_ready_seconds.setter
+    def min_ready_seconds(self, min_ready_seconds):
+        """Sets the min_ready_seconds of this V1beta1ComponentExtensionSpec.
+
+        Minimum number of seconds a newly created pod must be ready without any of its containers crashing before it is considered available, so a rollout keeps the old pod until then. Only applicable for raw deployment mode.  # noqa: E501
+
+        :param min_ready_seconds: The min_ready_seconds of this V1beta1ComponentExtensionSpec.  # noqa: E501
+        :type: int
+        """
+
+        self._min_ready_seconds = min_ready_seconds
 
     @property
     def min_replicas(self):
