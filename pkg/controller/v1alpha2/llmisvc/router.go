@@ -538,7 +538,6 @@ func (r *LLMISVCReconciler) updateRoutingStatus(ctx context.Context, llmSvc *v1a
 		}
 		discovered = append(discovered, urls...)
 	}
-	discovered = dedupeDiscoveredURLs(discovered)
 
 	if len(routes) > 0 {
 		if llmSvc.Status.Router == nil {

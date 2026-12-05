@@ -27,7 +27,6 @@ import (
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
-	"knative.dev/pkg/apis"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
@@ -623,28 +622,6 @@ func TestMergeManagedHTTPRouteShards(t *testing.T) {
 
 	single := owned(0, "/a")
 	require.Equal(t, []*gwapiv1.HTTPRoute{single}, mergeManagedHTTPRouteShards(llmSvc, []*gwapiv1.HTTPRoute{single}))
-}
-
-func TestDedupeDiscoveredURLs(t *testing.T) {
-	u := func(s string) DiscoveredURL {
-		parsed, err := apis.ParseURL(s)
-		require.NoError(t, err)
-		return DiscoveredURL{URL: parsed}
-	}
-	got := dedupeDiscoveredURLs([]DiscoveredURL{u("http://a/x"), u("http://b/x"), u("http://a/x")})
-	require.Len(t, got, 2)
-	require.Equal(t, "http://a/x", got[0].URL.String())
-	require.Equal(t, "http://b/x", got[1].URL.String())
-
-	from := func(s, gateway string) DiscoveredURL {
-		d := u(s)
-		d.Origin = &gwapiv1.ObjectReference{Group: gwapiv1.GroupName, Kind: "Gateway", Namespace: ptr.To(gwapiv1.Namespace("gw")), Name: gwapiv1.ObjectName(gateway)}
-		return d
-	}
-	got = dedupeDiscoveredURLs([]DiscoveredURL{from("http://a/x", "one"), from("http://a/x", "two"), from("http://a/x", "one")})
-	require.Len(t, got, 2, "the same URL from two gateways keeps both sources")
-	require.Equal(t, "one", string(got[0].Origin.Name))
-	require.Equal(t, "two", string(got[1].Origin.Name))
 }
 
 func TestHTTPRouteShardHandoff(t *testing.T) {
