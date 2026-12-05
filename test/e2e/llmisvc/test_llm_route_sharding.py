@@ -22,6 +22,9 @@ gateway orders rules across HTTPRoutes:
 * boundary tie: two rules that tie on precedence and do different things sit
   at the shard boundary; they must land in one HTTPRoute so list order still
   decides, and the gateway must keep serving the first one.
+* LoRA adapters past one HTTPRoute: a preset service whose adapters outgrow
+  one HTTPRoute and shrink back. Every model that is served before and after
+  an edit must keep answering through it, the pod roll included.
 * resharding under traffic: edits that move rules to other shards, back, and
   down to one HTTPRoute again. Each write of a shard lands on its own, so
   requests may fail while an edit is applied; once it is, every rule must be
@@ -35,22 +38,31 @@ the backend and any rewrite stay whatever the installed presets produce.
 import copy
 import json
 import os
+from urllib.parse import urlparse
 
 import pytest
+import requests
 from kserve import KServeClient, constants
 from kubernetes import client
 
 from .diagnostic import collect_diagnostics
-from .fixtures import inject_k8s_proxy
+from .fixtures import (
+    LORA_EXACT_STRATEGY_MAX_ADAPTERS,
+    LORA_PVC_STORAGE_NAME,
+    create_pvc,
+    inject_k8s_proxy,
+)
 from .logging import log_execution, logger
 from .test_llm_inference_service import (
     KSERVE_PLURAL_LLMINFERENCESERVICE,
+    MODEL_ROUTING_HEADER,
     TestCase,
     create_llmisvc,
     get_llm_service_url,
     get_llmisvc,
     get_managed_httproutes,
     maybe_delete_llmisvc,
+    publisher_model,
     wait_for,
     wait_for_llm_isvc_ready,
 )
@@ -74,6 +86,16 @@ RULES_PER_ROUTE = 16
 CUTOVER_DEADLINE = 60
 # Responses per probed rule once an edit is served; every one must be right.
 STABLE_SAMPLES = 50
+
+LORA_STRATEGY_ANNOTATION = "serving.kserve.io/lora-model-routing-strategy"
+# Exact routing gives v1-model-routing 8 matches per model and a rule holds 64,
+# so more adapters split it, and its two parts cannot share an HTTPRoute. With
+# two more, the /v1/messages matches of the last seven adapters move.
+LORA_GROWN = LORA_EXACT_STRATEGY_MAX_ADAPTERS + 2
+# An adapter edit rolls the workload, as the adapters are in its args.
+LORA_DEADLINE = 180
+# Copied from the response body by _report_model, so the traffic driver keeps it.
+SEEN_MODEL_HEADER = "x-kserve-e2e-model"
 
 pytestmark = pytest.mark.llmisvc_serial
 
@@ -494,3 +516,220 @@ def test_route_resharding_under_traffic(test_case, traffic_driver):
                 )
 
     _with_service(test_case, "3", body)
+
+
+def _report_model(response, *args, **kwargs):
+    try:
+        response.headers[SEEN_MODEL_HEADER] = response.json().get("model") or ""
+    except ValueError:
+        pass
+
+
+def _lora_spec(count):
+    adapters = [f"adapter-{i:02d}" for i in range(count)]
+    modules = [json.dumps({"name": a, "path": f"/mnt/lora/{a}"}) for a in adapters]
+    return {
+        "model": {
+            "lora": {
+                "adapters": [
+                    {"name": a, "uri": f"pvc://{LORA_PVC_STORAGE_NAME}/adapter"}
+                    for a in adapters
+                ]
+            }
+        },
+        # The controller adds vLLM's LoRA flags to the args, which the simulator
+        # refuses; it reads no flags after "--".
+        "template": {
+            "containers": [
+                {
+                    "name": "main",
+                    "command": [
+                        "/app/llm-d-inference-sim",
+                        *("--port", "8000", "--model", MODEL, "--mode", "random"),
+                        "--force-dummy-tokenizer",
+                        *("--max-loras", str(count), "--max-cpu-loras", str(count)),
+                        "{{ if .GlobalConfig.EnableTLS }}--ssl-certfile{{- end }}",
+                        "{{ if .GlobalConfig.EnableTLS }}/var/run/kserve/tls/tls.crt{{- end }}",
+                        "{{ if .GlobalConfig.EnableTLS }}--ssl-keyfile{{- end }}",
+                        "{{ if .GlobalConfig.EnableTLS }}/var/run/kserve/tls/tls.key{{- end }}",
+                        "--lora-modules",
+                        *modules,
+                        "--",
+                    ],
+                    # The preset's preStop hook runs /bin/sleep, which this image
+                    # lacks, so a replaced pod would stop while the gateway still
+                    # sends it requests. A second simulator never exits, so it holds
+                    # the pod for its grace period instead.
+                    "lifecycle": {
+                        "preStop": {
+                            "exec": {
+                                "command": [
+                                    "/app/llm-d-inference-sim",
+                                    *("--port", "8001", "--model", "drain"),
+                                ]
+                            }
+                        }
+                    },
+                }
+            ]
+        },
+    }
+
+
+@pytest.mark.cluster_cpu
+@pytest.mark.cluster_single_node
+@pytest.mark.llmd_simulator
+@pytest.mark.traffic
+@pytest.mark.parametrize(
+    "test_case",
+    [
+        TestCase(
+            base_refs=BASE_REFS,
+            before_test=[
+                lambda tc: create_pvc(LORA_PVC_STORAGE_NAME, namespace=tc.namespace)
+            ],
+        )
+    ],
+    indirect=True,
+)
+@log_execution
+def test_route_sharding_lora_adapters_past_one_route(test_case, traffic_driver):
+    """Models served before and after an adapter edit keep answering through it."""
+    namespace = test_case.llm_service.metadata.namespace
+    spec = _lora_spec(LORA_EXACT_STRATEGY_MAX_ADAPTERS)
+    spec["model"].update(uri=f"pvc://{LORA_PVC_STORAGE_NAME}/base", name=MODEL)
+    # The simulator reads nothing from the claim, but LoRA adapters need one.
+    spec["storageInitializer"] = {"enabled": True}
+    spec["annotations"] = {LORA_STRATEGY_ANNOTATION: "exact"}
+    test_case.llm_service.spec.update(spec)
+
+    def body(kserve_client, llm_service):
+        url = get_llm_service_url(kserve_client, llm_service)
+        root = "{0.scheme}://{0.netloc}".format(urlparse(url))
+        kept = f"adapter-{LORA_EXACT_STRATEGY_MAX_ADAPTERS - 1:02d}"
+        added = f"adapter-{LORA_GROWN - 1:02d}"
+        publisher = f"{root}/publishers/{namespace}/models/{MODEL}/v1/chat/completions"
+        # name: (url, model, routed by the model header). Growing moves the
+        # publisher path rules, and kept's /v1/messages match, to the second
+        # HTTPRoute; added's /v1/messages match only exists there.
+        targets = {
+            "base by header": (f"{root}/v1/chat/completions", MODEL, True),
+            "kept by header": (f"{root}/v1/messages", kept, True),
+            "kept by path": (f"{url}/v1/chat/completions", kept, False),
+            "base by path": (f"{url}/v1/chat/completions", MODEL, False),
+            "base by publisher path": (publisher, MODEL, False),
+            added: (f"{root}/v1/messages", added, True),
+        }
+        drivers = {}
+
+        def request(name):
+            target, model, by_header = targets[name]
+            header = {MODEL_ROUTING_HEADER: publisher_model(namespace, model)}
+            return {
+                "url": target,
+                "payload": {
+                    "model": model,
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "max_tokens": 1,
+                },
+                "headers": header if by_header else None,
+            }
+
+        def start(name):
+            session = requests.Session()
+            session.hooks["response"].append(_report_model)
+            drivers[name] = traffic_driver(
+                **request(name), session=session, rate=10, timeout=15.0, warmup=True
+            )
+
+        def edit(step, count, shards):
+            for driver in drivers.values():
+                driver.mark(step)
+            lora = _lora_spec(count)
+            kserve_client.api_instance.patch_namespaced_custom_object(
+                constants.KSERVE_GROUP,
+                llm_service.api_version.split("/")[1],
+                namespace,
+                KSERVE_PLURAL_LLMINFERENCESERVICE,
+                llm_service.metadata.name,
+                {"spec": lora},
+            )
+            command = lora["template"]["containers"][0]["command"]
+            modules = command[command.index("--lora-modules") :]
+            # Old pods do not know an added adapter, so it is asked for once the
+            # workload has rolled out; a removed one is not asked for at all.
+            asked = {*drivers, added} if count == LORA_GROWN else set(drivers)
+
+            def served():
+                routes = get_managed_httproutes(
+                    kserve_client, llm_service.metadata.name, namespace
+                )
+                assert len(routes) == shards, f"{len(routes)} HTTPRoutes, want {shards}"
+                _assert_status(kserve_client, llm_service, routes)
+                workload = kserve_client.app_api.read_namespaced_deployment(
+                    f"{llm_service.metadata.name}-kserve", namespace
+                )
+                main = next(
+                    c
+                    for c in workload.spec.template.spec.containers
+                    if c.name == "main"
+                )
+                rolled = workload.status
+                assert (
+                    main.command[-len(modules) :] == modules
+                    and rolled.observed_generation == workload.metadata.generation
+                    and rolled.updated_replicas
+                    == rolled.replicas
+                    == rolled.ready_replicas
+                ), (
+                    f"workload not rolled out: {rolled.updated_replicas}/{rolled.replicas} updated"
+                )
+                for name in sorted(asked) * 10:
+                    req = request(name)
+                    response = post_with_retry(
+                        req["url"],
+                        json_data=req["payload"],
+                        headers=req["headers"],
+                        timeout=10,
+                        retry_status_codes=(),
+                    )
+                    assert (
+                        response.status_code == 200
+                        and response.json().get("model") == targets[name][1]
+                    ), f"{name}: {response.status_code} {response.text[:200]}"
+
+            wait_for(served, timeout=LORA_DEADLINE, interval=2)
+            for driver in drivers.values():
+                driver.mark(f"{step}-served")
+            for driver in drivers.values():
+                driver.collect(STABLE_SAMPLES)
+
+        for name in list(targets)[:-1]:
+            start(name)
+        for driver in drivers.values():
+            driver.collect(STABLE_SAMPLES)
+        edit("grow", LORA_GROWN, 2)
+        start(added)
+        drivers[added].collect(STABLE_SAMPLES)
+        reports = {added: drivers.pop(added).stop()}
+        edit("shrink", LORA_EXACT_STRATEGY_MAX_ADAPTERS, 1)
+
+        reports.update({name: driver.stop() for name, driver in drivers.items()})
+        failures = []
+        for name, report in reports.items():
+            for phase in sorted(report.marks, key=report.marks.get):
+                logger.info(
+                    "%s, %s: %s", name, phase, dict(report.phase(phase).status_codes)
+                )
+            wrong = report.all.where(
+                lambda r, model=targets[name][1]: r.status != 200
+                or r.headers.get(SEEN_MODEL_HEADER) != model
+            )
+            if wrong.count:
+                failures.append(
+                    f"{name}: {wrong.count} not a 200 from {targets[name][1]}"
+                )
+                logger.info("%s\n%s", name, wrong.summary())
+        assert not failures, failures
+
+    _with_service(test_case, "4", body)
