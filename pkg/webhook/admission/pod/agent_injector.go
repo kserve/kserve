@@ -318,6 +318,7 @@ func (ag *AgentInjector) InjectAgent(pod *corev1.Pod) error {
 	var agentEnvs []corev1.EnvVar
 	queueProxyAvailable := false
 	transformerContainerIdx := -1
+	predictorContainerIdx := -1
 	componentPort := constants.InferenceServiceDefaultHttpPort
 	for idx, container := range pod.Spec.Containers {
 		if container.Name == "queue-proxy" {
@@ -332,6 +333,7 @@ func (ag *AgentInjector) InjectAgent(pod *corev1.Pod) error {
 		}
 
 		if container.Name == constants.InferenceServiceContainerName {
+			predictorContainerIdx = idx
 			if len(container.Ports) > 0 {
 				componentPort = strconv.Itoa(int(container.Ports[0].ContainerPort))
 			}
@@ -351,6 +353,12 @@ func (ag *AgentInjector) InjectAgent(pod *corev1.Pod) error {
 	agentReadinessProbePath := "/"
 	if !queueProxyAvailable {
 		readinessProbe := pod.Spec.Containers[0].ReadinessProbe
+		// If the predictor container is present, use its readiness probe. It
+		// is not necessarily first: a sidecar may precede it, so look it up
+		// by name instead of assuming index 0.
+		if predictorContainerIdx != -1 {
+			readinessProbe = pod.Spec.Containers[predictorContainerIdx].ReadinessProbe
+		}
 		// If the transformer container is present, use its readiness probe
 		if transformerContainerIdx != -1 {
 			readinessProbe = pod.Spec.Containers[transformerContainerIdx].ReadinessProbe
