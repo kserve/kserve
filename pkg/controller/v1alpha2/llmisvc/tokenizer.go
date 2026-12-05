@@ -22,6 +22,7 @@ import (
 	"maps"
 	"path"
 	"slices"
+	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -330,6 +331,11 @@ func (r *LLMISVCReconciler) expectedTokenizerDeployment(ctx context.Context, llm
 	modelPath := path.Join(constants.DefaultModelLocalMountPath, "base")
 	if err := r.attachModelArtifacts(ctx, existingServiceAccount, llmSvc, curr.Spec.Template.Spec, &d.Spec.Template.Spec, config, tokenizerDeploymentContainerName, modelPath, constants.LLMISVCSchedulerAttachesLoRA); err != nil {
 		return d, fmt.Errorf("failed to attach model artifacts to tokenizer deployment: %w", err)
+	}
+	// The standalone tokenizer's main container only needs tokenizer files.
+	init := utils.GetInitContainerWithName(&d.Spec.Template.Spec, constants.StorageInitializerContainerName)
+	if init != nil && len(init.Args) > 0 && strings.HasPrefix(init.Args[0], constants.MsURIPrefix) {
+		utils.AddEnvVars(init, []corev1.EnvVar{*tokenizerOnlyDownload.DeepCopy()})
 	}
 
 	log.FromContext(ctx).V(2).Info("Expected tokenizer deployment", "deployment", d)

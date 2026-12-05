@@ -537,7 +537,7 @@ func TestAttachHfModelArtifactDefaultEnv(t *testing.T) {
 			if tt.override != nil {
 				podSpec.InitContainers = []corev1.Container{{Name: constants.StorageInitializerContainerName, Env: tt.override}}
 			}
-			require.NoError(t, r.attachHfModelArtifact(t.Context(), tt.sa, llmSvc, modelUri, tt.curr, podSpec, storageConfig, credentialConfig, "main", constants.DefaultModelLocalMountPath))
+			require.NoError(t, r.attachHubModelArtifact(t.Context(), tt.sa, llmSvc, modelUri, tt.curr, podSpec, storageConfig, credentialConfig, "main", constants.DefaultModelLocalMountPath))
 
 			initContainer := utils.GetInitContainerWithName(podSpec, constants.StorageInitializerContainerName)
 			require.NotNil(t, initContainer)
