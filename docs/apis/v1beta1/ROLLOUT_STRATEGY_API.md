@@ -13,6 +13,7 @@ The `ComponentExtensionSpec` supports two approaches for rollout strategy config
 | Field | Type | Description | Required |
 |-------|------|-------------|----------|
 | `deploymentStrategy` | `appsv1.DeploymentStrategy` | Direct Kubernetes deployment strategy (highest priority) | No |
+| `minReadySeconds` | `int32` | Seconds a new pod must stay ready without a container crash before it counts as available, so a rollout keeps the old pod until then | No |
 
 ### Configuration Priority
 
@@ -125,6 +126,31 @@ spec:
       rollingUpdate:
         maxSurge: "0"          # Resource efficient
         maxUnavailable: "1"    # Allow one pod unavailable
+```
+
+## minReadySeconds Example
+
+`minReadySeconds` complements the availability mode above. With `maxUnavailable: "0"`, the Deployment controller terminates the old pod as soon as the new pod passes its readiness probe; a model that loads fine and only fails under its first real traffic is then marked available before it breaks. Holding the new pod for N seconds keeps the old one serving until the new one has proven itself. Standard mode only; Serverless mode rejects the field.
+
+```yaml
+apiVersion: serving.kserve.io/v1beta1
+kind: InferenceService
+metadata:
+  name: slow-starting-model
+  annotations:
+    serving.kserve.io/deploymentMode: "Standard"
+spec:
+  predictor:
+    minReadySeconds: 60        # keep the old pod for 60s after the new one is ready
+    model:
+      modelFormat:
+        name: sklearn
+      storageUri: "s3://my-bucket/model"
+    deploymentStrategy:
+      type: RollingUpdate
+      rollingUpdate:
+        maxUnavailable: "0"
+        maxSurge: "1"
 ```
 
 ## Example InferenceService (Using ConfigMap Defaults)
