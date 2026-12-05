@@ -1181,6 +1181,11 @@ class Storage(object):
             ms_snapshot_download(**kwargs)
         except MsHubError as e:
             raise_storage_error("ModelScope", uri, e, repo_id)
+        except requests.exceptions.HTTPError as e:
+            # modelscope_hub.compat re-raises NotExistError, AuthenticationError and
+            # PermissionDeniedError as requests.HTTPError; classify by the original.
+            cause = e.__cause__ if isinstance(e.__cause__, MsHubError) else e
+            raise_storage_error("ModelScope", uri, cause, repo_id)
 
         return temp_dir
 
