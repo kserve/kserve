@@ -161,6 +161,9 @@ func (r *LLMISVCReconciler) reconcileWorkload(ctx context.Context, llmSvc *v1alp
 	return nil
 }
 
+// workloadServicePort is the port exposed by the workload Service (see reconcileWorkloadService).
+const workloadServicePort int32 = 8000
+
 func (r *LLMISVCReconciler) reconcileWorkloadService(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, config *Config) error {
 	workloadServiceProtocol := "http"
 	if config != nil && config.EnableTLS {
@@ -193,10 +196,10 @@ func (r *LLMISVCReconciler) reconcileWorkloadService(ctx context.Context, llmSvc
 					Name:        workloadServiceProtocol,
 					Protocol:    corev1.ProtocolTCP,
 					AppProtocol: ptr.To(workloadServiceProtocol),
-					Port:        8000,
+					Port:        workloadServicePort,
 					TargetPort: intstr.IntOrString{
 						Type:   intstr.Int,
-						IntVal: 8000,
+						IntVal: workloadServicePort,
 					},
 				},
 			},
