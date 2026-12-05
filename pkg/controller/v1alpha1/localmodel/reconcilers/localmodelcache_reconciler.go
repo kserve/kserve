@@ -39,7 +39,6 @@ import (
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
 	"github.com/kserve/kserve/pkg/constants"
-	controllerutils "github.com/kserve/kserve/pkg/controller/v1alpha1/utils"
 	"github.com/kserve/kserve/pkg/localmodelcache"
 	"github.com/kserve/kserve/pkg/utils"
 )
@@ -113,15 +112,14 @@ func (c *LocalModelReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if err != nil {
 		return reconcile.Result{}, err
 	}
-	var reconcileErrs []error
 	previousNamespaces := consumerNamespaces(localModel.Status)
 
-	// Step 2 - Adds this model to LocalModelNode resources in the node group.
-	// The error is kept and returned at the end so the work queue retries the
-	// node update, while the volume reconciliation below still runs.
-	if err := ReconcileLocalModelNode(ctx, c.Client, c.Log, localModel, nil, nodeGroups, consumers); err != nil {
-		c.Log.Error(err, "failed to reconcile LocalModelNode")
-		reconcileErrs = append(reconcileErrs, err)
+	// Step 2 - Adds this model to LocalModelNode resources in the node group
+	// Kept from failing the whole reconcile, but returned at the end so a failed cleanup of a
+	// deleted node's LocalModelNodes is retried instead of waiting for the next event.
+	localModelNodeErr := ReconcileLocalModelNode(ctx, c.Client, c.Log, localModel, nil, nodeGroups, consumers)
+	if localModelNodeErr != nil {
+		c.Log.Error(localModelNodeErr, "failed to reconcile LocalModelNode")
 	}
 
 	// Step 3 - Creates PV & PVC for model download
@@ -147,13 +145,13 @@ func (c *LocalModelReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 	}
 
-	// Step 4 - Provision serving volumes independently of earlier errors.
-	if !localModelConfig.DisableVolumeManagement {
-		if err := ReconcileForIsvcs(ctx, c.Client, c.Clientset, c.Scheme, c.Log, localModel, nil, nodeGroups, defaultNodeGroup, consumers, previousNamespaces); err != nil {
-			reconcileErrs = append(reconcileErrs, err)
-		}
+	if localModelConfig.DisableVolumeManagement {
+		return ctrl.Result{}, localModelNodeErr
 	}
-	return ctrl.Result{}, errors.Join(reconcileErrs...)
+
+	// Step 4 - Creates PV & PVCs for namespaces with isvcs using this model
+	err = ReconcileForIsvcs(ctx, c.Client, c.Clientset, c.Scheme, c.Log, localModel, nil, nodeGroups, defaultNodeGroup, consumers, previousNamespaces)
+	return ctrl.Result{}, errors.Join(err, localModelNodeErr)
 }
 
 // Reconciles corresponding model cache CR when we found an update on an isvc
@@ -208,32 +206,25 @@ func (c *LocalModelReconciler) llmIsvcFunc(ctx context.Context, obj client.Objec
 // Given a node object, checks if it matches any node group CR, then reconcile all local models that has this node group to create download jobs.
 func (c *LocalModelReconciler) nodeFunc(ctx context.Context, obj client.Object) []reconcile.Request {
 	node := obj.(*corev1.Node)
-	requests := []reconcile.Request{}
 	models := &v1alpha1.LocalModelCacheList{}
 	if err := c.List(ctx, models); err != nil {
 		c.Log.Error(err, "list models error when reconciling nodes")
 		return []reconcile.Request{}
 	}
 
+	// A cache that still holds this node's record is reconciled even when the node matches none of
+	// its node groups, which is what a node de-labelled before deletion looks like. The reconcile
+	// prunes the record and, with it, the download Jobs of the node that is gone.
+	nodeRecord := modelsOfNodeRecord(ctx, c.Client, c.Log, node.Name)
+	requests := make([]reconcile.Request, 0, len(models.Items))
 	for _, model := range models.Items {
-		nodeGroup := &v1alpha1.LocalModelNodeGroup{}
-		nodeGroupNamespacedName := types.NamespacedName{Name: model.Spec.NodeGroups[0]}
-		if err := c.Get(ctx, nodeGroupNamespacedName, nodeGroup); err != nil {
-			c.Log.Info("get nodegroup failed", "name", model.Spec.NodeGroups[0])
+		key := types.NamespacedName{Name: model.Name}
+		if _, recorded := nodeRecord[key]; !recorded &&
+			!nodeMatchesAnyNodeGroup(ctx, c.Client, c.Log, model.Spec.NodeGroups, node) {
 			continue
 		}
-		matches, err := controllerutils.CheckNodeAffinity(&nodeGroup.Spec.PersistentVolumeSpec, *node)
-		if err != nil {
-			c.Log.Error(err, "checkNodeAffinity error", "node", node.Name)
-		}
-		if matches {
-			c.Log.Info("new node for model", "name", model.Name)
-			requests = append(requests, reconcile.Request{
-				NamespacedName: types.NamespacedName{
-					Name: model.Name,
-				},
-			})
-		}
+		c.Log.Info("new node for model", "name", model.Name)
+		requests = append(requests, reconcile.Request{NamespacedName: key})
 	}
 	return requests
 }
@@ -269,21 +260,6 @@ func (c *LocalModelReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		c.Log.Error(err, "Failed to get local model config during controller manager setup")
 		return err
 	}
-	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &corev1.PersistentVolumeClaim{}, OwnerKey, func(rawObj client.Object) []string {
-		pvc := rawObj.(*corev1.PersistentVolumeClaim)
-		owner := metav1.GetControllerOf(pvc)
-		if owner == nil {
-			return nil
-		}
-		if owner.APIVersion != APIGVStr || owner.Kind != ModelCacheCRName {
-			return nil
-		}
-
-		return []string{owner.Name}
-	}); err != nil {
-		return err
-	}
-
 	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &v1beta1.InferenceService{}, LocalModelKey, func(rawObj client.Object) []string {
 		isvc := rawObj.(*v1beta1.InferenceService)
 		if model, ok := isvc.GetLabels()[constants.LocalModelLabel]; ok {
@@ -349,8 +325,8 @@ func (c *LocalModelReconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 	controllerBuilder := ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha1.LocalModelCache{}).
-		Owns(&corev1.PersistentVolume{}).
-		Owns(&corev1.PersistentVolumeClaim{})
+		Owns(&corev1.PersistentVolume{}, builder.OnlyMetadata).
+		Owns(&corev1.PersistentVolumeClaim{}, builder.OnlyMetadata)
 
 	llmIsvcPredicates := predicate.Funcs{
 		UpdateFunc: func(e event.UpdateEvent) bool {
@@ -376,6 +352,13 @@ func (c *LocalModelReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		if hasLLMISvcCRD {
 			controllerBuilder.Watches(&v1alpha2.LLMInferenceService{}, handler.EnqueueRequestsFromMapFunc(c.llmIsvcFunc), builder.WithPredicates(llmIsvcPredicates))
 		}
+	}
+
+	// nodeFunc reads node groups on every Node event (once per cache, per
+	// node). Register the shared informer explicitly so those reads hit the
+	// cache instead of the API server under Node churn at scale.
+	if _, err := mgr.GetCache().GetInformer(context.Background(), &v1alpha1.LocalModelNodeGroup{}); err != nil {
+		return err
 	}
 
 	return controllerBuilder.

@@ -1636,6 +1636,19 @@ var _ = Describe("LocalModel cache deletion with missing node groups", func() {
 		return nodeGroup
 	}
 
+	createNodeRecord := func(ctx context.Context, record *v1alpha1.LocalModelNode) {
+		// Garbage collection must see the backing Node. With no group label,
+		// the manager will leave the test's model entries to the direct calls.
+		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: record.Name}}
+		Expect(k8sClient.Create(ctx, node)).To(Succeed())
+		DeferCleanup(deleteIfPresent, node)
+		Eventually(func() error {
+			return mgrClient.Get(ctx, ctrlclient.ObjectKeyFromObject(node), &corev1.Node{})
+		}, timeout, interval).Should(Succeed())
+		Expect(k8sClient.Create(ctx, record)).To(Succeed())
+		DeferCleanup(deleteIfPresent, record)
+	}
+
 	deleteAndWaitGone := func(ctx context.Context, obj ctrlclient.Object, key types.NamespacedName) {
 		Expect(k8sClient.Delete(ctx, obj)).Should(Succeed())
 		Eventually(func() bool {
@@ -1800,8 +1813,7 @@ var _ = Describe("LocalModel cache deletion with missing node groups", func() {
 				},
 			},
 		}
-		Expect(k8sClient.Create(ctx, localModelNode)).Should(Succeed())
-		DeferCleanup(deleteIfPresent, localModelNode)
+		createNodeRecord(ctx, localModelNode)
 
 		deleteAndWaitGone(ctx, cachedModel, types.NamespacedName{Name: modelName})
 
@@ -1898,8 +1910,7 @@ var _ = Describe("LocalModel cache deletion with missing node groups", func() {
 				{ModelName: "target", Namespace: "other-tenant", SourceModelUri: sourceModelUri, NodeGroup: "unused"},
 			}},
 		}
-		Expect(k8sClient.Create(ctx, node)).Should(Succeed())
-		DeferCleanup(deleteIfPresent, node)
+		createNodeRecord(ctx, node)
 
 		// A peer write lands between the read and the patch: the conflicting
 		// patch must be retried against the fresh state, not overwrite it.
@@ -1926,8 +1937,7 @@ var _ = Describe("LocalModel cache deletion with missing node groups", func() {
 			ObjectMeta: metav1.ObjectMeta{Name: nodeName},
 			Spec:       v1alpha1.LocalModelNodeSpec{LocalModels: []v1alpha1.LocalModelInfo{row}},
 		}
-		Expect(k8sClient.Create(ctx, node)).Should(Succeed())
-		DeferCleanup(deleteIfPresent, node)
+		createNodeRecord(ctx, node)
 
 		w := &interleavedNodeWriter{Client: k8sClient, name: nodeName, before: appendPeerEntry}
 		Expect(reconcilers.DeleteModelFromNode(ctx, k8sClient, w, logr.Discard(), nodeName, "target", "")).Should(HaveOccurred())
@@ -1953,9 +1963,7 @@ var _ = Describe("LocalModel cache deletion with missing node groups", func() {
 				{ModelName: "target", SourceModelUri: sourceModelUri, NodeGroup: "unused"},
 			}},
 		}
-		Expect(k8sClient.Create(ctx, node)).Should(Succeed())
-
-		DeferCleanup(deleteIfPresent, node)
+		createNodeRecord(ctx, node)
 		w := &interleavedNodeWriter{Client: k8sClient, name: nodeName, before: func(context.Context, types.NamespacedName, int) error {
 			return k8sClient.Delete(ctx, node)
 		}}
@@ -2006,9 +2014,8 @@ var _ = Describe("LocalModel cache deletion with missing node groups", func() {
 		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
 		DeferCleanup(deleteIfPresent, cache)
 
-		// The Ready core Node is visible only to the direct reconcile. The suite
-		// controller cannot populate the LocalModelNode ahead of either call.
-		// The LocalModelNode, both writes, and the conflict use the real API server.
+		// Only the direct reconcile sees the Node as ready and matching the
+		// group. The LocalModelNode writes still use the real API server.
 		nodeName := groupName + "-host"
 		control := clientWithReadyNode{Client: mgrClient, node: corev1.Node{
 			ObjectMeta: metav1.ObjectMeta{Name: nodeName, Labels: map[string]string{"node.kubernetes.io/instance-type": groupName}},
@@ -2023,8 +2030,7 @@ var _ = Describe("LocalModel cache deletion with missing node groups", func() {
 			initial = append(initial, old)
 		}
 		node := &v1alpha1.LocalModelNode{ObjectMeta: metav1.ObjectMeta{Name: nodeName}, Spec: v1alpha1.LocalModelNodeSpec{LocalModels: initial}}
-		Expect(k8sClient.Create(ctx, node)).To(Succeed())
-		DeferCleanup(deleteIfPresent, node)
+		createNodeRecord(ctx, node)
 
 		waitForVersion := func(obj ctrlclient.Object, version string) {
 			Eventually(func() string {
@@ -2099,8 +2105,8 @@ func (t faultInjectorTransport) RoundTrip(req *http.Request) (*http.Response, er
 	return t.rt.RoundTrip(req)
 }
 
-// clientWithReadyNode exposes one matching core Node only to the direct
-// reconcile. The manager and the test share the real LocalModelNode API.
+// clientWithReadyNode reports the test's backing Node as ready and matching
+// the group during direct reconciliation.
 type clientWithReadyNode struct {
 	ctrlclient.Client
 	node corev1.Node
