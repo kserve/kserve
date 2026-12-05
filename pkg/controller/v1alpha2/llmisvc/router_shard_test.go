@@ -17,8 +17,10 @@ limitations under the License.
 package llmisvc
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"slices"
 	"strconv"
 	"strings"
@@ -115,6 +117,169 @@ func TestShardHTTPRouteRules(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// randomRules returns rules that often share a prefix with another backend,
+// so order-dependent groups form and interleave, rules that fill shards, and
+// rules past 64 matches that split. Every rule has exact matches of its own,
+// so no two rules or chunks are equal.
+func randomRules(r *rand.Rand) []gwapiv1.HTTPRouteRule {
+	rules := make([]gwapiv1.HTTPRouteRule, 1+r.IntN(30))
+	for i := range rules {
+		rule := backendRule(fmt.Sprintf("/tie%d", r.IntN(4)), gwapiv1.PathMatchPathPrefix, fmt.Sprintf("b%d", r.IntN(3)))
+		unique := 1 + r.IntN(4)
+		switch r.IntN(10) {
+		case 0, 1, 2, 3:
+			rule.Matches, unique = nil, 1+r.IntN(64)
+		case 4, 5:
+			rule.Matches, unique = nil, 65+r.IntN(150)
+		}
+		for m := range unique {
+			rule.Matches = append(rule.Matches, gwapiv1.HTTPRouteMatch{Path: &gwapiv1.HTTPPathMatch{
+				Type: ptr.To(gwapiv1.PathMatchExact), Value: ptr.To(fmt.Sprintf("/r%d/%d", i, m)),
+			}})
+		}
+		if r.IntN(2) == 0 {
+			rule.Name = ptr.To(gwapiv1.SectionName(fmt.Sprintf("r%d", i)))
+		}
+		rules[i] = rule
+	}
+	return rules
+}
+
+// sequentialShardCount is the HTTPRoute count when each group goes to the
+// last shard or a new one, which is how the packer placed groups before a
+// named-chunk conflict left a shard open.
+func sequentialShardCount(split []gwapiv1.HTTPRouteRule, origins []int, groups [][]int) int {
+	count, ruleCount, matches, names := 1, 0, 0, map[int]bool{}
+	for _, group := range groups {
+		groupMatches, sharesName := 0, false
+		for _, i := range group {
+			groupMatches += ruleMatchCount(&split[i])
+			sharesName = sharesName || split[i].Name != nil && names[origins[i]]
+		}
+		if ruleCount > 0 && (sharesName || ruleCount+len(group) > httpRouteMaxRules || matches+groupMatches > httpRouteMaxTotalMatches) {
+			count, ruleCount, matches, names = count+1, 0, 0, map[int]bool{}
+		}
+		ruleCount, matches = ruleCount+len(group), matches+groupMatches
+		for _, i := range group {
+			names[origins[i]] = names[origins[i]] || split[i].Name != nil
+		}
+	}
+	return count
+}
+
+func TestPackHTTPRouteRulesProperties(t *testing.T) {
+	r := rand.New(rand.NewPCG(6391, 1)) //nolint:gosec // G404: a fixed seed keeps the cases reproducible
+	for c := range 500 {
+		rules := randomRules(r)
+		shards, _, err := packHTTPRouteRules(rules)
+		if err != nil {
+			continue // group errors: TestShardHTTPRouteRulesPrecedenceGroups
+		}
+		split, origins := splitOversizedRules(rules)
+		groups := orderDependentRuleGroups(split)
+		index := make(map[string]int, len(split))
+		shardOf := make([]int, len(split))
+		for i := range split {
+			b, _ := json.Marshal(split[i])
+			index[string(b)], shardOf[i] = i, -1
+		}
+		for s, shard := range shards {
+			assertWithinGatewayLimits(t, shard)
+			last := -1
+			for _, rule := range shard {
+				b, _ := json.Marshal(rule)
+				i := index[string(b)]
+				require.Equal(t, -1, shardOf[i], "case %d: rule %d placed twice", c, i)
+				require.Greater(t, i, last, "case %d: shard %d is out of list order", c, s)
+				shardOf[i], last = s, i
+			}
+		}
+		require.NotContains(t, shardOf, -1, "case %d: a rule was not placed", c)
+		for _, group := range groups {
+			for _, i := range group {
+				require.Equal(t, shardOf[group[0]], shardOf[i], "case %d: order-dependent rules %v split", c, group)
+			}
+		}
+		sequential := sequentialShardCount(split, origins, groups)
+		require.LessOrEqual(t, len(shards), sequential, "case %d: more HTTPRoutes than sequential placement", c)
+		if sequential == 1 {
+			require.Equal(t, [][]gwapiv1.HTTPRouteRule{split}, shards, "case %d: one HTTPRoute must keep list order", c)
+		}
+	}
+}
+
+func TestPackHTTPRouteRulesPlacement(t *testing.T) {
+	prefix := func(path string) gwapiv1.HTTPRouteMatch {
+		return gwapiv1.HTTPRouteMatch{Path: &gwapiv1.HTTPPathMatch{Type: ptr.To(gwapiv1.PathMatchPathPrefix), Value: ptr.To(path)}}
+	}
+	c := backendRule("/t1", gwapiv1.PathMatchPathPrefix, "c")
+	a, b := pathRule("a", 65), pathRule("b", 128)
+	a.BackendRefs[0].Name, b.BackendRefs[0].Name = "a", "b"
+	a.Matches[0], b.Matches[0], b.Matches[64] = prefix("/t2"), prefix("/t2"), prefix("/t1")
+	unnamed := func(sizes ...int) []gwapiv1.HTTPRouteRule {
+		rules := make([]gwapiv1.HTTPRouteRule, 0, len(sizes))
+		for i, size := range sizes {
+			rule := pathRule(fmt.Sprintf("r%d", i), size)
+			rule.Name = nil
+			rules = append(rules, rule)
+		}
+		return rules
+	}
+
+	for _, tt := range []struct {
+		name  string
+		rules []gwapiv1.HTTPRouteRule
+		want  [][]int
+	}{
+		// Rule 3 would fit in shard 0, but then growing rule 1 by one match
+		// would push it out again.
+		{name: "a group that overflows a shard closes it", rules: unnamed(64, 60, 10, 4), want: [][]int{{0, 1}, {2, 3}}},
+		// c ties with the second chunk of b, the first chunk of a with the
+		// first chunk of b, so that group skips shard 0 and the second chunk
+		// of a still goes there.
+		{name: "a group skipped for a named chunk leaves the shard open", rules: []gwapiv1.HTTPRouteRule{c, a, b}, want: [][]int{{0, 1, 2}, {1, 2}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, sources, err := packHTTPRouteRules(tt.rules)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, sources)
+		})
+	}
+}
+
+func TestPackHTTPRouteRulesLoRAChunkLeavesOtherRules(t *testing.T) {
+	// Exact LoRA routing gives v1-model-routing 8 matches per model, so from
+	// 8 adapters on it splits into chunks that cannot share an HTTPRoute. The
+	// other rules keep their HTTPRoute and rule index until the catch-all's
+	// matches no longer fit next to them, at 54 adapters.
+	layout := func(adapters int) map[string][2]int {
+		llmSvc := &v1alpha2.LLMInferenceService{
+			ObjectMeta: metav1.ObjectMeta{Name: "granite", Namespace: "team-a"},
+			Spec:       v1alpha2.LLMInferenceServiceSpec{Model: v1alpha2.LLMModelSpec{Name: ptr.To("ibm/granite-3"), LoRA: &v1alpha2.LoRASpec{}}},
+		}
+		for i := range adapters {
+			llmSvc.Spec.Model.LoRA.Adapters = append(llmSvc.Spec.Model.LoRA.Adapters, v1alpha2.LLMModelSpec{Name: ptr.To(fmt.Sprintf("adapter-%02d", i))})
+		}
+		rules := stripModalityRouteRules(renderShippedRouterRoute(t, llmSvc))
+		require.NoError(t, applyLoRAModelRouting(rules, llmSvc, &Config{ModelBasedRoutingHeaderName: modelRoutingTestHeader}))
+		shards, _, err := packHTTPRouteRules(rules)
+		require.NoError(t, err)
+		at := map[string][2]int{}
+		for s, shard := range shards {
+			for i, rule := range shard {
+				if name := string(ptr.Deref(rule.Name, "")); name != "v1-model-routing" {
+					at[name] = [2]int{s, i}
+				}
+			}
+		}
+		return at
+	}
+	want := layout(7)
+	for adapters := 8; adapters <= 53; adapters++ {
+		require.Equal(t, want, layout(adapters), "%d adapters", adapters)
 	}
 }
 

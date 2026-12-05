@@ -160,8 +160,34 @@ func packHTTPRouteRules(input []gwapiv1.HTTPRouteRule) ([][]gwapiv1.HTTPRouteRul
 		return false
 	}
 
-	var shards [][]int
-	current, matches, currentOrigins := []int(nil), 0, map[int]struct{}{}
+	// Groups are placed in list order, and a group that does not fit a shard
+	// closes it. A group that would add a second chunk of a named rule to a
+	// shard skips it and leaves it open for later groups. So when a rule such
+	// as v1-model-routing gains a chunk, only the chunk opens an HTTPRoute,
+	// and the rules after it keep their HTTPRoute and rule index rather than
+	// moving to the new HTTPRoute and back when the chunk goes. Envoy Gateway
+	// builds a cluster per rule index, so a rule index that an HTTPRoute gains
+	// or loses can answer 503 until the cluster is updated. Closing shards
+	// keeps a route without a split named rule packed as in list order. The
+	// cost: a rule placed in a skipped shard moves out when a rule before it
+	// in that shard grows past the limits. Groups do not depend on each
+	// other's order, so placing one ahead of an earlier group keeps precedence.
+	type shard struct {
+		indexes []int
+		matches int
+		origins map[int]struct{}
+		closed  bool
+	}
+	// sharesNamedRule reports whether s holds another chunk of a named rule
+	// of group. Two chunks of one rule within a group are rejected in the
+	// loop below before placement, so a membership check is enough.
+	sharesNamedRule := func(group []int, s *shard) bool {
+		return slices.ContainsFunc(group, func(i int) bool {
+			_, ok := s.origins[origins[i]]
+			return ok && rules[i].Name != nil
+		})
+	}
+	var shards []*shard
 	for _, group := range groups {
 		count := 0
 		for _, i := range group {
@@ -179,21 +205,33 @@ func packHTTPRouteRules(input []gwapiv1.HTTPRouteRule) ([][]gwapiv1.HTTPRouteRul
 				"for the %d matches per rule limit; give the rule fewer matches or no name; the stored routes keep serving",
 				ErrPreconditionNotMet, describeSourceRules(input, sourceIndexes(group, origins)), httpRouteMaxRuleMatches)
 		}
-		probe := maps.Clone(currentOrigins)
-		sharesRule := namedOrigins(group, probe)
-		if len(current) > 0 && (sharesRule || len(current)+len(group) > httpRouteMaxRules || matches+count > httpRouteMaxTotalMatches) {
-			shards = append(shards, current)
-			current, matches, currentOrigins = nil, 0, map[int]struct{}{}
+		var target *shard
+		for _, s := range shards {
+			if s.closed || sharesNamedRule(group, s) {
+				continue
+			}
+			if len(s.indexes)+len(group) <= httpRouteMaxRules && s.matches+count <= httpRouteMaxTotalMatches {
+				target = s
+				break
+			}
+			s.closed = true
 		}
-		current = append(current, group...)
-		matches += count
-		namedOrigins(group, currentOrigins)
+		if target == nil {
+			target = &shard{origins: map[int]struct{}{}}
+			shards = append(shards, target)
+		}
+		target.indexes = append(target.indexes, group...)
+		target.matches += count
+		namedOrigins(group, target.origins)
 	}
-	shards = append(shards, current)
+	if len(shards) == 0 {
+		shards = append(shards, &shard{})
+	}
 
 	out := make([][]gwapiv1.HTTPRouteRule, len(shards))
 	sources := make([][]int, len(shards))
-	for s, indexes := range shards {
+	for s, sh := range shards {
+		indexes := sh.indexes
 		// Keep the logical list order within a shard, where it breaks ties.
 		slices.Sort(indexes)
 		for _, i := range indexes {
@@ -1071,8 +1109,8 @@ func matchKey(m gwapiv1.HTTPRouteMatch) string {
 // mergeManagedHTTPRouteShards returns routes with the managed shards of
 // llmSvc's inline route replaced by one route holding all their rules, in
 // shard order, at the position of the first shard. The shards share
-// metadata, parentRefs and hostnames, so the merged route reads the same as
-// the logical route would. Other routes are returned unchanged.
+// metadata, parentRefs and hostnames, so the merged route holds the rules of
+// the logical route, in shard order. Other routes are returned unchanged.
 func mergeManagedHTTPRouteShards(llmSvc *v1alpha2.LLMInferenceService, routes []*gwapiv1.HTTPRoute) []*gwapiv1.HTTPRoute {
 	out := make([]*gwapiv1.HTTPRoute, 0, len(routes))
 	var shards []*gwapiv1.HTTPRoute
