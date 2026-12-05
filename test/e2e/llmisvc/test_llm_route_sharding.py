@@ -17,6 +17,8 @@
 Two behaviors that envtest cannot show, because they depend on how the
 gateway orders rules across HTTPRoutes:
 
+* cap at admission: an inline route that needs more HTTPRoutes than the cap
+  allows is refused when it is written, not admitted and left without a route.
 * boundary tie: two rules that tie on precedence and do different things sit
   at the shard boundary; they must land in one HTTPRoute so list order still
   decides, and the gateway must keep serving the first one.
@@ -31,6 +33,7 @@ the backend and any rewrite stay whatever the installed presets produce.
 """
 
 import copy
+import json
 import os
 
 import pytest
@@ -52,6 +55,7 @@ from .test_llm_inference_service import (
     wait_for_llm_isvc_ready,
 )
 from ..common.http_retry import post_with_retry
+from ..common.utils import KSERVE_NAMESPACE
 
 MAX_SHARDS_ANNOTATION = "serving.kserve.io/httproute-max-shards"
 RULE_HEADER = "x-kserve-e2e-rule"
@@ -165,7 +169,7 @@ def _tagged(template, tag, trailing_slash=None):
     return rule
 
 
-def _set_inline_rules(kserve_client, llm_service, route, rules):
+def _set_inline_rules(kserve_client, llm_service, route, rules, annotations=None):
     # Envoy Gateway builds a cluster per rule index and keeps the rule's name in it,
     # so renaming the rule at an index modifies that cluster. Envoy then waits up to
     # 15 s for it to warm and holds back every cluster added meanwhile, for every
@@ -178,6 +182,7 @@ def _set_inline_rules(kserve_client, llm_service, route, rules):
     ]
     body = {
         "spec": {
+            **({"annotations": annotations} if annotations else {}),
             "router": {
                 "route": {
                     "http": {
@@ -187,7 +192,7 @@ def _set_inline_rules(kserve_client, llm_service, route, rules):
                         }
                     }
                 }
-            }
+            },
         }
     }
     kserve_client.api_instance.patch_namespaced_custom_object(
@@ -270,7 +275,10 @@ def _completion(url):
 def _with_service(test_case, annotation, body):
     kserve_client = _kserve_client()
     llm_service = test_case.llm_service
-    llm_service.spec.setdefault("annotations", {})[MAX_SHARDS_ANNOTATION] = annotation
+    if annotation:
+        llm_service.spec.setdefault("annotations", {})[MAX_SHARDS_ANNOTATION] = (
+            annotation
+        )
     test_failed = False
     try:
         create_llmisvc(kserve_client, llm_service)
@@ -286,6 +294,65 @@ def _with_service(test_case, annotation, body):
         raise
     finally:
         maybe_delete_llmisvc(kserve_client, llm_service, test_failed)
+
+
+def _cluster_max_shards(kserve_client):
+    """httpRouteMaxShards from the cluster's ingress config, 1 when unset."""
+    cm = kserve_client.core_api.read_namespaced_config_map(
+        "inferenceservice-config", KSERVE_NAMESPACE
+    )
+    return int(json.loads(cm.data["ingress"]).get("httpRouteMaxShards", 1))
+
+
+@pytest.mark.cluster_cpu
+@pytest.mark.cluster_single_node
+@pytest.mark.llmd_simulator
+@pytest.mark.parametrize("test_case", [TestCase(base_refs=BASE_REFS)], indirect=True)
+@log_execution
+def test_route_sharding_cap_at_admission(test_case):
+    """Rules past the cap are refused at admission and admitted with a higher cap."""
+    cap = _cluster_max_shards(_kserve_client())
+    if cap >= 16:
+        pytest.skip(f"httpRouteMaxShards is {cap}, no annotation can raise it")
+
+    def body(kserve_client, llm_service):
+        route = _rendered_route(kserve_client, llm_service)
+        url = _service_url(kserve_client, llm_service)
+        template = route["spec"]["rules"][0]
+        # One rule more than cap HTTPRoutes hold: head opens shard 0, serving
+        # closes the last shard.
+        head = _tagged(_filler(template, 0), "head")
+        fillers = [_filler(template, i) for i in range(1, cap * RULES_PER_ROUTE)]
+        rules = [head, *fillers, _tagged(template, "serving")]
+
+        with pytest.raises(client.rest.ApiException) as refused:
+            _set_inline_rules(kserve_client, llm_service, route, rules)
+        assert refused.value.status == 422, refused.value
+        reason = f"httpRouteMaxShards in the inferenceservice-config ConfigMap allows {cap} HTTPRoutes"
+        assert reason in refused.value.body, refused.value.body
+
+        _set_inline_rules(
+            kserve_client,
+            llm_service,
+            route,
+            rules,
+            {MAX_SHARDS_ANNOTATION: str(cap + 1)},
+        )
+        _wait_for_shards(
+            kserve_client,
+            llm_service,
+            cap + 1,
+            lambda routes: _assert_status(kserve_client, llm_service, routes),
+        )
+        wait_for_llm_isvc_ready(kserve_client, llm_service)
+
+        def served_from_both_ends():
+            head_url = f"{url}/kserve-e2e-filler-00"
+            assert [_served_rule(head_url), _served_rule(url)] == ["head", "serving"]
+
+        wait_for(served_from_both_ends, timeout=CUTOVER_DEADLINE, interval=1)
+
+    _with_service(test_case, None, body)
 
 
 @pytest.mark.cluster_cpu
