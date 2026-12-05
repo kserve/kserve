@@ -31,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
+	"knative.dev/serving/pkg/apis/autoscaling"
 )
 
 func TestInvalidNameInSKLearnPredictor(t *testing.T) {
@@ -916,6 +917,37 @@ func TestCustomizeDeploymentStrategyUnsupportedForServerless(t *testing.T) {
 	validator := InferenceServiceValidator{}
 	warnings, err := validator.ValidateCreate(t.Context(), &isvc)
 	g.Expect(err).Should(gomega.MatchError("customizing deploymentStrategy is only supported for raw deployment mode"))
+	g.Expect(warnings).Should(gomega.BeEmpty())
+}
+
+func TestCustomizeMinReadySecondsUnsupportedForServerless(t *testing.T) {
+	g := gomega.NewGomegaWithT(t)
+	for name, annotations := range map[string]map[string]string{
+		"KPA": {autoscaling.ClassAnnotationKey: autoscaling.KPA},
+		"HPA": {autoscaling.ClassAnnotationKey: autoscaling.HPA},
+	} {
+		t.Run(name, func(t *testing.T) {
+			isvc := makeTestInferenceService()
+			isvc.Annotations = annotations
+			isvc.Spec.Predictor.PodSpec = PodSpec{ServiceAccountName: "test"}
+			isvc.Spec.Predictor.MinReadySeconds = ptr.To(int32(60))
+			validator := InferenceServiceValidator{}
+			warnings, err := validator.ValidateCreate(t.Context(), &isvc)
+			g.Expect(err).Should(gomega.MatchError("customizing minReadySeconds is only supported for raw deployment mode"))
+			g.Expect(warnings).Should(gomega.BeEmpty())
+		})
+	}
+}
+
+func TestCustomizeMinReadySecondsSupportedForRawDeployment(t *testing.T) {
+	g := gomega.NewGomegaWithT(t)
+	isvc := makeTestInferenceService()
+	isvc.Annotations = map[string]string{"serving.kserve.io/deploymentMode": "Standard"}
+	isvc.Spec.Predictor.PodSpec = PodSpec{ServiceAccountName: "test"}
+	isvc.Spec.Predictor.MinReadySeconds = ptr.To(int32(60))
+	validator := InferenceServiceValidator{}
+	warnings, err := validator.ValidateCreate(t.Context(), &isvc)
+	g.Expect(err).Should(gomega.Succeed())
 	g.Expect(warnings).Should(gomega.BeEmpty())
 }
 

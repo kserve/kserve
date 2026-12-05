@@ -987,6 +987,7 @@ func (p *Predictor) reconcileCanaryDeployments(ctx context.Context, isvc *v1beta
 
 		componentExt := v1beta1.ComponentExtensionSpec{}
 		componentExt.MinReplicas = &replicas
+		componentExt.MinReadySeconds = canaryPredictor.MinReadySeconds
 
 		r, err := raw.NewRawKubeReconciler(ctx, p.client, p.clientset, p.scheme, res.objectMeta, metav1.ObjectMeta{},
 			&componentExt, &res.podSpec, nil, nil, nil, nil, nil, nil)
