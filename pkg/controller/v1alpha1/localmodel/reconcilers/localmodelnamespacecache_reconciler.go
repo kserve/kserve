@@ -53,6 +53,7 @@ type LocalModelNamespaceCacheReconciler struct {
 	Log                      logr.Logger
 	Scheme                   *runtime.Scheme
 	CredentialBuilder        *credentials.CredentialBuilder
+	inferenceServiceCRDUp    bool
 	llmInferenceServiceCRDUp bool
 }
 
@@ -85,7 +86,7 @@ func (c *LocalModelNamespaceCacheReconciler) Reconcile(ctx context.Context, req 
 	if localModel.Spec.SharedPVCMode() {
 		var consumers cacheConsumers
 		if localModel.DeletionTimestamp.IsZero() {
-			consumers, err = collectCacheConsumers(ctx, c.Client, c.Log, nil, localModel, c.llmInferenceServiceCRDUp)
+			consumers, err = collectCacheConsumers(ctx, c.Client, c.Log, nil, localModel, c.inferenceServiceCRDUp, c.llmInferenceServiceCRDUp)
 			if err != nil {
 				return reconcile.Result{}, err
 			}
@@ -122,7 +123,7 @@ func (c *LocalModelNamespaceCacheReconciler) Reconcile(ctx context.Context, req 
 		return DeleteModelFromNodes(ctx, c.Client, c.Clientset, c.Log, nil, localModel, nodeGroups)
 	}
 
-	consumers, err := collectCacheConsumers(ctx, c.Client, c.Log, nil, localModel, c.llmInferenceServiceCRDUp)
+	consumers, err := collectCacheConsumers(ctx, c.Client, c.Log, nil, localModel, c.inferenceServiceCRDUp, c.llmInferenceServiceCRDUp)
 	if err != nil {
 		return reconcile.Result{}, err
 	}
@@ -345,20 +346,29 @@ func (c *LocalModelNamespaceCacheReconciler) SetupWithManager(mgr ctrl.Manager) 
 		return err
 	}
 
-	// Index for namespace-scoped models - index by name AND namespace label
-	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &v1beta1.InferenceService{}, LocalModelNamespaceKey, func(rawObj client.Object) []string {
-		isvc := rawObj.(*v1beta1.InferenceService)
-		modelName, hasModel := isvc.GetLabels()[constants.LocalModelLabel]
-		modelNamespace, hasNamespace := isvc.GetLabels()[constants.LocalModelNamespaceLabel]
-		if hasModel && hasNamespace && isvc.Namespace == modelNamespace {
-			return []string{modelName}
-		}
-		return nil
-	}); err != nil {
+	hasISvcCRD, err := hasCRD(mgr, inferenceServiceGVK)
+	if err != nil {
 		return err
 	}
+	c.inferenceServiceCRDUp = hasISvcCRD
+	if hasISvcCRD {
+		// Index for namespace-scoped models - index by name AND namespace label
+		if err := mgr.GetFieldIndexer().IndexField(context.Background(), &v1beta1.InferenceService{}, LocalModelNamespaceKey, func(rawObj client.Object) []string {
+			isvc := rawObj.(*v1beta1.InferenceService)
+			modelName, hasModel := isvc.GetLabels()[constants.LocalModelLabel]
+			modelNamespace, hasNamespace := isvc.GetLabels()[constants.LocalModelNamespaceLabel]
+			if hasModel && hasNamespace && isvc.Namespace == modelNamespace {
+				return []string{modelName}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	} else {
+		c.Log.Info("InferenceService CRD not installed; skipping LocalModelNamespaceCache InferenceService index and watch setup")
+	}
 
-	hasLLMISvcCRD, err := hasLLMInferenceServiceCRD(mgr)
+	hasLLMISvcCRD, err := hasCRD(mgr, llmInferenceServiceGVK)
 	if err != nil {
 		return err
 	}
@@ -446,7 +456,9 @@ func (c *LocalModelNamespaceCacheReconciler) SetupWithManager(mgr ctrl.Manager) 
 	}
 
 	if !localModelConfig.DisableVolumeManagement {
-		controllerBuilder.Watches(&v1beta1.InferenceService{}, handler.EnqueueRequestsFromMapFunc(c.isvcFuncNamespaceCache), builder.WithPredicates(isvcPredicates))
+		if hasISvcCRD {
+			controllerBuilder.Watches(&v1beta1.InferenceService{}, handler.EnqueueRequestsFromMapFunc(c.isvcFuncNamespaceCache), builder.WithPredicates(isvcPredicates))
+		}
 		if hasLLMISvcCRD {
 			controllerBuilder.Watches(&v1alpha2.LLMInferenceService{}, handler.EnqueueRequestsFromMapFunc(c.llmIsvcFuncNamespaceCache), builder.WithPredicates(llmIsvcPredicates))
 		}

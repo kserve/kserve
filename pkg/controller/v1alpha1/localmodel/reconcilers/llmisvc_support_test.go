@@ -29,7 +29,7 @@ func TestHasLLMInferenceServiceResource(t *testing.T) {
 	t.Run("returns false when llmisvc resource is not mapped", func(t *testing.T) {
 		restMapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{v1alpha2.SchemeGroupVersion})
 
-		ok, err := hasLLMInferenceServiceResource(restMapper)
+		ok, err := hasResource(restMapper, llmInferenceServiceGVK)
 		if err != nil {
 			t.Fatalf("expected no error, got %v", err)
 		}
@@ -42,7 +42,7 @@ func TestHasLLMInferenceServiceResource(t *testing.T) {
 		restMapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{v1alpha2.SchemeGroupVersion})
 		restMapper.Add(v1alpha2.SchemeGroupVersion.WithKind("LLMInferenceService"), meta.RESTScopeNamespace)
 
-		ok, err := hasLLMInferenceServiceResource(restMapper)
+		ok, err := hasResource(restMapper, llmInferenceServiceGVK)
 		if err != nil {
 			t.Fatalf("expected no error, got %v", err)
 		}
