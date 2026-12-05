@@ -20,8 +20,11 @@ gateway orders rules across HTTPRoutes:
 * boundary tie: two rules that tie on precedence and do different things sit
   at the shard boundary; they must land in one HTTPRoute so list order still
   decides, and the gateway must keep serving the first one.
-* resharding under traffic: an edit that moves the serving rule to another
-  shard, and back, must not drop a request in between.
+* resharding under traffic: edits that move rules to other shards, back, and
+  down to one HTTPRoute again. Each write of a shard lands on its own, so
+  requests may fail while an edit is applied; once it is, every rule must be
+  served by the rule it names, status must list exactly the stored shards,
+  and no shard may be left over.
 
 The rules are built from the rule the controller renders for the service, so
 the backend and any rewrite stay whatever the installed presets produce.
@@ -36,12 +39,13 @@ from kubernetes import client
 
 from .diagnostic import collect_diagnostics
 from .fixtures import inject_k8s_proxy
-from .logging import log_execution
+from .logging import log_execution, logger
 from .test_llm_inference_service import (
     KSERVE_PLURAL_LLMINFERENCESERVICE,
     TestCase,
     create_llmisvc,
     get_llm_service_url,
+    get_llmisvc,
     get_managed_httproutes,
     maybe_delete_llmisvc,
     wait_for,
@@ -52,6 +56,7 @@ from ..common.http_retry import post_with_retry
 MAX_SHARDS_ANNOTATION = "serving.kserve.io/httproute-max-shards"
 RULE_HEADER = "x-kserve-e2e-rule"
 MODEL = "facebook/opt-125m"
+PAYLOAD = {"model": MODEL, "prompt": "hi", "max_tokens": 1}
 BASE_REFS = [
     "router-with-managed-route",
     "model-fb-opt-125m",
@@ -59,6 +64,14 @@ BASE_REFS = [
 ]
 # One HTTPRoute holds at most 16 rules (Gateway API v1.5).
 RULES_PER_ROUTE = 16
+# How long an edit may take to be served. An edit elsewhere on the Gateway that
+# renames a rule holds back new clusters on Envoy Gateway (see _set_inline_rules)
+# for 15 s, 30 s when another edit lands in the hold.
+CUTOVER_DEADLINE = 60
+# Responses per probed rule once an edit is served; every one must be right.
+STABLE_SAMPLES = 50
+
+pytestmark = pytest.mark.llmisvc_serial
 
 
 def _kserve_client():
@@ -153,6 +166,16 @@ def _tagged(template, tag, trailing_slash=None):
 
 
 def _set_inline_rules(kserve_client, llm_service, route, rules):
+    # Envoy Gateway builds a cluster per rule index and keeps the rule's name in it,
+    # so renaming the rule at an index modifies that cluster. Envoy then waits up to
+    # 15 s for it to warm and holds back every cluster added meanwhile, for every
+    # route on the Gateway. Keeping the preset's names on the leading rules, which
+    # stay in shard 0, renames nothing.
+    names = [rule.get("name") for rule in route["spec"]["rules"]]
+    rules = [
+        dict(rule, name=names[i]) if i < len(names) and names[i] else rule
+        for i, rule in enumerate(rules)
+    ]
     body = {
         "spec": {
             "router": {
@@ -190,6 +213,50 @@ def _wait_for_shards(kserve_client, llm_service, count, check=None):
         return routes
 
     return wait_for(shards, timeout=300, interval=3)
+
+
+def _shards_holding(routes, tag):
+    """The shard indexes that hold a rule setting RULE_HEADER=tag."""
+    # Shard 0 has no suffix and "-10" sorts after "-9".
+    names = sorted((r["metadata"]["name"] for r in routes), key=lambda n: (len(n), n))
+    by_name = {r["metadata"]["name"]: r for r in routes}
+    return [
+        index
+        for index, name in enumerate(names)
+        if any(
+            h.get("name") == RULE_HEADER and h.get("value") == tag
+            for rule in by_name[name]["spec"].get("rules", [])
+            for f in rule.get("filters") or []
+            for h in (f.get("responseHeaderModifier") or {}).get("set", [])
+        )
+    ]
+
+
+def _assert_status(kserve_client, llm_service, routes):
+    # v1alpha2: status.router does not survive conversion to v1alpha1.
+    status = get_llmisvc(
+        kserve_client,
+        llm_service.metadata.name,
+        llm_service.metadata.namespace,
+        "v1alpha2",
+    ).get("status", {})
+    listed = sorted(
+        ref["name"]
+        for gateway in (status.get("router") or {}).get("gateways", [])
+        for ref in gateway.get("httpRoutes", [])
+    )
+    stored = sorted(r["metadata"]["name"] for r in routes)
+    assert listed == stored, f"status lists {listed}, stored {stored}"
+
+
+def _served_rule(url):
+    """The rule that served a completion; a 404 or 503 is not retried."""
+    response = post_with_retry(
+        url, json_data=PAYLOAD, timeout=10, retry_status_codes=()
+    )
+    assert response.status_code == 200, f"{response.status_code} {response.text[:200]}"
+    assert response.json().get("choices"), f"no completion: {response.text[:200]}"
+    return response.headers.get(RULE_HEADER)
 
 
 def _completion(url):
@@ -276,69 +343,87 @@ def test_route_sharding_boundary_tie(test_case):
 @pytest.mark.cluster_cpu
 @pytest.mark.cluster_single_node
 @pytest.mark.llmd_simulator
-@pytest.mark.llmisvc_serial
 @pytest.mark.traffic
 @pytest.mark.parametrize("test_case", [TestCase(base_refs=BASE_REFS)], indirect=True)
 @log_execution
 def test_route_resharding_under_traffic(test_case, traffic_driver):
-    """Moving the serving rule to another shard and back drops no request."""
+    """Rules moved across shards and back are served again once the edit lands."""
 
     def body(kserve_client, llm_service):
         route = _rendered_route(kserve_client, llm_service)
         url = _service_url(kserve_client, llm_service)
         template = route["spec"]["rules"][0]
         serving = _tagged(template, "serving")
+        # Below serving's path: a request that misses tail's rule falls through to
+        # serving and shows the wrong tag.
+        tail = _tagged(_filler(template, 99), "tail")
+        targets = {"serving": url, "tail": f"{url}/kserve-e2e-filler-99"}
         fillers = [_filler(template, i) for i in range(2 * RULES_PER_ROUTE)]
+        drivers = {}
 
-        def serving_in(index):
-            def check(routes):
-                by_name = {r["metadata"]["name"]: r for r in routes}
-                names = sorted(by_name, key=lambda n: (len(n), n))
-                holder = [
-                    n
-                    for n in names
-                    for rule in by_name[n]["spec"].get("rules", [])
-                    for f in rule.get("filters") or []
-                    for h in (f.get("responseHeaderModifier") or {}).get("set", [])
-                    if h.get("value") == "serving"
-                ]
-                assert holder == [names[index]], (
-                    f"serving rule in {holder}, want {names[index]}"
+        def reshard(step, rules, count, holders):
+            for driver in drivers.values():
+                driver.mark(step)
+            _set_inline_rules(kserve_client, llm_service, route, rules)
+
+            def served():
+                routes = get_managed_httproutes(
+                    kserve_client,
+                    llm_service.metadata.name,
+                    llm_service.metadata.namespace,
                 )
+                assert len(routes) == count, f"{len(routes)} HTTPRoutes, want {count}"
+                for tag, shard in holders.items():
+                    held = _shards_holding(routes, tag)
+                    assert held == [shard], f"rule {tag} in shards {held}, want {shard}"
+                _assert_status(kserve_client, llm_service, routes)
+                for tag, target in targets.items():
+                    seen = [_served_rule(target) for _ in range(10)]
+                    assert seen == [tag] * 10, f"{target} served by {seen}"
 
-            return check
+            wait_for(served, timeout=CUTOVER_DEADLINE, interval=1)
+            for driver in drivers.values():
+                driver.mark(f"{step}-served")
+            for driver in drivers.values():
+                driver.collect(STABLE_SAMPLES)
 
-        # Start with the serving rule in the first shard.
-        _set_inline_rules(kserve_client, llm_service, route, [serving, *fillers[:4]])
-        _wait_for_shards(kserve_client, llm_service, 1, serving_in(0))
+        reshard("first", [serving, *fillers[:4], tail], 1, {"serving": 0, "tail": 0})
         wait_for_llm_isvc_ready(kserve_client, llm_service)
+        for tag, target in targets.items():
+            drivers[tag] = traffic_driver(
+                url=target, payload=PAYLOAD, rate=10, timeout=15.0, warmup=True
+            )
+            drivers[tag].mark("baseline")
+        for driver in drivers.values():
+            driver.collect(STABLE_SAMPLES)
 
-        driver = traffic_driver(
-            url=url,
-            payload={"model": MODEL, "prompt": "hi", "max_tokens": 1},
-            rate=5,
-            timeout=15.0,
-            warmup=True,
-        )
-        driver.mark("baseline")
-        driver.collect(20)
+        steps = ("forward", "back", "shrink")
+        # Fillers ahead push both into shard 2.
+        reshard("forward", [*fillers, serving, tail], 3, {"serving": 2, "tail": 2})
+        # serving returns to shard 0 while the fillers move forward.
+        reshard("back", [serving, *fillers, tail], 3, {"serving": 0, "tail": 2})
+        # One HTTPRoute again: tail moves from shard 2, which must be deleted.
+        reshard("shrink", [serving, *fillers[:4], tail], 1, {"serving": 0, "tail": 0})
 
-        # Forward: fillers ahead of it push the serving rule into shard 2.
-        driver.mark("forward")
-        _set_inline_rules(kserve_client, llm_service, route, [*fillers, serving])
-        _wait_for_shards(kserve_client, llm_service, 3, serving_in(2))
-        driver.mark("forward_settled")
-        driver.collect(20)
-
-        # Back: the fillers move behind it, so it returns to shard 0 while
-        # they move forward, the case neither fixed order handles.
-        driver.mark("back")
-        _set_inline_rules(kserve_client, llm_service, route, [serving, *fillers])
-        _wait_for_shards(kserve_client, llm_service, 3, serving_in(0))
-        driver.mark("back_settled")
-        driver.collect(20)
-
-        report = driver.stop()
-        report.since("baseline").assert_no_errors("resharding the inline route")
+        for tag, driver in drivers.items():
+            report = driver.stop()
+            for step in steps:
+                logger.info(
+                    "rule %s, %s: cutover %s, served %s",
+                    tag,
+                    step,
+                    dict(report.phase(step).status_codes),
+                    dict(report.phase(f"{step}-served").status_codes),
+                )
+            for phase in ("baseline", *(f"{step}-served" for step in steps)):
+                responses = report.phase(phase)
+                wrong = responses.where(
+                    lambda r, tag=tag: r.status != 200
+                    or r.headers.get(RULE_HEADER) != tag
+                )
+                assert wrong.count == 0, (
+                    f"rule {tag}, {phase}: {wrong.count} responses not a 200 from it: "
+                    f"{dict(wrong.header_values(RULE_HEADER))}\n{responses.summary()}"
+                )
 
     _with_service(test_case, "3", body)
