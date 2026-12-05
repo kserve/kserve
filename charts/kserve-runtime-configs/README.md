@@ -95,7 +95,7 @@ $ helm install kserve-runtime-configs oci://ghcr.io/kserve/charts/kserve-runtime
 | kserve.servingruntime.mlserver.securityContext.capabilities.drop[0] | string | `"ALL"` |  |
 | kserve.servingruntime.mlserver.securityContext.privileged | bool | `false` |  |
 | kserve.servingruntime.mlserver.securityContext.runAsNonRoot | bool | `true` |  |
-| kserve.servingruntime.mlserver.tag | string | `"1.5.0"` |  |
+| kserve.servingruntime.mlserver.tag | string | `"1.7.1"` |  |
 | kserve.servingruntime.modelNamePlaceholder | string | `"{{.Name}}"` |  |
 | kserve.servingruntime.paddleserver.disabled | bool | `false` |  |
 | kserve.servingruntime.paddleserver.image | string | `"kserve/paddleserver"` |  |
@@ -175,7 +175,7 @@ $ helm install kserve-runtime-configs oci://ghcr.io/kserve/charts/kserve-runtime
 | kserve.servingruntime.vllmserver.securityContext.allowPrivilegeEscalation | bool | `false` |  |
 | kserve.servingruntime.vllmserver.securityContext.capabilities.drop[0] | string | `"ALL"` |  |
 | kserve.servingruntime.vllmserver.securityContext.privileged | bool | `false` |  |
-| kserve.servingruntime.vllmserver.tag | string | `"v0.34.0"` |  |
+| kserve.servingruntime.vllmserver.tag | string | `"v0.31.0"` |  |
 | kserve.servingruntime.xgbserver.disabled | bool | `false` |  |
 | kserve.servingruntime.xgbserver.image | string | `"kserve/xgbserver"` |  |
 | kserve.servingruntime.xgbserver.imagePullPolicy | string | `"IfNotPresent"` |  |
