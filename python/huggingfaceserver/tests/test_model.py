@@ -12,9 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import asyncio
 import pytest
 import torch
 import json
+from types import SimpleNamespace
 
 from kserve.protocol.rest.openai.types import (
     ChatCompletionRequest,
@@ -26,7 +28,11 @@ from pytest import approx
 
 from huggingfaceserver.task import infer_task_from_model_architecture
 from huggingfaceserver.encoder_model import HuggingfaceEncoderModel
-from huggingfaceserver.generative_model import HuggingfaceGenerativeModel
+from huggingfaceserver.generative_model import (
+    EOS_REACHED_KEY,
+    CompletionStreamer,
+    HuggingfaceGenerativeModel,
+)
 from huggingfaceserver.task import MLTask
 from test_output import bert_token_classification_return_raw_logits_expected_output
 import torch.nn.functional as F
@@ -380,6 +386,66 @@ async def test_bloom_completion_streaming(bloom_model: HuggingfaceGenerativeMode
         chunk = json.loads(chunk)
         output += chunk["choices"][0]["text"]
     assert output == ".\n- Hey, my dog is cute.\n- Hey, my dog is cute"
+
+
+@pytest.mark.parametrize(
+    "outputs, eos_token_id, expected",
+    [
+        # the prompt (first 3 ids) may contain the EOS id and must not count
+        ([[7, 7, 7, 1, 2, 0], [7, 7, 7, 1, 2, 3]], 0, [True, False]),
+        ([[7, 7, 7, 1, 2, 3]], [0, 3], [True]),
+        ([[7, 7, 7, 1, 2, 3]], None, [False]),
+    ],
+)
+def test_eos_reached_ignores_prompt(outputs, eos_token_id, expected):
+    stub_self = SimpleNamespace(
+        is_encoder_decoder=False,
+        _model=SimpleNamespace(
+            generation_config=SimpleNamespace(eos_token_id=eos_token_id)
+        ),
+    )
+    reached = HuggingfaceGenerativeModel._eos_reached(
+        stub_self, torch.tensor(outputs), input_length=3
+    )
+    assert reached == expected
+
+
+@pytest.mark.parametrize(
+    "outputs, expected",
+    [
+        # decoder start token == EOS id (NLLB, M2M100): not a generated EOS
+        ([[2, 5, 6, 7]], [False]),
+        ([[2, 5, 6, 2]], [True]),
+    ],
+)
+def test_eos_reached_skips_decoder_start_token(outputs, expected):
+    stub_self = SimpleNamespace(
+        is_encoder_decoder=True,
+        _model=SimpleNamespace(generation_config=SimpleNamespace(eos_token_id=2)),
+    )
+    reached = HuggingfaceGenerativeModel._eos_reached(
+        stub_self, torch.tensor(outputs), input_length=3
+    )
+    assert reached == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "eos_reached, finish_reason", [([True], "stop"), ([False], "length")]
+)
+async def test_completion_streamer_finish_reason(eos_reached, finish_reason):
+    queue = asyncio.Queue()
+    for item in ["Hello", " world", None]:
+        queue.put_nowait(item)
+    streamer = CompletionStreamer(
+        request=CompletionRequest(model="m", prompt="hi", stream=True),
+        generate_queue=queue,
+        context={EOS_REACHED_KEY: eos_reached},
+    )
+    chunks = [chunk async for chunk in streamer]
+    assert [c.choices[0].text for c in chunks] == ["Hello", " world", ""]
+    # only the last chunk reports why generation ended
+    assert [c.choices[0].finish_reason for c in chunks] == [None, None, finish_reason]
 
 
 @pytest.mark.asyncio
