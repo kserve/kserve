@@ -473,11 +473,18 @@ func ValidateLoRAAdapters(loraSpec *LoRASpec, baseModelName string, loraPath *fi
 		allErrs = append(allErrs, field.Invalid(loraPath.Child("maxCpuAdapters"), *loraSpec.MaxCpuAdapters, "maxCpuAdapters must be at least 1"))
 	}
 
+	adaptersPath := loraPath.Child("adapters")
+	for i, adapter := range loraSpec.Adapters {
+		minReplicasPath := adaptersPath.Index(i).Child("minReplicas")
+		if adapter.MinReplicas < 0 {
+			allErrs = append(allErrs, field.Invalid(minReplicasPath, adapter.MinReplicas, "minReplicas must be non-negative"))
+		}
+	}
+
 	if len(loraSpec.Adapters) == 0 {
 		return allErrs
 	}
 
-	adaptersPath := loraPath.Child("adapters")
 	seen := make(map[string]int, len(loraSpec.Adapters))
 
 	for i, adapter := range loraSpec.Adapters {

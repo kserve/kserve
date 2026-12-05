@@ -337,16 +337,53 @@ type ConfidentialSpec struct {
 	ResourceId *string `json:"resourceId,omitempty"`
 }
 
+// LoRAAdapterSpec defines a single LoRA adapter attached to a model.
+// Unknown adapter configuration fields are retained for compatibility.
+// +k8s:deepcopy-gen=true
+// +kubebuilder:pruning:PreserveUnknownFields
+type LoRAAdapterSpec struct {
+	// URI of the adapter, specifying its location, e.g., hf://org/adapter.
+	URI apis.URL `json:"uri"`
+
+	// Name is the adapter's name as it will be set in the "model" parameter for a request.
+	// +optional
+	Name *string `json:"name,omitempty"`
+
+	// Criticality defines how important it is to serve the adapter compared to other models.
+	// This is used by the Inference Gateway scheduler.
+	// +optional
+	Criticality *Criticality `json:"criticality,omitempty"`
+
+	// MinReplicas is the minimum number of pods that must have this adapter registered.
+	// Zero means no minimum is enforced.
+	// +optional
+	// +kubebuilder:default=0
+	// +kubebuilder:validation:Minimum=0
+	MinReplicas int32 `json:"minReplicas,omitempty"`
+
+	// LoRA config for adapters with nested adapter configuration.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	// +kubebuilder:validation:Schemaless
+	LoRA *LoRASpec `json:"lora,omitempty"`
+
+	// Confidential enables confidential adapter serving.
+	// +optional
+	Confidential *ConfidentialSpec `json:"confidential,omitempty"`
+}
+
 // LoRASpec defines the configuration for LoRA adapters.
 type LoRASpec struct {
+	// LifecycleEnabled opts in to dynamic adapter lifecycle management.
+	// When false or omitted, the existing static adapter behavior is used.
+	// +optional
+	LifecycleEnabled *bool `json:"lifecycleEnabled,omitempty"`
+
 	// Adapters specifies one or more LoRA adapters to load alongside the base model.
 	// Supported URI schemes: hf://, s3://, pvc://.
 	// Each adapter must have a unique name that differs from the base model name.
 	// +optional
-	// This type is recursive https://github.com/kubernetes-sigs/controller-tools/issues/585
-	// +kubebuilder:pruning:PreserveUnknownFields
-	// +kubebuilder:validation:Schemaless
-	Adapters []LLMModelSpec `json:"adapters,omitempty"`
+	Adapters []LoRAAdapterSpec `json:"adapters,omitempty"`
 
 	// MaxRank is the maximum LoRA rank supported by the runtime (maps to vLLM --max-lora-rank).
 	// Higher values allow adapters with higher rank but increase memory usage.

@@ -101,7 +101,7 @@ func enumerateLoRAAdapters(spec v1alpha2.LLMInferenceServiceSpec) ([]resolvedLoR
 
 	// Sort by name for stable ordering: ensures the same spec always produces the same
 	// pod spec regardless of the order adapters appear in spec.model.lora.adapters.
-	adapters := slices.SortedFunc(slices.Values(spec.Model.LoRA.Adapters), func(a, b v1alpha2.LLMModelSpec) int {
+	adapters := slices.SortedFunc(slices.Values(spec.Model.LoRA.Adapters), func(a, b v1alpha2.LoRAAdapterSpec) int {
 		return strings.Compare(ptr.Deref(a.Name, ""), ptr.Deref(b.Name, ""))
 	})
 	out := make([]resolvedLoRAAdapter, 0, len(adapters))
@@ -247,7 +247,7 @@ func resolveLoRACachePVC(
 // segment, so that the result does not depend on list order: reordering
 // spec.model.lora.adapters is a semantic no-op and must not move mounts. Returns an
 // error when suffixing still cannot separate two adapters (duplicate or missing names).
-func loraMountSegments(adapters []v1alpha2.LLMModelSpec) ([]string, error) {
+func loraMountSegments(adapters []v1alpha2.LoRAAdapterSpec) ([]string, error) {
 	names := make([]string, len(adapters))
 	segments := make([]string, len(adapters))
 	occurrences := make(map[string]int, len(adapters))

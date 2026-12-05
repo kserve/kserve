@@ -98,7 +98,7 @@ func TestLLMInferenceServiceConversion_PreservesLoRACriticalities(t *testing.T) 
 				Name:        &modelName,
 				Criticality: &modelCriticality,
 				LoRA: &LoRASpec{
-					Adapters: []LLMModelSpec{
+					Adapters: []LoRAAdapterSpec{
 						{
 							URI:         apis.URL{Scheme: "hf", Host: "adapter-1"},
 							Name:        &adapter1Name,
@@ -644,10 +644,12 @@ func TestLLMInferenceServiceConversion_PreservesLoRASpecFields(t *testing.T) {
 				URI:  apis.URL{Scheme: "hf", Host: "meta-llama/Llama-2-7b"},
 				Name: &modelName,
 				LoRA: &LoRASpec{
-					Adapters: []LLMModelSpec{
+					LifecycleEnabled: ptr.To(true),
+					Adapters: []LoRAAdapterSpec{
 						{
-							URI:  apis.URL{Scheme: "hf", Host: "my-org/my-adapter"},
-							Name: &adapterName,
+							URI:         apis.URL{Scheme: "hf", Host: "my-org/my-adapter"},
+							Name:        &adapterName,
+							MinReplicas: 2,
 						},
 					},
 					MaxRank:        ptr.To(int32(128)),
@@ -665,7 +667,10 @@ func TestLLMInferenceServiceConversion_PreservesLoRASpecFields(t *testing.T) {
 
 	// Verify LoRA fields in v1alpha2
 	require.NotNil(t, dst.Spec.Model.LoRA)
+	require.NotNil(t, dst.Spec.Model.LoRA.LifecycleEnabled)
+	assert.True(t, *dst.Spec.Model.LoRA.LifecycleEnabled)
 	assert.Len(t, dst.Spec.Model.LoRA.Adapters, 1)
+	assert.Equal(t, int32(2), dst.Spec.Model.LoRA.Adapters[0].MinReplicas)
 	require.NotNil(t, dst.Spec.Model.LoRA.MaxRank)
 	assert.Equal(t, int32(128), *dst.Spec.Model.LoRA.MaxRank)
 	require.NotNil(t, dst.Spec.Model.LoRA.MaxAdapters)
@@ -680,14 +685,39 @@ func TestLLMInferenceServiceConversion_PreservesLoRASpecFields(t *testing.T) {
 
 	// Verify LoRA fields round-trip correctly
 	require.NotNil(t, restored.Spec.Model.LoRA)
+	require.NotNil(t, restored.Spec.Model.LoRA.LifecycleEnabled)
+	assert.True(t, *restored.Spec.Model.LoRA.LifecycleEnabled)
 	assert.Len(t, restored.Spec.Model.LoRA.Adapters, 1)
 	assert.Equal(t, adapterName, *restored.Spec.Model.LoRA.Adapters[0].Name)
+	assert.Equal(t, int32(2), restored.Spec.Model.LoRA.Adapters[0].MinReplicas)
 	require.NotNil(t, restored.Spec.Model.LoRA.MaxRank)
 	assert.Equal(t, int32(128), *restored.Spec.Model.LoRA.MaxRank)
 	require.NotNil(t, restored.Spec.Model.LoRA.MaxAdapters)
 	assert.Equal(t, int32(4), *restored.Spec.Model.LoRA.MaxAdapters)
 	require.NotNil(t, restored.Spec.Model.LoRA.MaxCpuAdapters)
 	assert.Equal(t, int32(8), *restored.Spec.Model.LoRA.MaxCpuAdapters)
+}
+
+func TestLLMInferenceServiceConversion_PreservesExplicitLifecycleOptOut(t *testing.T) {
+	src := &LLMInferenceService{
+		Spec: LLMInferenceServiceSpec{
+			Model: LLMModelSpec{
+				LoRA: &LoRASpec{LifecycleEnabled: ptr.To(false)},
+			},
+		},
+	}
+
+	dst := &v1alpha2.LLMInferenceService{}
+	require.NoError(t, src.ConvertTo(dst))
+	require.NotNil(t, dst.Spec.Model.LoRA)
+	require.NotNil(t, dst.Spec.Model.LoRA.LifecycleEnabled)
+	assert.False(t, *dst.Spec.Model.LoRA.LifecycleEnabled)
+
+	restored := &LLMInferenceService{}
+	require.NoError(t, restored.ConvertFrom(dst))
+	require.NotNil(t, restored.Spec.Model.LoRA)
+	require.NotNil(t, restored.Spec.Model.LoRA.LifecycleEnabled)
+	assert.False(t, *restored.Spec.Model.LoRA.LifecycleEnabled)
 }
 
 func TestLLMInferenceServiceConversion_StatusRoundtrip_V1Alpha1ToV1Alpha2(t *testing.T) {
@@ -752,7 +782,7 @@ func TestLLMInferenceServiceConversion_NilLoRASpecFields(t *testing.T) {
 				URI:  apis.URL{Scheme: "hf", Host: "meta-llama/Llama-2-7b"},
 				Name: &modelName,
 				LoRA: &LoRASpec{
-					Adapters: []LLMModelSpec{
+					Adapters: []LoRAAdapterSpec{
 						{
 							URI:  apis.URL{Scheme: "hf", Host: "my-org/my-adapter"},
 							Name: &adapterName,
@@ -1360,7 +1390,7 @@ func TestLLMInferenceServiceConversion_PreservesConfidential(t *testing.T) {
 			ResourceId: ptr.To("kbs:///default/key/model"),
 		},
 		LoRA: &v1alpha2.LoRASpec{
-			Adapters: []v1alpha2.LLMModelSpec{{
+			Adapters: []v1alpha2.LoRAAdapterSpec{{
 				URI:          apis.URL{Scheme: "hf", Host: "my-org/my-adapter"},
 				Name:         &adapterName,
 				Confidential: &v1alpha2.ConfidentialSpec{Enabled: true},
