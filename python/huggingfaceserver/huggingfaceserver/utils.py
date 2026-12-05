@@ -23,6 +23,11 @@ from kserve.logging import logger
 ALLOW_LONG_MAX_MODEL_LEN = "ALLOW_LONG_MAX_MODEL_LEN"
 
 
+def _is_rope_parameters_nested(rope_parameters: dict) -> bool:
+    """Whether the RoPE parameters are keyed by attention layer type."""
+    return all(isinstance(value, dict) for value in rope_parameters.values())
+
+
 # "This implementation is based on vLLM's _get_and_verify_max_len "
 # "https://github.com/vllm-project/vllm/blob/2ac6d0e75bc846998da56b50bf4f8853cb36d484/vllm/config.py#L1870"
 def _get_and_verify_max_len(
@@ -93,28 +98,41 @@ def _get_and_verify_max_len(
         derived_max_model_len = default_max_len
 
     rope_scaling = getattr(hf_config, "rope_scaling", None)
-    if rope_scaling is not None:
-        # No need to consider "type" key because of patch_rope_scaling when
-        # loading HF config
-        rope_type = rope_scaling["rope_type"]
+    # In transformers v5, models with a RoPE per attention layer type (Gemma 3,
+    # ModernBERT, ...) hold one set of parameters per layer type, e.g.
+    # {"full_attention": {...}, "sliding_attention": {...}}.
+    if rope_scaling and not _is_rope_parameters_nested(rope_scaling):
+        rope_scaling = {"": rope_scaling}
 
-        if rope_type not in ("su", "longrope", "llama3"):
-            if disable_sliding_window:
-                # TODO(robertgshaw): Find a model that supports rope_scaling
-                # with sliding window to see if this case should be allowed.
-                raise NotImplementedError(
-                    "Disabling sliding window is not supported for models "
-                    "with rope_scaling. Please raise an issue so we can "
-                    "investigate."
-                )
+    # Gemma 3's max_position_embeddings (128K) is already scaled by its RoPE
+    # scaling, so the factor must not be applied again.
+    if rope_scaling and "gemma3" not in getattr(hf_config, "model_type", ""):
+        scaling_factor = 1.0
+        for rope_parameters in rope_scaling.values():
+            # No need to consider "type" key because of patch_rope_scaling when
+            # loading HF config
+            rope_type = rope_parameters["rope_type"]
 
-            # NOTE: rope_type == "default" does not define factor
-            # https://github.com/huggingface/transformers/blob/v4.45.2/src/transformers/modeling_rope_utils.py
-            scaling_factor = rope_scaling.get("factor", 1.0)
+            if rope_type not in ("su", "longrope", "llama3"):
+                if disable_sliding_window:
+                    # TODO(robertgshaw): Find a model that supports rope_scaling
+                    # with sliding window to see if this case should be allowed.
+                    raise NotImplementedError(
+                        "Disabling sliding window is not supported for models "
+                        "with rope_scaling. Please raise an issue so we can "
+                        "investigate."
+                    )
 
-            if rope_type == "yarn":
-                derived_max_model_len = rope_scaling["original_max_position_embeddings"]
-            derived_max_model_len *= scaling_factor
+                # NOTE: rope_type == "default" does not define factor
+                # https://github.com/huggingface/transformers/blob/v4.45.2/src/transformers/modeling_rope_utils.py
+                # All layer types are assumed to share one scaling factor.
+                scaling_factor = rope_parameters.get("factor") or scaling_factor
+
+                if rope_type == "yarn":
+                    derived_max_model_len = rope_parameters[
+                        "original_max_position_embeddings"
+                    ]
+        derived_max_model_len *= scaling_factor
 
     if encoder_config and "max_seq_length" in encoder_config:
         derived_max_model_len = encoder_config["max_seq_length"]
