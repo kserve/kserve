@@ -81,6 +81,15 @@ func getHPAMetrics(componentExt *v1beta1.ComponentExtensionSpec) []autoscalingv2
 						},
 					},
 				}
+				if metric.Resource.Target.Type == v1beta1.AverageValueMetricType {
+					ms.Resource.Target = autoscalingv2.MetricTarget{
+						Type: autoscalingv2.AverageValueMetricType,
+					}
+					if metric.Resource.Target.AverageValue != nil {
+						quantity := metric.Resource.Target.AverageValue.GetQuantity()
+						ms.Resource.Target.AverageValue = &quantity
+					}
+				}
 				metrics = append(metrics, ms)
 			case v1beta1.ResourceMetricMemory:
 				ms := autoscalingv2.MetricSpec{

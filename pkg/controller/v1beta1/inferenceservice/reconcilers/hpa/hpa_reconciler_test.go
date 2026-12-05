@@ -778,6 +778,33 @@ func TestGetHPAMetrics(t *testing.T) {
 			},
 		},
 		{
+			name: "autoscaling with CPU average value metric",
+			componentExt: &v1beta1.ComponentExtensionSpec{
+				AutoScaling: &v1beta1.AutoScalingSpec{
+					Metrics: []v1beta1.MetricsSpec{{
+						Type: v1beta1.ResourceMetricSourceType,
+						Resource: &v1beta1.ResourceMetricSource{
+							Name: v1beta1.ResourceMetricCPU,
+							Target: v1beta1.MetricTarget{
+								Type:         v1beta1.AverageValueMetricType,
+								AverageValue: v1beta1.NewMetricQuantity("500m"),
+							},
+						},
+					}},
+				},
+			},
+			expectedSpecs: []autoscalingv2.MetricSpec{{
+				Type: autoscalingv2.ResourceMetricSourceType,
+				Resource: &autoscalingv2.ResourceMetricSource{
+					Name: corev1.ResourceCPU,
+					Target: autoscalingv2.MetricTarget{
+						Type:         autoscalingv2.AverageValueMetricType,
+						AverageValue: ptr.To(resource.MustParse("500m")),
+					},
+				},
+			}},
+		},
+		{
 			name: "autoscaling with CPU metric without utilization",
 			componentExt: &v1beta1.ComponentExtensionSpec{
 				AutoScaling: &v1beta1.AutoScalingSpec{
