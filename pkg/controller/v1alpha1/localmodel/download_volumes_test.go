@@ -17,19 +17,22 @@ limitations under the License.
 package localmodel
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/errors"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
 	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
@@ -37,14 +40,20 @@ import (
 	"github.com/kserve/kserve/pkg/controller/v1alpha1/localmodel/reconcilers"
 )
 
-func checkDownloadVolumeRetry(ctx SpecContext, validGroup v1alpha1.LocalModelNodeGroupSpec, namespaced, rejectPV bool) {
+type downloadVolumeFailure struct {
+	namespaced     bool
+	rejectPV       bool
+	rejectNodeList bool
+}
+
+func checkDownloadVolumeRetry(ctx SpecContext, validGroup v1alpha1.LocalModelNodeGroupSpec, failure downloadVolumeFailure) {
 	tenant := fmt.Sprintf("test-volume-retry-%d", time.Now().UnixNano())
 	ns := createTestNamespace(ctx, tenant)
 	DeferCleanup(func(ctx SpecContext) { Expect(k8sClient.Delete(ctx, ns)).To(Succeed()) })
 
 	broken := &v1alpha1.LocalModelNodeGroup{ObjectMeta: metav1.ObjectMeta{Name: "broken"}, Spec: *validGroup.DeepCopy()}
 	healthy := &v1alpha1.LocalModelNodeGroup{ObjectMeta: metav1.ObjectMeta{Name: "healthy"}, Spec: *validGroup.DeepCopy()}
-	if rejectPV {
+	if failure.rejectPV {
 		broken.Spec.PersistentVolumeSpec.PersistentVolumeSource = corev1.PersistentVolumeSource{}
 	} else {
 		broken.Spec.PersistentVolumeClaimSpec.AccessModes = nil
@@ -55,7 +64,7 @@ func checkDownloadVolumeRetry(ctx SpecContext, validGroup v1alpha1.LocalModelNod
 		ObjectMeta: metadata, Spec: v1alpha1.LocalModelCacheSpec{NodeGroups: groups, SourceModelUri: "s3://bucket/model"},
 	}
 	index := reconcilers.LocalModelKey
-	if namespaced {
+	if failure.namespaced {
 		metadata.Namespace = tenant
 		cache = &v1alpha1.LocalModelNamespaceCache{
 			ObjectMeta: metadata, Spec: v1alpha1.LocalModelNamespaceCacheSpec{NodeGroups: groups, SourceModelUri: "s3://bucket/model"},
@@ -67,12 +76,22 @@ func checkDownloadVolumeRetry(ctx SpecContext, validGroup v1alpha1.LocalModelNod
 	}}
 	// The direct reconcile is the only writer for this cache. Its PVs and PVCs
 	// go to the suite's real API server so it validates the rejected create.
+	nodeListErr := errors.New("list LocalModelNodes during node cleanup")
+	rejectNodeList := failure.rejectNodeList
 	cacheClient := fake.NewClientBuilder().WithScheme(testScheme).
 		WithObjects(cache, broken, healthy, consumer).WithStatusSubresource(cache).
-		WithIndex(consumer, index, func(client.Object) []string { return []string{cache.GetName()} }).Build()
+		WithIndex(consumer, index, func(client.Object) []string { return []string{cache.GetName()} }).
+		WithInterceptorFuncs(interceptor.Funcs{
+			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if _, ok := list.(*v1alpha1.LocalModelNodeList); ok && rejectNodeList {
+					return nodeListErr
+				}
+				return c.List(ctx, list, opts...)
+			},
+		}).Build()
 	clientset := kubernetes.NewForConfigOrDie(cfg)
 	reconcile := (&LocalModelReconciler{Client: cacheClient, Scheme: testScheme, Clientset: clientset}).Reconcile
-	if namespaced {
+	if failure.namespaced {
 		reconcile = (&LocalModelNamespaceCacheReconciler{Client: cacheClient, Scheme: testScheme, Clientset: clientset}).Reconcile
 	}
 	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cache)}
@@ -92,7 +111,7 @@ func checkDownloadVolumeRetry(ctx SpecContext, validGroup v1alpha1.LocalModelNod
 	download := func(group string) volumePair {
 		claimName := metadata.Name + "-" + group
 		pvName := claimName + "-download"
-		if namespaced {
+		if failure.namespaced {
 			pvName = claimName + "-" + tenant + "-download"
 			claimName = pvName
 		}
@@ -109,21 +128,25 @@ func checkDownloadVolumeRetry(ctx SpecContext, validGroup v1alpha1.LocalModelNod
 		return [2]types.UID{volumes.pv.UID, volumes.pvc.UID}
 	}
 	_, err := reconcile(ctx, request)
-	Expect(errors.IsInvalid(err)).To(BeTrue(), "reconcile must return the API server's volume create error: %v", err)
+	Expect(apierrors.IsInvalid(err)).To(BeTrue(), "reconcile must return the API server's volume create error: %v", err)
+	if failure.rejectNodeList {
+		Expect(errors.Is(err, nodeListErr)).To(BeTrue(), "reconcile must also return the node cleanup error: %v", err)
+	}
 	healthyUIDs := observe(healthyGroup)
 	servingUIDs := observe(serving)
 
 	present, missing := client.Object(failedGroup.pv), client.Object(failedGroup.pvc)
-	if rejectPV {
+	if failure.rejectPV {
 		present, missing = missing, present
 	}
 	Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(present), present)).To(Succeed())
-	Expect(errors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(missing), missing))).To(BeTrue())
+	Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(missing), missing))).To(BeTrue())
 	firstUID := present.GetUID()
 
 	Expect(cacheClient.Get(ctx, client.ObjectKeyFromObject(broken), broken)).To(Succeed())
 	broken.Spec = *validGroup.DeepCopy()
 	Expect(cacheClient.Update(ctx, broken)).To(Succeed())
+	rejectNodeList = false
 	_, err = reconcile(ctx, request)
 	Expect(err).NotTo(HaveOccurred())
 	recoveredUIDs := observe(failedGroup)

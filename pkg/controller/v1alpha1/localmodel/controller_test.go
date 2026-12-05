@@ -122,10 +122,16 @@ var _ = Describe("CachedModel controller", func() {
 		}
 	)
 
-	DescribeTable("download volume creation retries", func(ctx SpecContext, namespaced, rejectPV bool) {
-		checkDownloadVolumeRetry(ctx, localModelNodeGroupSpec1, namespaced, rejectPV)
-	}, Entry("cluster cache PV", false, true), Entry("cluster cache PVC", false, false),
-		Entry("namespace cache PV", true, true), Entry("namespace cache PVC", true, false))
+	DescribeTable("download volume creation retries", func(ctx SpecContext, failure downloadVolumeFailure) {
+		checkDownloadVolumeRetry(ctx, localModelNodeGroupSpec1, failure)
+	},
+		Entry("cluster cache PV", downloadVolumeFailure{rejectPV: true}),
+		Entry("cluster cache PVC", downloadVolumeFailure{}),
+		Entry("namespace cache PV", downloadVolumeFailure{namespaced: true, rejectPV: true}),
+		Entry("namespace cache PVC", downloadVolumeFailure{namespaced: true}),
+		Entry("cluster cache PV and node cleanup", downloadVolumeFailure{rejectPV: true, rejectNodeList: true}),
+		Entry("namespace cache PVC and node cleanup", downloadVolumeFailure{namespaced: true, rejectNodeList: true}),
+	)
 
 	Context("When creating a local model", func() {
 		It("Should create pv, pvc, localmodelnode, and update status from localmodelnode", func() {
