@@ -50,7 +50,7 @@ from .task import (
     get_model_class_for_task,
     infer_task_from_model_architecture,
 )
-from .utils import _get_and_verify_max_len, _mean_pooling
+from .utils import _get_and_verify_max_len, _pooling, get_pooling_mode
 
 from kserve.utils.utils import generate_uuid
 from kserve.protocol.rest.openai.errors import OpenAIError, create_error_response
@@ -84,6 +84,7 @@ class HuggingfaceEncoderModel(Model, OpenAIEncoderModel):  # pylint:disable=c-ex
     _tokenizer: PreTrainedTokenizerBase
     _model: Optional[PreTrainedModel] = None
     _device: torch.device
+    _pooling_mode: str = "mean"
 
     def __init__(
         self,
@@ -153,6 +154,12 @@ class HuggingfaceEncoderModel(Model, OpenAIEncoderModel):  # pylint:disable=c-ex
 
         self.max_length = _get_and_verify_max_len(self.model_config, self.max_length)
         model_cls = get_model_class_for_task(self.task)
+        if self.task == MLTask.text_embedding:
+            # Pool as the model was trained to, e.g. CLS pooling for BGE models.
+            self._pooling_mode = get_pooling_mode(
+                model_id_or_path, revision=self.model_revision
+            )
+            logger.info(f"Using {self._pooling_mode} pooling for text embeddings")
 
         # device_map = "auto" enables model parallelism but all model architecture dont support it.
         # For pre-check we initialize the model class without weights to check the `_no_split_modules`
@@ -575,7 +582,7 @@ class HuggingfaceEncoderModel(Model, OpenAIEncoderModel):  # pylint:disable=c-ex
             List of normalized embeddings
         """
         # Perform pooling
-        outputs = _mean_pooling(outputs, attention_mask)
+        outputs = _pooling(outputs, attention_mask, self._pooling_mode)
         # Normalize embeddings
         outputs = F.normalize(outputs, p=2, dim=1)
         outputs = outputs.cpu() if outputs.is_cuda else outputs
