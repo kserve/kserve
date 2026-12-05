@@ -36,6 +36,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/strategicpatch"
+	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
@@ -516,11 +517,26 @@ func sortPodsByCreatedTimestampDesc(pods *corev1.PodList) {
 	})
 }
 
-func ValidateStorageURI(ctx context.Context, storageURI *string, client client.Client) error {
+func ValidateStorageURI(ctx context.Context, storageURI *string, client client.Client, clientset kubernetes.Interface) error {
 	if storageURI == nil {
 		return nil
 	}
-	if err := kserveutils.CheckHTTPStorageURI(*storageURI); err != nil {
+	var allowlist []string
+	scheme, _, _ := strings.Cut(*storageURI, ":")
+	if clientset != nil && (strings.EqualFold(scheme, "http") || strings.EqualFold(scheme, "https")) {
+		// The manager's cached client does not cache ConfigMaps.
+		configMap, err := v1beta1.GetInferenceServiceConfigMap(ctx, clientset)
+		switch {
+		case err == nil:
+			allowlist, err = v1beta1.GetHTTPStorageURIAllowlist(configMap)
+			if err != nil {
+				return err
+			}
+		case !apierrors.IsNotFound(err):
+			return fmt.Errorf("failed to read InferenceService ConfigMap: %w", err)
+		}
+	}
+	if err := kserveutils.CheckHTTPStorageURIWithAllowlist(*storageURI, allowlist); err != nil {
 		return err
 	}
 

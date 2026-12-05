@@ -648,6 +648,14 @@ func CommonStorageInitialization(ctx context.Context, params *StorageInitializer
 			*initContainer = merged
 		}
 
+		allowlist := params.Config.HTTPStorageURIAllowlist
+		if hasHTTPStorageURI(params.StorageURIs) && (params.IsLegacyURI || params.StorageContainerSpec != nil ||
+			!canOmitEmptyHTTPStorageURIAllowlist(initContainer, allowlist)) {
+			if err := injectHTTPStorageURIAllowlist(initContainer, allowlist); err != nil {
+				return err
+			}
+		}
+
 		// Add CA bundle env vars and volume mount after merge to avoid conflicts with user-defined env vars
 		// This applies the same defensive pattern as HF env vars (issue #4761)
 		if needsCABundle {

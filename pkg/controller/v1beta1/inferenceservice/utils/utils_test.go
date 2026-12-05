@@ -34,6 +34,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	fakeclientset "k8s.io/client-go/kubernetes/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
@@ -2378,13 +2379,17 @@ func TestValidateStorageURIForDefaultStorageInitializer(t *testing.T) {
 		"",
 	}
 	s := runtime.NewScheme()
-	err := v1alpha1.AddToScheme(s)
+	err := corev1.AddToScheme(s)
+	if err != nil {
+		t.Errorf("Failed to add corev1 to scheme %s", err)
+	}
+	err = v1alpha1.AddToScheme(s)
 	if err != nil {
 		t.Errorf("Failed to add v1alpha1 to scheme %s", err)
 	}
 	mockClient := fake.NewClientBuilder().WithScheme(s).Build()
 	for _, uri := range validUris {
-		if err := ValidateStorageURI(t.Context(), &uri, mockClient); err != nil {
+		if err := ValidateStorageURI(t.Context(), &uri, mockClient, nil); err != nil {
 			t.Errorf("%q validation failed: %s", uri, err)
 		}
 	}
@@ -2397,10 +2402,39 @@ func TestValidateStorageURIRejectsInternalHTTP(t *testing.T) {
 		"https://kubernetes.default.svc/api",
 	} {
 		t.Run(uri, func(t *testing.T) {
-			if err := ValidateStorageURI(t.Context(), &uri, nil); err == nil {
+			if err := ValidateStorageURI(t.Context(), &uri, nil, nil); err == nil {
 				t.Fatal("expected internal HTTP storage URI to be rejected")
 			}
 		})
+	}
+}
+
+func TestValidateStorageURIUsesConfiguredHTTPAllowlist(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	configMap := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      constants.InferenceServiceConfigMapName,
+			Namespace: constants.KServeNamespace,
+		},
+		Data: map[string]string{
+			StorageInitializerConfigMapKeyName: `{"httpStorageUriAllowlist":["10.20.0.0/16"]}`,
+		},
+	}
+	client := fake.NewClientBuilder().WithScheme(scheme).Build()
+	clientset := fakeclientset.NewSimpleClientset(configMap)
+	uri := "http://10.20.1.4/model"
+	if err := ValidateStorageURI(t.Context(), &uri, client, clientset); err != nil {
+		t.Fatalf("configured private URI was rejected: %v", err)
+	}
+	uri = "http://10.30.1.4/model"
+	if err := ValidateStorageURI(t.Context(), &uri, client, clientset); err == nil {
+		t.Fatal("private URI outside the configured allowlist was accepted")
 	}
 }
 
@@ -2409,13 +2443,17 @@ func TestValidateStorageURIForCustomPrefix(t *testing.T) {
 		"custom://custom.com/model",
 	}
 	s := runtime.NewScheme()
-	err := v1alpha1.AddToScheme(s)
+	err := corev1.AddToScheme(s)
+	if err != nil {
+		t.Errorf("Failed to add corev1 to scheme %s", err)
+	}
+	err = v1alpha1.AddToScheme(s)
 	if err != nil {
 		t.Errorf("Failed to add v1alpha1 to scheme %s", err)
 	}
 	mockClient := fake.NewClientBuilder().WithScheme(s).Build()
 	for _, uri := range invalidUris {
-		if err := ValidateStorageURI(t.Context(), &uri, mockClient); err == nil {
+		if err := ValidateStorageURI(t.Context(), &uri, mockClient, nil); err == nil {
 			t.Errorf("%q validation failed: error expected", uri)
 		}
 	}
@@ -2447,13 +2485,17 @@ func TestValidateStorageURIForDefaultStorageInitializerCRD(t *testing.T) {
 		"custom://custom.com/model/",
 	}
 	s := runtime.NewScheme()
-	err := v1alpha1.AddToScheme(s)
+	err := corev1.AddToScheme(s)
+	if err != nil {
+		t.Errorf("Failed to add corev1 to scheme %s", err)
+	}
+	err = v1alpha1.AddToScheme(s)
 	if err != nil {
 		t.Errorf("Failed to add v1alpha1 to scheme %s", err)
 	}
 	mockClient := fake.NewClientBuilder().WithLists(storageContainerSpecs).WithScheme(s).Build()
 	for _, uri := range validUris {
-		if err := ValidateStorageURI(t.Context(), &uri, mockClient); err != nil {
+		if err := ValidateStorageURI(t.Context(), &uri, mockClient, nil); err != nil {
 			t.Errorf("%q validation failed: %s", uri, err)
 		}
 	}
