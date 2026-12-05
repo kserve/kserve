@@ -19,16 +19,25 @@ package localmodel
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
+	"sigs.k8s.io/controller-runtime/pkg/config"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"knative.dev/pkg/apis"
 
@@ -816,6 +825,49 @@ var _ = Describe("CachedModel controller", func() {
 				return err != nil && errors.IsNotFound(err)
 			}, timeout, interval).Should(BeTrue(), "Should not get the local model after deletion")
 		})
+	})
+})
+
+// withoutInferenceService hides the InferenceService kind, as on a cluster
+// that installs only the LLMInferenceService CRDs.
+type withoutInferenceService struct{ meta.RESTMapper }
+
+func (m withoutInferenceService) RESTMapping(gk schema.GroupKind, versions ...string) (*meta.RESTMapping, error) {
+	if gk == v1beta1.SchemeGroupVersion.WithKind("InferenceService").GroupKind() {
+		return nil, &meta.NoKindMatchError{GroupKind: gk, SearchedVersions: versions}
+	}
+	return m.RESTMapper.RESTMapping(gk, versions...)
+}
+
+var _ = Describe("LocalModel controllers without the InferenceService CRD", func() {
+	It("Should set up both cache reconcilers", func() {
+		mgr, err := ctrl.NewManager(cfg, ctrl.Options{
+			Scheme:     testScheme,
+			Metrics:    metricsserver.Options{BindAddress: "0"},
+			Cache:      NewCacheOptions(),
+			Client:     NewClientOptions(),
+			Controller: config.Controller{SkipNameValidation: ptr.To(true)},
+			MapperProvider: func(c *rest.Config, httpClient *http.Client) (meta.RESTMapper, error) {
+				mapper, err := apiutil.NewDynamicRESTMapper(c, httpClient)
+				return withoutInferenceService{mapper}, err
+			},
+		})
+		Expect(err).NotTo(HaveOccurred())
+		clientset, err := kubernetes.NewForConfig(cfg)
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect((&LocalModelReconciler{
+			Client:    mgr.GetClient(),
+			Clientset: clientset,
+			Scheme:    mgr.GetScheme(),
+			Log:       ctrl.Log.WithName("LocalModelWithoutInferenceService"),
+		}).SetupWithManager(mgr)).To(Succeed())
+		Expect((&LocalModelNamespaceCacheReconciler{
+			Client:    mgr.GetClient(),
+			Clientset: clientset,
+			Scheme:    mgr.GetScheme(),
+			Log:       ctrl.Log.WithName("LocalModelNamespaceCacheWithoutInferenceService"),
+		}).SetupWithManager(mgr)).To(Succeed())
 	})
 })
 
