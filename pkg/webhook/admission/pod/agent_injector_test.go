@@ -2389,3 +2389,88 @@ func marshalReadinessProbe(probe *corev1.Probe) (string, error) {
 
 	return string(probeJson), nil
 }
+
+func TestAgentInjectorPredictorReadinessProbeWithLeadingSidecar(t *testing.T) {
+	probe := &corev1.Probe{
+		ProbeHandler: corev1.ProbeHandler{
+			HTTPGet: &corev1.HTTPGetAction{
+				Path:   "/ready",
+				Port:   intstr.FromInt(8080),
+				Scheme: "HTTP",
+			},
+		},
+		TimeoutSeconds:   1,
+		PeriodSeconds:    10,
+		SuccessThreshold: 1,
+		FailureThreshold: 3,
+	}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-pod",
+			Namespace: "default",
+			Annotations: map[string]string{
+				constants.LoggerInternalAnnotationKey: "true",
+			},
+			Labels: map[string]string{
+				constants.InferenceServiceLabel:  "test-isvc",
+				constants.KServiceEndpointLabel:  "default",
+				constants.KServiceComponentLabel: "predictor",
+			},
+		},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{
+				{Name: "sidecar", Image: "sidecar:0.1.0"},
+				{
+					Name:           constants.InferenceServiceContainerName,
+					Image:          "predictor:0.1.0",
+					ReadinessProbe: probe,
+				},
+			},
+		},
+	}
+
+	clientset := fakeclientset.NewSimpleClientset()
+	credentialBuilder := credentials.NewCredentialBuilder(c, clientset, &corev1.ConfigMap{
+		Data: map[string]string{},
+	})
+	injector := &AgentInjector{
+		credentialBuilder,
+		agentConfig,
+		loggerConfig,
+		batcherTestConfig,
+	}
+	if err := injector.InjectAgent(pod); err != nil {
+		t.Fatalf("InjectAgent returned error: %v", err)
+	}
+
+	// The agent must inherit the predictor's readiness probe, not the
+	// leading sidecar's (which has none). Without it the agent exits and
+	// the pod never becomes ready.
+	var agent *corev1.Container
+	for i := range pod.Spec.Containers {
+		if pod.Spec.Containers[i].Name == constants.AgentContainerName {
+			agent = &pod.Spec.Containers[i]
+			break
+		}
+	}
+	if agent == nil {
+		t.Fatal("agent container was not injected")
+	}
+	var probeJson string
+	for _, envVar := range agent.Env {
+		if envVar.Name == "SERVING_READINESS_PROBE" {
+			probeJson = envVar.Value
+			break
+		}
+	}
+	if probeJson == "" {
+		t.Fatal("SERVING_READINESS_PROBE env var missing from agent container")
+	}
+	var got corev1.Probe
+	if err := json.Unmarshal([]byte(probeJson), &got); err != nil {
+		t.Fatalf("failed to unmarshal SERVING_READINESS_PROBE: %v", err)
+	}
+	if got.HTTPGet == nil || got.HTTPGet.Path != "/ready" || got.HTTPGet.Port.IntVal != 8080 {
+		t.Errorf("expected predictor readiness probe (/ready:8080), got %+v", got.HTTPGet)
+	}
+}
