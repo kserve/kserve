@@ -411,7 +411,10 @@ spec:
       securityContext:
         allowPrivilegeEscalation: false
         readOnlyRootFilesystem: false
+        # vllm-openai defaults to root; run as the image's vllm user (UID 2000, GID 0)
         runAsNonRoot: true
+        runAsUser: 2000
+        runAsGroup: 0
         capabilities:
           add:
           - IPC_LOCK
@@ -765,7 +768,10 @@ spec:
       securityContext:
         allowPrivilegeEscalation: false
         readOnlyRootFilesystem: false
+        # vllm-openai defaults to root; run as the image's vllm user (UID 2000, GID 0)
         runAsNonRoot: true
+        runAsUser: 2000
+        runAsGroup: 0
         capabilities:
           add:
           - IPC_LOCK
