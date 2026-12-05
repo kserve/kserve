@@ -33,6 +33,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/utils/ptr"
 	kclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -1630,6 +1631,79 @@ func TestCreateRawDeploymentWithPrecedence(t *testing.T) {
 			assert.NotNil(t, deployment.Spec.Strategy.RollingUpdate, tt.description)
 			assert.Equal(t, tt.expectedMaxSurge, deployment.Spec.Strategy.RollingUpdate.MaxSurge, tt.description+" - MaxSurge")
 			assert.Equal(t, tt.expectedMaxUnavailable, deployment.Spec.Strategy.RollingUpdate.MaxUnavailable, tt.description+" - MaxUnavailable")
+		})
+	}
+}
+
+// TestMinReadySeconds checks that the component's minReadySeconds reaches both RawDeployment deployments.
+func TestMinReadySeconds(t *testing.T) {
+	newPodSpec := func() *corev1.PodSpec {
+		return &corev1.PodSpec{Containers: []corev1.Container{{Name: "test-container", Image: "test-image"}}}
+	}
+	tests := []struct {
+		name                     string
+		minReadySeconds          *int32
+		expected                 int32
+		expectedProgressDeadline int32
+	}{
+		{name: "unset keeps the Deployment default", expected: 0, expectedProgressDeadline: 600},
+		{name: "set is copied to the Deployment", minReadySeconds: ptr.To(int32(60)), expected: 60, expectedProgressDeadline: 600},
+		{name: "set at the progress deadline also raises it", minReadySeconds: ptr.To(int32(600)), expected: 600, expectedProgressDeadline: 1200},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			componentExt := &v1beta1.ComponentExtensionSpec{MinReadySeconds: tt.minReadySeconds}
+			objectMeta := metav1.ObjectMeta{
+				Name:      "test-deployment",
+				Namespace: "test-namespace",
+				Labels:    map[string]string{},
+			}
+
+			defaultDeployment := createRawDefaultDeployment(objectMeta, componentExt, newPodSpec(), nil)
+			assert.Equal(t, tt.expected, defaultDeployment.Spec.MinReadySeconds)
+			assert.Equal(t, tt.expectedProgressDeadline, *defaultDeployment.Spec.ProgressDeadlineSeconds)
+
+			workerDeployment := createRawWorkerDeployment(objectMeta, componentExt, newPodSpec(), "test-isvc", 1, nil)
+			assert.Equal(t, tt.expected, workerDeployment.Spec.MinReadySeconds)
+			assert.Equal(t, tt.expectedProgressDeadline, *workerDeployment.Spec.ProgressDeadlineSeconds)
+		})
+	}
+}
+
+// TestCheckDeploymentExistWithMinReadySeconds verifies that a live Deployment carrying minReadySeconds
+// produces no diff on the next reconcile, because the desired Deployment now carries the same value.
+func TestCheckDeploymentExistWithMinReadySeconds(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, appsv1.AddToScheme(scheme))
+	require.NoError(t, v1beta1.AddToScheme(scheme))
+
+	newDeployment := func(minReadySeconds *int32) *appsv1.Deployment {
+		return createRawDefaultDeployment(
+			metav1.ObjectMeta{Name: "model", Namespace: "default", Labels: map[string]string{"app": "model"}},
+			&v1beta1.ComponentExtensionSpec{MinReadySeconds: minReadySeconds},
+			&corev1.PodSpec{Containers: []corev1.Container{{Name: "kserve-container", Image: "test-image"}}},
+			nil)
+	}
+
+	tests := []struct {
+		name     string
+		desired  *int32
+		expected constants.CheckResultType
+	}{
+		{name: "desired matches the live Deployment", desired: ptr.To(int32(60)), expected: constants.CheckResultExisted},
+		{name: "desired without the field would revert it", desired: nil, expected: constants.CheckResultUpdate},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			existing := newDeployment(ptr.To(int32(60)))
+			cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(existing).Build()
+			reconciler := &DeploymentReconciler{client: cl}
+
+			result, _, err := reconciler.checkDeploymentExist(t.Context(), cl, newDeployment(tt.desired))
+			require.NoError(t, err)
+			assert.Equal(t, tt.expected, result)
 		})
 	}
 }

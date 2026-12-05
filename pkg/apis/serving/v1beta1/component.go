@@ -129,6 +129,12 @@ type ComponentExtensionSpec struct {
 	// The deployment strategy to use to replace existing pods with new ones. Only applicable for raw deployment mode.
 	// +optional
 	DeploymentStrategy *appsv1.DeploymentStrategy `json:"deploymentStrategy,omitempty"`
+	// Minimum number of seconds a newly created pod must be ready without any of its containers crashing
+	// before it is considered available, so a rollout keeps the old pod until then.
+	// Only applicable for raw deployment mode.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	MinReadySeconds *int32 `json:"minReadySeconds,omitempty"`
 }
 
 type AutoScalingSpec struct {

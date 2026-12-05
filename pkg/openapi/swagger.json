@@ -2568,6 +2568,11 @@
           "type": "integer",
           "format": "int32"
         },
+        "minReadySeconds": {
+          "description": "Minimum number of seconds a newly created pod must be ready without any of its containers crashing before it is considered available, so a rollout keeps the old pod until then. Only applicable for raw deployment mode.",
+          "type": "integer",
+          "format": "int32"
+        },
         "minReplicas": {
           "description": "Minimum number of replicas, defaults to 1 but can be set to 0 to enable scale-to-zero.",
           "type": "integer",
@@ -3907,6 +3912,11 @@
         },
         "maxReplicas": {
           "description": "Maximum number of replicas for autoscaling.",
+          "type": "integer",
+          "format": "int32"
+        },
+        "minReadySeconds": {
+          "description": "Minimum number of seconds a newly created pod must be ready without any of its containers crashing before it is considered available, so a rollout keeps the old pod until then. Only applicable for raw deployment mode.",
           "type": "integer",
           "format": "int32"
         },
@@ -6726,6 +6736,11 @@
           "type": "integer",
           "format": "int32"
         },
+        "minReadySeconds": {
+          "description": "Minimum number of seconds a newly created pod must be ready without any of its containers crashing before it is considered available, so a rollout keeps the old pod until then. Only applicable for raw deployment mode.",
+          "type": "integer",
+          "format": "int32"
+        },
         "minReplicas": {
           "description": "Minimum number of replicas, defaults to 1 but can be set to 0 to enable scale-to-zero.",
           "type": "integer",
@@ -7800,6 +7815,11 @@
         },
         "maxReplicas": {
           "description": "Maximum number of replicas for autoscaling.",
+          "type": "integer",
+          "format": "int32"
+        },
+        "minReadySeconds": {
+          "description": "Minimum number of seconds a newly created pod must be ready without any of its containers crashing before it is considered available, so a rollout keeps the old pod until then. Only applicable for raw deployment mode.",
           "type": "integer",
           "format": "int32"
         },
