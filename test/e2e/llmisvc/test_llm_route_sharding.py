@@ -24,7 +24,8 @@ gateway orders rules across HTTPRoutes:
   decides, and the gateway must keep serving the first one.
 * LoRA adapters past one HTTPRoute: a preset service whose adapters outgrow
   one HTTPRoute and shrink back. Every model that is served before and after
-  an edit must keep answering through it, the pod roll included.
+  an edit must keep answering through it, the pod roll included, and no rule
+  but the split one may change HTTPRoute or rule index.
 * resharding under traffic: edits that move rules to other shards, back, and
   down to one HTTPRoute again. Each write of a shard lands on its own, so
   requests may fail while an edit is applied; once it is, every rule must be
@@ -92,6 +93,10 @@ LORA_STRATEGY_ANNOTATION = "serving.kserve.io/lora-model-routing-strategy"
 # so more adapters split it, and its two parts cannot share an HTTPRoute. With
 # two more, the /v1/messages matches of the last seven adapters move.
 LORA_GROWN = LORA_EXACT_STRATEGY_MAX_ADAPTERS + 2
+# The rule exact LoRA routing splits. The other rules keep their HTTPRoute and
+# rule index across the split, which Envoy Gateway needs: a request can get a
+# 503 on a rule index an HTTPRoute has just gained or lost.
+LORA_SPLIT_RULE = "v1-model-routing"
 # An adapter edit rolls the workload, as the adapters are in its args.
 LORA_DEADLINE = 180
 # Copied from the response body by _report_model, so the traffic driver keeps it.
@@ -609,9 +614,9 @@ def test_route_sharding_lora_adapters_past_one_route(test_case, traffic_driver):
         kept = f"adapter-{LORA_EXACT_STRATEGY_MAX_ADAPTERS - 1:02d}"
         added = f"adapter-{LORA_GROWN - 1:02d}"
         publisher = f"{root}/publishers/{namespace}/models/{MODEL}/v1/chat/completions"
-        # name: (url, model, routed by the model header). Growing moves the
-        # publisher path rules, and kept's /v1/messages match, to the second
-        # HTTPRoute; added's /v1/messages match only exists there.
+        # name: (url, model, routed by the model header). Growing moves kept's
+        # /v1/messages match to the second HTTPRoute; added's /v1/messages match
+        # only exists there.
         targets = {
             "base by header": (f"{root}/v1/chat/completions", MODEL, True),
             "kept by header": (f"{root}/v1/messages", kept, True),
@@ -621,6 +626,18 @@ def test_route_sharding_lora_adapters_past_one_route(test_case, traffic_driver):
             added: (f"{root}/v1/messages", added, True),
         }
         drivers = {}
+        failures = []
+
+        def rule_positions():
+            routes = get_managed_httproutes(
+                kserve_client, llm_service.metadata.name, namespace
+            )
+            return {
+                rule["name"]: (route["metadata"]["name"], index)
+                for route in routes
+                for index, rule in enumerate(route["spec"]["rules"])
+                if rule.get("name") not in (None, LORA_SPLIT_RULE)
+            }
 
         def request(name):
             target, model, by_header = targets[name]
@@ -643,6 +660,7 @@ def test_route_sharding_lora_adapters_past_one_route(test_case, traffic_driver):
             )
 
         def edit(step, count, shards):
+            before = rule_positions()
             for driver in drivers.values():
                 driver.mark(step)
             lora = _lora_spec(count)
@@ -665,6 +683,15 @@ def test_route_sharding_lora_adapters_past_one_route(test_case, traffic_driver):
                     kserve_client, llm_service.metadata.name, namespace
                 )
                 assert len(routes) == shards, f"{len(routes)} HTTPRoutes, want {shards}"
+                # The handoff keeps a moved match in the HTTPRoute it leaves
+                # until the HTTPRoute it moves to is accepted.
+                matches = [
+                    json.dumps(m, sort_keys=True)
+                    for route in routes
+                    for rule in route["spec"]["rules"]
+                    for m in rule.get("matches") or []
+                ]
+                assert len(matches) == len(set(matches)), "handoff not done"
                 _assert_status(kserve_client, llm_service, routes)
                 workload = kserve_client.app_api.read_namespaced_deployment(
                     f"{llm_service.metadata.name}-kserve", namespace
@@ -699,6 +726,14 @@ def test_route_sharding_lora_adapters_past_one_route(test_case, traffic_driver):
                     ), f"{name}: {response.status_code} {response.text[:200]}"
 
             wait_for(served, timeout=LORA_DEADLINE, interval=2)
+            after = rule_positions()
+            moved = {
+                name: (was, after.get(name))
+                for name, was in before.items()
+                if after.get(name) != was
+            }
+            if moved:
+                failures.append(f"{step}: moved (HTTPRoute, rule index): {moved}")
             for driver in drivers.values():
                 driver.mark(f"{step}-served")
             for driver in drivers.values():
@@ -715,7 +750,6 @@ def test_route_sharding_lora_adapters_past_one_route(test_case, traffic_driver):
         edit("shrink", LORA_EXACT_STRATEGY_MAX_ADAPTERS, 1)
 
         reports.update({name: driver.stop() for name, driver in drivers.items()})
-        failures = []
         for name, report in reports.items():
             for phase in sorted(report.marks, key=report.marks.get):
                 logger.info(
