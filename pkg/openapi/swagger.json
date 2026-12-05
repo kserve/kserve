@@ -334,8 +334,13 @@
         "routerType"
       ],
       "properties": {
+        "deadlineMillis": {
+          "description": "DeadlineMillis is the time budget in milliseconds of a Fallback node, measured from when the node starts. When it runs out, the node returns the response of the first listed step that has already succeeded and cancels the requests still in flight. Required for Fallback nodes and not allowed for other router types.",
+          "type": "integer",
+          "format": "int64"
+        },
         "routerType": {
-          "description": "RouterType\n\n- `Sequence:` chain multiple inference steps with input/output from previous step\n\n- `Splitter:` randomly routes to the target service according to the weight\n\n- `Ensemble:` routes the request to multiple models and then merge the responses\n\n- `Switch:` routes the request to one of the steps based on condition",
+          "description": "RouterType\n\n- `Sequence:` chain multiple inference steps with input/output from previous step\n\n- `Splitter:` randomly routes to the target service according to the weight\n\n- `Ensemble:` routes the request to multiple models and then merge the responses\n\n- `Switch:` routes the request to one of the steps based on condition\n\n- `Fallback:` sends the request to all steps in parallel and returns the response of the first step, in the order they are listed, that succeeds within `deadlineMillis`",
           "type": "string",
           "default": ""
         },

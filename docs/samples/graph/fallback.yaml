@@ -1,0 +1,35 @@
+---
+apiVersion: "serving.kserve.io/v1beta1"
+kind: "InferenceService"
+metadata:
+  name: "sklearn-iris"
+spec:
+  predictor:
+    sklearn:
+      storageUri: "gs://kfserving-examples/models/sklearn/1.0/model"
+---
+apiVersion: "serving.kserve.io/v1beta1"
+kind: "InferenceService"
+metadata:
+  name: "xgboost-iris"
+spec:
+  predictor:
+    xgboost:
+      storageUri: "gs://kfserving-examples/models/xgboost/iris"
+---
+apiVersion: serving.kserve.io/v1alpha1
+kind: InferenceGraph
+metadata:
+  name: fallback-model
+spec:
+  nodes:
+    root:
+      routerType: Fallback
+      # Time budget of the node. When it runs out, the node returns the first listed step that has succeeded.
+      deadlineMillis: 200
+      steps:
+        # Steps are listed from most to least preferred.
+        - serviceName: xgboost-iris
+          name: preferred
+        - serviceName: sklearn-iris
+          name: fallback

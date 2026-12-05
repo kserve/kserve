@@ -364,3 +364,110 @@ func (ig *InferenceGraph) update(igField string, value string) {
 		ig.Name = value
 	}
 }
+
+func TestInferenceGraph_ValidateFallbackNodes(t *testing.T) {
+	steps := func(n int) []InferenceStep {
+		s := make([]InferenceStep, n)
+		for i := range s {
+			s[i] = InferenceStep{
+				StepName:        fmt.Sprintf("model-%d", i),
+				InferenceTarget: InferenceTarget{ServiceName: fmt.Sprintf("model-%d", i)},
+			}
+		}
+		return s
+	}
+	withStep := func(update func(*InferenceStep)) []InferenceStep {
+		s := steps(2)
+		update(&s[1])
+		return s
+	}
+
+	scenarios := map[string]struct {
+		node       InferenceRouter
+		errMatcher types.GomegaMatcher
+	}{
+		"valid fallback node": {
+			node:       InferenceRouter{RouterType: Fallback, DeadlineMillis: proto.Int64(200), Steps: steps(2)},
+			errMatcher: gomega.Succeed(),
+		},
+		"valid fallback node with a node step": {
+			node: InferenceRouter{RouterType: Fallback, DeadlineMillis: proto.Int64(1), Steps: withStep(func(s *InferenceStep) {
+				s.InferenceTarget = InferenceTarget{NodeName: "other"}
+			})},
+			errMatcher: gomega.Succeed(),
+		},
+		"fallback node without a deadline": {
+			node:       InferenceRouter{RouterType: Fallback, Steps: steps(2)},
+			errMatcher: gomega.MatchError(fmt.Errorf(FallbackDeadlineNotProvidedError, GraphRootNodeName, "foo-bar")),
+		},
+		"fallback node with a zero deadline": {
+			node:       InferenceRouter{RouterType: Fallback, DeadlineMillis: proto.Int64(0), Steps: steps(2)},
+			errMatcher: gomega.MatchError(fmt.Errorf(InvalidDeadlineError, GraphRootNodeName, "foo-bar", 0)),
+		},
+		"fallback node with a negative deadline": {
+			node:       InferenceRouter{RouterType: Fallback, DeadlineMillis: proto.Int64(-5), Steps: steps(2)},
+			errMatcher: gomega.MatchError(fmt.Errorf(InvalidDeadlineError, GraphRootNodeName, "foo-bar", -5)),
+		},
+		"fallback node without steps": {
+			node:       InferenceRouter{RouterType: Fallback, DeadlineMillis: proto.Int64(200)},
+			errMatcher: gomega.MatchError(fmt.Errorf(FallbackStepsError, GraphRootNodeName, "foo-bar", 0)),
+		},
+		"fallback node with a single step": {
+			node:       InferenceRouter{RouterType: Fallback, DeadlineMillis: proto.Int64(200), Steps: steps(1)},
+			errMatcher: gomega.MatchError(fmt.Errorf(FallbackStepsError, GraphRootNodeName, "foo-bar", 1)),
+		},
+		"deadline on a non-fallback node": {
+			node:       InferenceRouter{RouterType: Ensemble, DeadlineMillis: proto.Int64(200), Steps: steps(2)},
+			errMatcher: gomega.MatchError(fmt.Errorf(DeadlineNotSupportedError, GraphRootNodeName, "foo-bar", Ensemble)),
+		},
+		"fallback step with a weight": {
+			node: InferenceRouter{RouterType: Fallback, DeadlineMillis: proto.Int64(200), Steps: withStep(func(s *InferenceStep) {
+				s.Weight = proto.Int64(50)
+			})},
+			errMatcher: gomega.MatchError(fmt.Errorf(FallbackStepFieldError, 1, "model-1", GraphRootNodeName, "foo-bar", "weight")),
+		},
+		"fallback step with a condition": {
+			node: InferenceRouter{RouterType: Fallback, DeadlineMillis: proto.Int64(200), Steps: withStep(func(s *InferenceStep) {
+				s.Condition = "predictions"
+			})},
+			errMatcher: gomega.MatchError(fmt.Errorf(FallbackStepFieldError, 1, "model-1", GraphRootNodeName, "foo-bar", "condition")),
+		},
+		"fallback step with a dependency": {
+			node: InferenceRouter{RouterType: Fallback, DeadlineMillis: proto.Int64(200), Steps: withStep(func(s *InferenceStep) {
+				s.Dependency = Hard
+			})},
+			errMatcher: gomega.MatchError(fmt.Errorf(FallbackStepFieldError, 1, "model-1", GraphRootNodeName, "foo-bar", "dependency")),
+		},
+		"fallback step with data": {
+			node: InferenceRouter{RouterType: Fallback, DeadlineMillis: proto.Int64(200), Steps: withStep(func(s *InferenceStep) {
+				s.Data = "$response"
+			})},
+			errMatcher: gomega.MatchError(fmt.Errorf(FallbackStepFieldError, 1, "model-1", GraphRootNodeName, "foo-bar", "data")),
+		},
+		"fallback step mapping predictions to instances": {
+			node: InferenceRouter{RouterType: Fallback, DeadlineMillis: proto.Int64(200), Steps: withStep(func(s *InferenceStep) {
+				s.MapPredictionsToInstances = true
+			})},
+			errMatcher: gomega.MatchError(fmt.Errorf(FallbackStepFieldError, 1, "model-1", GraphRootNodeName, "foo-bar", "mapPredictionsToInstances")),
+		},
+		"ensemble node is unaffected": {
+			node:       InferenceRouter{RouterType: Ensemble, Steps: steps(1)},
+			errMatcher: gomega.Succeed(),
+		},
+	}
+
+	validator := InferenceGraphValidator{}
+	for name, scenario := range scenarios {
+		t.Run(name, func(t *testing.T) {
+			g := gomega.NewGomegaWithT(t)
+			ig := makeTestInferenceGraph()
+			ig.Spec.Nodes = map[string]InferenceRouter{GraphRootNodeName: scenario.node}
+			warnings, err := validator.ValidateCreate(t.Context(), &ig)
+			g.Expect(err).To(scenario.errMatcher)
+			g.Expect(warnings).To(gomega.BeEmpty())
+
+			_, err = validator.ValidateUpdate(t.Context(), &ig, &ig)
+			g.Expect(err).To(scenario.errMatcher)
+		})
+	}
+}

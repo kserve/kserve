@@ -246,3 +246,44 @@ curl http://splitter-model.default.10.166.15.29.sslip.io -d @./iris-input.json
 ```shell
 {"treeModel":{"predictions":[1,1]}}
 ```
+
+### **2.6 Fallback Node**
+**Fallback Node** sends the request to all of its steps in parallel and returns the response of the first step, in the order the steps are listed, that succeeds within the node's `deadlineMillis`.
+A typical use is a slow model with better results listed first and a fast model listed after it: the graph returns the slow model's answer when it arrives within the time budget, and the fast model's answer otherwise.
+
+- The node returns as soon as a step succeeds (no error and a 2xx status code) and every step listed before it has failed. It does not wait for the steps listed after it.
+- When the deadline is reached, the node returns the first listed step that has already succeeded, and fails with `504` when none has.
+- When every step fails before the deadline, the node returns what the first step returned.
+- When the node returns, the router cancels the requests still in flight. This closes the connections to the models; whether a model server stops computing depends on the server.
+
+The deadline is measured from when the node starts and does not include the network time between the client and the router, so leave some margin for it. Since every step receives every request, the steps use more resources than a single model would.
+
+```yaml
+...
+root:
+  routerType: Fallback
+  deadlineMillis: 200
+  steps:
+  - serviceName: xgboost-iris
+    name: preferred
+  - serviceName: sklearn-iris
+    name: fallback
+...
+```
+
+***Test steps***
+
+1. Deploy the `InferenceService` and `InferenceGraph` [yaml](./fallback.yaml)
+```shell
+kubectl apply -f fallback.yaml
+```
+2. Wait for `InferenceService` and `InferenceGraph` to be ready, then test the `InferenceGraph`.
+```shell
+curl http://fallback-model.default.10.166.15.29.sslip.io -d @./iris-input.json
+```
+***Expected result***
+
+The response of `xgboost-iris` when it answers within 200ms, otherwise the response of `sklearn-iris`.
+```shell
+{"predictions":[1,1]}
+```
