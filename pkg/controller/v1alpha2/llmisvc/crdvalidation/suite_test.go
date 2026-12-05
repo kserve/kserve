@@ -23,7 +23,10 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"k8s.io/client-go/rest"
+	ctrl "sigs.k8s.io/controller-runtime"
 
+	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	kservescheme "github.com/kserve/kserve/pkg/scheme"
 	pkgtest "github.com/kserve/kserve/pkg/testing"
 )
@@ -44,5 +47,15 @@ var _ = BeforeSuite(func() {
 	envTest = pkgtest.Configure(
 		pkgtest.WithCRDs(filepath.Join(crdRoot, "llmisvc")),
 		pkgtest.WithScheme(kservescheme.AddAll),
-	).Start(context.Background())
+	).
+		// envtest points the CRD conversion webhook at this suite, and an
+		// accepted v1alpha1 create is converted to the v1alpha2 storage version.
+		// Registered as in cmd/llmisvc.
+		WithWebhooks(func(_ *rest.Config, mgr ctrl.Manager) error {
+			if err := ctrl.NewWebhookManagedBy(mgr, &v1alpha2.LLMInferenceService{}).Complete(); err != nil {
+				return err
+			}
+			return ctrl.NewWebhookManagedBy(mgr, &v1alpha2.LLMInferenceServiceConfig{}).Complete()
+		}).
+		Start(context.Background())
 })
