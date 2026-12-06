@@ -16,6 +16,8 @@ import base64
 import os
 import secrets
 
+import portforward
+import requests
 import yaml
 
 import pytest
@@ -40,10 +42,8 @@ from ..common.utils import (
     completion_stream,
     classify,
     rerank,
-    get_isvc_endpoint,
     project_root,
 )
-from ..common.http_retry import get_with_retry, post_with_retry
 from .test_output import (
     vllm_text_embedding_expected_output,
 )
@@ -111,7 +111,7 @@ def test_vllm_probes_do_not_require_api_key(manifest):
 
 
 @pytest.mark.vllm_runtime
-def test_vllm_api_key_readiness_and_inference(test_namespace, network_layer):
+def test_vllm_api_key_readiness_and_inference(test_namespace):
     """Readiness must succeed while the OpenAI endpoint requires authentication."""
     service_name = "vllm-api-key"
     api_key = secrets.token_hex(16)
@@ -155,47 +155,59 @@ def test_vllm_api_key_readiness_and_inference(test_namespace, network_layer):
         ),
         spec=V1beta1InferenceServiceSpec(predictor=predictor),
     )
-    kserve_client = KServeClient(
-        config_file=os.environ.get("KUBECONFIG", "~/.kube/config")
-    )
+    kubeconfig = os.path.expanduser(os.environ.get("KUBECONFIG", "~/.kube/config"))
+    kserve_client = KServeClient(config_file=kubeconfig)
     kserve_client.create(isvc)
     try:
         kserve_client.wait_isvc_ready(service_name, namespace=test_namespace)
-        pods = (
-            client.CoreV1Api()
-            .list_namespaced_pod(
-                test_namespace,
-                label_selector=f"serving.kserve.io/inferenceservice={service_name}",
-            )
-            .items
+        pods = kserve_client.core_api.list_namespaced_pod(
+            test_namespace,
+            label_selector=f"serving.kserve.io/inferenceservice={service_name}",
+        ).items
+        pod = next(
+            (
+                pod
+                for pod in pods
+                if not pod.metadata.deletion_timestamp
+                and any(
+                    condition.type == "Ready" and condition.status == "True"
+                    for condition in pod.status.conditions or []
+                )
+            ),
+            None,
         )
-        assert pods
-        for pod in pods:
-            container = next(
-                c for c in pod.spec.containers if c.name == "kserve-container"
+        assert pod is not None, "Ready InferenceService has no ready predictor Pod"
+        container = next(c for c in pod.spec.containers if c.name == "kserve-container")
+        for probe in (container.startup_probe, container.readiness_probe):
+            assert probe.http_get.path == "/health"
+            assert not probe.http_get.http_headers
+
+        # Probe and authentication behavior belong to the runtime itself.
+        with portforward.forward(
+            test_namespace,
+            pod.metadata.name,
+            0,
+            container.readiness_probe.http_get.port,
+            config_path=kubeconfig,
+            bind_ip="127.0.0.1",
+            waiting=5,
+        ) as forwarder:
+            url = f"http://127.0.0.1:{forwarder.from_port}"
+            unauthorized = requests.get(f"{url}/v1/models", timeout=30)
+            assert unauthorized.status_code == 401
+            response = requests.post(
+                f"{url}/v1/chat/completions",
+                headers={"Authorization": f"Bearer {api_key}"},
+                json={
+                    "model": service_name,
+                    "messages": [{"role": "user", "content": "What is 2 + 2?"}],
+                    "max_tokens": 16,
+                    "temperature": 0,
+                },
+                timeout=120,
             )
-            for probe in (container.startup_probe, container.readiness_probe):
-                assert probe.http_get.path == "/health"
-                assert not probe.http_get.http_headers
-        ready = kserve_client.get(service_name, namespace=test_namespace)
-        scheme, address, host, path = get_isvc_endpoint(ready, network_layer)
-        url = f"{scheme}://{address}{path}"
-        headers = {"Host": host}
-        unauthorized = get_with_retry(f"{url}/v1/models", headers=headers)
-        assert unauthorized.status_code == 401
-        headers["Authorization"] = f"Bearer {api_key}"
-        response = post_with_retry(
-            f"{url}/v1/chat/completions",
-            headers=headers,
-            json_data={
-                "model": service_name,
-                "messages": [{"role": "user", "content": "What is 2 + 2?"}],
-                "max_tokens": 16,
-                "temperature": 0,
-            },
-        )
-        response.raise_for_status()
-        assert response.json()["choices"][0]["message"]["content"]
+            response.raise_for_status()
+            assert response.json()["choices"][0]["message"]["content"]
     finally:
         kserve_client.delete(service_name, namespace=test_namespace)
 
