@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	gstorage "cloud.google.com/go/storage"
@@ -79,6 +80,75 @@ func (s *stubRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) 
 		Body:       io.NopCloser(strings.NewReader(s.body)),
 		Request:    req,
 	}, nil
+}
+
+func TestNewWatcherQueuesStartupReconciliation(t *testing.T) {
+	for _, modelCount := range []int{0, 100, 101, 1000} {
+		t.Run(fmt.Sprint(modelCount), func(t *testing.T) {
+			modelDir, configDir := t.TempDir(), t.TempDir()
+			modelConfigs := make(modelconfig.ModelConfigs, modelCount)
+			for index := range modelConfigs {
+				modelConfigs[index].Name = fmt.Sprintf("model-%d", index)
+			}
+			data, err := json.Marshal(modelConfigs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(configDir, constants.ModelConfigFileName), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			staleDir := filepath.Join(modelDir, "stale")
+			if err := os.Mkdir(staleDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(staleDir, "SUCCESS.stale"), []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			wantEvents := modelCount + 1 // configured adds and the stale removal
+			if modelCount > 0 {
+				restoredDir := filepath.Join(modelDir, modelConfigs[0].Name)
+				if err := os.Mkdir(restoredDir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(restoredDir, "SUCCESS.old"), []byte(`{"storageUri":"s3://old/model"}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				wantEvents++ // removal of the outdated spec before reloading it
+			}
+
+			constructed := make(chan Watcher, 1)
+			go func() {
+				constructed <- NewWatcher(configDir, modelDir, zap.NewNop().Sugar())
+			}()
+			var watcher Watcher
+			select {
+			case watcher = <-constructed:
+			case <-time.After(5 * time.Second):
+				t.Fatal("NewWatcher blocked before the puller could consume startup events")
+			}
+
+			if got := len(watcher.ModelEvents); got != wantEvents {
+				t.Fatalf("got %d startup events, want %d", got, wantEvents)
+			}
+			if modelCount > 0 {
+				op := <-watcher.ModelEvents
+				if op.Op != Remove || op.ModelName != modelConfigs[0].Name || !op.OnStartup {
+					t.Fatalf("unexpected startup replacement removal: %+v", op)
+				}
+			}
+			for _, config := range modelConfigs {
+				op := <-watcher.ModelEvents
+				if op.Op != Add || op.ModelName != config.Name || !op.OnStartup {
+					t.Fatalf("unexpected startup add: %+v", op)
+				}
+			}
+			op := <-watcher.ModelEvents
+			if op.Op != Remove || op.ModelName != "stale" || !op.OnStartup {
+				t.Fatalf("unexpected startup removal: %+v", op)
+			}
+		})
+	}
 }
 
 var _ = Describe("Watcher", func() {
@@ -228,7 +298,7 @@ var _ = Describe("Watcher", func() {
 						},
 					},
 				}
-				watcher.parseConfig(modelConfigs, false)
+				watcher.reconcileModels(modelConfigs, false, watcher.enqueueModelOp)
 				Eventually(func() int { return len(puller.channelMap) }).Should(Equal(0))
 				Eventually(func() int { return puller.opStats["model1"][Add] }).Should(Equal(1))
 				Eventually(func() int { return puller.opStats["model2"][Add] }).Should(Equal(1))
@@ -273,7 +343,7 @@ var _ = Describe("Watcher", func() {
 						},
 					},
 				}
-				watcher.parseConfig(modelConfigs, false)
+				watcher.reconcileModels(modelConfigs, false, watcher.enqueueModelOp)
 				// remove model2
 				modelConfigs = modelconfig.ModelConfigs{
 					{
@@ -284,7 +354,7 @@ var _ = Describe("Watcher", func() {
 						},
 					},
 				}
-				watcher.parseConfig(modelConfigs, false)
+				watcher.reconcileModels(modelConfigs, false, watcher.enqueueModelOp)
 				Eventually(func() int { return len(puller.channelMap) }).Should(Equal(0))
 				Eventually(func() int { return puller.opStats["model1"][Add] }).Should(Equal(1))
 				Eventually(func() int { return puller.opStats["model2"][Add] }).Should(Equal(1))
@@ -332,7 +402,7 @@ var _ = Describe("Watcher", func() {
 						},
 					},
 				}
-				watcher.parseConfig(modelConfigs, false)
+				watcher.reconcileModels(modelConfigs, false, watcher.enqueueModelOp)
 				// update model2 storageUri
 				modelConfigs = modelconfig.ModelConfigs{
 					{
@@ -350,7 +420,7 @@ var _ = Describe("Watcher", func() {
 						},
 					},
 				}
-				watcher.parseConfig(modelConfigs, false)
+				watcher.reconcileModels(modelConfigs, false, watcher.enqueueModelOp)
 				Eventually(func() int { return len(puller.channelMap) }).Should(Equal(0))
 				Eventually(func() int { return puller.opStats["model1"][Add] }).Should(Equal(1))
 				Eventually(func() int { return puller.opStats["model2"][Add] }).Should(Equal(2))
@@ -389,7 +459,7 @@ var _ = Describe("Watcher", func() {
 						},
 					},
 				}
-				watcher.parseConfig(modelConfigs, false)
+				watcher.reconcileModels(modelConfigs, false, watcher.enqueueModelOp)
 				Eventually(func() int { return len(puller.channelMap) }).Should(Equal(0))
 				Eventually(func() int { return puller.opStats["model1"][Add] }).Should(Equal(1))
 			})
@@ -527,7 +597,7 @@ var _ = Describe("Watcher", func() {
 					Fail("Failed to write contents.")
 				}
 
-				watcher.parseConfig(modelConfigs, false)
+				watcher.reconcileModels(modelConfigs, false, watcher.enqueueModelOp)
 				puller := Puller{
 					channelMap:  make(map[string]*ModelChannel),
 					completions: make(chan *ModelOp, 4),
@@ -586,7 +656,7 @@ var _ = Describe("Watcher", func() {
 					},
 				}
 				puller.waitGroup.wg.Add(len(modelConfigs))
-				watcher.parseConfig(modelConfigs, true)
+				watcher.reconcileModels(modelConfigs, true, watcher.enqueueModelOp)
 				go puller.processCommands(watcher.ModelEvents)
 				puller.waitGroup.wg.Wait()
 				Expect(puller.channelMap).To(BeEmpty())
@@ -721,7 +791,7 @@ var _ = Describe("Watcher", func() {
 						},
 					}
 
-					watcher.parseConfig(modelConfigs, false)
+					watcher.reconcileModels(modelConfigs, false, watcher.enqueueModelOp)
 					puller := Puller{
 						channelMap:  make(map[string]*ModelChannel),
 						completions: make(chan *ModelOp, 4),
