@@ -18,7 +18,6 @@ package agent
 
 import (
 	"encoding/json"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,6 +36,9 @@ func SyncModelDir(modelDir string, logger *zap.SugaredLogger) (map[string]modelW
 	logger.Infof("Syncing from model dir %s", modelDir)
 	modelTracker := make(map[string]modelWrapper)
 	err := filepath.Walk(modelDir, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
 		if !info.IsDir() {
 			fileName := info.Name()
 			if strings.HasPrefix(fileName, "SUCCESS.") {
@@ -48,13 +50,9 @@ func SyncModelDir(modelDir string, logger *zap.SugaredLogger) (map[string]modelW
 				}
 				modelName := dirSplit[len(dirSplit)-1]
 
-				jsonFile, err := os.Open(filepath.Clean(path))
+				byteValue, err := os.ReadFile(filepath.Clean(path))
 				if err != nil {
-					return errors.Wrapf(err, "failed to parse success file")
-				}
-				byteValue, err := io.ReadAll(jsonFile)
-				if err != nil {
-					return errors.Wrapf(err, "failed to read from model spec")
+					return errors.Wrapf(err, "failed to read model spec")
 				}
 				modelSpec := &v1alpha1.ModelSpec{}
 				err = json.Unmarshal(byteValue, &modelSpec)
