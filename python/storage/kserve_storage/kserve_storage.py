@@ -1263,7 +1263,7 @@ class Storage(object):
 
         # Unpack compressed file, supports .tgz, tar.gz and zip file formats.
         if file_count == 1:
-            mimetype, _ = mimetypes.guess_type(blob.name)
+            mimetype, _ = mimetypes.guess_type(dest_path)
             if mimetype in ["application/x-tar", "application/zip"]:
                 temp_dir = Storage._unpack_archive_file(dest_path, mimetype, temp_dir)
         return temp_dir

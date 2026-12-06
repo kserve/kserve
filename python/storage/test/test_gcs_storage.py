@@ -236,3 +236,58 @@ def test_gcs_no_patterns_downloads_all(mock_client):
     assert mock_safetensors.download_to_filename.called
     assert mock_bin.download_to_filename.called
     assert mock_json.download_to_filename.called
+
+
+@mock.patch.object(Storage, "_unpack_archive_file", return_value="unpacked")
+@mock.patch("google.cloud.storage.Client")
+def test_gcs_single_file_after_filter_ignores_skipped_archive(
+    mock_client, mock_unpack, tmp_path
+):
+    mock_json = create_mock_dir_with_file("bar", "config.json")
+    mock_zip = create_mock_dir_with_file("bar", "weights.zip")
+
+    mock_bucket = mock.MagicMock()
+    mock_bucket.list_blobs().__iter__.return_value = [
+        create_mock_dir("bar/"),
+        mock_json,
+        mock_zip,
+    ]
+    mock_client.return_value.bucket.return_value = mock_bucket
+
+    out_dir = Storage._download_gcs(
+        "gs://foo/bar", str(tmp_path), allow_patterns=["*.json"]
+    )
+
+    # Only config.json was downloaded, so it must not be unpacked as weights.zip.
+    assert mock_json.download_to_filename.called
+    assert not mock_zip.download_to_filename.called
+    assert not mock_unpack.called
+    assert out_dir == str(tmp_path)
+
+
+@mock.patch.object(Storage, "_unpack_archive_file", return_value="unpacked")
+@mock.patch("google.cloud.storage.Client")
+def test_gcs_single_archive_after_filter_is_unpacked(
+    mock_client, mock_unpack, tmp_path
+):
+    mock_zip = create_mock_dir_with_file("bar", "model.zip")
+    mock_txt = create_mock_dir_with_file("bar", "README.txt")
+
+    mock_bucket = mock.MagicMock()
+    mock_bucket.list_blobs().__iter__.return_value = [
+        create_mock_dir("bar/"),
+        mock_zip,
+        mock_txt,
+    ]
+    mock_client.return_value.bucket.return_value = mock_bucket
+
+    out_dir = Storage._download_gcs(
+        "gs://foo/bar", str(tmp_path), ignore_patterns=["*.txt"]
+    )
+
+    # The downloaded file is model.zip, so it is unpacked even though the last blob was skipped.
+    assert not mock_txt.download_to_filename.called
+    mock_unpack.assert_called_once_with(
+        str(tmp_path / "model.zip"), "application/zip", str(tmp_path)
+    )
+    assert out_dir == "unpacked"
