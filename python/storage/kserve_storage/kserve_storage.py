@@ -36,7 +36,7 @@ import zipfile
 from pathlib import Path
 from typing import Tuple
 from urllib.error import HTTPError
-from urllib.parse import urljoin, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 from urllib.request import Request, urlopen
 import certifi
 import requests
@@ -980,6 +980,13 @@ class Storage(object):
         parsed = urlparse(uri, scheme="s3")
         bucket_name = parsed.netloc
         bucket_path = parsed.path.lstrip("/")
+        strict_prefix = parse_qs(parsed.query).get("strictPrefix") == ["true"]
+        if not strict_prefix:
+            logger.warning(
+                "Legacy S3 prefix matching is deprecated. Strict prefix matching "
+                "will become the default in a future release. Set strictPrefix=true "
+                "on the S3 URI and use an exact object key or directory prefix."
+            )
 
         try:
             s3 = boto3.resource("s3", **kwargs)
@@ -1000,7 +1007,7 @@ class Storage(object):
                     logger.debug("Skipping: %s", obj.key)
                     continue
 
-                if not _is_under_prefix(obj.key, bucket_path):
+                if strict_prefix and not _is_under_prefix(obj.key, bucket_path):
                     logger.debug("Skipping %s outside of %s", obj.key, bucket_path)
                     continue
 
