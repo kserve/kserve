@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -214,6 +215,79 @@ func TestExpectedTokenizerDeploymentModelScope(t *testing.T) {
 				allowed = allowed || matched
 			}
 			require.Equal(t, tc.want, allowed)
+		})
+	}
+}
+
+func TestExpectedTokenizerDeploymentPrivateModelScope(t *testing.T) {
+	const workloadServiceAccount = "modelscope-main"
+
+	for _, tc := range []struct {
+		name                    string
+		tokenizerServiceAccount string
+		deployedServiceAccount  string
+		wantServiceAccount      string
+	}{
+		{name: "inherits main workload", wantServiceAccount: workloadServiceAccount},
+		{name: "uses tokenizer template", tokenizerServiceAccount: "tokenizer", wantServiceAccount: "tokenizer"},
+		{name: "keeps deployed identity", deployedServiceAccount: "deployed-tokenizer", wantServiceAccount: "deployed-tokenizer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			uri, err := apis.ParseURL("modelscope://org/private-model")
+			require.NoError(t, err)
+			svc := disaggTestService(t)
+			svc.Spec.Model.URI = *uri
+			svc.Spec.Template.ServiceAccountName = workloadServiceAccount
+			svc.Spec.Router = &v1alpha2.RouterSpec{Scheduler: &v1alpha2.SchedulerSpec{
+				Template: &corev1.PodSpec{ServiceAccountName: "scheduler"},
+				Tokenizer: &v1alpha2.TokenizerSpec{
+					Template: &corev1.PodSpec{
+						ServiceAccountName: tc.tokenizerServiceAccount,
+						Containers:         []corev1.Container{{Name: "main"}},
+					},
+				},
+			}}
+
+			r := disaggTestReconciler(t)
+			require.NoError(t, r.Create(t.Context(), roleTestInferenceServiceConfigMap()))
+			require.NoError(t, r.Create(t.Context(), &corev1.ServiceAccount{
+				ObjectMeta: metav1.ObjectMeta{Name: "scheduler", Namespace: svc.Namespace},
+			}))
+			secret := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "modelscope-token", Namespace: svc.Namespace},
+				Data:       map[string][]byte{ms.MSTokenKey: []byte("test-token")},
+			}
+			r.Clientset = k8sfake.NewClientset(secret)
+			account := &corev1.ServiceAccount{
+				ObjectMeta: metav1.ObjectMeta{Name: tc.wantServiceAccount, Namespace: svc.Namespace},
+				Secrets:    []corev1.ObjectReference{{Name: secret.Name}},
+			}
+			require.NoError(t, r.Create(t.Context(), account))
+			if tc.deployedServiceAccount != "" {
+				require.NoError(t, r.Create(t.Context(), &appsv1.Deployment{
+					ObjectMeta: metav1.ObjectMeta{Name: tokenizerDeploymentName(svc), Namespace: svc.Namespace},
+					Spec: appsv1.DeploymentSpec{
+						Template: corev1.PodTemplateSpec{
+							Spec: corev1.PodSpec{ServiceAccountName: tc.deployedServiceAccount},
+						},
+					},
+				}))
+			}
+
+			deployment, err := r.expectedTokenizerDeployment(t.Context(), svc)
+			require.NoError(t, err)
+			pod := &deployment.Spec.Template.Spec
+			require.Equal(t, tc.wantServiceAccount, pod.ServiceAccountName)
+			init := utils.GetInitContainerWithName(pod, constants.StorageInitializerContainerName)
+			require.NotNil(t, init)
+			require.Contains(t, init.Env, corev1.EnvVar{
+				Name: ms.MSTokenKey,
+				ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+					LocalObjectReference: corev1.LocalObjectReference{Name: secret.Name},
+					Key:                  ms.MSTokenKey,
+				}},
+			})
+			require.Contains(t, init.Env, tokenizerOnlyDownload)
 		})
 	}
 }

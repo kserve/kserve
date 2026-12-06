@@ -347,11 +347,17 @@ func (r *LLMISVCReconciler) attachHubModelArtifact(ctx context.Context, serviceA
 	}
 	if initContainer := utils.GetInitContainerWithName(podSpec, constants.StorageInitializerContainerName); initContainer != nil {
 		isModelScope := strings.HasPrefix(modelUri, constants.MsURIPrefix)
-		// If service account is nil, fetch the default service account
 		if serviceAccount == nil {
+			accountKey := types.NamespacedName{Name: constants.LLMISVCDefaultServiceAccountName, Namespace: llmSvc.Namespace}
+			usePodAccount := isModelScope && podSpec.ServiceAccountName != ""
+			if usePodAccount {
+				accountKey.Name = podSpec.ServiceAccountName
+			}
 			serviceAccount = &corev1.ServiceAccount{}
-			err := r.Get(ctx, types.NamespacedName{Name: constants.LLMISVCDefaultServiceAccountName, Namespace: llmSvc.Namespace}, serviceAccount)
-			if err != nil {
+			if err := r.Get(ctx, accountKey, serviceAccount); err != nil {
+				if usePodAccount {
+					return fmt.Errorf("failed to fetch ModelScope storage service account %s: %w", accountKey, err)
+				}
 				log.FromContext(ctx).Error(err, "Failed to find default service account", "namespace", llmSvc.Namespace)
 				if isModelScope {
 					injectCaBundle(llmSvc.Namespace, podSpec, initContainer, storageConfig)

@@ -41,6 +41,12 @@ For a separate prefill workload, set
 `spec.prefill.template.serviceAccountName: modelscope` as well. KServe injects
 the token into the storage initializer through a Secret reference.
 
+A new standalone tokenizer inherits the main workload's ServiceAccount unless
+its template selects one. Set
+`spec.router.scheduler.tokenizer.template.serviceAccountName` to use a dedicated
+account or change an existing tokenizer's account. Reference the ModelScope
+Secret from the account that the tokenizer uses.
+
 `spec.storageInitializer.enabled: false` disables automatic downloading.
 ModelScope support here applies to the base model; LoRA adapters continue to
 accept `hf://`, `s3://`, and `pvc://`. ModelExpress native mode accepts only
