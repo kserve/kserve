@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -84,7 +85,7 @@ func (s *stubRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) 
 
 func TestNewWatcherQueuesStartupReconciliation(t *testing.T) {
 	for _, modelCount := range []int{0, 100, 101, 1000} {
-		t.Run(fmt.Sprint(modelCount), func(t *testing.T) {
+		t.Run(strconv.Itoa(modelCount), func(t *testing.T) {
 			modelDir, configDir := t.TempDir(), t.TempDir()
 			modelConfigs := make(modelconfig.ModelConfigs, modelCount)
 			for index := range modelConfigs {
