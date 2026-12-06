@@ -582,6 +582,11 @@ class TestInferRequest:
                 b'{"inputs": [{"name": "input1", "shape": ["a"], "datatype": "INT32", "parameters": {"binary_data_size": 8}}]}',
                 b"\x01\x00\x00\x00\x02\x00\x00\x00",
             ),
+            # A negative dimension, which the v2 protocol doesn't allow.
+            (
+                b'{"inputs": [{"name": "input1", "shape": [-1], "datatype": "INT32", "parameters": {"binary_data_size": 8}}]}',
+                b"\x01\x00\x00\x00\x02\x00\x00\x00",
+            ),
             # A datatype that isn't a string.
             (
                 b'{"inputs": [{"name": "input1", "shape": [2], "datatype": 5, "parameters": {"binary_data_size": 8}}]}',
