@@ -1201,7 +1201,8 @@ jobs:
 
   test-autoscaling:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # Include cluster setup and cleanup around the 30-minute test step.
+    timeout-minutes: 45
     needs:
       [detect-changes, kserve-image-build, predictor-runtime-build, explainer-runtime-build]
     strategy:
