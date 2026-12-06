@@ -51,6 +51,10 @@ from .test_output import (
 from kserve.logging import trace_logger
 
 
+EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
+EMBEDDING_MODEL_REVISION = "8b3219a92973c328a8e22fadcfa821b5dc75636a"
+
+
 def _assert_embedding_matches_reference(actual, reference, *, threshold: float = 0.999):
     """Assert ``actual`` is semantically equivalent to the reference vector.
 
@@ -120,22 +124,20 @@ def test_vllm_api_key_readiness_and_inference(test_namespace):
         model=V1beta1ModelSpec(
             model_format=V1beta1ModelFormat(name="vLLM"),
             runtime="kserve-vllmserver",
-            env=[
-                client.V1EnvVar(name="VLLM_CPU_KVCACHE_SPACE", value="1"),
-                # Avoid the CPU EngineCore broadcast startup timeout; this test
-                # exercises HTTP authentication and probes, not multiprocessing.
-                client.V1EnvVar(name="VLLM_ENABLE_V1_MULTIPROCESSING", value="0"),
-            ],
+            env=[client.V1EnvVar(name="VLLM_CPU_KVCACHE_SPACE", value="1")],
             args=[
                 "--model",
-                "Qwen/Qwen2-0.5B-Instruct",
+                EMBEDDING_MODEL,
+                "--revision",
+                EMBEDDING_MODEL_REVISION,
+                "--tokenizer_revision",
+                EMBEDDING_MODEL_REVISION,
+                "--runner",
+                "pooling",
+                "--convert",
+                "embed",
                 "--served-model-name",
                 service_name,
-                "--max-model-len",
-                "512",
-                "--dtype",
-                "bfloat16",
-                "--enforce-eager",
                 "--api-key",
                 api_key,
             ],
@@ -196,18 +198,13 @@ def test_vllm_api_key_readiness_and_inference(test_namespace):
             unauthorized = requests.get(f"{url}/v1/models", timeout=30)
             assert unauthorized.status_code == 401
             response = requests.post(
-                f"{url}/v1/chat/completions",
+                f"{url}/v1/embeddings",
                 headers={"Authorization": f"Bearer {api_key}"},
-                json={
-                    "model": service_name,
-                    "messages": [{"role": "user", "content": "What is 2 + 2?"}],
-                    "max_tokens": 16,
-                    "temperature": 0,
-                },
+                json={"model": service_name, "input": ["KServe readiness probe"]},
                 timeout=120,
             )
             response.raise_for_status()
-            assert response.json()["choices"][0]["message"]["content"]
+            assert len(response.json()["data"][0]["embedding"]) == 384
     finally:
         kserve_client.delete(service_name, namespace=test_namespace)
 
@@ -532,11 +529,11 @@ async def test_vllm_openai_text_embedding(test_namespace):
             ],
             args=[
                 "--model",
-                "sentence-transformers/all-MiniLM-L6-v2",
+                EMBEDDING_MODEL,
                 "--revision",
-                "8b3219a92973c328a8e22fadcfa821b5dc75636a",
+                EMBEDDING_MODEL_REVISION,
                 "--tokenizer_revision",
-                "8b3219a92973c328a8e22fadcfa821b5dc75636a",
+                EMBEDDING_MODEL_REVISION,
                 "--runner",
                 "pooling",
                 "--convert",
