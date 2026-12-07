@@ -1739,3 +1739,54 @@ func TestConditionMessageDropsTerminalPrefix(t *testing.T) {
 	assert.Equal(t, "outer: "+cause.Error(),
 		conditionMessage(fmt.Errorf("outer: %w", reconcile.TerminalError(cause))))
 }
+
+// TestCombineBaseRefsConfig_DropsSelection pins that a config's selection block
+// stays out of the merged spec. The block says when the config can be selected;
+// the merged spec is validated as an LLMInferenceService, which may not carry it.
+func TestCombineBaseRefsConfig_DropsSelection(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, v1alpha2.AddToScheme(scheme))
+
+	const namespace = "test-ns"
+	template := loadPresetConfig(t, "config-llm-template.yaml")
+	template.Namespace = constants.KServeNamespace
+
+	profile := &v1alpha2.LLMInferenceServiceConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: "llama-mi300x", Namespace: namespace},
+		Spec: v1alpha2.LLMInferenceServiceSpec{
+			WorkloadSpec: v1alpha2.WorkloadSpec{
+				Parallelism: &v1alpha2.ParallelismSpec{Tensor: ptr.To[int32](4)},
+			},
+			Selection: &v1alpha2.SelectionSpec{
+				Requirements: []v1alpha2.LabeledPlacementRequirement{{PlacementRequirement: v1alpha2.PlacementRequirement{
+					Node: &v1alpha2.NodeRequirement{
+						Resources:    corev1.ResourceList{"amd.com/gpu": resource.MustParse("4")},
+						NodeSelector: map[string]string{"amd.com/gpu.product-name": "MI300X"},
+					},
+				}}},
+				Roles: &v1alpha2.RoleRequirements{Prefill: &v1alpha2.RoleRequirement{}},
+			},
+		},
+	}
+	svc := &v1alpha2.LLMInferenceService{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-llm", Namespace: namespace},
+		Spec: v1alpha2.LLMInferenceServiceSpec{
+			Model:    v1alpha2.LLMModelSpec{Name: ptr.To("test-model")},
+			BaseRefs: []corev1.LocalObjectReference{{Name: profile.Name}},
+		},
+	}
+	reconciler := &LLMISVCReconciler{
+		Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(template, profile).Build(),
+	}
+
+	combined, err := reconciler.combineBaseRefsConfig(t.Context(), svc, &Config{})
+
+	require.NoError(t, err)
+	assert.Nil(t, combined.Config.Spec.Selection)
+	// The rest of the config is merged as before.
+	require.NotNil(t, combined.Config.Spec.Parallelism)
+	assert.Equal(t, ptr.To[int32](4), combined.Config.Spec.Parallelism.Tensor)
+	require.NotNil(t, combined.Config.Spec.Template)
+	assert.NotEmpty(t, combined.Config.Spec.Template.Containers)
+}

@@ -21,6 +21,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"knative.dev/pkg/apis"
@@ -109,4 +111,46 @@ func TestValidateLoRAAdaptersFromConfig(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "spec.model.lora.adapters[0].name")
 	})
+}
+
+// A config may carry selection, whatever else it sets: an add-on has no model and
+// no template, and still constrains the pods of the services it is merged into.
+func TestConfigValidatorAcceptsSelection(t *testing.T) {
+	validator := &LLMInferenceServiceConfigValidator{}
+	fourMI300X := []PlacementRequirement{{
+		Node: &NodeRequirement{
+			Resources:    corev1.ResourceList{"amd.com/gpu": resource.MustParse("4")},
+			NodeSelector: map[string]string{"amd.com/gpu.product-name": "MI300X"},
+		},
+	}}
+	labeledMI300X := []LabeledPlacementRequirement{{
+		Labels:               map[string]string{"example.com/gpu.product": "mi300x"},
+		PlacementRequirement: fourMI300X[0],
+	}}
+
+	for _, tt := range []struct {
+		name      string
+		selection *SelectionSpec
+	}{
+		{name: "requirements for every role", selection: &SelectionSpec{Requirements: labeledMI300X}},
+		{
+			name: "role overrides on a config that sets no prefill",
+			selection: &SelectionSpec{Roles: &RoleRequirements{
+				Decode:  &RoleRequirement{Requirements: fourMI300X, Worker: &WorkerRequirement{Requirements: fourMI300X}},
+				Prefill: &RoleRequirement{Requirements: fourMI300X},
+			}},
+		},
+		{name: "no requirements", selection: &SelectionSpec{}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			config := &LLMInferenceServiceConfig{
+				ObjectMeta: metav1.ObjectMeta{Name: "mi300x-profile", Namespace: "default"},
+				Spec:       LLMInferenceServiceSpec{Selection: tt.selection},
+			}
+
+			_, err := validator.ValidateCreate(t.Context(), config)
+
+			require.NoError(t, err)
+		})
+	}
 }
