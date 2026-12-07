@@ -1699,7 +1699,7 @@ func (in *LoRAAdapterSpec) DeepCopyInto(out *LoRAAdapterSpec) {
 	}
 	if in.LoRA != nil {
 		in, out := &in.LoRA, &out.LoRA
-		*out = new(LoRASpec)
+		*out = new(runtime.RawExtension)
 		(*in).DeepCopyInto(*out)
 	}
 	if in.Confidential != nil {

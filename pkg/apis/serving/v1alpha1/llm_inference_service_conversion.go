@@ -381,7 +381,7 @@ func convertLoRAAdapterSpecToV1Alpha2(src *LoRAAdapterSpec) v1alpha2.LoRAAdapter
 		// Note: Criticality is preserved via annotations in ConvertTo/ConvertFrom.
 	}
 	if src.LoRA != nil {
-		dst.LoRA = convertLoRASpecToV1Alpha2(src.LoRA)
+		dst.LoRA = src.LoRA.DeepCopy()
 	}
 	if src.Confidential != nil {
 		dst.Confidential = &v1alpha2.ConfidentialSpec{
@@ -400,7 +400,7 @@ func convertLoRAAdapterSpecFromV1Alpha2(src *v1alpha2.LoRAAdapterSpec) LoRAAdapt
 		// Note: Criticality is restored from annotations in ConvertTo/ConvertFrom.
 	}
 	if src.LoRA != nil {
-		dst.LoRA = convertLoRASpecFromV1Alpha2(src.LoRA)
+		dst.LoRA = src.LoRA.DeepCopy()
 	}
 	if src.Confidential != nil {
 		dst.Confidential = &ConfidentialSpec{

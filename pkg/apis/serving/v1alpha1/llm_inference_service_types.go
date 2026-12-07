@@ -361,11 +361,11 @@ type LoRAAdapterSpec struct {
 	// +kubebuilder:validation:Minimum=0
 	MinReplicas int32 `json:"minReplicas,omitempty"`
 
-	// LoRA config for adapters with nested adapter configuration.
+	// LoRA preserves the legacy nested adapter configuration as opaque JSON.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	// +kubebuilder:validation:Schemaless
-	LoRA *LoRASpec `json:"lora,omitempty"`
+	LoRA *runtime.RawExtension `json:"lora,omitempty"`
 
 	// Confidential enables confidential adapter serving.
 	// +optional
