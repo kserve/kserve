@@ -34,6 +34,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/utils/ptr"
 	"knative.dev/pkg/apis"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
@@ -1528,6 +1529,7 @@ func TestValidateInlineRouteCap(t *testing.T) {
 		router            *RouterSpec
 		annotations       map[string]string
 		generateName      string
+		capErr            error
 		wantCheck         bool
 		prevRouterForEdit *RouterSpec
 	}{
@@ -1537,28 +1539,36 @@ func TestValidateInlineRouteCap(t *testing.T) {
 		{name: "update that leaves rules and annotation alone", prevRouterForEdit: route("/a"), router: route("/a")},
 		{name: "update of the rules", prevRouterForEdit: route("/a"), router: route("/b"), wantCheck: true},
 		{name: "update of the annotation", prevRouterForEdit: route("/a"), router: route("/a"), annotations: capAt("2"), wantCheck: true},
+		{name: "a cap that cannot be read admits with a warning", router: route("/a"), capErr: errors.New("boom"), wantCheck: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			checked := false
 			v := &LLMInferenceServiceValidator{InlineRouteCap: func(context.Context, string, map[string]string, []corev1.LocalObjectReference, *gwapiv1.HTTPRouteSpec) error {
 				checked = true
+				if tt.capErr != nil {
+					return tt.capErr
+				}
 				return &InlineRouteRejectedError{Err: errors.New("needs 17 rules")}
 			}}
 			cur := newBaseLLMInferenceServiceV1Alpha2()
 			cur.GenerateName = tt.generateName
 			cur.Spec.Router, cur.Spec.Annotations = tt.router, tt.annotations
+			var warnings admission.Warnings
 			var err error
 			if tt.prevRouterForEdit != nil {
 				prev := newBaseLLMInferenceServiceV1Alpha2()
 				prev.Spec.Router = tt.prevRouterForEdit
-				_, err = v.ValidateUpdate(t.Context(), prev, cur)
+				warnings, err = v.ValidateUpdate(t.Context(), prev, cur)
 			} else {
-				_, err = v.ValidateCreate(t.Context(), cur)
+				warnings, err = v.ValidateCreate(t.Context(), cur)
 			}
 			if checked != tt.wantCheck {
 				t.Fatalf("checked = %v, want %v", checked, tt.wantCheck)
 			}
-			if tt.wantCheck && (err == nil || !strings.Contains(err.Error(), "needs 17 rules")) {
+			switch {
+			case tt.capErr != nil && (err != nil || len(warnings) != 1):
+				t.Fatalf("a cap that cannot be read must admit with one warning, got %v, warnings %q", err, warnings)
+			case tt.capErr == nil && tt.wantCheck && (err == nil || !strings.Contains(err.Error(), "needs 17 rules")):
 				t.Fatalf("a route that does not fit must be rejected, got %v", err)
 			}
 		})

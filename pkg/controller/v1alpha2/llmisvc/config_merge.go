@@ -1496,18 +1496,24 @@ func (e *configNotFoundError) Error() string {
 // namespace or from the SystemNamespace (e.g. 'kserve'), prioritizing the former.
 // This allows for both global default configs and service-specific overrides.
 func (r *LLMISVCReconciler) getConfig(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, name string) (*v1alpha2.LLMInferenceServiceConfig, error) {
+	return lookupConfig(ctx, r.Client, llmSvc.Namespace, name)
+}
+
+// lookupConfig is getConfig for callers without a reconciler, such as the
+// webhook, which must find a config where reconcile does.
+func lookupConfig(ctx context.Context, c client.Reader, namespace, name string) (*v1alpha2.LLMInferenceServiceConfig, error) {
 	cfg := &v1alpha2.LLMInferenceServiceConfig{}
-	if err := r.Get(ctx, client.ObjectKey{Name: name, Namespace: llmSvc.Namespace}, cfg); err != nil {
+	if err := c.Get(ctx, client.ObjectKey{Name: name, Namespace: namespace}, cfg); err != nil {
 		if !apierrors.IsNotFound(err) {
-			return nil, fmt.Errorf("failed to get LLMInferenceServiceConfig %s/%s: %w", llmSvc.Namespace, name, err)
+			return nil, fmt.Errorf("failed to get LLMInferenceServiceConfig %s/%s: %w", namespace, name, err)
 		}
 		cfg = &v1alpha2.LLMInferenceServiceConfig{}
-		if err := r.Get(ctx, client.ObjectKey{Name: name, Namespace: constants.KServeNamespace}, cfg); err != nil {
+		if err := c.Get(ctx, client.ObjectKey{Name: name, Namespace: constants.KServeNamespace}, cfg); err != nil {
 			if apierrors.IsNotFound(err) {
-				return nil, &configNotFoundError{Name: name, Namespaces: []string{llmSvc.Namespace, constants.KServeNamespace}}
+				return nil, &configNotFoundError{Name: name, Namespaces: []string{namespace, constants.KServeNamespace}}
 			}
 			return nil, fmt.Errorf("failed to get LLMInferenceServiceConfig %q from namespaces [%q, %q]: %w",
-				name, llmSvc.Namespace, constants.KServeNamespace, err)
+				name, namespace, constants.KServeNamespace, err)
 		}
 		return cfg, nil
 	}

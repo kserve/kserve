@@ -113,14 +113,22 @@ func checkHTTPRouteShardCapacity(rules []gwapiv1.HTTPRouteRule, limit int, sourc
 	return nil
 }
 
+// configMapCapSource names httpRouteMaxShards as the source of a cap.
+var configMapCapSource = "httpRouteMaxShards in the " + constants.InferenceServiceConfigMapName + " ConfigMap"
+
 // httpRouteShardCapError reports that the route needs more than limit
-// HTTPRoutes, naming both places the cap can be raised.
+// HTTPRoutes and how to raise the cap. The service's own annotation always
+// does; raising httpRouteMaxShards only helps when the cap came from it.
 func httpRouteShardCapError(need string, limit int, source string) error {
+	configMap := ""
+	if source == configMapCapSource {
+		configMap = fmt.Sprintf(", ask an admin to raise httpRouteMaxShards in the %s ConfigMap", constants.InferenceServiceConfigMapName)
+	}
 	return fmt.Errorf("%w: the route needs %s but %s allows %d HTTPRoutes; "+
-		"set the %s annotation on this service (up to %d), ask an admin to raise httpRouteMaxShards in the %s ConfigMap, "+
+		"set the %s annotation on this service (up to %d)%s, "+
 		"or reduce the rules and LoRA adapters; the stored routes keep serving",
 		ErrPreconditionNotMet, need, source, limit,
-		AnnotationHTTPRouteMaxShards, constants.MaxHTTPRouteMaxShards, constants.InferenceServiceConfigMapName)
+		AnnotationHTTPRouteMaxShards, constants.MaxHTTPRouteMaxShards, configMap)
 }
 
 // shardHTTPRouteRules packs rules into groups that each respect the Gateway
@@ -619,7 +627,7 @@ func httpRouteMaxShardsFor(llmSvc *v1alpha2.LLMInferenceService, cfg *Config) (i
 	if cfg != nil && cfg.HTTPRouteMaxShards > 0 {
 		limit = min(cfg.HTTPRouteMaxShards, constants.MaxHTTPRouteMaxShards)
 	}
-	return limit, "httpRouteMaxShards in the " + constants.InferenceServiceConfigMapName + " ConfigMap"
+	return limit, configMapCapSource
 }
 
 // apiServerVerdict returns the API server's own field errors when err carries

@@ -30,7 +30,6 @@ import (
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
-	"github.com/kserve/kserve/pkg/constants"
 )
 
 // NewInlineRouteDryRun returns the validating webhook's inline route check:
@@ -80,26 +79,52 @@ func NewInlineRouteDryRun(reader client.Reader, writer client.Writer) v1alpha2.I
 	}
 }
 
-// NewInlineRouteCapCheck returns the webhook's cap check. The cap is the
-// service's annotation, else the last baseRef carrying it, else httpRouteMaxShards,
-// which is what reconcile ends up with. Generated LoRA matches are not known
-// here, so they stay a reconcile time check.
+// NewInlineRouteCapCheck returns the webhook's cap check. Admission reads the
+// cap from the service's annotation, else the last of its baseRefs carrying
+// it, else the route preset (kserve-config-llm-router-route), else
+// httpRouteMaxShards, looking each preset up in the service's namespace and
+// then the system namespace. Reconcile merges the route preset under the
+// baseRefs for every inline route and never pins it to a versioned name, so
+// both read the same object. Reconcile also merges the template, scheduler and
+// worker presets the spec selects; a cap annotation on one of those is only
+// seen at reconcile time, as are generated LoRA matches.
+//
+// A preset that is not found may be applied together with the service and not
+// be stored yet. Rules that only fit a cap it could carry are therefore not
+// rejected: the check returns the lookup error, the webhook admits with a
+// warning, and reconcile waits for the preset.
 func NewInlineRouteCapCheck(c client.Reader) v1alpha2.InlineRouteCapFunc {
 	return func(ctx context.Context, namespace string, annotations map[string]string, baseRefs []corev1.LocalObjectReference, spec *gwapiv1.HTTPRouteSpec) error {
+		// The packing reconcile uses, not the list order the dry-run packs in.
+		// No cap is below one HTTPRoute, so a route that packs into one is
+		// decided without an API read: services that do not shard pay nothing.
+		shards, _, err := packHTTPRouteRules(spec.Rules)
+		if err != nil {
+			return &v1alpha2.InlineRouteRejectedError{Err: errors.New(admissionCapMessage(err))}
+		}
+		if len(shards) <= 1 {
+			return nil
+		}
 		cfg, err := LoadConfig(ctx, c)
 		if err != nil {
 			return err
 		}
 		svc := &v1alpha2.LLMInferenceService{ObjectMeta: metav1.ObjectMeta{Namespace: namespace}}
 		svc.Spec.Annotations = annotations
+		var capFrom string
+		var missing error
 		if _, set := annotations[AnnotationHTTPRouteMaxShards]; !set {
+			names := []string{configRouterRouteName}
 			for _, ref := range baseRefs {
-				preset := &v1alpha2.LLMInferenceServiceConfig{}
-				err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: ref.Name}, preset)
-				if apierrors.IsNotFound(err) {
-					err = c.Get(ctx, client.ObjectKey{Namespace: constants.KServeNamespace, Name: ref.Name}, preset)
-				}
-				if apierrors.IsNotFound(err) {
+				names = append(names, ref.Name)
+			}
+			for _, name := range names {
+				preset, err := lookupConfig(ctx, c, namespace, name)
+				var notFound *configNotFoundError
+				if errors.As(err, &notFound) {
+					if missing == nil {
+						missing = err
+					}
 					continue // reconcile reports the missing config
 				}
 				if err != nil {
@@ -107,22 +132,26 @@ func NewInlineRouteCapCheck(c client.Reader) v1alpha2.InlineRouteCapFunc {
 				}
 				if v, ok := preset.Spec.Annotations[AnnotationHTTPRouteMaxShards]; ok {
 					svc.Spec.Annotations = map[string]string{AnnotationHTTPRouteMaxShards: v}
+					capFrom = preset.Namespace + "/" + preset.Name
 				}
 			}
 		}
 		limit, source := httpRouteMaxShardsFor(svc, cfg)
-		if err := checkHTTPRouteShardCapacity(spec.Rules, limit, source); err != nil {
+		if capFrom != "" && source != configMapCapSource {
+			source += " on LLMInferenceServiceConfig " + capFrom
+		}
+		reject := func(err error) error {
+			if missing != nil {
+				return missing
+			}
 			return &v1alpha2.InlineRouteRejectedError{Err: errors.New(admissionCapMessage(err))}
 		}
-		// The size check above is only a lower bound, so this is the packing
-		// reconcile will use, not the list order the dry-run below packs in.
-		shards, _, err := packHTTPRouteRules(spec.Rules)
-		if err != nil {
-			return &v1alpha2.InlineRouteRejectedError{Err: errors.New(admissionCapMessage(err))}
+		// Rule and match counts first, for the message reconcile gives.
+		if err := checkHTTPRouteShardCapacity(spec.Rules, limit, source); err != nil {
+			return reject(err)
 		}
 		if len(shards) > limit {
-			err := httpRouteShardCapError(fmt.Sprintf("%d HTTPRoutes", len(shards)), limit, source)
-			return &v1alpha2.InlineRouteRejectedError{Err: errors.New(admissionCapMessage(err))}
+			return reject(httpRouteShardCapError(fmt.Sprintf("%d HTTPRoutes", len(shards)), limit, source))
 		}
 		return nil
 	}
