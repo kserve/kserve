@@ -406,6 +406,7 @@ var _ = Describe("Routing Status", func() {
 				g.Expect(current.Status.Router.Scheduler).ToNot(BeNil())
 				g.Expect(current.Status.Router.Scheduler.InferencePool).ToNot(BeNil())
 				g.Expect(string(current.Status.Router.Scheduler.InferencePool.Name)).To(Equal(poolName))
+				g.Expect(string(current.Status.Router.Scheduler.InferencePool.Group)).To(Equal(constants.InferencePoolV1APIGroupName))
 				g.Expect(current.Status.Router.Scheduler.Service).ToNot(BeNil())
 				g.Expect(string(current.Status.Router.Scheduler.Service.Name)).To(Equal(eppName))
 			}).WithContext(ctx).Should(Succeed())
@@ -413,11 +414,11 @@ var _ = Describe("Routing Status", func() {
 	})
 
 	Context("External scheduler without route or gateway refs", func() {
-		It("publishes the Service named by the external pool endpoint picker", func(ctx SpecContext) {
+		It("publishes the external pool endpoint picker reference", func(ctx SpecContext) {
 			testNs := NewTestNamespace(ctx, envTest)
 			pool := InferencePool("external-pool",
 				WithSelector("app", "workload"),
-				WithEndpointPickerRef("", "Service", "custom-endpoint-picker", 9002),
+				WithEndpointPickerRef("example.com", "Picker", "custom-endpoint-picker", 9002),
 			)
 			pool.Namespace = testNs.Name
 			Expect(envTest.Create(ctx, pool)).To(Succeed())
@@ -441,8 +442,11 @@ var _ = Describe("Routing Status", func() {
 				g.Expect(envTest.Get(ctx, client.ObjectKeyFromObject(llmSvc), current)).To(Succeed())
 				g.Expect(current.Status.Router).ToNot(BeNil())
 				g.Expect(current.Status.Router.Scheduler).ToNot(BeNil())
-				g.Expect(current.Status.Router.Scheduler.Service).ToNot(BeNil())
-				g.Expect(string(current.Status.Router.Scheduler.Service.Name)).To(Equal("custom-endpoint-picker"))
+				g.Expect(current.Status.Router.Scheduler.Service).To(Equal(&gwapiv1.ObjectReference{
+					Group: "example.com",
+					Kind:  "Picker",
+					Name:  "custom-endpoint-picker",
+				}))
 			}).WithContext(ctx).Should(Succeed())
 		})
 	})

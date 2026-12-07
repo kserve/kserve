@@ -799,6 +799,7 @@ func (r *LLMISVCReconciler) EvaluateInferencePoolConditions(ctx context.Context,
 			llmSvc.MarkInferencePoolNotReady("InferencePoolFetchError", err.Error())
 			return err
 		}
+		pickerRef := curr.Spec.EndpointPickerRef
 		setRoutingPoolStatus(llmSvc,
 			gwapiv1.ObjectReference{
 				Group: gwapiv1.Group("inference.networking.k8s.io"),
@@ -806,9 +807,9 @@ func (r *LLMISVCReconciler) EvaluateInferencePoolConditions(ctx context.Context,
 				Name:  gwapiv1.ObjectName(poolRef.Name),
 			},
 			gwapiv1.ObjectReference{
-				Group: "",
-				Kind:  "Service",
-				Name:  gwapiv1.ObjectName(curr.Spec.EndpointPickerRef.Name),
+				Group: gwapiv1.Group(ptr.Deref(pickerRef.Group, "")),
+				Kind:  gwapiv1.Kind(cmp.Or(pickerRef.Kind, "Service")),
+				Name:  gwapiv1.ObjectName(pickerRef.Name),
 			},
 		)
 		return r.evaluateInferencePoolCondition(ctx, llmSvc, curr, gatewayKeys)
@@ -836,10 +837,10 @@ func (r *LLMISVCReconciler) EvaluateInferencePoolConditions(ctx context.Context,
 	// regardless of whether the pool is ready or even exists yet.
 	// Use the API group of the pool version the gateway actually accepts. This is
 	// consumed by resolveMemberBackendRef when building group HTTPRoute backendRefs,
-	// so it must match the version the gateway supports. Default to v1alpha2 (the
-	// pre-migration default) when neither version is ready yet.
+	// so it must match the version the gateway supports. Without a route, prefer
+	// the v1 pool if it exists.
 	poolGroup := gwapiv1.Group(constants.InferencePoolV1Alpha2APIGroupName)
-	if v1Ready {
+	if v1Ready || (llmSvc.Spec.Router.Route == nil && v1Err == nil) {
 		poolGroup = gwapiv1.Group(constants.InferencePoolV1APIGroupName)
 	}
 	setRoutingPoolStatus(llmSvc,
