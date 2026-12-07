@@ -91,6 +91,7 @@ func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMIn
 		v1alpha2.ValidateRouteRuleNamingAnnotation(llmSvc.Spec.Annotations, field.NewPath("spec", "annotations")),
 		kservevalidation.ValidateDisaggregatedSetAnnotation(llmSvc.Spec.Annotations, field.NewPath("spec", "annotations")),
 		l.validateImmutable(prev, llmSvc),
+		l.validateSelection(llmSvc),
 	)
 
 	if len(allErrs) == 0 {
@@ -101,6 +102,19 @@ func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMIn
 	return warnings, apierrors.NewInvalid(
 		LLMInferenceServiceGVK.GroupKind(),
 		llmSvc.Name, allErrs)
+}
+
+// validateSelection rejects spec.selection on a service. The field is in the spec
+// type that services share with LLMInferenceServiceConfig, where it says when a
+// config can be selected; on a service it would have no effect.
+func (l *LLMInferenceServiceValidator) validateSelection(llmSvc *LLMInferenceService) field.ErrorList {
+	if llmSvc.Spec.Selection == nil {
+		return nil
+	}
+	return field.ErrorList{field.Forbidden(
+		field.NewPath("spec", "selection"),
+		"selection is only permitted in LLMInferenceServiceConfig",
+	)}
 }
 
 // validateWVAConfig keeps the WVA fields readable for upgrade compatibility.

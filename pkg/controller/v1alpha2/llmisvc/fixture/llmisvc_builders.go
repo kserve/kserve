@@ -485,6 +485,12 @@ func WithConfigModelName(name string) LLMInferenceServiceConfigOption {
 	}
 }
 
+func WithConfigSelection(selection *v1alpha2.SelectionSpec) LLMInferenceServiceConfigOption {
+	return func(config *v1alpha2.LLMInferenceServiceConfig) {
+		config.Spec.Selection = selection
+	}
+}
+
 func WithConfigManagedRouter() LLMInferenceServiceConfigOption {
 	return func(config *v1alpha2.LLMInferenceServiceConfig) {
 		config.Spec.Router = &v1alpha2.RouterSpec{
