@@ -27439,12 +27439,16 @@ spec:
                                 x-kubernetes-int-or-string: true
                               type: object
                           type: object
+                      required:
+                      - node
                       type: object
+                    minItems: 1
                     type: array
                     x-kubernetes-list-type: atomic
                   roles:
                     properties:
                       decode:
+                        minProperties: 1
                         properties:
                           requirements:
                             items:
@@ -27482,11 +27486,14 @@ spec:
                                         x-kubernetes-int-or-string: true
                                       type: object
                                   type: object
+                              required:
+                              - node
                               type: object
                             minItems: 1
                             type: array
                             x-kubernetes-list-type: atomic
                           worker:
+                            minProperties: 1
                             properties:
                               requirements:
                                 items:
@@ -27524,6 +27531,8 @@ spec:
                                             x-kubernetes-int-or-string: true
                                           type: object
                                       type: object
+                                  required:
+                                  - node
                                   type: object
                                 minItems: 1
                                 type: array
@@ -27531,6 +27540,7 @@ spec:
                             type: object
                         type: object
                       prefill:
+                        minProperties: 1
                         properties:
                           requirements:
                             items:
@@ -27568,11 +27578,14 @@ spec:
                                         x-kubernetes-int-or-string: true
                                       type: object
                                   type: object
+                              required:
+                              - node
                               type: object
                             minItems: 1
                             type: array
                             x-kubernetes-list-type: atomic
                           worker:
+                            minProperties: 1
                             properties:
                               requirements:
                                 items:
@@ -27610,6 +27623,8 @@ spec:
                                             x-kubernetes-int-or-string: true
                                           type: object
                                       type: object
+                                  required:
+                                  - node
                                   type: object
                                 minItems: 1
                                 type: array
@@ -53471,12 +53486,16 @@ spec:
                                 x-kubernetes-int-or-string: true
                               type: object
                           type: object
+                      required:
+                      - node
                       type: object
+                    minItems: 1
                     type: array
                     x-kubernetes-list-type: atomic
                   roles:
                     properties:
                       decode:
+                        minProperties: 1
                         properties:
                           requirements:
                             items:
@@ -53514,11 +53533,14 @@ spec:
                                         x-kubernetes-int-or-string: true
                                       type: object
                                   type: object
+                              required:
+                              - node
                               type: object
                             minItems: 1
                             type: array
                             x-kubernetes-list-type: atomic
                           worker:
+                            minProperties: 1
                             properties:
                               requirements:
                                 items:
@@ -53556,6 +53578,8 @@ spec:
                                             x-kubernetes-int-or-string: true
                                           type: object
                                       type: object
+                                  required:
+                                  - node
                                   type: object
                                 minItems: 1
                                 type: array
@@ -53563,6 +53587,7 @@ spec:
                             type: object
                         type: object
                       prefill:
+                        minProperties: 1
                         properties:
                           requirements:
                             items:
@@ -53600,11 +53625,14 @@ spec:
                                         x-kubernetes-int-or-string: true
                                       type: object
                                   type: object
+                              required:
+                              - node
                               type: object
                             minItems: 1
                             type: array
                             x-kubernetes-list-type: atomic
                           worker:
+                            minProperties: 1
                             properties:
                               requirements:
                                 items:
@@ -53642,6 +53670,8 @@ spec:
                                             x-kubernetes-int-or-string: true
                                           type: object
                                       type: object
+                                  required:
+                                  - node
                                   type: object
                                 minItems: 1
                                 type: array
@@ -80212,12 +80242,16 @@ spec:
                                 x-kubernetes-int-or-string: true
                               type: object
                           type: object
+                      required:
+                      - node
                       type: object
+                    minItems: 1
                     type: array
                     x-kubernetes-list-type: atomic
                   roles:
                     properties:
                       decode:
+                        minProperties: 1
                         properties:
                           requirements:
                             items:
@@ -80255,11 +80289,14 @@ spec:
                                         x-kubernetes-int-or-string: true
                                       type: object
                                   type: object
+                              required:
+                              - node
                               type: object
                             minItems: 1
                             type: array
                             x-kubernetes-list-type: atomic
                           worker:
+                            minProperties: 1
                             properties:
                               requirements:
                                 items:
@@ -80297,6 +80334,8 @@ spec:
                                             x-kubernetes-int-or-string: true
                                           type: object
                                       type: object
+                                  required:
+                                  - node
                                   type: object
                                 minItems: 1
                                 type: array
@@ -80304,6 +80343,7 @@ spec:
                             type: object
                         type: object
                       prefill:
+                        minProperties: 1
                         properties:
                           requirements:
                             items:
@@ -80341,11 +80381,14 @@ spec:
                                         x-kubernetes-int-or-string: true
                                       type: object
                                   type: object
+                              required:
+                              - node
                               type: object
                             minItems: 1
                             type: array
                             x-kubernetes-list-type: atomic
                           worker:
+                            minProperties: 1
                             properties:
                               requirements:
                                 items:
@@ -80383,6 +80426,8 @@ spec:
                                             x-kubernetes-int-or-string: true
                                           type: object
                                       type: object
+                                  required:
+                                  - node
                                   type: object
                                 minItems: 1
                                 type: array
@@ -107282,12 +107327,16 @@ spec:
                                 x-kubernetes-int-or-string: true
                               type: object
                           type: object
+                      required:
+                      - node
                       type: object
+                    minItems: 1
                     type: array
                     x-kubernetes-list-type: atomic
                   roles:
                     properties:
                       decode:
+                        minProperties: 1
                         properties:
                           requirements:
                             items:
@@ -107325,11 +107374,14 @@ spec:
                                         x-kubernetes-int-or-string: true
                                       type: object
                                   type: object
+                              required:
+                              - node
                               type: object
                             minItems: 1
                             type: array
                             x-kubernetes-list-type: atomic
                           worker:
+                            minProperties: 1
                             properties:
                               requirements:
                                 items:
@@ -107367,6 +107419,8 @@ spec:
                                             x-kubernetes-int-or-string: true
                                           type: object
                                       type: object
+                                  required:
+                                  - node
                                   type: object
                                 minItems: 1
                                 type: array
@@ -107374,6 +107428,7 @@ spec:
                             type: object
                         type: object
                       prefill:
+                        minProperties: 1
                         properties:
                           requirements:
                             items:
@@ -107411,11 +107466,14 @@ spec:
                                         x-kubernetes-int-or-string: true
                                       type: object
                                   type: object
+                              required:
+                              - node
                               type: object
                             minItems: 1
                             type: array
                             x-kubernetes-list-type: atomic
                           worker:
+                            minProperties: 1
                             properties:
                               requirements:
                                 items:
@@ -107453,6 +107511,8 @@ spec:
                                             x-kubernetes-int-or-string: true
                                           type: object
                                       type: object
+                                  required:
+                                  - node
                                   type: object
                                 minItems: 1
                                 type: array
