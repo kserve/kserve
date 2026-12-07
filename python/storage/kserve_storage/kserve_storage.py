@@ -91,6 +91,28 @@ _SHARED_ADDRESS_SPACE = ipaddress.ip_network("100.64.0.0/10")
 _SENSITIVE_REDIRECT_HEADERS = {"authorization", "cookie", "proxy-authorization"}
 # Address of a Dragonfly dfdaemon HTTP proxy, e.g. http://$(HOST_IP):4001.
 _DRAGONFLY_PROXY_ENV = "DRAGONFLY_PROXY"
+# Query parameters that differ between signed URLs of the same Hugging Face file.
+# dfdaemon derives the task ID from the URL, so unless it ignores them every node
+# downloads from the CDN itself. This list replaces the proxy rule's own one.
+_DRAGONFLY_FILTERED_QUERY_PARAMS = ",".join(
+    [
+        "Expires",
+        "Policy",
+        "Signature",
+        "Key-Pair-Id",
+        "Hash-Algorithm",
+        "xip",
+        "user_id",
+        "X-Xet-Cas-Uid",
+        "X-Amz-Algorithm",
+        "X-Amz-Credential",
+        "X-Amz-Date",
+        "X-Amz-Expires",
+        "X-Amz-SignedHeaders",
+        "X-Amz-Signature",
+        "X-Amz-Security-Token",
+    ]
+)
 
 
 def _resolve_http_storage_uri(uri: str) -> tuple[str, ...]:
@@ -206,6 +228,9 @@ class _DragonflyHFAdapter(requests.adapters.HTTPAdapter):
             # The leg to dfdaemon is plain HTTP: never send credentials on it.
             for header in _SENSITIVE_REDIRECT_HEADERS:
                 request.headers.pop(header, None)
+            request.headers["X-Dragonfly-Filtered-Query-Params"] = (
+                _DRAGONFLY_FILTERED_QUERY_PARAMS
+            )
             kwargs["proxies"] = {"http": self._proxy}
         return super().send(request, *args, **kwargs)
 
@@ -220,12 +245,21 @@ def _configure_hf_dragonfly() -> None:
             f"{_DRAGONFLY_PROXY_ENV} must be an http:// URL, got '{proxy}'"
         )
 
-    from huggingface_hub import configure_http_backend, constants
+    import huggingface_hub
+    from huggingface_hub import constants
+
+    configure_http_backend = getattr(huggingface_hub, "configure_http_backend", None)
+    if configure_http_backend is None:
+        raise RuntimeError(
+            f"{_DRAGONFLY_PROXY_ENV} requires huggingface_hub<1.0, "
+            f"found {huggingface_hub.__version__}"
+        )
 
     # hf_xet and hf_transfer download outside of the requests session and
-    # would bypass the proxy. huggingface_hub reads the xet switch from the
-    # environment on every download and the hf_transfer one at import time.
+    # would bypass the proxy. Depending on its version, huggingface_hub reads
+    # the xet switch from the environment or from the constant set at import.
     os.environ["HF_HUB_DISABLE_XET"] = "1"
+    constants.HF_HUB_DISABLE_XET = True
     constants.HF_HUB_ENABLE_HF_TRANSFER = False
 
     adapter = _DragonflyHFAdapter(proxy, urlparse(constants.ENDPOINT).hostname)
