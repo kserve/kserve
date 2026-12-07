@@ -417,15 +417,17 @@ func prepareErrorResponse(err error, errorMessage string) []byte {
 }
 
 func graphHandler(w http.ResponseWriter, req *http.Request) {
-	inputBytes, _ := io.ReadAll(req.Body)
 	// Stop the graph's downstream calls when the client goes away, or when the
 	// server write timeout has passed and the response can no longer be sent.
+	// net/http starts the write timeout once the request headers are read, so
+	// start this deadline before reading the body to keep the two aligned.
 	ctx := req.Context()
 	if routerTimeouts != nil && routerTimeouts.ServerWrite != nil && *routerTimeouts.ServerWrite > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(*routerTimeouts.ServerWrite)*time.Second)
 		defer cancel()
 	}
+	inputBytes, _ := io.ReadAll(req.Body)
 	if response, statusCode, err := routeStep(ctx, v1alpha1.GraphRootNodeName, *inferenceGraph, inputBytes, req.Header); err != nil {
 		log.Error(err, "failed to process request")
 		w.Header().Set("Content-Type", "application/json")
