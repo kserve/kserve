@@ -1082,6 +1082,11 @@ const LoRAModelRoutingStrategyAnnotationKey = KServeAPIGroupName + "/lora-model-
 // part of that rule; the controller copies rules, not policies.
 const HTTPRouteMaxShardsAnnotationKey = KServeAPIGroupName + "/httproute-max-shards"
 
+// RenderedSpecValidationAnnotationKey marks the LLMInferenceService the
+// controller dry-runs to validate a service's rendered spec. It is only set on
+// that dry-run object, never on a stored one.
+var RenderedSpecValidationAnnotationKey = InferenceServiceInternalAnnotationsPrefix + "/rendered-spec-validation"
+
 // Bounds of the httpRouteMaxShards ingress key and HTTPRouteMaxShardsAnnotationKey.
 // The default of 1 keeps sharding opt-in.
 const (

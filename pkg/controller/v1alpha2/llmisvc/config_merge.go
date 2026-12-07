@@ -495,10 +495,14 @@ func (r *LLMISVCReconciler) reconcileBaseRefs(ctx context.Context, llmSvc *v1alp
 	// rules and KServe's validating webhook.
 	validationSpec := *result.Config.Spec.DeepCopy()
 	normalizeRawExtensionsToJSON(&validationSpec)
+	// The marker lets the webhook skip the cap check on this dry-run only: the
+	// rules and cap presets add are reported at reconcile, through the routing
+	// condition, not as an invalid rendered config.
 	validationService := &v1alpha2.LLMInferenceService{
 		ObjectMeta: metav1.ObjectMeta{
 			GenerateName: kmeta.ChildName(llmSvc.Name, "-validation-"),
 			Namespace:    llmSvc.GetNamespace(),
+			Annotations:  map[string]string{constants.RenderedSpecValidationAnnotationKey: "true"},
 		},
 		Spec: validationSpec,
 	}
@@ -509,6 +513,7 @@ func (r *LLMISVCReconciler) reconcileBaseRefs(ctx context.Context, llmSvc *v1alp
 		// instead: admission still rejects WVA additions or mutations, and
 		// the rendered spec is validated without changing the stored resource.
 		validationService.ObjectMeta = *llmSvc.ObjectMeta.DeepCopy()
+		metav1.SetMetaDataAnnotation(&validationService.ObjectMeta, constants.RenderedSpecValidationAnnotationKey, "true")
 		err = r.Update(ctx, validationService, client.DryRunAll)
 	} else {
 		err = r.Create(ctx, validationService, client.DryRunAll)

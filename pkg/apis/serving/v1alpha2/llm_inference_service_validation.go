@@ -154,7 +154,7 @@ func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMIn
 		prevSpec = inlineRouteSpec(prev.Spec.Router)
 		prevAnnotations = prev.Spec.Annotations
 	}
-	if len(allErrs) == 0 && llmSvc.GenerateName == "" &&
+	if len(allErrs) == 0 && !isRenderedSpecDryRun(ctx, llmSvc) &&
 		(InlineRouteCapInputChanged(prevSpec, inlineRouteSpec(llmSvc.Spec.Router), prevAnnotations, llmSvc.Spec.Annotations) ||
 			prev != nil && InlineRouteBaseRefsEditChecked(ctx, l.InlineRouteCap, llmSvc.Namespace, inlineRouteSpec(llmSvc.Spec.Router), llmSvc.Spec.Annotations, prev.Spec.BaseRefs, llmSvc.Spec.BaseRefs)) {
 		capWarnings, capErrs := CheckInlineRouteCap(ctx, l.InlineRouteCap, llmSvc.Namespace, llmSvc.Spec.Annotations, llmSvc.Spec.BaseRefs,
@@ -1203,9 +1203,8 @@ func InlineRouteUnchanged(prev, cur *gwapiv1.HTTPRouteSpec) bool {
 
 // InlineRouteCapInputChanged is false on an update that leaves the rules and the
 // cap annotation alone, so a cap lowered under a stored service reports through
-// its status and does not block its unrelated writes. The rendered spec dry-run
-// skips the check for the same reason, by its GenerateName, and rules a preset
-// delivers fail there at reconcile. Shared with the v1alpha1 validator.
+// its status and does not block its unrelated writes. Shared with the v1alpha1
+// validator.
 func InlineRouteCapInputChanged(prev, cur *gwapiv1.HTTPRouteSpec, prevAnnotations, annotations map[string]string) bool {
 	if cur == nil || len(cur.Rules) == 0 {
 		return false
@@ -1214,6 +1213,20 @@ func InlineRouteCapInputChanged(prev, cur *gwapiv1.HTTPRouteSpec, prevAnnotation
 		return true
 	}
 	return prevAnnotations[constants.HTTPRouteMaxShardsAnnotationKey] != annotations[constants.HTTPRouteMaxShardsAnnotationKey]
+}
+
+// isRenderedSpecDryRun reports whether llmSvc is the controller's dry-run of a
+// rendered spec. Its rules and cap come partly from presets, which reconcile
+// reports through the routing condition, so the cap check skips it. It takes
+// the marker and a dry-run request together: the marker alone would let any
+// write skip the cap, and a user's server-side dry-run must get the rejection
+// the real write would.
+func isRenderedSpecDryRun(ctx context.Context, llmSvc *LLMInferenceService) bool {
+	if _, marked := llmSvc.Annotations[constants.RenderedSpecValidationAnnotationKey]; !marked {
+		return false
+	}
+	req, err := admission.RequestFromContext(ctx)
+	return err == nil && ptr.Deref(req.DryRun, false)
 }
 
 // InlineRouteBaseRefsEditChecked reports whether an update that changes only

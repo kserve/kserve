@@ -28,6 +28,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	admissionv1 "k8s.io/api/admission/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -1532,6 +1533,7 @@ func TestValidateInlineRouteCap(t *testing.T) {
 		annotations       map[string]string
 		baseRefs          []corev1.LocalObjectReference
 		generateName      string
+		marker, dryRun    bool
 		capErr            error
 		wantRejected      bool
 		prevRouterForEdit *RouterSpec
@@ -1539,7 +1541,11 @@ func TestValidateInlineRouteCap(t *testing.T) {
 	}{
 		{name: "create", router: route("/a"), wantRejected: true},
 		{name: "create without rules", router: &RouterSpec{Route: &GatewayRoutesSpec{}}},
-		{name: "rendered spec dry-run", router: route("/a"), generateName: "svc-validation-"},
+		{name: "create with generateName", router: route("/a"), generateName: "svc-", wantRejected: true},
+		{name: "rule edit of a service created with generateName", generateName: "svc-", prevRouterForEdit: route("/a"), router: route("/b"), wantRejected: true},
+		{name: "the controller's rendered spec dry-run", router: route("/a"), generateName: "svc-validation-", marker: true, dryRun: true},
+		{name: "the marker on a write that is not a dry-run", router: route("/a"), marker: true, wantRejected: true},
+		{name: "a user's server-side dry-run", router: route("/a"), dryRun: true, wantRejected: true},
 		{name: "update that leaves rules and annotation alone", prevRouterForEdit: route("/a"), router: route("/a")},
 		{name: "update of the rules", prevRouterForEdit: route("/a"), router: route("/b"), wantRejected: true},
 		{name: "update of the annotation", prevRouterForEdit: route("/a"), router: route("/a"), annotations: capAt("2"), wantRejected: true},
@@ -1566,15 +1572,23 @@ func TestValidateInlineRouteCap(t *testing.T) {
 			}}
 			cur := newBaseLLMInferenceServiceV1Alpha2()
 			cur.GenerateName = tt.generateName
+			if tt.marker {
+				cur.Annotations = map[string]string{constants.RenderedSpecValidationAnnotationKey: "true"}
+			}
+			ctx := t.Context()
+			if tt.dryRun {
+				ctx = admission.NewContextWithRequest(ctx, admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{DryRun: ptr.To(true)}})
+			}
 			cur.Spec.Router, cur.Spec.Annotations, cur.Spec.BaseRefs = tt.router, tt.annotations, tt.baseRefs
 			var warnings admission.Warnings
 			var err error
 			if tt.prevRouterForEdit != nil {
 				prev := newBaseLLMInferenceServiceV1Alpha2()
+				prev.GenerateName = tt.generateName
 				prev.Spec.Router, prev.Spec.BaseRefs = tt.prevRouterForEdit, tt.prevBaseRefs
-				warnings, err = v.ValidateUpdate(t.Context(), prev, cur)
+				warnings, err = v.ValidateUpdate(ctx, prev, cur)
 			} else {
-				warnings, err = v.ValidateCreate(t.Context(), cur)
+				warnings, err = v.ValidateCreate(ctx, cur)
 			}
 			switch {
 			case tt.capErr != nil && (err != nil || len(warnings) != 1):

@@ -121,7 +121,8 @@ func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMIn
 		prevAnnotations = prev.Spec.Annotations
 	}
 	spec := inlineRouteSpec(llmSvc)
-	if len(allErrs) == 0 && llmSvc.GenerateName == "" &&
+	// No rendered spec dry-run skip: the controller sends that as v1alpha2.
+	if len(allErrs) == 0 &&
 		(v1alpha2.InlineRouteCapInputChanged(prevSpec, spec, prevAnnotations, llmSvc.Spec.Annotations) ||
 			prev != nil && v1alpha2.InlineRouteBaseRefsEditChecked(ctx, l.InlineRouteCap, llmSvc.Namespace, spec, llmSvc.Spec.Annotations, prev.Spec.BaseRefs, llmSvc.Spec.BaseRefs)) {
 		capWarnings, capErrs := v1alpha2.CheckInlineRouteCap(ctx, l.InlineRouteCap, llmSvc.Namespace, llmSvc.Spec.Annotations, llmSvc.Spec.BaseRefs,

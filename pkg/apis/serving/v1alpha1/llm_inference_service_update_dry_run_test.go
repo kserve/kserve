@@ -23,8 +23,10 @@ import (
 	"strings"
 	"testing"
 
+	admissionv1 "k8s.io/api/admission/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
@@ -77,12 +79,16 @@ func TestValidateInlineRouteCap(t *testing.T) {
 		annotations       map[string]string
 		baseRefs          []corev1.LocalObjectReference
 		generateName      string
+		marker, dryRun    bool
 		wantRejected      bool
 		prevRouterForEdit *RouterSpec
 		prevBaseRefs      []corev1.LocalObjectReference
 	}{
 		{name: "create", router: route("/a"), wantRejected: true},
-		{name: "rendered spec dry-run", router: route("/a"), generateName: "svc-validation-"},
+		{name: "create with generateName", router: route("/a"), generateName: "svc-", wantRejected: true},
+		{name: "rule edit of a service created with generateName", generateName: "svc-", prevRouterForEdit: route("/a"), router: route("/b"), wantRejected: true},
+		// The controller dry-runs the rendered spec as v1alpha2, and the webhooks match their version exactly.
+		{name: "the rendered spec marker under dry-run", router: route("/a"), generateName: "svc-validation-", marker: true, dryRun: true, wantRejected: true},
 		{name: "update that leaves rules and annotation alone", prevRouterForEdit: route("/a"), router: route("/a")},
 		{name: "update of the rules", prevRouterForEdit: route("/a"), router: route("/b"), wantRejected: true},
 		{
@@ -108,14 +114,22 @@ func TestValidateInlineRouteCap(t *testing.T) {
 			}}
 			cur := newBaseLLMInferenceService()
 			cur.GenerateName = tt.generateName
+			if tt.marker {
+				cur.Annotations = map[string]string{constants.RenderedSpecValidationAnnotationKey: "true"}
+			}
+			ctx := t.Context()
+			if tt.dryRun {
+				ctx = admission.NewContextWithRequest(ctx, admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{DryRun: ptr.To(true)}})
+			}
 			cur.Spec.Router, cur.Spec.Annotations, cur.Spec.BaseRefs = tt.router, tt.annotations, tt.baseRefs
 			var err error
 			if tt.prevRouterForEdit != nil {
 				prev := newBaseLLMInferenceService()
+				prev.GenerateName = tt.generateName
 				prev.Spec.Router, prev.Spec.BaseRefs = tt.prevRouterForEdit, tt.prevBaseRefs
-				_, err = v.ValidateUpdate(t.Context(), prev, cur)
+				_, err = v.ValidateUpdate(ctx, prev, cur)
 			} else {
-				_, err = v.ValidateCreate(t.Context(), cur)
+				_, err = v.ValidateCreate(ctx, cur)
 			}
 			switch {
 			case tt.wantRejected && (err == nil || !strings.Contains(err.Error(), "needs 17 rules")):
