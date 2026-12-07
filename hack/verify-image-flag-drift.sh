@@ -37,7 +37,14 @@
 # Check 3 is advisory: it reads what the manifests declare rather than what the
 # controller finally renders, so a flag stripped by a version-gated migration
 # would report as a false failure. That is the one prerequisite for promoting
-# it with REPLAY_BLOCKING=1.
+# it with REPLAY_BLOCKING=1. The exception is a command the new image no longer
+# has at all: no container on it starts, whatever the flags, so that blocks.
+#
+# How flags are replayed depends on the parser, which one run with a made-up
+# flag identifies. Parsers that stop at the first unknown flag (pflag, Go's flag
+# package, getopt, click) get one `--flag --help` probe per flag. argparse prints
+# help before it looks for unknown flags, so for it the whole argv runs once and
+# the "unrecognized arguments" line names every flag it does not know.
 #
 # Out of scope: images pinned across split image/tag chart values, and flags
 # passed through an inline shell script, where the entrypoint is a shell.
@@ -52,12 +59,31 @@ HEAD_REF=${HEAD_REF:-HEAD}
 ENGINE=${ENGINE:-docker}
 YQ=${YQ:-yq}
 REPLAY_BLOCKING=${REPLAY_BLOCKING:-0}
+# Bounds runs that load a whole framework before parsing: vLLM takes about 15 s
+# to import on a laptop, and runners are slower.
+REPLAY_TIMEOUT=${REPLAY_TIMEOUT:-180}
+# Passed next to the real flags. No parser knows it, so one that got as far as
+# checking for unknown flags has to name it, and its absence means it never did.
+CANARY="--kserve-flag-drift-canary"
 VERSION_ANNOTATION="app.kubernetes.io/version"
 SCAN_PATHS=(config charts docs/samples test)
 
 CHANGED_FILES=""
 blocking=0 # fails the build
 advisory=0 # reported, does not fail the build
+
+# Images replayed on a smaller build of the same release. The CUDA vLLM image is
+# about 9 GB compressed against 1.6 GB for the CPU one, both build the CLI from
+# the same vllm source, and the controller already swaps in the CPU build for
+# services without a GPU. The registry check still runs against the real image.
+declare -A STAND_IN=(
+    [docker.io/vllm/vllm-openai]=docker.io/vllm/vllm-openai-cpu
+)
+
+# The image the replay runs on, kept for the next bump that needs it. Only one
+# is held at a time: a runner fits a few GPU images at most.
+HELD=""
+HELD_OURS=0 # this run pulled it, so it may delete it
 
 # A tooling failure must never read as "no drift".
 die() {
@@ -207,6 +233,13 @@ emit_context() {
     local -a argv=("$@") lead=()
     for ((i = 0; i < ncmd; i++)); do
         bare=$(strip_template "${argv[i]}")
+        # `python -m <module>` hands every later argument to the module's
+        # parser, so the module belongs to the command the flags are judged by.
+        if [[ $bare == -m && ${#lead[@]} -eq 1 && ${lead[0]##*/} =~ ^python[0-9.]*$ ]] && ((i + 1 < ncmd)); then
+            lead+=("${argv[i]}" "${argv[i + 1]}")
+            i=$((i + 1))
+            continue
+        fi
         [[ $bare == -* ]] && break
         lead+=("${argv[i]}")
     done
@@ -220,7 +253,7 @@ emit_context() {
         return 0
     fi
 
-    local joined="${lead[*]}"
+    local joined="${lead[*]}" nflags=0
     for token in "${argv[@]}"; do
         [[ $token == "--" ]] && continue
         bare=$(strip_template "$token")
@@ -230,7 +263,21 @@ emit_context() {
         flag=${bare%%=*}
         [[ $flag =~ ^--[A-Za-z][A-Za-z0-9._-]*$ ]] || continue
         printf '%s\t%s\n' "$joined" "$flag"
+        nflags=$((nflags + 1))
     done
+    # A container that passes no flags gives the replay nothing to check.
+    ((nflags)) || return 0
+
+    # The whole argv after the prefix, for replay_whole. Joined with \x1f
+    # because values can hold spaces. A template becomes a placeholder rather
+    # than nothing, so `--name={{.Name}}` keeps its value.
+    local -a rest=()
+    for ((i = ${#lead[@]}; i < ${#argv[@]}; i++)); do
+        ((i == ncmd)) && continue # the "--" contexts_for put between command and args
+        rest+=("$(sed -E 's/\{\{[^}]*\}\}/x/g' <<<"${argv[i]}")")
+    done
+    local IFS=$'\x1f'
+    printf '!ARGV\t%s\t%s\n' "$joined" "${rest[*]-}"
 }
 
 # "<declared version>\t<file>" for annotations governing the image at that exact
@@ -269,6 +316,7 @@ declared_versions_for() {
 flag_sites() {
     local flag=$1 hit file
     [[ -z $flag ]] && return 0
+    # The whole flag, not a prefix: --max-model must not list --max-model-len.
     while IFS= read -r hit; do
         [[ -z $hit ]] && continue
         file=${hit%%:*}
@@ -277,7 +325,7 @@ flag_sites() {
         else
             echo "  - \`${hit}\` (not in this diff)"
         fi
-    done < <(git grep -n -F -- "$flag" "$HEAD_REF" -- "${SCAN_PATHS[@]}" 2>/dev/null |
+    done < <(git grep -n -E -- "${flag//./\\.}([^A-Za-z0-9._-]|$)" "$HEAD_REF" -- "${SCAN_PATHS[@]}" 2>/dev/null |
         sed "s|^${HEAD_REF}:||" | grep -E '\.ya?ml:' | cut -d: -f1,2 | sort -u || true)
 }
 
@@ -287,11 +335,16 @@ flag_sites() {
 
 # Run an image under the argv prefix its manifest uses. Always succeeds; callers
 # judge by the output.
+#
+# The CUDA vLLM image picks its platform before it builds its parser and raises
+# "Failed to infer device type" on a host without a GPU, so neither help nor
+# unknown-flag errors come out. VLLM_TARGET_DEVICE=cpu skips that detection;
+# other images ignore it.
 run_under() {
     local image=$1 prefix=$2 secs=$3
     shift 3
     local container="flagdrift-$$-$RANDOM"
-    local -a argv=(run --rm --name "$container" --network=none)
+    local -a argv=(run --rm --name "$container" --network=none -e VLLM_TARGET_DEVICE=cpu)
     if [[ -n $prefix ]]; then
         local -a pre
         read -r -a pre <<<"$prefix"
@@ -309,8 +362,75 @@ run_under() {
 help_flags() {
     local out=""
     out=$(run_under "$1" "$2" 30 --help) || true
-    grep -oE '^[[:space:]]+(-[A-Za-z], )?--[A-Za-z][A-Za-z0-9._-]*' <<<"$out" |
+    listed_flags "$out"
+}
+
+# Flags a help text lists on their own lines. pflag and argparse both indent
+# them, and two spaces separate the option names from the description, which
+# can mention other flags.
+listed_flags() {
+    grep -E '^[[:space:]]+-' <<<"$1" | sed -E 's/^[[:space:]]+//; s/  .*//' |
         grep -oE -- '--[A-Za-z][A-Za-z0-9._-]*' | sort -u || true
+}
+
+# True when a parser error in $1 names flag $2 as the unknown one: pflag
+# ("unknown flag: --x"), Go's flag package ("flag provided but not defined:
+# -x"), getopt ("unrecognized option '--x'"), click ("No such option '--x'"), and
+# argparse when it is the first unknown flag.
+names_flag() {
+    local name=${2#--}
+    name=${name//./\\.}
+    grep -qE "(unknown flag|unknown option|flag provided but not defined|unrecognized arguments?|unrecognized option|[Nn]o such option):? *['\"]?-{1,2}${name}(['\"[:space:]=]|$)" <<<"$1"
+}
+
+# The error line when the prefix itself is gone from the image: a module that
+# `python -m` cannot find, or an executable that is not there. A module missing
+# further down, while the one we run imports, is a broken image rather than a
+# moved entrypoint, so only the module or one of its parents counts.
+missing_entrypoint() {
+    local prefix=$1 out=$2 mod line
+    local -a pre
+    read -r -a pre <<<"$prefix"
+    [[ ${#pre[@]} -eq 0 ]] && return 1
+    if [[ ${#pre[@]} -ge 3 && ${pre[1]} == -m ]]; then
+        line=$(grep -m1 -E "No module named '?[A-Za-z0-9_.]+" <<<"$out" || true)
+        mod=$(grep -oE "No module named '?[A-Za-z0-9_.]+" <<<"$line" | sed -E "s/^No module named '?//" || true)
+        if [[ -n $mod && ( ${pre[2]} == "$mod" || ${pre[2]} == "$mod".* ) ]]; then
+            echo "$line"
+            return 0
+        fi
+    fi
+    line=$(grep -m1 -E 'executable file.*not found' <<<"$out" | grep -F -- "${pre[0]}" || true)
+    [[ -n $line ]] && echo "$line" && return 0
+    return 1
+}
+
+# Make an image available to replay on. A held image is reused; anything else
+# replaces it, and an image this run did not pull is never deleted.
+ensure_image() {
+    local image=$1 out
+    if [[ $image == "$HELD" ]] && "$ENGINE" image inspect "$image" >/dev/null 2>&1; then
+        return 0
+    fi
+    release_image
+    if "$ENGINE" image inspect "$image" >/dev/null 2>&1; then
+        HELD=$image
+        return 0
+    fi
+    if ! out=$("$ENGINE" pull -q "$image" 2>&1); then
+        log "pull of ${image} failed: ${out//$'\n'/ }"
+        return 1
+    fi
+    HELD=$image
+    HELD_OURS=1
+}
+
+release_image() {
+    if [[ $HELD_OURS == 1 ]]; then
+        "$ENGINE" rmi -f "$HELD" >/dev/null 2>&1 || true
+    fi
+    HELD=""
+    HELD_OURS=0
 }
 
 # "present", "missing" or "unknown". Only an explicit not-found counts as
@@ -323,7 +443,8 @@ tag_status() {
             echo "present"
             return
         fi
-        if grep -qiE 'manifest unknown|not found|MANIFEST_UNKNOWN|404' <<<"$out"; then
+        # Docker Hub and quay answer "no such manifest", ghcr "manifest unknown".
+        if grep -qiE 'manifest unknown|no such manifest|not found|MANIFEST_UNKNOWN|404' <<<"$out"; then
             echo "missing"
             return
         fi
@@ -343,13 +464,13 @@ tag_status() {
 # bounds the wait. A container that dies before parsing prints no verdict, which
 # would otherwise read as "flag accepted".
 probe() {
-    local image=$1 prefix=$2 flag=$3 name=${3#--} out
+    local image=$1 prefix=$2 flag=$3 out
     out=$(run_under "$image" "$prefix" 15 "$flag" --help) || true
     if grep -qE 'fatal error: newosproc|runtime: failed to create|cannot connect to the Docker daemon|OCI runtime|no such image|error creating container' <<<"$out"; then
         echo "unknown"
         return
     fi
-    if grep -qE "(unknown flag|unknown option|flag provided but not defined|unrecognized arguments?):? *-{1,2}${name}\b" <<<"$out"; then
+    if names_flag "$out" "$flag"; then
         echo "rejected"
     elif grep -qE "[Ff]lag ${flag} has been deprecated" <<<"$out"; then
         echo "deprecated|$(grep -oE "[Ff]lag ${flag} has been deprecated.*" <<<"$out" | head -1)"
@@ -467,7 +588,7 @@ check_image() {
         ;;
     esac
 
-    local -a contexts=() all=()
+    local -a contexts=() argvs=() all=()
     # shellcheck disable=SC2086 # files is a deliberately word-split list
     mapfile -t all < <(contexts_for "$repo" $files)
 
@@ -478,6 +599,8 @@ check_image() {
             rest=${row#*$'\t'}
             [[ -z $launched ]] && launched=${rest%%$'\t'*}
             ((${rest##*$'\t'} > unchecked)) && unchecked=${rest##*$'\t'}
+        elif [[ $row == '!ARGV'* ]]; then
+            argvs+=("${row#*$'\t'}")
         else
             contexts+=("$row")
         fi
@@ -500,17 +623,32 @@ check_image() {
         return
     fi
 
-    if ! "$ENGINE" pull -q "$qimage" >/dev/null 2>&1; then
-        echo "- **SKIPPED**: could not pull \`${image}\`; flags not replayed"
+    local qrun=$qimage stand_in sref
+    stand_in=${STAND_IN[$(qualify "$repo")]:-}
+    sref="${stand_in}:${new_tag%%@*}"
+    if [[ -n $stand_in && $new_tag != @* ]]; then
+        if [[ $(tag_status "$sref") == present ]]; then
+            qrun=$sref
+            echo "- replayed on \`${qrun#docker.io/}\`, a smaller build of the same release"
+        else
+            echo "- note: \`${sref#docker.io/}\` could not be found, so the replay pulls the full image"
+        fi
+    fi
+
+    if ! ensure_image "$qrun"; then
+        echo "- **SKIPPED**: could not pull \`${qrun#docker.io/}\`; flags not replayed. See the job log."
         echo
+        annotate warning "$image" "could not pull ${qrun#docker.io/}, so the flags passed to ${label_new} were not replayed"
         advisory=$((advisory + 1))
         return
     fi
 
-    local qold=""
-    [[ -n $old_tag ]] && qold=$(qualify "$(image_ref "$repo" "$old_tag")")
-    if [[ -n $qold ]] && ! "$ENGINE" pull -q "$qold" >/dev/null 2>&1; then
-        qold=""
+    # The old image only serves the --help comparison in replay_each, so it is
+    # pulled there on first use and deleted with this bump.
+    local qold="" old_state=none
+    if [[ -n $old_tag ]]; then
+        qold=$(qualify "$(image_ref "$repo" "$old_tag")")
+        old_state=pending
     fi
 
     # One pass per argv prefix: flags are only comparable within the command
@@ -519,11 +657,14 @@ check_image() {
     while IFS= read -r prefix; do
         replay_prefix "$prefix"
     done < <(printf '%s\n' "${contexts[@]}" | cut -f1 | sort -u)
+    if [[ $old_state == pulled && $qold != "$HELD" ]]; then
+        "$ENGINE" rmi -f "$qold" >/dev/null 2>&1 || true
+    fi
     echo
 }
 
-# Replay every flag belonging to one argv prefix. Reads contexts/qimage/qold and
-# the labels from check_image's scope.
+# Replay every flag belonging to one argv prefix. Reads contexts, argvs, qrun,
+# qold and the labels from check_image's scope.
 replay_prefix() {
     local prefix=$1
     local -a flags=()
@@ -534,50 +675,96 @@ replay_prefix() {
     local label="entrypoint"
     [[ -n $prefix ]] && label="\`${prefix}\`"
 
-    # Positive control: if the binary cannot print usage here, no per-flag
-    # verdict from it is trustworthy, and calling them all accepted would be
+    # The control: a parser that stops at the first unknown flag names the
+    # canary, argparse prints help without naming it. --help=all rather than
+    # --help because vLLM lists every flag only under it; plain argparse rejects
+    # it, which still prints the usage line. Output with neither means the
+    # binary never parsed anything, and calling its flags accepted would be
     # worse than reporting nothing.
-    local new_help old_help=""
-    new_help=$(help_flags "$qimage" "$prefix")
-    if [[ -z $new_help ]]; then
+    local control missing
+    control=$(run_under "$qrun" "$prefix" "$REPLAY_TIMEOUT" "$CANARY" --help=all)
+    if names_flag "$control" "$CANARY"; then
+        replay_each "$prefix"
+    elif grep -qiE '^usage:' <<<"$control"; then
+        replay_whole "$prefix" "$control"
+    elif missing=$(missing_entrypoint "$prefix" "$control"); then
+        # A stand-in lays out its interpreters differently (the CPU vLLM image
+        # has /opt/venv/bin/python, the CUDA one only python3), so only the real
+        # image can settle whether the command exists.
+        if [[ $qrun == "$qimage" ]]; then
+            echo "- **FAIL**: ${label} is gone from \`${label_new}\`, so no container running it starts: \`${missing}\`"
+            annotate error "$image" "${label_new} no longer has ${prefix}: ${missing}"
+            blocking=$((blocking + 1))
+        else
+            echo "- UNVERIFIED: ${label} is missing from the stand-in \`${qrun#docker.io/}\` (\`${missing}\`), so its flags were not replayed"
+            annotate warning "$image" "${prefix} is missing from the stand-in ${qrun#docker.io/}, so the flags passed to ${label_new} were not replayed"
+            advisory=$((advisory + 1))
+        fi
+    else
         echo "- **SKIPPED**: ${label} produced no usage output here, so its"
         echo "  ${#flags[@]} flag(s) were not replayed. See the job log."
-        log "no usage output from ${image} under '${prefix:-default entrypoint}'"
+        log "no usage output from ${qrun} under '${prefix:-default entrypoint}', last lines:"
+        log "$(tail -n 5 <<<"$control")"
         annotate warning "$image" "could not run ${label_new} to replay the flags passed to ${prefix:-its entrypoint}"
         advisory=$((advisory + 1))
-        return 0
     fi
+    return 0
+}
+
+# Shared by both replays. Reads and updates the caller's findings and counters.
+report_rejected() {
+    local flag=$1
+    findings+=("- **REJECTED** \`${flag}\` - ${label} does not know this flag, so the container will not start with the arguments we render")
+    mapfile -t -O "${#findings[@]}" findings < <(flag_sites "$flag")
+    n_rejected=$((n_rejected + 1))
+    if [[ $REPLAY_BLOCKING == 1 ]]; then
+        annotate error "$image" "${label_new} rejects ${flag} under ${prefix:-its entrypoint}$(flag_sites_inline "$flag")"
+        blocking=$((blocking + 1))
+    else
+        annotate warning "$image" "${label_new} rejects ${flag} under ${prefix:-its entrypoint}$(flag_sites_inline "$flag")"
+        advisory=$((advisory + 1))
+    fi
+}
+
+# One `--flag --help` probe per flag, for parsers that fail on the first unknown
+# flag before they act on --help.
+replay_each() {
+    local prefix=$1 out
 
     # pflag's MarkDeprecated also sets Hidden and FlagUsages cannot render
     # hidden flags, so --help under-reports what the binary accepts - which is
     # why it is cross-referenced with the replay rather than trusted alone. An
     # empty listing means "could not read it", so the diff needs both sides.
-    local gone="" added=""
-    [[ -n $qold ]] && old_help=$(help_flags "$qold" "$prefix")
-    if [[ -n $old_help ]]; then
+    local new_help old_help="" gone="" added=""
+    new_help=$(help_flags "$qrun" "$prefix")
+    if [[ $old_state == pending ]]; then
+        if "$ENGINE" image inspect "$qold" >/dev/null 2>&1; then
+            old_state=present
+        elif out=$("$ENGINE" pull -q "$qold" 2>&1); then
+            old_state=pulled
+        else
+            log "could not pull ${qold}, skipping the --help comparison: ${out//$'\n'/ }"
+            old_state=failed
+        fi
+    fi
+    if [[ $old_state == present || $old_state == pulled ]]; then
+        old_help=$(help_flags "$qold" "$prefix")
+    fi
+    if [[ -n $old_help && -n $new_help ]]; then
         gone=$(not_in "$old_help" "$new_help" | tr '\n' ' ')
         added=$(not_in "$new_help" "$old_help" | tr '\n' ' ')
-    elif [[ -n $qold ]]; then
-        log "no usage listing for ${qold} under '${prefix:-default entrypoint}'; skipping the --help comparison"
+    elif [[ $old_state == present || $old_state == pulled ]]; then
+        log "no usage listing from ${qold} or ${qrun} under '${prefix:-default entrypoint}'; skipping the --help comparison"
     fi
 
     local flag verdict ok=0 n_rejected=0 n_deprecated=0 n_undocumented=0 n_unknown=0
     local -a findings=()
     for flag in "${flags[@]}"; do
         [[ -z $flag ]] && continue
-        verdict=$(probe "$qimage" "$prefix" "$flag")
+        verdict=$(probe "$qrun" "$prefix" "$flag")
         case ${verdict%%|*} in
         rejected)
-            findings+=("- **REJECTED** \`${flag}\` - ${label} does not know this flag, so the container will not start with the arguments we render")
-            mapfile -t -O "${#findings[@]}" findings < <(flag_sites "$flag")
-            n_rejected=$((n_rejected + 1))
-            if [[ $REPLAY_BLOCKING == 1 ]]; then
-                annotate error "$image" "${label_new} rejects ${flag} under ${prefix:-its entrypoint}$(flag_sites_inline "$flag")"
-                blocking=$((blocking + 1))
-            else
-                annotate warning "$image" "${label_new} rejects ${flag} under ${prefix:-its entrypoint}$(flag_sites_inline "$flag")"
-                advisory=$((advisory + 1))
-            fi
+            report_rejected "$flag"
             ;;
         deprecated)
             findings+=("- DEPRECATED \`${flag}\` - ${verdict#*|}")
@@ -617,11 +804,120 @@ replay_prefix() {
     return 0
 }
 
+# For argparse, which prints --help and exits before it looks for unknown flags,
+# so a `--flag --help` probe passes every flag on it. Each container's whole argv
+# runs once with the canary added instead: argparse then names every flag it
+# does not know in one "unrecognized arguments" line, and the canary in that
+# line proves parsing got that far. The canary also keeps the server from
+# starting.
+#
+# The help listing covers what the run cannot see. argparse accepts any
+# unambiguous prefix of a flag, so a retired --foo still parses while --foo-bar
+# exists. And an error earlier in the parse, such as a bad value, stops it
+# before the unknown-flag check.
+replay_whole() {
+    local prefix=$1 control=$2 listed row argv out line tok name placed reached runs=0
+    listed=$(listed_flags "$control")
+    if [[ -z $listed ]]; then
+        listed=$(listed_flags "$(run_under "$qrun" "$prefix" "$REPLAY_TIMEOUT" --help)")
+    fi
+
+    local -A verdict=()
+    local -a run_args=() with=() stopped=() notes=()
+    for row in "${argvs[@]+"${argvs[@]}"}"; do
+        [[ ${row%%$'\t'*} == "$prefix" ]] || continue
+        argv=${row#*$'\t'}
+        run_args=()
+        [[ -n $argv ]] && IFS=$'\x1f' read -r -a run_args <<<"$argv"
+        # Before any "--": everything after it is positional.
+        with=()
+        placed=0
+        for tok in "${run_args[@]+"${run_args[@]}"}"; do
+            if [[ $tok == -- && $placed -eq 0 ]]; then
+                with+=("$CANARY")
+                placed=1
+            fi
+            with+=("$tok")
+        done
+        ((placed)) || with+=("$CANARY")
+
+        runs=$((runs + 1))
+        out=$(run_under "$qrun" "$prefix" "$REPLAY_TIMEOUT" "${with[@]}")
+        line=$(grep -oE 'unrecognized arguments: .*' <<<"$out" | tail -n 1 || true)
+        line=" ${line#unrecognized arguments: } "
+        reached=0
+        [[ $line == *" $CANARY "* ]] && reached=1
+        for tok in "${run_args[@]+"${run_args[@]}"}"; do
+            name=${tok%%=*}
+            [[ $name =~ ^--[A-Za-z][A-Za-z0-9._-]*$ ]] || continue
+            if ((reached == 0)); then
+                verdict[$name]=${verdict[$name]:-unconfirmed}
+            elif [[ $line == *" $name "* || $line == *" $name="* ]]; then
+                verdict[$name]=rejected
+            elif [[ ${verdict[$name]:-} != rejected ]]; then
+                verdict[$name]=accepted
+            fi
+        done
+        if ((reached == 0)); then
+            stopped+=("$(grep -E '[Ee]rror:' <<<"$out" | tail -n 1 || true)")
+        fi
+        # Warnings, not the help text: those lines are indented.
+        mapfile -t -O "${#notes[@]}" notes < <(grep -iE 'deprecat' <<<"$out" |
+            grep -vE '^[[:space:]]' | sed -E 's/^[^ ]*\.py:[0-9]+: //; s/^.*\] //' || true)
+    done
+
+    local flag n_rejected=0 ok=0 n_unlisted=0 n_listed=0 n_unknown=0
+    local -a findings=()
+    for flag in "${flags[@]}"; do
+        [[ -z $flag ]] && continue
+        if [[ ${verdict[$flag]:-} == rejected ]]; then
+            report_rejected "$flag"
+        elif [[ -n $listed ]] && ! grep -qxF -- "$flag" <<<"$listed"; then
+            findings+=("- UNLISTED \`${flag}\` - not in the \`--help\` of ${label}: either hidden, or argparse took it as the prefix of a longer flag")
+            mapfile -t -O "${#findings[@]}" findings < <(flag_sites "$flag")
+            n_unlisted=$((n_unlisted + 1))
+            annotate warning "$image" "${flag} is not in the --help of ${label_new}; argparse may be reading it as the prefix of a longer flag$(flag_sites_inline "$flag")"
+            advisory=$((advisory + 1))
+        elif [[ ${verdict[$flag]:-} == accepted ]]; then
+            ok=$((ok + 1))
+        elif [[ -n $listed ]]; then
+            n_listed=$((n_listed + 1))
+        else
+            n_unknown=$((n_unknown + 1))
+        fi
+    done
+
+    local why
+    for why in "${stopped[@]+"${stopped[@]}"}"; do
+        findings+=("- UNVERIFIED - a run of ${label} stopped before its unknown-flag check${why:+: \`${why}\`}")
+        annotate warning "$image" "a run of ${label_new} under ${prefix:-its entrypoint} stopped before its unknown-flag check${why:+: ${why}}"
+        advisory=$((advisory + 1))
+    done
+    # Summary only: these name no flag to anchor on, and annotations are capped
+    # per step, so they would crowd out the findings that do.
+    while IFS= read -r why; do
+        [[ -z $why ]] && continue
+        findings+=("- DEPRECATED - ${why}")
+        advisory=$((advisory + 1))
+    done < <(printf '%s\n' "${notes[@]+"${notes[@]}"}" | sort -u | head -n 5)
+
+    local tally="${ok} ok"
+    ((n_rejected)) && tally+=", ${n_rejected} rejected"
+    ((n_unlisted)) && tally+=", ${n_unlisted} unlisted"
+    ((n_listed)) && tally+=", ${n_listed} only checked against --help"
+    ((n_unknown)) && tally+=", ${n_unknown} unverified"
+    echo "- ${label}: replayed ${#flags[@]} flag(s) in ${runs} run(s): ${tally}"
+    [[ ${#findings[@]} -gt 0 ]] && printf '%s\n' "${findings[@]}"
+    return 0
+}
+
 # --------------------------------------------------------------------------
 # Entry point
 # --------------------------------------------------------------------------
 
 main() {
+    trap release_image EXIT
+
     # Without these preflights a missing yq makes every query come back empty and
     # read as "no annotations", and a stopped daemon lets the tag checks pass
     # (manifest inspect needs no daemon) while every replay silently skips.

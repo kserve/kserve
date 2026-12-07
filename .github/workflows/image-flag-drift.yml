@@ -25,7 +25,10 @@ jobs:
   flag-drift:
     name: Verify bumped images accept our flags
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Each vLLM replay loads the framework before it parses, about 15 s a run.
+    timeout-minutes: 30
+    env:
+      BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || 'origin/master' }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -34,8 +37,22 @@ jobs:
       - name: Install yq
         run: make yq
 
+      # The replay pulls the bumped images, and a vLLM one alone is several GB:
+      # #6732 ran the runner out of disk. Freeing space takes a few minutes, so
+      # only a diff that touches an image line pays for it.
+      - name: Detect image changes
+        id: images
+        run: |
+          if grep -qE '^\+[[:space:]]*-?[[:space:]]*image:' \
+            < <(git diff --no-renames -U0 "$BASE_REF" HEAD -- config charts docs/samples test); then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Free up disk space
+        if: steps.images.outputs.changed == 'true'
+        uses: ./.github/actions/free-up-disk-space
+
       - name: Verify
         env:
-          BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || 'origin/master' }}
           YQ: ./bin/yq
         run: ./hack/verify-image-flag-drift.sh
