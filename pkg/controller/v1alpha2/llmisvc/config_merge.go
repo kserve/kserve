@@ -1637,9 +1637,9 @@ func mergeSpecs(ctx context.Context, base, override v1alpha2.LLMInferenceService
 	return finalSpec, nil
 }
 
-// replaceEnvOverrides makes an EnvVar override replace the whole base entry.
-// Kubernetes strategic merge would otherwise combine the base valueFrom with an
-// override value, which is invalid for EnvVar.
+// replaceEnvOverrides removes a base EnvVar only when an override changes its
+// value source. Kubernetes strategic merge would otherwise combine, for example,
+// a base valueFrom with an override value, which is invalid for EnvVar.
 func replaceEnvOverrides(base, override *v1alpha2.LLMInferenceServiceSpec) {
 	if base == nil || override == nil {
 		return
@@ -1676,12 +1676,9 @@ func replacePodSpecEnvOverrides(base, override *corev1.PodSpec) {
 
 func replaceContainerEnvOverrides(base, override []corev1.Container) {
 	for i := range override {
-		names := overriddenEnvNames(override[i].Env)
-		if names.Len() == 0 {
-			continue
-		}
 		for j := range base {
 			if base[j].Name == override[i].Name {
+				names := replaceableEnvNames(base[j].Env, override[i].Env)
 				base[j].Env = removeEnvVarsByName(base[j].Env, names)
 			}
 		}
@@ -1690,26 +1687,51 @@ func replaceContainerEnvOverrides(base, override []corev1.Container) {
 
 func replaceEphemeralContainerEnvOverrides(base, override []corev1.EphemeralContainer) {
 	for i := range override {
-		names := overriddenEnvNames(override[i].Env)
-		if names.Len() == 0 {
-			continue
-		}
 		for j := range base {
 			if base[j].Name == override[i].Name {
+				names := replaceableEnvNames(base[j].Env, override[i].Env)
 				base[j].Env = removeEnvVarsByName(base[j].Env, names)
 			}
 		}
 	}
 }
 
-func overriddenEnvNames(env []corev1.EnvVar) sets.Set[string] {
+func replaceableEnvNames(base, override []corev1.EnvVar) sets.Set[string] {
 	names := sets.New[string]()
-	for _, value := range env {
+	for _, value := range override {
 		if value.Value != "" || value.ValueFrom != nil {
-			names.Insert(value.Name)
+			for _, baseValue := range base {
+				if baseValue.Name == value.Name && !sameEnvValueSource(baseValue, value) {
+					names.Insert(value.Name)
+					break
+				}
+			}
 		}
 	}
 	return names
+}
+
+func sameEnvValueSource(a, b corev1.EnvVar) bool {
+	return envValueSourceName(a.ValueFrom) == envValueSourceName(b.ValueFrom)
+}
+
+func envValueSourceName(source *corev1.EnvVarSource) string {
+	switch {
+	case source == nil:
+		return "value"
+	case source.FieldRef != nil:
+		return "fieldRef"
+	case source.ResourceFieldRef != nil:
+		return "resourceFieldRef"
+	case source.ConfigMapKeyRef != nil:
+		return "configMapKeyRef"
+	case source.SecretKeyRef != nil:
+		return "secretKeyRef"
+	case source.FileKeyRef != nil:
+		return "fileKeyRef"
+	default:
+		return "unknown"
+	}
 }
 
 func removeEnvVarsByName(env []corev1.EnvVar, names sets.Set[string]) []corev1.EnvVar {

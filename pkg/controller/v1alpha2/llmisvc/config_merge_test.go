@@ -1531,6 +1531,103 @@ func TestMergeSpecsSchedulerEnvOverrideReplacesBaseEnvVar(t *testing.T) {
 	}
 }
 
+func TestMergeSpecsSchedulerEnvValueFromSourceOverride(t *testing.T) {
+	base := v1alpha2.LLMInferenceServiceSpec{
+		Router: &v1alpha2.RouterSpec{
+			Scheduler: &v1alpha2.SchedulerSpec{
+				Template: &corev1.PodSpec{
+					Containers: []corev1.Container{{
+						Name: "main",
+						Env: []corev1.EnvVar{{
+							Name: "HF_TOKEN",
+							ValueFrom: &corev1.EnvVarSource{
+								SecretKeyRef: &corev1.SecretKeySelector{
+									LocalObjectReference: corev1.LocalObjectReference{Name: "hf-token"},
+									Key:                  "token",
+								},
+							},
+						}},
+					}},
+				},
+			},
+		},
+	}
+	tests := []struct {
+		name     string
+		override corev1.EnvVar
+		want     corev1.EnvVar
+	}{
+		{
+			name: "same source preserves inherited fields",
+			override: corev1.EnvVar{
+				Name: "HF_TOKEN",
+				ValueFrom: &corev1.EnvVarSource{
+					SecretKeyRef: &corev1.SecretKeySelector{Key: "HF_TOKEN"},
+				},
+			},
+			want: corev1.EnvVar{
+				Name: "HF_TOKEN",
+				ValueFrom: &corev1.EnvVarSource{
+					SecretKeyRef: &corev1.SecretKeySelector{
+						LocalObjectReference: corev1.LocalObjectReference{Name: "hf-token"},
+						Key:                  "HF_TOKEN",
+					},
+				},
+			},
+		},
+		{
+			name: "different source replaces inherited source",
+			override: corev1.EnvVar{
+				Name: "HF_TOKEN",
+				ValueFrom: &corev1.EnvVarSource{
+					ConfigMapKeyRef: &corev1.ConfigMapKeySelector{
+						LocalObjectReference: corev1.LocalObjectReference{Name: "hf-config"},
+						Key:                  "HF_TOKEN",
+					},
+				},
+			},
+			want: corev1.EnvVar{
+				Name: "HF_TOKEN",
+				ValueFrom: &corev1.EnvVarSource{
+					ConfigMapKeyRef: &corev1.ConfigMapKeySelector{
+						LocalObjectReference: corev1.LocalObjectReference{Name: "hf-config"},
+						Key:                  "HF_TOKEN",
+					},
+				},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			override := v1alpha2.LLMInferenceServiceSpec{
+				Router: &v1alpha2.RouterSpec{
+					Scheduler: &v1alpha2.SchedulerSpec{
+						Template: &corev1.PodSpec{
+							Containers: []corev1.Container{{
+								Name: "main",
+								Env:  []corev1.EnvVar{tt.override},
+							}},
+						},
+					},
+				},
+			}
+
+			got, err := llmisvc.MergeSpecs(t.Context(), base, override)
+			if err != nil {
+				t.Fatalf("MergeSpecs() error = %v", err)
+			}
+
+			container := got.Router.Scheduler.Template.Containers[0]
+			if len(container.Env) != 1 {
+				t.Fatalf("env = %#v, want exactly one env var", container.Env)
+			}
+			if diff := cmp.Diff(tt.want, container.Env[0]); diff != "" {
+				t.Errorf("env diff (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
 func TestGetWorkloadLabelSelectorUsedAsDefaultPoolSelector(t *testing.T) {
 	// Verify that GetWorkloadLabelSelector returns the labels used as default
 	// InferencePool selector in combineBaseRefsConfig (config_merge.go:232-244).
