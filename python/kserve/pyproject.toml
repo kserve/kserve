@@ -86,7 +86,10 @@ ray = [
     "ray[serve]>=2.43.0",
 ]
 llm = [
-    "vllm==0.24.0",
+    # Single source of the vllm version of the GPU image (huggingface_server.Dockerfile). The CPU image
+    # (huggingface_server_cpu.Dockerfile) and huggingfaceserver/tests/setup_vllm.sh build the same git tag
+    # from source and must be updated together with this pin.
+    "vllm==0.34.0",
 ]
 
 [dependency-groups]
@@ -116,6 +119,8 @@ dev = [
 
 [tool.uv]
 index-strategy = "unsafe-best-match"
+# vllm pins protobuf==7.36.1 on s390x only, which conflicts with protobuf<7 above; s390x is not a supported target.
+environments = ["platform_machine != 's390x'"]
 # These are the same CVE fixes as with dependencies.
 # Keeping these here too unconditionally overrides versions even if a sub-dependency strictly requires an older version.
 override-dependencies = [

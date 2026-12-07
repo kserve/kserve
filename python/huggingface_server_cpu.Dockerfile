@@ -53,7 +53,8 @@ RUN uv venv $VIRTUAL_ENV
 ENV PATH="$VIRTUAL_ENV/bin:$PATH"
 
 ARG TORCH_EXTRA_INDEX_URL="https://download.pytorch.org/whl/cpu"
-ARG TORCH_VERSION=2.11.0
+# Must match the torch version pinned by vllm's requirements/cpu.txt for VLLM_VERSION below.
+ARG TORCH_VERSION=2.14.0
 
 # Copy storage metadata for editable dependency resolution
 COPY storage/pyproject.toml storage/uv.lock storage/
@@ -93,7 +94,9 @@ RUN cd huggingfaceserver && \
     rm -rf ~/.cache/uv
 
 # install vllm
-ARG VLLM_VERSION=0.24.0
+# vllm is built from source here (no CPU wheel on PyPI), so the version must be a git tag.
+# Keep it in sync with the vllm pin in the `llm` extra of python/kserve/pyproject.toml.
+ARG VLLM_VERSION=0.34.0
 ARG VLLM_CPU_DISABLE_AVX512=true
 ENV VLLM_CPU_DISABLE_AVX512=${VLLM_CPU_DISABLE_AVX512}
 ARG VLLM_CPU_AVX512BF16=1
@@ -125,14 +128,6 @@ RUN uv pip install --no-cache-dir --index-strategy unsafe-best-match --extra-ind
     torch==${TORCH_VERSION}+cpu \
     torchvision \
     torchaudio
-
-# flashinfer-cubin is 427MB of CUDA kernel binaries that vllm's dependency
-# tree pulls in unconditionally; they are only loadable on a CUDA device and
-# are dead weight in the CPU image. Uninstall it last so vllm's dependency
-# resolution does not pull it back in.
-# https://pypi.org/project/flashinfer-cubin/ - pre-compiled cuda kernels
-# not needed on CPU images.
-RUN uv pip uninstall flashinfer-cubin
 
 # Cleanup vllm source code and caches
 RUN rm -rf /vllm /root/.cache/uv /root/.cache/pip /tmp/*

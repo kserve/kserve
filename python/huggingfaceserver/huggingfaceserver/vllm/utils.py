@@ -22,7 +22,7 @@ from kserve.logging import logger
 try:
     from vllm.engine.arg_utils import AsyncEngineArgs
     from vllm.engine.protocol import EngineClient
-    from vllm.entrypoints.openai.cli_args import make_arg_parser
+    from vllm.entrypoints.common.cli_args import make_arg_parser
     from vllm.model_executor.models import ModelRegistry
     from vllm.usage.usage_lib import UsageContext
 
