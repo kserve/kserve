@@ -4614,6 +4614,10 @@
         "kserveIngressGateway": {
           "type": "string"
         },
+        "llmInferenceServiceEPPMaxRequestBodySize": {
+          "description": "LLMInferenceServiceEPPMaxRequestBodySize caps the request body accepted by the llm-d-router EPP. Use a positive whole-byte Kubernetes quantity, such as 64MiB; unset means no limit.",
+          "type": "string"
+        },
         "llmInferenceServiceTLSCipherSuites": {
           "description": "LLMInferenceServiceTLSCipherSuites configures TLS 1.2 cipher suites using Go/IANA names; values are translated to OpenSSL names for vLLM.",
           "type": "string"

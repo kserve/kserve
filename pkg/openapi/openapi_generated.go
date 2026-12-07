@@ -8440,6 +8440,13 @@ func schema_pkg_apis_serving_v1beta1_IngressConfig(ref common.ReferenceCallback)
 							Format:      "",
 						},
 					},
+					"llmInferenceServiceEPPMaxRequestBodySize": {
+						SchemaProps: spec.SchemaProps{
+							Description: "LLMInferenceServiceEPPMaxRequestBodySize caps the request body accepted by the llm-d-router EPP. Use a positive whole-byte Kubernetes quantity, such as 64MiB; unset means no limit.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 					"disableIstioVirtualHost": {
 						SchemaProps: spec.SchemaProps{
 							Type:   []string{"boolean"},
