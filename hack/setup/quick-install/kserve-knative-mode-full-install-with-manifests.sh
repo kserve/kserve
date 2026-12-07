@@ -2567,7 +2567,7 @@ spec:
       value: /tmp
     - name: VLLM_WORKER_MULTIPROC_METHOD
       value: spawn
-    image: vllm/vllm-openai:v0.34.0
+    image: vllm/vllm-openai:v0.31.0
     name: kserve-container
     readinessProbe:
       failureThreshold: 3
@@ -7366,7 +7366,7 @@ spec:
               value: /tmp/hf
             - name: DO_NOT_TRACK
               value: "1"
-            image: docker.io/vllm/vllm-openai-cpu:v0.23.0@sha256:89e1fbe829038b1a560601990c8ec89625c622a969fcbc8f10ce48b6139795be
+            image: docker.io/vllm/vllm-openai-cpu:v0.31.0
             imagePullPolicy: IfNotPresent
             name: main
             ports:
