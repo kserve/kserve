@@ -33,6 +33,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -47,8 +49,12 @@ import (
 	kservetls "github.com/kserve/kserve/pkg/tls"
 )
 
-// _isInMesh is an auxiliary global variable for isInIstioMesh function.
-var _isInMesh *bool
+// _isInMesh is an auxiliary global variable for isInIstioMesh function,
+// guarded by _isInMeshMu because concurrent requests can reach the check.
+var (
+	_isInMesh   *bool
+	_isInMeshMu sync.Mutex
+)
 
 // isInIstioMesh checks if the InferenceGraph pod belongs to the mesh by
 // checking the presence of the sidecar. It is known that when the sidecar
@@ -66,6 +72,8 @@ var _isInMesh *bool
 // Reference:
 // - https://istio.io/latest/docs/ops/deployment/application-requirements/#ports-used-by-istio)
 func isInIstioMesh() (bool, error) {
+	_isInMeshMu.Lock()
+	defer _isInMeshMu.Unlock()
 	if _isInMesh != nil {
 		return *_isInMesh, nil
 	}
@@ -93,7 +101,7 @@ func isInIstioMesh() (bool, error) {
 	return *_isInMesh, err
 }
 
-func callService(serviceUrl string, input []byte, headers http.Header) ([]byte, int, error) {
+func callService(ctx context.Context, serviceUrl string, input []byte, headers http.Header) ([]byte, int, error) {
 	defer timeTrack(time.Now(), "step", serviceUrl)
 	log.Info("Entering callService", "url", serviceUrl)
 
@@ -123,7 +131,7 @@ func callService(serviceUrl string, input []byte, headers http.Header) ([]byte, 
 		}
 	}
 
-	req, err := http.NewRequest(http.MethodPost, serviceUrl, bytes.NewBuffer(input))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, serviceUrl, bytes.NewBuffer(input))
 	if err != nil {
 		log.Error(err, "An error occurred while preparing request object with serviceUrl.", "serviceUrl", serviceUrl)
 		return nil, 500, err
@@ -217,7 +225,7 @@ type EnsembleStepOutput struct {
 }
 
 // See if reviewer suggests a better name for this function
-func handleSplitterORSwitchNode(route *v1alpha1.InferenceStep, graph v1alpha1.InferenceGraphSpec, input []byte, headers http.Header) ([]byte, int, error) {
+func handleSplitterORSwitchNode(ctx context.Context, route *v1alpha1.InferenceStep, graph v1alpha1.InferenceGraphSpec, input []byte, headers http.Header) ([]byte, int, error) {
 	var statusCode int
 	var responseBytes []byte
 	var err error
@@ -226,7 +234,7 @@ func handleSplitterORSwitchNode(route *v1alpha1.InferenceStep, graph v1alpha1.In
 		stepType = "node"
 	}
 	log.Info("Starting execution of step", "type", stepType, "stepName", route.StepName)
-	if responseBytes, statusCode, err = executeStep(route, graph, input, headers); err != nil {
+	if responseBytes, statusCode, err = executeStep(ctx, route, graph, input, headers); err != nil {
 		return nil, 500, err
 	}
 
@@ -241,7 +249,7 @@ type sequenceReqRes struct {
 	Instances   []interface{} `json:"instances,omitempty"`
 }
 
-func routeStep(nodeName string, graph v1alpha1.InferenceGraphSpec, input []byte, headers http.Header) ([]byte, int, error) {
+func routeStep(ctx context.Context, nodeName string, graph v1alpha1.InferenceGraphSpec, input []byte, headers http.Header) ([]byte, int, error) {
 	defer timeTrack(time.Now(), "node", nodeName)
 	currentNode := graph.Nodes[nodeName]
 
@@ -252,7 +260,7 @@ func routeStep(nodeName string, graph v1alpha1.InferenceGraphSpec, input []byte,
 			log.Error(err, "failed to pick a route", "nodeName", nodeName)
 			return nil, 500, err
 		}
-		return handleSplitterORSwitchNode(route, graph, input, headers)
+		return handleSplitterORSwitchNode(ctx, route, graph, input, headers)
 	}
 	if currentNode.RouterType == v1alpha1.Switch {
 		var err error
@@ -263,9 +271,13 @@ func routeStep(nodeName string, graph v1alpha1.InferenceGraphSpec, input []byte,
 			log.Error(err, errorMessage)
 			return nil, 404, err
 		}
-		return handleSplitterORSwitchNode(route, graph, input, headers)
+		return handleSplitterORSwitchNode(ctx, route, graph, input, headers)
 	}
 	if currentNode.RouterType == v1alpha1.Ensemble {
+		// Cancel the steps still in flight once the node returns, e.g. when a
+		// hard dependency fails first.
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
 		ensembleRes := make([]chan EnsembleStepOutput, len(currentNode.Steps))
 		errChan := make(chan error)
 		for i := range currentNode.Steps {
@@ -278,7 +290,7 @@ func routeStep(nodeName string, graph v1alpha1.InferenceGraphSpec, input []byte,
 			resultChan := make(chan EnsembleStepOutput)
 			ensembleRes[i] = resultChan
 			go func() {
-				output, statusCode, err := executeStep(step, graph, input, headers)
+				output, statusCode, err := executeStep(ctx, step, graph, input, headers)
 				if err == nil {
 					var res map[string]interface{}
 					if err = json.Unmarshal(output, &res); err == nil {
@@ -356,7 +368,7 @@ func routeStep(nodeName string, graph v1alpha1.InferenceGraphSpec, input []byte,
 					return responseBytes, 200, nil
 				}
 			}
-			if responseBytes, statusCode, err = executeStep(step, graph, request, headers); err != nil {
+			if responseBytes, statusCode, err = executeStep(ctx, step, graph, request, headers); err != nil {
 				return nil, 500, err
 			}
 			/*
@@ -384,12 +396,12 @@ func isSuccessFul(statusCode int) bool {
 	return false
 }
 
-func executeStep(step *v1alpha1.InferenceStep, graph v1alpha1.InferenceGraphSpec, input []byte, headers http.Header) ([]byte, int, error) {
+func executeStep(ctx context.Context, step *v1alpha1.InferenceStep, graph v1alpha1.InferenceGraphSpec, input []byte, headers http.Header) ([]byte, int, error) {
 	if step.NodeName != "" {
 		// when nodeName is specified make a recursive call for routing to next step
-		return routeStep(step.NodeName, graph, input, headers)
+		return routeStep(ctx, step.NodeName, graph, input, headers)
 	}
-	return callService(step.ServiceURL, input, headers)
+	return callService(ctx, step.ServiceURL, input, headers)
 }
 
 func prepareErrorResponse(err error, errorMessage string) []byte {
@@ -406,7 +418,15 @@ func prepareErrorResponse(err error, errorMessage string) []byte {
 
 func graphHandler(w http.ResponseWriter, req *http.Request) {
 	inputBytes, _ := io.ReadAll(req.Body)
-	if response, statusCode, err := routeStep(v1alpha1.GraphRootNodeName, *inferenceGraph, inputBytes, req.Header); err != nil {
+	// Stop the graph's downstream calls when the client goes away, or when the
+	// server write timeout has passed and the response can no longer be sent.
+	ctx := req.Context()
+	if routerTimeouts != nil && routerTimeouts.ServerWrite != nil && *routerTimeouts.ServerWrite > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(*routerTimeouts.ServerWrite)*time.Second)
+		defer cancel()
+	}
+	if response, statusCode, err := routeStep(ctx, v1alpha1.GraphRootNodeName, *inferenceGraph, inputBytes, req.Header); err != nil {
 		log.Error(err, "failed to process request")
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(statusCode)
@@ -470,7 +490,7 @@ func initTimeouts(graph v1alpha1.InferenceGraphSpec) {
 // Mainly used for kubernetes readiness probe. It responds with "503 shutting down" if server is shutting down,
 // otherwise returns "200 OK".
 func readyHandler(w http.ResponseWriter, req *http.Request) {
-	if isShuttingDown {
+	if isShuttingDown.Load() {
 		http.Error(w, "shutting down", http.StatusServiceUnavailable)
 	} else {
 		w.WriteHeader(http.StatusOK)
@@ -542,7 +562,7 @@ var (
 	jsonGraph                                           = flag.String("graph-json", "", "serialized json graph def")
 	inferenceGraph         *v1alpha1.InferenceGraphSpec = nil
 	compiledHeaderPatterns []*regexp.Regexp
-	isShuttingDown                                               = false
+	isShuttingDown         atomic.Bool
 	drainSleepDuration                                           = 30 * time.Second
 	routerTimeouts         *v1alpha1.InfereceGraphRouterTimeouts = nil
 	log                                                          = logf.Log.WithName("InferenceGraphRouter")
@@ -607,7 +627,7 @@ func handleSignals(server *http.Server) {
 	sig := <-signalChan
 	log.Info("Received shutdown signal", "signal", sig)
 	// Fail the readiness probe
-	isShuttingDown = true
+	isShuttingDown.Store(true)
 	log.Info(fmt.Sprintf("Sleeping %v to allow K8s propagation of non-ready state", drainSleepDuration))
 	// Sleep to give networking a little bit more time to remove the pod
 	// from its configuration and propagate that to all loadbalancers and nodes.
