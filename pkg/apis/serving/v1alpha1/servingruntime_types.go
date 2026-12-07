@@ -238,6 +238,7 @@ type BuiltInAdapter struct {
 // +k8s:openapi-gen=true
 // +genclient
 // +kubebuilder:object:root=true
+// +kubebuilder:resource:scope="Namespaced",shortName=sr
 // +kubebuilder:printcolumn:name="Disabled",type="boolean",JSONPath=".spec.disabled"
 // +kubebuilder:printcolumn:name="ModelType",type="string",JSONPath=".spec.supportedModelFormats[*].name"
 // +kubebuilder:printcolumn:name="Containers",type="string",JSONPath=".spec.containers[*].name"
@@ -263,7 +264,7 @@ type ServingRuntimeList struct {
 // +k8s:openapi-gen=true
 // +genclient
 // +kubebuilder:object:root=true
-// +kubebuilder:resource:scope="Cluster"
+// +kubebuilder:resource:scope="Cluster",shortName=csr
 // +kubebuilder:printcolumn:name="Disabled",type="boolean",JSONPath=".spec.disabled"
 // +kubebuilder:printcolumn:name="ModelType",type="string",JSONPath=".spec.supportedModelFormats[*].name"
 // +kubebuilder:printcolumn:name="Containers",type="string",JSONPath=".spec.containers[*].name"

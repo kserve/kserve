@@ -8149,6 +8149,8 @@ spec:
     kind: ClusterServingRuntime
     listKind: ClusterServingRuntimeList
     plural: clusterservingruntimes
+    shortNames:
+    - csr
     singular: clusterservingruntime
   scope: Cluster
   versions:
@@ -54523,6 +54525,8 @@ spec:
     kind: ServingRuntime
     listKind: ServingRuntimeList
     plural: servingruntimes
+    shortNames:
+    - sr
     singular: servingruntime
   scope: Namespaced
   versions:

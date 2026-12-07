@@ -10,6 +10,8 @@ spec:
     kind: ServingRuntime
     listKind: ServingRuntimeList
     plural: servingruntimes
+    shortNames:
+      - sr
     singular: servingruntime
   scope: Namespaced
   versions:
