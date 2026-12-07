@@ -327,7 +327,7 @@ class V1beta1IngressConfig(object):
     def http_route_max_shards(self):
         """Gets the http_route_max_shards of this V1beta1IngressConfig.  # noqa: E501
 
-        HTTPRouteMaxShards caps how many managed HTTPRoutes an LLMInferenceService inline route may be sharded into. Defaults to 1, so sharding is opt-in; a service overrides it with serving.kserve.io/httproute-max-shards.  # noqa: E501
+        HTTPRouteMaxShards is the default for how many managed HTTPRoutes an LLMInferenceService inline route may be sharded into. Defaults to 1, so sharding is opt-in; a service overrides it in either direction with serving.kserve.io/httproute-max-shards.  # noqa: E501
 
         :return: The http_route_max_shards of this V1beta1IngressConfig.  # noqa: E501
         :rtype: int
@@ -338,7 +338,7 @@ class V1beta1IngressConfig(object):
     def http_route_max_shards(self, http_route_max_shards):
         """Sets the http_route_max_shards of this V1beta1IngressConfig.
 
-        HTTPRouteMaxShards caps how many managed HTTPRoutes an LLMInferenceService inline route may be sharded into. Defaults to 1, so sharding is opt-in; a service overrides it with serving.kserve.io/httproute-max-shards.  # noqa: E501
+        HTTPRouteMaxShards is the default for how many managed HTTPRoutes an LLMInferenceService inline route may be sharded into. Defaults to 1, so sharding is opt-in; a service overrides it in either direction with serving.kserve.io/httproute-max-shards.  # noqa: E501
 
         :param http_route_max_shards: The http_route_max_shards of this V1beta1IngressConfig.  # noqa: E501
         :type: int

@@ -169,9 +169,10 @@ type Config struct {
 	// directly constructed Configs keep the byte-compatible default.
 	LoRAModelRoutingStrategy LoRAModelRoutingStrategy `json:"loraModelRoutingStrategy,omitempty"`
 
-	// HTTPRouteMaxShards is the cluster-wide cap on managed HTTPRoutes per
-	// service; a service overrides it with AnnotationHTTPRouteMaxShards. The
-	// zero value behaves as constants.DefaultHTTPRouteMaxShards.
+	// HTTPRouteMaxShards is the cluster-wide default for managed HTTPRoutes per
+	// service; a service overrides it in either direction with
+	// AnnotationHTTPRouteMaxShards. The zero value behaves as
+	// constants.DefaultHTTPRouteMaxShards.
 	HTTPRouteMaxShards int `json:"httpRouteMaxShards,omitempty"`
 	// RouteRuleNaming is not validated at load; applyRouteRuleNaming rejects an
 	// unknown value per service.

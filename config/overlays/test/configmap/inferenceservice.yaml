@@ -419,8 +419,10 @@ data:
            # and 16. It is not a ceiling: the spec annotation serving.kserve.io/httproute-max-shards
            # overrides it for one service in either direction, also between 1 and 16. Sharding is
            # experimental. Each emitted HTTPRoute stays within the Gateway API per-route limits. The
-           # default of 1 keeps sharding off; a route that needs more reports HTTPRoutesReady=False
-           # with reason RoutingPreconditionNotMet and the existing HTTPRoutes keep serving.
+           # default of 1 keeps sharding off. Inline rules that need more HTTPRoutes than the service
+           # may use are refused at admission. A route that grows past it at reconcile (generated LoRA
+           # adapter matches, rules from a preset, a lowered value) reports HTTPRoutesReady=False with
+           # reason RoutingPreconditionNotMet, and the existing HTTPRoutes keep serving.
            # Consumers should find the emitted routes through status.router.gateways[].httpRoutes.
            # Sharding keeps rules whose order matters in one HTTPRoute and relies on the gateway
            # ordering the rest by Gateway API match precedence across HTTPRoutes. For RegularExpression
@@ -428,11 +430,12 @@ data:
            # do; on a gateway that ranks regexes another way, keep overlapping regex rules unsharded.
            # The inline route holds at most 16 rules and 128 matches per HTTPRoute the service may use,
            # up to 256 rules and 2048 matches.
-           # Lowering this under a sharded service that uses it stops updates to that service's
-           # HTTPRoutes: it reports RoutingPreconditionNotMet, an edit of its inline rules is refused
-           # until they fit, and the stored HTTPRoutes keep serving. Raising the value again, or
-           # setting the annotation on the service, recovers it. After a stop it starts again from
-           # the new value, with no HTTPRoute until its rules fit.
+           # Lowering this below the HTTPRoutes a service's route needs stops updates to that
+           # service's HTTPRoutes: it reports RoutingPreconditionNotMet, an edit of its inline rules is
+           # refused until they fit, and the stored HTTPRoutes keep serving. Raising the value again,
+           # or setting the annotation on the service, recovers it. A service stopped with the
+           # serving.kserve.io/stop annotation and started again starts from the new value, with no
+           # HTTPRoute until its rules fit.
            # Updating several HTTPRoutes is not atomic: until every write lands, and while a gateway
            # refuses a new HTTPRoute, requests can see a mix of old and new rules.
            # A policy targets one HTTPRoute. To cover the whole route, target every HTTPRoute in
