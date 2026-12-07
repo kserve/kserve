@@ -15,9 +15,8 @@ spec:
     - --served-model-name={{.Name}}
     - --model=/mnt/models
     command:
-    - python3
-    - -m
-    - vllm.entrypoints.openai.api_server
+    - vllm
+    - serve
     env:
     - name: LMCACHE_USE_EXPERIMENTAL
       value: "True"
