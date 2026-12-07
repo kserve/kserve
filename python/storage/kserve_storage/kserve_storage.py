@@ -1432,6 +1432,14 @@ class Storage(object):
             HttpResponseError,
         )
 
+        strict_prefix = parse_qs(urlparse(uri).query).get("strictPrefix") == ["true"]
+        if not strict_prefix:
+            logger.warning(
+                "Legacy Azure Blob prefix matching is deprecated. Strict prefix matching "
+                "will become the default in a future release. Set strictPrefix=true "
+                "on the Blob URI and use an exact blob key or directory prefix."
+            )
+
         account_name, account_url, container_name, prefix = Storage._parse_azure_uri(
             uri
         )
@@ -1466,7 +1474,7 @@ class Storage(object):
                 blobs = []
                 logger.info("Listing blobs with prefix: %s", prefix)
                 async for blob in container_client.list_blobs(name_starts_with=prefix):
-                    if not _is_under_prefix(blob.name, prefix):
+                    if strict_prefix and not _is_under_prefix(blob.name, prefix):
                         logger.debug("Skipping %s outside of %s", blob.name, prefix)
                         continue
                     logger.info("Found blob: %s (%d bytes)", blob.name, blob.size)

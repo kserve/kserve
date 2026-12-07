@@ -273,20 +273,52 @@ def test_blob_no_prefix(mock_storage, mock_makedirs):  # pylint: disable=unused-
     assert set(actual_calls) == set(expected_calls)
 
 
-@mock.patch(STORAGE_MODULE + ".os.makedirs")
+@pytest.fixture
+def public_azure_dns(monkeypatch):
+    monkeypatch.setattr(
+        f"{STORAGE_MODULE}.socket.getaddrinfo",
+        lambda *_args: [(2, 1, 6, "", ("93.184.216.34", 443))],
+    )
+
+
+@pytest.mark.usefixtures("public_azure_dns")
+@pytest.mark.parametrize(
+    "query", ["?strictPrefix=true", "?sp=rl&sig=a%2Bb%2Fc%3D&strictPrefix=true"]
+)
 @mock.patch("azure.storage.blob.aio.BlobServiceClient")
-def test_blob_prefix_does_not_match_sibling_directory(mock_storage, mock_makedirs):  # pylint: disable=unused-argument
-    # given
-    blob_path = "https://accountname.blob.core.windows.net/container/models/bert"
+def test_blob_strict_prefix_does_not_match_sibling_directory(
+    mock_storage, query, tmp_path, caplog
+):
+    account_url = "https://accountname.blob.core.windows.net"
     paths = ["models/bert/config.json", "models/bert-v2/weights"]
-    mock_blob, mock_container = create_mock_blob(mock_storage, paths)
+    _, mock_container = create_mock_blob(mock_storage, paths)
 
-    # when
-    Storage._download_azure_blob(blob_path, "some/dest/path")
+    Storage.download(f"{account_url}/container/models/bert{query}", str(tmp_path))
 
-    # then
-    actual_calls = get_call_args(mock_container.get_blob_client.call_args_list)
-    assert actual_calls == [("models/bert/config.json",)]
+    mock_container.get_blob_client.assert_called_once_with("models/bert/config.json")
+    assert (tmp_path / "config.json").read_bytes() == b"test"
+    mock_storage.assert_called_once_with(account_url + query, credential=None)
+    assert "prefix matching is deprecated" not in caplog.text
+
+
+@pytest.mark.usefixtures("public_azure_dns")
+@pytest.mark.parametrize("query", ["", "?strictPrefix=false"])
+@mock.patch("azure.storage.blob.aio.BlobServiceClient")
+def test_blob_legacy_prefix_downloads_partial_filename(
+    mock_storage, query, tmp_path, caplog
+):
+    account_url = "https://accountname.blob.core.windows.net"
+    object_key = "models/model.joblib"
+    _, mock_container = create_mock_blob(mock_storage, [object_key])
+
+    Storage.download(f"{account_url}/container/models/model{query}", str(tmp_path))
+
+    mock_container.get_blob_client.assert_called_once_with(object_key)
+    mock_storage.assert_called_once_with(account_url + query, credential=None)
+    assert (tmp_path / ".joblib").read_bytes() == b"test"
+    assert caplog.text.count("Legacy Azure Blob prefix matching is deprecated") == 1
+    assert "strictPrefix=true" in caplog.text
+    assert "Legacy S3 prefix matching is deprecated" not in caplog.text
 
 
 @mock.patch(STORAGE_MODULE + ".os.makedirs")
@@ -296,7 +328,10 @@ def test_blob_prefix_with_trailing_slash_does_not_match_sibling_directory(
 ):  # pylint: disable=unused-argument
     # given
     # _parse_azure_uri strips the trailing slash
-    blob_path = "https://accountname.blob.core.windows.net/container/models/bert/"
+    blob_path = (
+        "https://accountname.blob.core.windows.net/container/models/bert/"
+        "?strictPrefix=true"
+    )
     paths = ["models/bert/config.json", "models/bert-v2/weights"]
     mock_blob, mock_container = create_mock_blob(mock_storage, paths)
 
@@ -312,7 +347,10 @@ def test_blob_prefix_with_trailing_slash_does_not_match_sibling_directory(
 @mock.patch("azure.storage.blob.aio.BlobServiceClient")
 def test_blob_exact_file_does_not_match_sibling_file(mock_storage, mock_makedirs):  # pylint: disable=unused-argument
     # given
-    blob_path = "https://accountname.blob.core.windows.net/container/models/model.pt"
+    blob_path = (
+        "https://accountname.blob.core.windows.net/container/models/model.pt"
+        "?strictPrefix=true"
+    )
     paths = ["models/model.pt", "models/model.pt.bak"]
     mock_blob, mock_container = create_mock_blob(mock_storage, paths)
 
@@ -328,7 +366,10 @@ def test_blob_exact_file_does_not_match_sibling_file(mock_storage, mock_makedirs
 @mock.patch("azure.storage.blob.aio.BlobServiceClient")
 def test_blob_prefix_only_sibling_matches(mock_storage, mock_makedirs):  # pylint: disable=unused-argument
     # given
-    blob_path = "https://accountname.blob.core.windows.net/container/models/bert"
+    blob_path = (
+        "https://accountname.blob.core.windows.net/container/models/bert"
+        "?strictPrefix=true"
+    )
     create_mock_blob(mock_storage, ["models/bert-v2/weights"])
 
     # when / then
