@@ -54,6 +54,53 @@ func TestInferenceServiceDuckType(t *testing.T) {
 	}
 }
 
+func TestStandardTransformerAffectsReadiness(t *testing.T) {
+	g := gomega.NewGomegaWithT(t)
+	status := InferenceServiceStatus{DeploymentMode: string(constants.Standard)}
+	status.InitializeConditions()
+	status.ReconcileStandardTransformerReadiness(true)
+	status.SetCondition(PredictorReady, &apis.Condition{Status: corev1.ConditionTrue})
+	status.SetCondition(IngressReady, &apis.Condition{Status: corev1.ConditionTrue})
+	g.Expect(status.IsConditionUnknown(apis.ConditionReady)).To(gomega.BeTrue())
+	status.SetCondition(TransformerReady, &apis.Condition{Status: corev1.ConditionTrue})
+	g.Expect(status.IsReady()).To(gomega.BeTrue())
+
+	status.PropagateRawStatusWithMessages(TransformerComponent, "MinimumReplicasUnavailable",
+		"Transformer deployment does not have minimum availability.", corev1.ConditionFalse)
+	ready := status.GetCondition(apis.ConditionReady)
+	g.Expect(ready.Status).To(gomega.Equal(corev1.ConditionFalse))
+	g.Expect(ready.Reason).To(gomega.Equal("MinimumReplicasUnavailable"))
+	g.Expect(ready.Message).To(gomega.Equal("Transformer deployment does not have minimum availability."))
+
+	status.SetCondition(PredictorReady, &apis.Condition{Status: corev1.ConditionTrue})
+	status.SetCondition(IngressReady, &apis.Condition{Status: corev1.ConditionTrue})
+	g.Expect(status.GetCondition(apis.ConditionReady)).To(gomega.Equal(ready))
+
+	status.SetCondition(TransformerReady, &apis.Condition{Status: corev1.ConditionTrue})
+	g.Expect(status.IsReady()).To(gomega.BeTrue())
+
+	status.SetCondition(TransformerReady, &apis.Condition{Status: corev1.ConditionFalse})
+	status.ReconcileStandardTransformerReadiness(false)
+	g.Expect(status.GetCondition(TransformerReady)).To(gomega.BeNil())
+	g.Expect(status.IsReady()).To(gomega.BeTrue())
+}
+
+func TestStandardTransformerReadinessUpgradesExistingCondition(t *testing.T) {
+	g := gomega.NewGomegaWithT(t)
+	status := InferenceServiceStatus{DeploymentMode: string(constants.Knative)}
+	status.InitializeConditions()
+	status.SetCondition(PredictorReady, &apis.Condition{Status: corev1.ConditionTrue})
+	status.SetCondition(IngressReady, &apis.Condition{Status: corev1.ConditionTrue})
+	status.SetCondition(TransformerReady, &apis.Condition{Status: corev1.ConditionFalse, Reason: "MinimumReplicasUnavailable"})
+	g.Expect(status.IsReady()).To(gomega.BeTrue())
+
+	status.DeploymentMode = string(constants.Standard)
+	status.ReconcileStandardTransformerReadiness(true)
+	ready := status.GetCondition(apis.ConditionReady)
+	g.Expect(ready.Status).To(gomega.Equal(corev1.ConditionFalse))
+	g.Expect(ready.Reason).To(gomega.Equal("MinimumReplicasUnavailable"))
+}
+
 func TestPropagateRawStatus(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
 
