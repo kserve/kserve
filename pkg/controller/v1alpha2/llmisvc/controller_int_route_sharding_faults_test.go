@@ -26,6 +26,7 @@ import (
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -38,9 +39,9 @@ import (
 )
 
 // denyHTTPRouteWrites makes every HTTPRoute create and update fail with a 403,
-// real and dry-run alike, which is what revoked RBAC looks like to the webhook.
-// The returned func lifts it, and waits until the next spec cannot see it.
-func denyHTTPRouteWrites(ctx context.Context, namespace string) func(context.Context) {
+// real and dry-run alike, which is what revoked RBAC looks like to the webhook,
+// until the spec ends. Its cleanup waits until the next spec cannot see it.
+func denyHTTPRouteWrites(ctx context.Context, namespace string) {
 	GinkgoHelper()
 	admin, err := client.New(envTest.Config, client.Options{})
 	Expect(err).NotTo(HaveOccurred())
@@ -71,24 +72,29 @@ func denyHTTPRouteWrites(ctx context.Context, namespace string) func(context.Con
 			ValidationActions: []admissionregistrationv1.ValidationAction{admissionregistrationv1.Deny},
 		},
 	}
-	Expect(admin.Create(ctx, policy)).To(Succeed())
-	Expect(admin.Create(ctx, binding)).To(Succeed())
-
 	probe := func() *gwapiv1.HTTPRoute {
 		return &gwapiv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Name: "deny-probe", Namespace: namespace}}
 	}
-	Eventually(func(ctx context.Context) error {
-		return envTest.Client.Create(ctx, probe(), client.DryRunAll)
-	}).WithContext(ctx).Should(HaveOccurred(), "the policy has to be in force")
 
-	return func(ctx context.Context) {
-		GinkgoHelper()
-		Expect(admin.Delete(ctx, binding)).To(Succeed())
-		Expect(admin.Delete(ctx, policy)).To(Succeed())
+	// Cleanups run last in, first out, each with a context of its own, so the
+	// policy goes even when the spec fails or times out after a create.
+	Expect(admin.Create(ctx, policy)).To(Succeed())
+	DeferCleanup(func(ctx SpecContext) { //nolint:contextcheck // the spec context may be gone by cleanup
+		Expect(client.IgnoreNotFound(admin.Delete(ctx, policy))).To(Succeed())
 		Eventually(func(ctx context.Context) error {
 			return envTest.Client.Create(ctx, probe(), client.DryRunAll)
 		}).WithContext(ctx).Should(Succeed(), "the next spec must not see the policy")
-	}
+	})
+	Expect(admin.Create(ctx, binding)).To(Succeed())
+	DeferCleanup(func(ctx SpecContext) { //nolint:contextcheck // the spec context may be gone by cleanup
+		Expect(client.IgnoreNotFound(admin.Delete(ctx, binding))).To(Succeed())
+	})
+
+	Eventually(func(g Gomega, ctx context.Context) {
+		err := envTest.Client.Create(ctx, probe(), client.DryRunAll)
+		g.Expect(apierrors.IsForbidden(err)).To(BeTrue(), "got %v", err)
+		g.Expect(err.Error()).To(ContainSubstring(binding.Name))
+	}).WithContext(ctx).Should(Succeed(), "the policy has to be in force")
 }
 
 var _ = Describe("LLMInferenceService HTTPRoute faults", func() {
@@ -117,8 +123,7 @@ var _ = Describe("LLMInferenceService HTTPRoute faults", func() {
 		}).WithContext(ctx).Should(Succeed())
 
 		// when the API server refuses HTTPRoute writes
-		allowHTTPRouteWrites := denyHTTPRouteWrites(ctx, testNs.Name)
-		defer allowHTTPRouteWrites(ctx)
+		denyHTTPRouteWrites(ctx, testNs.Name)
 
 		// then a new service with its own rules is admitted
 		inline := LLMInferenceService("inline",

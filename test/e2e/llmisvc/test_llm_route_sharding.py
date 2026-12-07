@@ -14,8 +14,8 @@
 
 """Inline routes sharded across several managed HTTPRoutes, on a real gateway.
 
-Two behaviors that envtest cannot show, because they depend on how the
-gateway orders rules across HTTPRoutes:
+What envtest cannot show: the cap as the installed webhook enforces it, and
+how a real gateway serves rules spread over several HTTPRoutes:
 
 * cap at admission: an inline route that needs more HTTPRoutes than the cap
   allows is refused when it is written, not admitted and left without a route.
@@ -324,11 +324,16 @@ def _with_service(test_case, annotation, body):
 
 
 def _cluster_max_shards(kserve_client):
-    """httpRouteMaxShards from the cluster's ingress config, 1 when unset."""
+    """httpRouteMaxShards from the cluster's ingress config, 1 when unset.
+
+    Clamped to 1..16 like the controller does, so the test expects the cap the
+    controller enforces.
+    """
     cm = kserve_client.core_api.read_namespaced_config_map(
         "inferenceservice-config", KSERVE_NAMESPACE
     )
-    return int(json.loads(cm.data["ingress"]).get("httpRouteMaxShards", 1))
+    value = int(json.loads(cm.data["ingress"]).get("httpRouteMaxShards", 1))
+    return min(max(value, 1), 16)
 
 
 @pytest.mark.cluster_cpu

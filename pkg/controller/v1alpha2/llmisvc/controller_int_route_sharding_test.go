@@ -276,9 +276,7 @@ var _ = Describe("LLMInferenceService HTTPRoute sharding", func() {
 			WithManagedGateway(),
 			WithHTTPRouteSpec(spec),
 		)
-		Eventually(func(ctx context.Context) error {
-			return envTest.Create(ctx, llmSvc.DeepCopy())
-		}).WithContext(ctx).Should(Succeed(), "the webhook reads the ConfigMap through a cache")
+		Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
 		defer func() {
 			testNs.DeleteAndWait(ctx, llmSvc)
 		}()

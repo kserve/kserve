@@ -42,27 +42,37 @@ func TestValidateUpdateSkipsDryRunWhenInlineRouteUnchanged(t *testing.T) {
 		}}}}
 	}
 	for _, tt := range []struct {
-		name      string
-		prev, cur *RouterSpec
-		wantCalls int
+		name         string
+		prev, cur    *RouterSpec
+		dryRunErr    error
+		wantCalls    int
+		wantWarnings int
 	}{
 		{name: "unchanged route", prev: route("/a"), cur: route("/a")},
 		{name: "changed rules", prev: route("/a"), cur: route("/b"), wantCalls: 1},
 		{name: "route added", prev: nil, cur: route("/a"), wantCalls: 1},
+		{
+			name: "a dry-run that cannot run admits with a warning", prev: route("/a"), cur: route("/b"),
+			dryRunErr: errors.New("connection refused"), wantCalls: 1, wantWarnings: 1,
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			calls := 0
 			v := &LLMInferenceServiceValidator{InlineRouteDryRun: func(context.Context, string, string, *gwapiv1.HTTPRouteSpec) error {
 				calls++
-				return nil
+				return tt.dryRunErr
 			}}
 			prev, cur := newBaseLLMInferenceService(), newBaseLLMInferenceService()
 			prev.Spec.Router, cur.Spec.Router = tt.prev, tt.cur
-			if _, err := v.ValidateUpdate(t.Context(), prev, cur); err != nil {
+			warnings, err := v.ValidateUpdate(t.Context(), prev, cur)
+			if err != nil {
 				t.Fatal(err)
 			}
 			if calls != tt.wantCalls {
 				t.Fatalf("dry-run calls = %d, want %d", calls, tt.wantCalls)
+			}
+			if len(warnings) != tt.wantWarnings {
+				t.Fatalf("warnings = %q, want %d", warnings, tt.wantWarnings)
 			}
 		})
 	}
