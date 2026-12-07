@@ -19,6 +19,7 @@ package v1alpha2
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -1524,52 +1525,64 @@ func TestValidateInlineRouteCap(t *testing.T) {
 	capAt := func(v string) map[string]string {
 		return map[string]string{constants.HTTPRouteMaxShardsAnnotationKey: v}
 	}
+	raisesCap := []corev1.LocalObjectReference{{Name: "raises-cap"}}
 	for _, tt := range []struct {
 		name              string
 		router            *RouterSpec
 		annotations       map[string]string
+		baseRefs          []corev1.LocalObjectReference
 		generateName      string
 		capErr            error
-		wantCheck         bool
+		wantRejected      bool
 		prevRouterForEdit *RouterSpec
+		prevBaseRefs      []corev1.LocalObjectReference
 	}{
-		{name: "create", router: route("/a"), wantCheck: true},
+		{name: "create", router: route("/a"), wantRejected: true},
 		{name: "create without rules", router: &RouterSpec{Route: &GatewayRoutesSpec{}}},
 		{name: "rendered spec dry-run", router: route("/a"), generateName: "svc-validation-"},
 		{name: "update that leaves rules and annotation alone", prevRouterForEdit: route("/a"), router: route("/a")},
-		{name: "update of the rules", prevRouterForEdit: route("/a"), router: route("/b"), wantCheck: true},
-		{name: "update of the annotation", prevRouterForEdit: route("/a"), router: route("/a"), annotations: capAt("2"), wantCheck: true},
-		{name: "a cap that cannot be read admits with a warning", router: route("/a"), capErr: errors.New("boom"), wantCheck: true},
+		{name: "update of the rules", prevRouterForEdit: route("/a"), router: route("/b"), wantRejected: true},
+		{name: "update of the annotation", prevRouterForEdit: route("/a"), router: route("/a"), annotations: capAt("2"), wantRejected: true},
+		{
+			name: "update of the baseRefs that drops a cap-raising preset", prevRouterForEdit: route("/a"), router: route("/a"),
+			prevBaseRefs: raisesCap, wantRejected: true,
+		},
+		{
+			name: "update of the baseRefs under a cap lowered out of band", prevRouterForEdit: route("/a"), router: route("/a"),
+			prevBaseRefs: []corev1.LocalObjectReference{{Name: "workload-a"}}, baseRefs: []corev1.LocalObjectReference{{Name: "workload-b"}},
+		},
+		{name: "a cap that cannot be read admits with a warning", router: route("/a"), capErr: errors.New("boom")},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			checked := false
-			v := &LLMInferenceServiceValidator{InlineRouteCap: func(context.Context, string, map[string]string, []corev1.LocalObjectReference, *gwapiv1.HTTPRouteSpec) error {
-				checked = true
-				if tt.capErr != nil {
+			// Rules fit only when a baseRef raises the cap.
+			v := &LLMInferenceServiceValidator{InlineRouteCap: func(_ context.Context, _ string, _ map[string]string, baseRefs []corev1.LocalObjectReference, _ *gwapiv1.HTTPRouteSpec) error {
+				switch {
+				case tt.capErr != nil:
 					return tt.capErr
+				case slices.Equal(baseRefs, raisesCap):
+					return nil
 				}
 				return &InlineRouteRejectedError{Err: errors.New("needs 17 rules")}
 			}}
 			cur := newBaseLLMInferenceServiceV1Alpha2()
 			cur.GenerateName = tt.generateName
-			cur.Spec.Router, cur.Spec.Annotations = tt.router, tt.annotations
+			cur.Spec.Router, cur.Spec.Annotations, cur.Spec.BaseRefs = tt.router, tt.annotations, tt.baseRefs
 			var warnings admission.Warnings
 			var err error
 			if tt.prevRouterForEdit != nil {
 				prev := newBaseLLMInferenceServiceV1Alpha2()
-				prev.Spec.Router = tt.prevRouterForEdit
+				prev.Spec.Router, prev.Spec.BaseRefs = tt.prevRouterForEdit, tt.prevBaseRefs
 				warnings, err = v.ValidateUpdate(t.Context(), prev, cur)
 			} else {
 				warnings, err = v.ValidateCreate(t.Context(), cur)
 			}
-			if checked != tt.wantCheck {
-				t.Fatalf("checked = %v, want %v", checked, tt.wantCheck)
-			}
 			switch {
 			case tt.capErr != nil && (err != nil || len(warnings) != 1):
 				t.Fatalf("a cap that cannot be read must admit with one warning, got %v, warnings %q", err, warnings)
-			case tt.capErr == nil && tt.wantCheck && (err == nil || !strings.Contains(err.Error(), "needs 17 rules")):
+			case tt.wantRejected && (err == nil || !strings.Contains(err.Error(), "needs 17 rules")):
 				t.Fatalf("a route that does not fit must be rejected, got %v", err)
+			case !tt.wantRejected && err != nil:
+				t.Fatalf("want admitted, got %v", err)
 			}
 		})
 	}

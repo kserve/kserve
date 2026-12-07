@@ -122,7 +122,8 @@ func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMIn
 	}
 	spec := inlineRouteSpec(llmSvc)
 	if len(allErrs) == 0 && llmSvc.GenerateName == "" &&
-		v1alpha2.InlineRouteCapInputChanged(prevSpec, spec, prevAnnotations, llmSvc.Spec.Annotations) {
+		(v1alpha2.InlineRouteCapInputChanged(prevSpec, spec, prevAnnotations, llmSvc.Spec.Annotations) ||
+			prev != nil && v1alpha2.InlineRouteBaseRefsEditChecked(ctx, l.InlineRouteCap, llmSvc.Namespace, spec, llmSvc.Spec.Annotations, prev.Spec.BaseRefs, llmSvc.Spec.BaseRefs)) {
 		capWarnings, capErrs := v1alpha2.CheckInlineRouteCap(ctx, l.InlineRouteCap, llmSvc.Namespace, llmSvc.Spec.Annotations, llmSvc.Spec.BaseRefs,
 			spec, field.NewPath("spec", "router", "route", "http", "spec"))
 		warnings = append(warnings, capWarnings...)

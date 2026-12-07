@@ -155,7 +155,8 @@ func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMIn
 		prevAnnotations = prev.Spec.Annotations
 	}
 	if len(allErrs) == 0 && llmSvc.GenerateName == "" &&
-		InlineRouteCapInputChanged(prevSpec, inlineRouteSpec(llmSvc.Spec.Router), prevAnnotations, llmSvc.Spec.Annotations) {
+		(InlineRouteCapInputChanged(prevSpec, inlineRouteSpec(llmSvc.Spec.Router), prevAnnotations, llmSvc.Spec.Annotations) ||
+			prev != nil && InlineRouteBaseRefsEditChecked(ctx, l.InlineRouteCap, llmSvc.Namespace, inlineRouteSpec(llmSvc.Spec.Router), llmSvc.Spec.Annotations, prev.Spec.BaseRefs, llmSvc.Spec.BaseRefs)) {
 		capWarnings, capErrs := CheckInlineRouteCap(ctx, l.InlineRouteCap, llmSvc.Namespace, llmSvc.Spec.Annotations, llmSvc.Spec.BaseRefs,
 			inlineRouteSpec(llmSvc.Spec.Router), field.NewPath("spec", "router", "route", "http", "spec"))
 		warnings = append(warnings, capWarnings...)
@@ -1213,6 +1214,20 @@ func InlineRouteCapInputChanged(prev, cur *gwapiv1.HTTPRouteSpec, prevAnnotation
 		return true
 	}
 	return prevAnnotations[constants.HTTPRouteMaxShardsAnnotationKey] != annotations[constants.HTTPRouteMaxShardsAnnotationKey]
+}
+
+// InlineRouteBaseRefsEditChecked reports whether an update that changes only
+// the baseRefs must pass the cap check: when the rules fitted the cap the
+// previous baseRefs gave, so the edit is what makes them stop fitting. A route
+// that did not fit before, as under a cap lowered out of band, keeps reporting
+// through its status, and an unrelated preset swap is admitted. Shared with the
+// v1alpha1 validator.
+func InlineRouteBaseRefsEditChecked(ctx context.Context, check InlineRouteCapFunc, namespace string, spec *gwapiv1.HTTPRouteSpec, annotations map[string]string, prevBaseRefs, baseRefs []corev1.LocalObjectReference) bool {
+	if spec == nil || len(spec.Rules) == 0 || equality.Semantic.DeepEqual(prevBaseRefs, baseRefs) {
+		return false
+	}
+	_, errs := CheckInlineRouteCap(ctx, check, namespace, annotations, prevBaseRefs, spec, field.NewPath("spec"))
+	return len(errs) == 0
 }
 
 // CheckInlineRouteCap runs check on spec. Rules that do not fit become a field
