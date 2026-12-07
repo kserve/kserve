@@ -155,6 +155,7 @@ type SelectionSpec struct {
 	// of its own under roles. A config without requirements fits any cluster.
 	// +optional
 	// +listType=atomic
+	// +kubebuilder:validation:MinItems=1
 	Requirements []LabeledPlacementRequirement `json:"requirements,omitempty"`
 
 	// Roles sets requirements for single roles, in place of the top-level
@@ -181,7 +182,7 @@ type LabeledPlacementRequirement struct {
 // set in it must hold at once.
 type PlacementRequirement struct {
 	// Node is what one pod needs from the node it runs on.
-	// +optional
+	// +required
 	Node *NodeRequirement `json:"node,omitempty"`
 }
 
@@ -219,6 +220,7 @@ type RoleRequirements struct {
 }
 
 // RoleRequirement holds the requirements of one role.
+// +kubebuilder:validation:MinProperties=1
 type RoleRequirement struct {
 	// Requirements are the alternatives for this role's pods, in place of the
 	// top-level requirements. When omitted, the top-level requirements apply.
@@ -234,6 +236,7 @@ type RoleRequirement struct {
 }
 
 // WorkerRequirement holds the requirements of a role's worker pods.
+// +kubebuilder:validation:MinProperties=1
 type WorkerRequirement struct {
 	// Requirements are the alternatives for the worker pods, in place of the
 	// role's requirements. When omitted, the role's requirements apply.

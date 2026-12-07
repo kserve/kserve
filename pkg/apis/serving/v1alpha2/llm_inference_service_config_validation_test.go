@@ -121,6 +121,11 @@ func TestConfigValidatorAcceptsSelection(t *testing.T) {
 		Node: &NodeRequirement{
 			Resources:    corev1.ResourceList{"amd.com/gpu": resource.MustParse("4")},
 			NodeSelector: map[string]string{"amd.com/gpu.product-name": "MI300X"},
+			MatchExpressions: []corev1.NodeSelectorRequirement{{
+				Key:      "amd.com/gpu.vram",
+				Operator: corev1.NodeSelectorOpGt,
+				Values:   []string{"190"},
+			}},
 		},
 	}}
 	labeledMI300X := []LabeledPlacementRequirement{{
@@ -151,6 +156,85 @@ func TestConfigValidatorAcceptsSelection(t *testing.T) {
 			_, err := validator.ValidateCreate(t.Context(), config)
 
 			require.NoError(t, err)
+		})
+	}
+}
+
+func TestConfigValidatorRejectsInvalidSelection(t *testing.T) {
+	validator := &LLMInferenceServiceConfigValidator{}
+	topLevel := func(node NodeRequirement) []LabeledPlacementRequirement {
+		return []LabeledPlacementRequirement{{PlacementRequirement: PlacementRequirement{Node: &node}}}
+	}
+	requirements := func(node NodeRequirement) []PlacementRequirement {
+		return []PlacementRequirement{{Node: &node}}
+	}
+	onHostname := NodeRequirement{NodeSelector: map[string]string{corev1.LabelHostname: "node-1"}}
+
+	for _, tt := range []struct {
+		name      string
+		selection SelectionSpec
+		path      string
+	}{
+		{
+			name:      "invalid entry label",
+			selection: SelectionSpec{Requirements: []LabeledPlacementRequirement{{Labels: map[string]string{"example.com/gpu": "MI300X 192GB"}, PlacementRequirement: PlacementRequirement{Node: &NodeRequirement{}}}}},
+			path:      "spec.selection.requirements[0].labels",
+		},
+		{
+			name:      "invalid node selector label",
+			selection: SelectionSpec{Requirements: topLevel(NodeRequirement{NodeSelector: map[string]string{"amd.com/gpu.product-name": "MI300X 192GB"}})},
+			path:      "spec.selection.requirements[0].node.nodeSelector",
+		},
+		{
+			name:      "hostname in node selector",
+			selection: SelectionSpec{Requirements: topLevel(onHostname)},
+			path:      "spec.selection.requirements[0].node.nodeSelector[kubernetes.io/hostname]",
+		},
+		{
+			name: "match expression that doesn't parse",
+			selection: SelectionSpec{Requirements: topLevel(NodeRequirement{MatchExpressions: []corev1.NodeSelectorRequirement{
+				{Key: "amd.com/gpu.vram", Operator: corev1.NodeSelectorOpGt, Values: []string{"192GB"}},
+			}})},
+			path: "spec.selection.requirements[0].node.matchExpressions",
+		},
+		{
+			name: "hostname in match expression",
+			selection: SelectionSpec{Requirements: topLevel(NodeRequirement{MatchExpressions: []corev1.NodeSelectorRequirement{
+				{Key: "amd.com/gpu.vram", Operator: corev1.NodeSelectorOpExists},
+				{Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpNotIn, Values: []string{"node-1"}},
+			}})},
+			path: "spec.selection.requirements[0].node.matchExpressions[1].key",
+		},
+		{
+			name:      "decode override",
+			selection: SelectionSpec{Roles: &RoleRequirements{Decode: &RoleRequirement{Requirements: requirements(onHostname)}}},
+			path:      "spec.selection.roles.decode.requirements[0].node.nodeSelector",
+		},
+		{
+			name:      "decode worker override",
+			selection: SelectionSpec{Roles: &RoleRequirements{Decode: &RoleRequirement{Worker: &WorkerRequirement{Requirements: requirements(onHostname)}}}},
+			path:      "spec.selection.roles.decode.worker.requirements[0].node.nodeSelector",
+		},
+		{
+			name:      "prefill override",
+			selection: SelectionSpec{Roles: &RoleRequirements{Prefill: &RoleRequirement{Requirements: requirements(onHostname)}}},
+			path:      "spec.selection.roles.prefill.requirements[0].node.nodeSelector",
+		},
+		{
+			name:      "prefill worker override",
+			selection: SelectionSpec{Roles: &RoleRequirements{Prefill: &RoleRequirement{Worker: &WorkerRequirement{Requirements: requirements(onHostname)}}}},
+			path:      "spec.selection.roles.prefill.worker.requirements[0].node.nodeSelector",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			config := &LLMInferenceServiceConfig{
+				ObjectMeta: metav1.ObjectMeta{Name: "mi300x-profile", Namespace: "default"},
+				Spec:       LLMInferenceServiceSpec{Selection: &tt.selection},
+			}
+
+			_, err := validator.ValidateCreate(t.Context(), config)
+
+			require.ErrorContains(t, err, tt.path)
 		})
 	}
 }
