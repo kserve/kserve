@@ -1348,8 +1348,6 @@ LLMINFERENCESERVICE_CONFIGS = {
                                 "--grpc-health-port",
                                 "9003",
                                 "--secure-serving",
-                                "--model-server-metrics-scheme",
-                                "https",
                                 "--kv-cache-usage-percentage-metric",
                                 "vllm:kv_cache_usage_perc",
                                 "--config-text",

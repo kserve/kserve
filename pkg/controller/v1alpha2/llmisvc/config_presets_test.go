@@ -192,7 +192,7 @@ func TestPresetFiles(t *testing.T) {
 							Containers: []corev1.Container{
 								{
 									Name:  "main",
-									Image: "ghcr.io/llm-d/llm-d-cuda:v1.1.0",
+									Image: "ghcr.io/llm-d/llm-d-cuda:v0.9.0",
 									Ports: []corev1.ContainerPort{
 										{
 											ContainerPort: 8001,
@@ -343,7 +343,7 @@ func TestPresetFiles(t *testing.T) {
 							Containers: []corev1.Container{
 								{
 									Name:  "main",
-									Image: "ghcr.io/llm-d/llm-d-cuda:v1.1.0",
+									Image: "ghcr.io/llm-d/llm-d-cuda:v0.9.0",
 									Ports: []corev1.ContainerPort{
 										{
 											ContainerPort: 8001,
@@ -482,7 +482,7 @@ func TestPresetFiles(t *testing.T) {
 							Containers: []corev1.Container{
 								{
 									Name:  "main",
-									Image: "ghcr.io/llm-d/llm-d-cuda:v1.1.0",
+									Image: "ghcr.io/llm-d/llm-d-cuda:v0.9.0",
 									Ports: []corev1.ContainerPort{
 										{
 											ContainerPort: 8000,
