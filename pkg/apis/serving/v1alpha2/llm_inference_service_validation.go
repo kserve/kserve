@@ -25,6 +25,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/utils/ptr"
@@ -154,16 +155,18 @@ func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMIn
 		prevSpec = inlineRouteSpec(prev.Spec.Router)
 		prevAnnotations = prev.Spec.Annotations
 	}
+	checkCtx, cancel := InlineRouteCheckContext(ctx)
+	defer cancel()
 	if len(allErrs) == 0 && !isRenderedSpecDryRun(ctx, llmSvc) &&
 		(InlineRouteCapInputChanged(prevSpec, inlineRouteSpec(llmSvc.Spec.Router), prevAnnotations, llmSvc.Spec.Annotations) ||
-			prev != nil && InlineRouteBaseRefsEditChecked(ctx, l.InlineRouteCap, llmSvc.Namespace, inlineRouteSpec(llmSvc.Spec.Router), llmSvc.Spec.Annotations, prev.Spec.BaseRefs, llmSvc.Spec.BaseRefs)) {
-		capWarnings, capErrs := CheckInlineRouteCap(ctx, l.InlineRouteCap, llmSvc.Namespace, llmSvc.Spec.Annotations, llmSvc.Spec.BaseRefs,
+			prev != nil && InlineRouteBaseRefsEditChecked(checkCtx, l.InlineRouteCap, llmSvc.Namespace, inlineRouteSpec(llmSvc.Spec.Router), llmSvc.Spec.Annotations, prev.Spec.BaseRefs, llmSvc.Spec.BaseRefs)) {
+		capWarnings, capErrs := CheckInlineRouteCap(checkCtx, l.InlineRouteCap, llmSvc.Namespace, llmSvc.Spec.Annotations, llmSvc.Spec.BaseRefs,
 			inlineRouteSpec(llmSvc.Spec.Router), field.NewPath("spec", "router", "route", "http", "spec"))
 		warnings = append(warnings, capWarnings...)
 		allErrs = append(allErrs, capErrs...)
 	}
 	if len(allErrs) == 0 && !InlineRouteUnchanged(prevSpec, inlineRouteSpec(llmSvc.Spec.Router)) {
-		dryRunWarnings, dryRunErrs := DryRunInlineRoute(ctx, l.InlineRouteDryRun, llmSvc.Namespace, llmSvc.Name, llmSvc.Spec.Router,
+		dryRunWarnings, dryRunErrs := DryRunInlineRoute(checkCtx, l.InlineRouteDryRun, llmSvc.Namespace, llmSvc.Name, llmSvc.Spec.Router,
 			field.NewPath("spec", "router", "route", "http", "spec"))
 		warnings = append(warnings, dryRunWarnings...)
 		allErrs = append(allErrs, dryRunErrs...)
@@ -1213,6 +1216,14 @@ func InlineRouteCapInputChanged(prev, cur *gwapiv1.HTTPRouteSpec, prevAnnotation
 		return true
 	}
 	return prevAnnotations[constants.HTTPRouteMaxShardsAnnotationKey] != annotations[constants.HTTPRouteMaxShardsAnnotationKey]
+}
+
+// InlineRouteCheckContext bounds the API calls of the cap check and the
+// dry-run together, at half the 10 s webhook timeout, so a slow API server
+// admits with the warning a failed check gives instead of failing the write
+// with a webhook timeout. Shared with the v1alpha1 validator.
+func InlineRouteCheckContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, 5*time.Second)
 }
 
 // isRenderedSpecDryRun reports whether llmSvc is the controller's dry-run of a

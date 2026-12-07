@@ -121,17 +121,19 @@ func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMIn
 		prevAnnotations = prev.Spec.Annotations
 	}
 	spec := inlineRouteSpec(llmSvc)
+	checkCtx, cancel := v1alpha2.InlineRouteCheckContext(ctx)
+	defer cancel()
 	// No rendered spec dry-run skip: the controller sends that as v1alpha2.
 	if len(allErrs) == 0 &&
 		(v1alpha2.InlineRouteCapInputChanged(prevSpec, spec, prevAnnotations, llmSvc.Spec.Annotations) ||
-			prev != nil && v1alpha2.InlineRouteBaseRefsEditChecked(ctx, l.InlineRouteCap, llmSvc.Namespace, spec, llmSvc.Spec.Annotations, prev.Spec.BaseRefs, llmSvc.Spec.BaseRefs)) {
-		capWarnings, capErrs := v1alpha2.CheckInlineRouteCap(ctx, l.InlineRouteCap, llmSvc.Namespace, llmSvc.Spec.Annotations, llmSvc.Spec.BaseRefs,
+			prev != nil && v1alpha2.InlineRouteBaseRefsEditChecked(checkCtx, l.InlineRouteCap, llmSvc.Namespace, spec, llmSvc.Spec.Annotations, prev.Spec.BaseRefs, llmSvc.Spec.BaseRefs)) {
+		capWarnings, capErrs := v1alpha2.CheckInlineRouteCap(checkCtx, l.InlineRouteCap, llmSvc.Namespace, llmSvc.Spec.Annotations, llmSvc.Spec.BaseRefs,
 			spec, field.NewPath("spec", "router", "route", "http", "spec"))
 		warnings = append(warnings, capWarnings...)
 		allErrs = append(allErrs, capErrs...)
 	}
 	if len(allErrs) == 0 && !v1alpha2.InlineRouteUnchanged(prevSpec, spec) {
-		dryRunWarnings, dryRunErrs := v1alpha2.DryRunInlineRouteSpec(ctx, l.InlineRouteDryRun, llmSvc.Namespace, llmSvc.Name,
+		dryRunWarnings, dryRunErrs := v1alpha2.DryRunInlineRouteSpec(checkCtx, l.InlineRouteDryRun, llmSvc.Namespace, llmSvc.Name,
 			spec, field.NewPath("spec", "router", "route", "http", "spec"))
 		warnings = append(warnings, dryRunWarnings...)
 		allErrs = append(allErrs, dryRunErrs...)

@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kserve/kserve/pkg/constants"
 
@@ -1598,6 +1599,54 @@ func TestValidateInlineRouteCap(t *testing.T) {
 			case !tt.wantRejected && err != nil:
 				t.Fatalf("want admitted, got %v", err)
 			}
+		})
+	}
+}
+
+func TestInlineRouteChecksShareOneDeadline(t *testing.T) {
+	withRoute := func(baseRefs ...corev1.LocalObjectReference) *LLMInferenceService {
+		svc := newBaseLLMInferenceServiceV1Alpha2()
+		svc.Spec.BaseRefs = baseRefs
+		svc.Spec.Router = &RouterSpec{Route: &GatewayRoutesSpec{HTTP: &HTTPRouteSpec{Spec: &gwapiv1.HTTPRouteSpec{
+			Rules: []gwapiv1.HTTPRouteRule{{Matches: []gwapiv1.HTTPRouteMatch{{Path: &gwapiv1.HTTPPathMatch{Value: ptr.To("/a")}}}}},
+		}}}}
+		return svc
+	}
+	for _, tt := range []struct {
+		name string
+		prev *LLMInferenceService
+	}{
+		{name: "create: cap check and dry-run"},
+		{name: "baseRefs edit: cap check before and after", prev: withRoute(corev1.LocalObjectReference{Name: "a"})},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var deadlines []time.Time
+			record := func(ctx context.Context) {
+				deadline, ok := ctx.Deadline()
+				require.True(t, ok, "an inline route check must not wait past the webhook timeout")
+				deadlines = append(deadlines, deadline)
+			}
+			v := &LLMInferenceServiceValidator{
+				InlineRouteCap: func(ctx context.Context, _ string, _ map[string]string, _ []corev1.LocalObjectReference, _ *gwapiv1.HTTPRouteSpec) error {
+					record(ctx)
+					return nil
+				},
+				InlineRouteDryRun: func(ctx context.Context, _, _ string, _ *gwapiv1.HTTPRouteSpec) error {
+					record(ctx)
+					return nil
+				},
+			}
+			var err error
+			if tt.prev != nil {
+				_, err = v.ValidateUpdate(t.Context(), tt.prev, withRoute(corev1.LocalObjectReference{Name: "b"}))
+			} else {
+				_, err = v.ValidateCreate(t.Context(), withRoute())
+			}
+
+			require.NoError(t, err)
+			require.Len(t, deadlines, 2)
+			require.Equal(t, deadlines[0], deadlines[1], "the checks share one budget")
+			require.LessOrEqual(t, time.Until(deadlines[0]), 5*time.Second, "at most half the 10 s webhook timeout")
 		})
 	}
 }
