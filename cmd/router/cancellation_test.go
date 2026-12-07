@@ -23,6 +23,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -143,6 +144,41 @@ func TestGraphHandlerCancelsDownstreamCallsAfterServerWriteTimeout(t *testing.T)
 	waitFor(t, started, "the model call to start")
 	waitFor(t, cancelled, "the router to cancel the model call")
 	waitFor(t, handlerDone, "the handler to return")
+}
+
+// slowBody delivers its content only after delay, like a slow upload.
+type slowBody struct {
+	delay time.Duration
+	r     io.Reader
+}
+
+func (b *slowBody) Read(p []byte) (int, error) {
+	if b.delay > 0 {
+		time.Sleep(b.delay)
+		b.delay = 0
+	}
+	return b.r.Read(p)
+}
+
+func TestGraphHandlerCountsBodyUploadAgainstServerWriteTimeout(t *testing.T) {
+	var calls atomic.Int32
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		_, _ = w.Write([]byte(`{"predictions":[1]}`))
+	}))
+	t.Cleanup(model.Close)
+	writeTimeout := int64(1)
+	useGraph(t, v1alpha1.InferenceGraphSpec{Nodes: map[string]v1alpha1.InferenceRouter{
+		v1alpha1.GraphRootNodeName: {RouterType: v1alpha1.Sequence, Steps: []v1alpha1.InferenceStep{
+			{StepName: "model", InferenceTarget: v1alpha1.InferenceTarget{ServiceURL: model.URL}},
+		}},
+	}}, &v1alpha1.InfereceGraphRouterTimeouts{ServerWrite: &writeTimeout})
+
+	// The upload outlasts serverWrite, so no response can be sent and the
+	// model must not be called.
+	body := &slowBody{delay: 1500 * time.Millisecond, r: strings.NewReader(`{}`)}
+	graphHandler(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", body))
+	assert.Equal(t, int32(0), calls.Load())
 }
 
 func TestEnsembleCancelsRemainingStepsWhenHardDependencyFails(t *testing.T) {
