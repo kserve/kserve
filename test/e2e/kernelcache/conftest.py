@@ -109,7 +109,7 @@ def kc_config(kernelcache_registry_url):
         "defaultNodeGroup": _KC_NODE_GROUP_NAME,
         "jobNamespace": _KC_JOBS_NS,
         "mcvImage": mcv_image,
-        "prefetchImage": "registry.access.redhat.com/ubi9/ubi-minimal:latest",
+        "prefetchImage": "registry.access.redhat.com/ubi9/ubi-minimal:9.9",
         "runtimeImagePrefetch": {
             "enabled": True,
             "jobTTLSecondsAfterFinished": 86400,
@@ -330,7 +330,7 @@ def kc_test_runtime(kc_config):
                     # requirements while still exercising the torch compilation path.
                     # This image is already pulled by LLMISvc E2E tests, so no additional
                     # download time in CI.
-                    "image": "vllm/vllm-openai-cpu:v0.19.0",
+                    "image": "vllm/vllm-openai-cpu:v0.31.0",
                     "command": ["/bin/bash", "-c"],
                     "args": [
                         # Ordering matters for MCV capture:

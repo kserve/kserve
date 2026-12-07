@@ -301,7 +301,7 @@ This can roll the affected workloads, so plan the change accordingly. Updating
 presets in place, rather than using release-versioned names, can also trigger
 rollouts for services referencing them.
 
-The default tokenizer preset pins vLLM v0.23.0, whose `vllm launch render` path
+The default tokenizer preset pins vLLM v0.31.0, whose `vllm launch render` path
 does not initialize tracing or emit render-request spans. Tokenizer span export
 requires an image containing the
 [renderer tracing fix](https://github.com/vllm-project/vllm/pull/61683);
@@ -372,4 +372,4 @@ kubectl apply -k docs/samples/llmisvc/e2e-gpt-oss/ -n kserve-lab
 - **GPU resource**: Inference YAMLs use `nvidia.com/gpu`. Replace with your GPU resource name if different (e.g. MIG `nvidia.com/mig-3g.40gb`).
 - **Storage class**: If your cluster does not have `local-path`, change `storageClassName` in the PVC or create a matching PV.
 
-For more on llm-d and monitoring, see [llm-d Observability and Monitoring](https://github.com/llm-d/llm-d/blob/main/docs/monitoring/README.md).
+For more on llm-d and monitoring, see [llm-d Observability and Monitoring](https://github.com/llm-d/llm-d/blob/main/docs/operations/observability/README.md).

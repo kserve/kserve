@@ -203,6 +203,28 @@ async def test_async_wait_and_thread_offload_are_not_timed(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("return_response_headers", [False, True])
+async def test_offloaded_sync_prediction_is_not_timed(
+    monkeypatch, warnings, return_response_headers
+):
+    def forbidden():
+        pytest.fail("offloaded prediction was timed as inline occupancy")
+
+    monkeypatch.setattr(model_module, "perf_counter", forbidden)
+    model = Echo(
+        "offloaded",
+        return_response_headers=return_response_headers,
+        offload_sync_predict=True,
+        sync_predict_warning_threshold_ms=0.1,
+    )
+    payload = {"instances": [1]}
+    result, headers = await model(payload)
+    assert result is payload
+    assert headers == ({"x-model": "offloaded"} if return_response_headers else {})
+    assert not warnings.records
+
+
+@pytest.mark.asyncio
 async def test_cpu_work_is_reported_as_occupancy(monkeypatch, warnings):
     class CPUModel(Model):
         def predict(self, payload, headers=None):

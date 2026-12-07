@@ -1,7 +1,7 @@
 # Diagnose synchronous prediction on the event loop
 
-A synchronous `Model.predict()` runs on the serving event-loop thread. While it
-runs, other requests and health checks on that loop cannot progress. KServe warns
+By default, a synchronous `Model.predict()` runs on the serving event-loop thread.
+While it runs, other requests and health checks on that loop cannot progress. KServe warns
 after an inline prediction occupies the thread for more than 100 ms, at most once
 every 60 seconds per model instance and process. The warning includes the model
 name, handler, elapsed time and configured threshold. It excludes request bodies,
@@ -59,9 +59,10 @@ safety and bound concurrency before enabling concurrent access. Python CPU-bound
 work may still contend for the GIL; use an appropriate process-based model runtime
 or serving engine rather than assuming threads will improve CPU throughput.
 
-The constructor-level `offload_sync_predict=True` option is proposed separately in
-[PR #5020](https://github.com/kserve/kserve/pull/5020). This diagnostic works without
-that option and does not enable it automatically.
+For thread-safe synchronous handlers, set `offload_sync_predict=True` in the model
+constructor to run prediction in a worker thread. See the
+[offload guide](../sync-predict-offload/README.md) for concurrency configuration.
+Offloaded prediction bypasses the inline diagnostic clock and warnings.
 
 ## Interpret the warning
 

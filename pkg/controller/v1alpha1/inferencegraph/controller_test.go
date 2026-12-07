@@ -30,8 +30,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	"knative.dev/pkg/apis"
-	"knative.dev/pkg/kmp"
 	"knative.dev/serving/pkg/apis/autoscaling"
 	knservingv1 "knative.dev/serving/pkg/apis/serving/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -87,6 +87,20 @@ var _ = Describe("Inference Graph controller test", func() {
 	}
 
 	expectedReadinessProbe := constants.GetRouterReadinessProbe()
+
+	// expectKnServiceSpec compares the stored knative service against expected after a dry-run update
+	// fills in the API server defaults. The controller can still write the service after the test first
+	// reads it, so each attempt re-reads it and a resourceVersion conflict retries instead of failing.
+	expectKnServiceSpec := func(ctx context.Context, key types.NamespacedName, expected *knservingv1.Service) {
+		Eventually(func(g Gomega) {
+			actual := &knservingv1.Service{}
+			g.Expect(k8sClient.Get(ctx, key, actual)).To(Succeed())
+			dryRun := expected.DeepCopy()
+			dryRun.ResourceVersion = actual.ResourceVersion
+			g.Expect(k8sClient.Update(ctx, dryRun, client.DryRunAll)).To(Succeed())
+			g.Expect(actual.Spec).To(BeComparableTo(dryRun.Spec))
+		}, timeout, interval).Should(Succeed())
+	}
 
 	Context("with knative configured to not allow zero initial scale", func() {
 		When("a Knative InferenceGraph is created with an initial scale annotation and value of zero", func() {
@@ -280,7 +294,9 @@ var _ = Describe("Inference Graph controller test", func() {
 					Namespace: constants.AutoscalerConfigmapNamespace,
 				},
 			}
-			configPatch := []byte(`{"data":{}}`)
+			// The suite creates this configmap without the key. A strategic merge patch only
+			// removes a key set to null: `{"data":{}}` merges nothing and leaves it "true".
+			configPatch := []byte(`{"data":{"allow-zero-initial-scale":null}}`)
 			Eventually(func() error {
 				return k8sClient.Patch(context.TODO(), configAutoscaler, client.RawPatch(types.StrategicMergePatchType, configPatch))
 			}, timeout).Should(Succeed())
@@ -571,14 +587,7 @@ var _ = Describe("Inference Graph controller test", func() {
 				},
 			}
 			customizeRouterKnativeService(ig, expectedKnService)
-			// Set ResourceVersion which is required for update operation.
-			expectedKnService.ResourceVersion = actualKnServiceCreated.ResourceVersion
-
-			// Do a dry-run update. This will populate our local knative service object with any default values
-			// that are present on the remote version.
-			err := k8sClient.Update(context.TODO(), expectedKnService, client.DryRunAll)
-			Expect(err).ShouldNot(HaveOccurred())
-			Expect(kmp.SafeDiff(actualKnServiceCreated.Spec, expectedKnService.Spec)).To(Equal(""))
+			expectKnServiceSpec(ctx, serviceKey, expectedKnService)
 		})
 	})
 
@@ -710,14 +719,7 @@ var _ = Describe("Inference Graph controller test", func() {
 				},
 			}
 			customizeRouterKnativeService(ig, expectedKnService)
-			// Set ResourceVersion which is required for update operation.
-			expectedKnService.ResourceVersion = actualKnServiceCreated.ResourceVersion
-
-			// Do a dry-run update. This will populate our local knative service object with any default values
-			// that are present on the remote version.
-			err := k8sClient.Update(context.TODO(), expectedKnService, client.DryRunAll)
-			Expect(err).ShouldNot(HaveOccurred())
-			Expect(kmp.SafeDiff(actualKnServiceCreated.Spec, expectedKnService.Spec)).To(Equal(""))
+			expectKnServiceSpec(ctx, serviceKey, expectedKnService)
 		})
 	})
 
@@ -886,14 +888,7 @@ var _ = Describe("Inference Graph controller test", func() {
 				},
 			}
 			customizeRouterKnativeService(ig, expectedKnService)
-			// Set ResourceVersion which is required for update operation.
-			expectedKnService.ResourceVersion = actualKnServiceCreated.ResourceVersion
-
-			// Do a dry-run update. This will populate our local knative service object with any default values
-			// that are present on the remote version.
-			err := k8sClient.Update(context.TODO(), expectedKnService, client.DryRunAll)
-			Expect(err).ShouldNot(HaveOccurred())
-			Expect(kmp.SafeDiff(actualKnServiceCreated.Spec, expectedKnService.Spec)).To(Equal(""))
+			expectKnServiceSpec(ctx, serviceKey, expectedKnService)
 		})
 	})
 
@@ -993,6 +988,175 @@ var _ = Describe("Inference Graph controller test", func() {
 			Expect(actualK8sDeploymentCreated.Spec.Template.Spec.Containers).To(Not(BeNil()))
 			Expect(actualK8sDeploymentCreated.Spec.Template.Spec.Containers[0].Image).To(Not(BeNil()))
 			Expect(actualK8sDeploymentCreated.Spec.Template.Spec.Containers[0].Args).To(Not(BeNil()))
+		})
+	})
+
+	Context("When creating an inferencegraph in Knative deployment mode with custom annotations", func() {
+		It("Should propagate custom annotations to the knative service metadata as well as the revision template", func() {
+			By("By creating a new InferenceGraph")
+			configMap := &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      constants.InferenceServiceConfigMapName,
+					Namespace: constants.KServeNamespace,
+				},
+				Data: configs,
+			}
+			Expect(k8sClient.Create(context.TODO(), configMap)).NotTo(HaveOccurred())
+			defer k8sClient.Delete(context.TODO(), configMap)
+
+			graphName := "igknativeannotations1"
+			expectedRequest := reconcile.Request{NamespacedName: types.NamespacedName{Name: graphName, Namespace: "default"}}
+			serviceKey := expectedRequest.NamespacedName
+			ctx := context.Background()
+			customAnnotationKey := "custom.annotation/hostname"
+			ig := &v1alpha1.InferenceGraph{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      serviceKey.Name,
+					Namespace: serviceKey.Namespace,
+					Annotations: map[string]string{
+						"serving.kserve.io/deploymentMode": string(constants.Knative),
+						customAnnotationKey:                "test-hostname",
+						// Annotations on the ServiceAnnotationDisallowedList must not leak onto the
+						// knative service metadata, even though they are still honored on the revision
+						// template (pod) annotations.
+						autoscaling.MaxScaleAnnotationKey: "5",
+					},
+				},
+				Spec: v1alpha1.InferenceGraphSpec{
+					Nodes: map[string]v1alpha1.InferenceRouter{
+						v1alpha1.GraphRootNodeName: {
+							RouterType: v1alpha1.Sequence,
+							Steps: []v1alpha1.InferenceStep{
+								{
+									InferenceTarget: v1alpha1.InferenceTarget{
+										ServiceURL: "http://someservice.example.com",
+									},
+								},
+							},
+						},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, ig)).Should(Succeed())
+			defer k8sClient.Delete(ctx, ig)
+
+			actualService := &knservingv1.Service{}
+			Eventually(func() error {
+				return k8sClient.Get(context.TODO(), serviceKey, actualService)
+			}, timeout, interval).Should(Succeed())
+
+			// The custom annotation reaches the knative service's top-level metadata (so it can be
+			// picked up by tools such as external-dns off the resulting Route/VirtualService) ...
+			Expect(actualService.Annotations).To(HaveKeyWithValue(customAnnotationKey, "test-hostname"))
+			// ... and remains on the revision template (pod) annotations too, unchanged from today.
+			Expect(actualService.Spec.Template.Annotations).To(HaveKeyWithValue(customAnnotationKey, "test-hostname"))
+
+			// Disallowed-list annotations must not leak onto the service metadata.
+			Expect(actualService.Annotations).NotTo(HaveKey(autoscaling.MaxScaleAnnotationKey))
+			Expect(actualService.Spec.Template.Annotations).To(HaveKeyWithValue(autoscaling.MaxScaleAnnotationKey, "5"))
+
+			// The autoscaling class annotation knative injects a default for must not leak onto the
+			// service metadata either, which would happen if annotations were captured for passthrough
+			// after SetAutoScalingAnnotations mutated the map instead of before.
+			Expect(actualService.Annotations).NotTo(HaveKey(autoscaling.ClassAnnotationKey))
+		})
+
+		It("Should update the knative service metadata when a custom annotation is changed on an existing IG", func() {
+			By("By creating a new InferenceGraph")
+			configMap := &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      constants.InferenceServiceConfigMapName,
+					Namespace: constants.KServeNamespace,
+				},
+				Data: configs,
+			}
+			Expect(k8sClient.Create(context.TODO(), configMap)).NotTo(HaveOccurred())
+			defer k8sClient.Delete(context.TODO(), configMap)
+
+			graphName := "igknativeannotations2"
+			expectedRequest := reconcile.Request{NamespacedName: types.NamespacedName{Name: graphName, Namespace: "default"}}
+			serviceKey := expectedRequest.NamespacedName
+			ctx := context.Background()
+			customAnnotationKey := "custom.annotation/hostname"
+			ig := &v1alpha1.InferenceGraph{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      serviceKey.Name,
+					Namespace: serviceKey.Namespace,
+					Annotations: map[string]string{
+						"serving.kserve.io/deploymentMode": string(constants.Knative),
+						customAnnotationKey:                "hostname-a",
+					},
+				},
+				Spec: v1alpha1.InferenceGraphSpec{
+					Nodes: map[string]v1alpha1.InferenceRouter{
+						v1alpha1.GraphRootNodeName: {
+							RouterType: v1alpha1.Sequence,
+							Steps: []v1alpha1.InferenceStep{
+								{
+									InferenceTarget: v1alpha1.InferenceTarget{
+										ServiceURL: "http://someservice.example.com",
+									},
+								},
+							},
+						},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, ig)).Should(Succeed())
+			defer k8sClient.Delete(ctx, ig)
+
+			actualService := &knservingv1.Service{}
+			Eventually(func() error {
+				return k8sClient.Get(ctx, serviceKey, actualService)
+			}, timeout, interval).Should(Succeed())
+			Eventually(func() map[string]string {
+				_ = k8sClient.Get(ctx, serviceKey, actualService)
+				return actualService.Annotations
+			}, timeout, interval).Should(HaveKeyWithValue(customAnnotationKey, "hostname-a"))
+
+			By("Updating the custom annotation on the InferenceGraph")
+			actualIG := &v1alpha1.InferenceGraph{}
+			Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				if err := k8sClient.Get(ctx, serviceKey, actualIG); err != nil {
+					return err
+				}
+				actualIG.Annotations[customAnnotationKey] = "hostname-b"
+				return k8sClient.Update(ctx, actualIG)
+			})).To(Succeed())
+
+			// The updated value must reach the existing knative service's metadata -- this exercises
+			// semanticEquals/reconcileKsvc's annotation sync path on the update branch, not just the
+			// initial create.
+			Eventually(func() map[string]string {
+				_ = k8sClient.Get(ctx, serviceKey, actualService)
+				return actualService.Annotations
+			}, timeout, interval).Should(HaveKeyWithValue(customAnnotationKey, "hostname-b"))
+			Expect(actualService.Spec.Template.Annotations).To(HaveKeyWithValue(customAnnotationKey, "hostname-b"))
+
+			By("Removing the custom annotation from the InferenceGraph")
+			Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				if err := k8sClient.Get(ctx, serviceKey, actualIG); err != nil {
+					return err
+				}
+				delete(actualIG.Annotations, customAnnotationKey)
+				return k8sClient.Update(ctx, actualIG)
+			})).To(Succeed())
+
+			// A removed annotation must not linger on the knative service metadata, otherwise tools
+			// such as external-dns keep acting on a hostname the user already removed.
+			Eventually(func() map[string]string {
+				_ = k8sClient.Get(ctx, serviceKey, actualService)
+				return actualService.Annotations
+			}, timeout, interval).ShouldNot(HaveKey(customAnnotationKey))
+			Expect(actualService.Spec.Template.Annotations).NotTo(HaveKey(customAnnotationKey))
+
+			// Annotations are compared exactly, so make sure the reconciler settles instead of
+			// updating the knative service on every loop.
+			settledResourceVersion := actualService.ResourceVersion
+			Consistently(func() string {
+				_ = k8sClient.Get(ctx, serviceKey, actualService)
+				return actualService.ResourceVersion
+			}, 2*time.Second, interval).Should(Equal(settledResourceVersion))
 		})
 	})
 
@@ -1502,6 +1666,55 @@ var _ = Describe("Inference Graph controller test", func() {
 
 				expectIGConditionStatus(ctx, graphServiceKey, v1beta1.Stopped, corev1.ConditionFalse)
 			})
+
+			It("Should recreate the service when it is deleted because the graph controller owns it", func() {
+				ctx, cancel := context.WithCancel(context.Background())
+				DeferCleanup(cancel)
+
+				// Config map
+				configMap := createIGConfigMap()
+				Expect(k8sClient.Create(context.TODO(), configMap)).NotTo(HaveOccurred())
+				defer k8sClient.Delete(context.TODO(), configMap)
+
+				// Define InferenceGraph
+				serviceNamespace := "default"
+				graphName := "raw-service-recreate-ig"
+				graphServiceKey := types.NamespacedName{Name: graphName, Namespace: serviceNamespace}
+				ig := defaultRawIG(graphServiceKey)
+				ig.Annotations[constants.StopAnnotationKey] = "false"
+				Expect(k8sClient.Create(ctx, ig)).Should(Succeed())
+				defer k8sClient.Delete(ctx, ig)
+
+				// Check the inference graph
+				expectResourceToExist(context.Background(), &appsv1.Deployment{}, graphServiceKey)
+				expectDeploymentToBeReady(context.Background(), graphServiceKey)
+				expectResourceToExist(context.Background(), &corev1.Service{}, graphServiceKey)
+				expectIGConditionStatus(ctx, graphServiceKey, apis.ConditionReady, corev1.ConditionTrue)
+
+				// Delete the managed Service directly. Deleting an owned resource must
+				// re-enqueue the owning InferenceGraph (via the .Owns(&corev1.Service{})
+				// watch) so the controller recreates it instead of leaving the graph's
+				// route pointing at a deleted Service.
+				ownedService := &corev1.Service{}
+				Expect(k8sClient.Get(ctx, graphServiceKey, ownedService)).To(Succeed())
+				originalUID := ownedService.UID
+				Expect(k8sClient.Delete(ctx, ownedService.DeepCopy())).NotTo(HaveOccurred())
+
+				// The controller may recreate the Service before a Get observes
+				// NotFound, so wait for a replacement with a different UID rather
+				// than asserting the Service is gone in between.
+				Eventually(func() (types.UID, error) {
+					recreated := &corev1.Service{}
+					err := k8sClient.Get(ctx, graphServiceKey, recreated)
+					if err != nil {
+						return "", err
+					}
+					return recreated.UID, nil
+				}, timeout, interval).Should(Not(Equal(originalUID)), "the graph controller should recreate the deleted Service")
+
+				// And the graph must report Ready again once its service is restored.
+				expectIGConditionStatus(ctx, graphServiceKey, apis.ConditionReady, corev1.ConditionTrue)
+			})
 		})
 	})
 
@@ -1640,14 +1853,7 @@ var _ = Describe("Inference Graph controller test", func() {
 				},
 			}
 			customizeRouterKnativeService(ig, expectedKnService)
-			// Set ResourceVersion which is required for update operation.
-			expectedKnService.ResourceVersion = actualKnServiceCreated.ResourceVersion
-
-			// Do a dry-run update. This will populate our local knative service object with any default values
-			// that are present on the remote version.
-			err := k8sClient.Update(context.TODO(), expectedKnService, client.DryRunAll)
-			Expect(err).ShouldNot(HaveOccurred())
-			Expect(actualKnServiceCreated.Spec).To(BeComparableTo(expectedKnService.Spec))
+			expectKnServiceSpec(ctx, serviceKey, expectedKnService)
 		})
 	})
 })
