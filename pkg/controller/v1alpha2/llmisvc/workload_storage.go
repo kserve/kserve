@@ -46,9 +46,10 @@ type storageDownloadPair struct {
 	path string
 }
 
+// Include vocabulary files used by tokenizers that have no tokenizer.json.
 var tokenizerOnlyDownload = corev1.EnvVar{
 	Name:  "STORAGE_ALLOW_PATTERNS",
-	Value: `["tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "vocab.json", "merges.txt", "config.json", "generation_config.json"]`,
+	Value: `["tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "added_tokens.json", "tokenizer.model", "spiece.model", "sentencepiece.bpe.model", "vocab.json", "vocab.txt", "merges.txt", "config.json", "generation_config.json"]`,
 }
 
 // extractAndStripStorageInitializer removes the storage-initializer init container from the
@@ -72,7 +73,7 @@ func extractAndStripStorageInitializer(podSpec *corev1.PodSpec) *corev1.Containe
 }
 
 // attachModelArtifacts configures a PodSpec to fetch and use a model from a provided URI in the LLMInferenceService.
-// The storage backend (PVC, OCI, Hugging Face, or S3) is determined from the URI schema and the appropriate helper function
+// The storage backend (PVC, OCI, Hugging Face, ModelScope, or S3) is determined from the URI schema and the appropriate helper function
 // is called to configure the PodSpec. This function will adjust volumes, container arguments, container volume mounts,
 // add containers, and do other changes to the PodSpec to ensure the model is fetched properly from storage.
 //
@@ -178,16 +179,17 @@ func (r *LLMISVCReconciler) attachModelArtifacts(ctx context.Context, serviceAcc
 			extractAndStripStorageInitializer(podSpec)
 		}
 
-	case constants.HfURIPrefix:
+	case constants.HfURIPrefix, constants.MsURIPrefix:
+		nativeHF := nativeModelExpress && strings.HasPrefix(modelUri, constants.HfURIPrefix)
 		switch {
-		case nativeModelExpress && len(loraPairs) > 0:
+		case nativeHF && len(loraPairs) > 0:
 			if err := r.attachMultiStorageDownloads(ctx, serviceAccount, llmSvc, curr, podSpec, config.StorageConfig, config.CredentialConfig, containerName, loraPairs); err != nil {
 				return err
 			}
-		case nativeModelExpress:
+		case nativeHF:
 			extractAndStripStorageInitializer(podSpec)
 		case len(loraPairs) == 0:
-			if err := r.attachHfModelArtifact(ctx, serviceAccount, llmSvc, modelUri, curr, podSpec, config.StorageConfig, config.CredentialConfig, containerName, modelPath); err != nil {
+			if err := r.attachHubModelArtifact(ctx, serviceAccount, llmSvc, modelUri, curr, podSpec, config.StorageConfig, config.CredentialConfig, containerName, modelPath); err != nil {
 				return err
 			}
 		default:
@@ -337,32 +339,29 @@ func (r *LLMISVCReconciler) attachS3ModelArtifact(ctx context.Context, serviceAc
 	return nil
 }
 
-// attachHfModelArtifact configures a PodSpec to use a model stored in the hugging face hub.
-// Model downloading is delegated to vLLM by passing the HF URI and other required arguments.
-//
-// Parameters:
-//   - ctx: The context for API calls and logging.
-//   - serviceAccount: service account associated with the LLMInferenceService.
-//   - llmSvc: The LLMInferenceService resource containing the model specification.
-//   - modelUri: The URI of the model in the S3-compatible object store.
-//   - podSpec: The PodSpec to which the S3 model should be attached.
-//   - storageConfig: The storage initializer configuration.
-//   - credentialConfig: The credential configuration used for model downloads.
-//
-// Returns:
-//
-//	An error if the configuration fails, otherwise nil.
-func (r *LLMISVCReconciler) attachHfModelArtifact(ctx context.Context, serviceAccount *corev1.ServiceAccount, llmSvc *v1alpha2.LLMInferenceService, modelUri string, curr corev1.PodSpec, podSpec *corev1.PodSpec, storageConfig *kserveTypes.StorageInitializerConfig, credentialConfig *credentials.CredentialConfig, containerName string, modelPath string) error {
+// attachHubModelArtifact downloads a Hugging Face or ModelScope model using the
+// storage initializer and injects credentials from the service account.
+func (r *LLMISVCReconciler) attachHubModelArtifact(ctx context.Context, serviceAccount *corev1.ServiceAccount, llmSvc *v1alpha2.LLMInferenceService, modelUri string, curr corev1.PodSpec, podSpec *corev1.PodSpec, storageConfig *kserveTypes.StorageInitializerConfig, credentialConfig *credentials.CredentialConfig, containerName string, modelPath string) error {
 	if err := r.attachStorageInitializer(llmSvc, modelUri, curr, podSpec, storageConfig, containerName, modelPath); err != nil {
 		return err
 	}
 	if initContainer := utils.GetInitContainerWithName(podSpec, constants.StorageInitializerContainerName); initContainer != nil {
-		// If service account is nil, fetch the default service account
+		isModelScope := strings.HasPrefix(modelUri, constants.MsURIPrefix)
 		if serviceAccount == nil {
+			accountKey := types.NamespacedName{Name: constants.LLMISVCDefaultServiceAccountName, Namespace: llmSvc.Namespace}
+			usePodAccount := isModelScope && podSpec.ServiceAccountName != ""
+			if usePodAccount {
+				accountKey.Name = podSpec.ServiceAccountName
+			}
 			serviceAccount = &corev1.ServiceAccount{}
-			err := r.Get(ctx, types.NamespacedName{Name: constants.LLMISVCDefaultServiceAccountName, Namespace: llmSvc.Namespace}, serviceAccount)
-			if err != nil {
+			if err := r.Get(ctx, accountKey, serviceAccount); err != nil {
+				if usePodAccount {
+					return fmt.Errorf("failed to fetch ModelScope storage service account %s: %w", accountKey, err)
+				}
 				log.FromContext(ctx).Error(err, "Failed to find default service account", "namespace", llmSvc.Namespace)
+				if isModelScope {
+					injectCaBundle(llmSvc.Namespace, podSpec, initContainer, storageConfig)
+				}
 				return nil
 			}
 		}
@@ -379,8 +378,11 @@ func (r *LLMISVCReconciler) attachHfModelArtifact(ctx context.Context, serviceAc
 		}
 
 		currentInitContainer := utils.GetInitContainerWithName(&curr, constants.StorageInitializerContainerName)
-		if addsDefaultHFEnv(currentInitContainer, initContainer) {
+		if strings.HasPrefix(modelUri, constants.HfURIPrefix) && addsDefaultHFEnv(currentInitContainer, initContainer) {
 			utils.AddDefaultHuggingFaceEnvVars(initContainer)
+		}
+		if isModelScope {
+			injectCaBundle(llmSvc.Namespace, podSpec, initContainer, storageConfig)
 		}
 
 		if containerName == tokenizerContainerName {
@@ -636,6 +638,9 @@ func extractCaBundleConfig(initContainer *corev1.Container, storageConfig *kserv
 			config.mountPathExists = true
 		}
 	}
+	if mountPath, _ := utils.GetEnvVarValue(initContainer.Env, constants.CaBundleVolumeMountPathEnvVarKey); mountPath != "" {
+		config.volumeMountPath = mountPath
+	}
 
 	return config
 }
@@ -647,6 +652,37 @@ func injectCaBundle(namespace string, podSpec *corev1.PodSpec, initContainer *co
 	}
 
 	config := extractCaBundleConfig(initContainer, storageConfig, namespace)
+	volumeName := CaBundleVolumeName
+
+	// A template can already mount its CA at the desired path or mount the
+	// CA volume at a custom path. Reuse the mount the initializer will read.
+	mounts := initContainer.VolumeMounts
+	mountIndex := slices.IndexFunc(mounts, func(m corev1.VolumeMount) bool { return m.MountPath == config.volumeMountPath })
+	if mountIndex < 0 {
+		mountIndex = slices.IndexFunc(mounts, func(m corev1.VolumeMount) bool { return m.Name == CaBundleVolumeName })
+	}
+	if mountIndex >= 0 {
+		volumeName = mounts[mountIndex].Name
+		config.volumeMountPath = mounts[mountIndex].MountPath
+	}
+
+	if i := slices.IndexFunc(podSpec.Volumes, func(v corev1.Volume) bool { return v.Name == volumeName }); i >= 0 {
+		if cm := podSpec.Volumes[i].ConfigMap; cm != nil {
+			config.configMapName = cm.Name
+		}
+	} else {
+		podSpec.Volumes = append(podSpec.Volumes, corev1.Volume{
+			Name: volumeName,
+			VolumeSource: corev1.VolumeSource{
+				ConfigMap: &corev1.ConfigMapVolumeSource{
+					LocalObjectReference: corev1.LocalObjectReference{Name: config.configMapName},
+				},
+			},
+		})
+	}
+	if mountIndex < 0 {
+		utils.AddVolumeMountIfNotPresent(initContainer, volumeName, config.volumeMountPath, true)
+	}
 
 	// Add CA bundle env vars only if they don't already exist (could be customized by user)
 	if !config.envVarExists {
@@ -662,26 +698,6 @@ func injectCaBundle(namespace string, podSpec *corev1.PodSpec, initContainer *co
 			Value: config.volumeMountPath,
 		})
 	}
-
-	caBundleVolume := corev1.Volume{
-		Name: CaBundleVolumeName,
-		VolumeSource: corev1.VolumeSource{
-			ConfigMap: &corev1.ConfigMapVolumeSource{
-				LocalObjectReference: corev1.LocalObjectReference{
-					Name: config.configMapName,
-				},
-			},
-		},
-	}
-
-	caBundleVolumeMount := corev1.VolumeMount{
-		Name:      CaBundleVolumeName,
-		MountPath: config.volumeMountPath,
-		ReadOnly:  true,
-	}
-
-	podSpec.Volumes = append(podSpec.Volumes, caBundleVolume)
-	initContainer.VolumeMounts = append(initContainer.VolumeMounts, caBundleVolumeMount)
 
 	return true
 }
