@@ -18,6 +18,7 @@ package llmisvc
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -26,6 +27,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
@@ -165,14 +167,25 @@ func admissionCapMessage(err error) string {
 }
 
 // dryRunInlineRouteShard dry-run updates route over the stored HTTPRoute of
-// the same name, or dry-run creates it when there is none.
+// the same name, or dry-run creates it when there is none. The update is a
+// JSON patch of the spec with no resourceVersion: an update with the version
+// it read fails with a conflict, before the API server looks at the rules,
+// when another writer changed the shard in between.
 func dryRunInlineRouteShard(ctx context.Context, reader client.Reader, writer client.Writer, route *gwapiv1.HTTPRoute) error {
 	stored := &gwapiv1.HTTPRoute{}
 	err := reader.Get(ctx, client.ObjectKeyFromObject(route), stored)
 	switch {
 	case err == nil:
-		stored.Spec = route.Spec
-		return writer.Update(ctx, stored, client.DryRunAll)
+		patch, err := json.Marshal([]map[string]any{{"op": "replace", "path": "/spec", "value": route.Spec}})
+		if err != nil {
+			return err
+		}
+		err = writer.Patch(ctx, stored, client.RawPatch(types.JSONPatchType, patch), client.DryRunAll)
+		if !apierrors.IsNotFound(err) {
+			return err
+		}
+		// Deleted since the read.
+		return writer.Create(ctx, route, client.DryRunAll)
 	case apierrors.IsNotFound(err):
 		return writer.Create(ctx, route, client.DryRunAll)
 	default:

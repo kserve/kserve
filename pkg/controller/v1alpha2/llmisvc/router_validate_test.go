@@ -18,6 +18,7 @@ package llmisvc
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"testing"
@@ -115,13 +116,22 @@ func TestInlineRouteDryRun(t *testing.T) {
 					creates = append(creates, obj.GetName())
 					return quotaExceeded(obj.GetName())
 				},
-				Update: func(_ context.Context, _ client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
-					o := &client.UpdateOptions{}
-					for _, opt := range opts {
-						opt.ApplyToUpdate(o)
-					}
+				Patch: func(_ context.Context, _ client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+					o := &client.PatchOptions{}
+					o.ApplyOptions(opts)
 					require.True(t, slices.Contains(o.DryRun, metav1.DryRunAll), "only dry-run updates are allowed")
-					require.Len(t, obj.(*gwapiv1.HTTPRoute).Spec.Rules, 16, "the packed rules replace the stored ones")
+					data, err := patch.Data(obj)
+					require.NoError(t, err)
+					var ops []struct {
+						Op    string                `json:"op"`
+						Path  string                `json:"path"`
+						Value gwapiv1.HTTPRouteSpec `json:"value"`
+					}
+					require.NoError(t, json.Unmarshal(data, &ops))
+					require.Len(t, ops, 1)
+					require.Equal(t, "replace", ops[0].Op)
+					require.Equal(t, "/spec", ops[0].Path)
+					require.Len(t, ops[0].Value.Rules, 16, "the packed rules replace the stored ones")
 					updates = append(updates, obj.GetName())
 					return nil
 				},
@@ -146,7 +156,7 @@ func TestInlineRouteDryRun(t *testing.T) {
 					creates = append(creates, obj.GetName())
 					return nil
 				},
-				Update: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.UpdateOption) error {
+				Patch: func(_ context.Context, _ client.WithWatch, obj client.Object, _ client.Patch, _ ...client.PatchOption) error {
 					updates = append(updates, obj.GetName())
 					return nil
 				},
@@ -154,6 +164,25 @@ func TestInlineRouteDryRun(t *testing.T) {
 		require.NoError(t, NewInlineRouteDryRun(reader, writer)(t.Context(), "ns", "svc", spec))
 		require.Equal(t, []string{"svc-kserve-route"}, updates)
 		require.Equal(t, []string{"svc-kserve-route-1"}, creates)
+	})
+
+	t.Run("a shard deleted after the read is dry-run created", func(t *testing.T) {
+		stored := &gwapiv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Name: "svc-kserve-route", Namespace: "ns"}}
+		var creates []string
+		c := fake.NewClientBuilder().WithScheme(invalidRouteScheme(t)).WithRESTMapper(restMapper).WithObjects(stored).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Patch: func(_ context.Context, _ client.WithWatch, obj client.Object, _ client.Patch, _ ...client.PatchOption) error {
+					return apierrors.NewNotFound(schema.GroupResource{Group: httpRouteGV.Group, Resource: "httproutes"}, obj.GetName())
+				},
+				Create: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.CreateOption) error {
+					creates = append(creates, obj.GetName())
+					return rejectedHeaderValue(obj.GetName())
+				},
+			}).Build()
+		err := NewInlineRouteDryRun(c, c)(t.Context(), "ns", "svc", spec)
+		var rejected *v1alpha2.InlineRouteRejectedError
+		require.ErrorAs(t, err, &rejected, "the rules are still checked")
+		require.Equal(t, []string{"svc-kserve-route"}, creates)
 	})
 
 	t.Run("a failure to check is not a rejection", func(t *testing.T) {

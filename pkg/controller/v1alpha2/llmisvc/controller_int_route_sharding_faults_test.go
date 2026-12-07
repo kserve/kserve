@@ -18,6 +18,7 @@ package llmisvc_test
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -31,6 +32,7 @@ import (
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
+	"github.com/kserve/kserve/pkg/controller/v1alpha2/llmisvc"
 	. "github.com/kserve/kserve/pkg/controller/v1alpha2/llmisvc/fixture"
 	. "github.com/kserve/kserve/pkg/testing"
 )
@@ -147,6 +149,25 @@ var _ = Describe("LLMInferenceService HTTPRoute faults", func() {
 		}).WithContext(ctx).Should(Succeed())
 	})
 
+	It("should reject rules the HTTPRoute CRD refuses when the stored shard changes during the dry-run", func(ctx SpecContext) {
+		// given rules only the HTTPRoute CRD rejects, a redirect next to a backend
+		testNs := NewTestNamespace(ctx, envTest)
+		spec := &gwapiv1.HTTPRouteSpec{Rules: pathRules(1, "backend")}
+		spec.Rules[0].Filters = []gwapiv1.HTTPRouteFilter{{
+			Type:            gwapiv1.HTTPRouteFilterRequestRedirect,
+			RequestRedirect: &gwapiv1.HTTPRequestRedirectFilter{Hostname: ptr.To(gwapiv1.PreciseHostname("x.example.com"))},
+		}}
+		var rejected *v1alpha2.InlineRouteRejectedError
+		Expect(errors.As(llmisvc.NewInlineRouteDryRun(envTest.Client, envTest.Client)(ctx, testNs.Name, "svc", spec), &rejected)).
+			To(BeTrue(), "without a concurrent write the rules are rejected")
+
+		// when another writer updates the stored shard between the read and the dry-run
+		err := llmisvc.NewInlineRouteDryRun(writeAfterRead{envTest.Client}, envTest.Client)(ctx, testNs.Name, "svc", spec)
+
+		// then the rules are still rejected, not admitted with a warning
+		Expect(errors.As(err, &rejected)).To(BeTrue(), "got %v", err)
+	})
+
 	It("should settle on one condition when a preset carries a rule only the HTTPRoute CRD rejects", func(ctx SpecContext) {
 		// given a default cap service whose preset has a redirect next to a backend
 		testNs := NewTestNamespace(ctx, envTest)
@@ -193,3 +214,21 @@ var _ = Describe("LLMInferenceService HTTPRoute faults", func() {
 		}).WithContext(ctx).Within(2 * time.Second).WithPolling(100 * time.Millisecond).Should(Equal(current.ResourceVersion))
 	})
 })
+
+// writeAfterRead reads an HTTPRoute and then updates the stored one, as another
+// writer could between the dry-run's read and its write. It stores the route
+// first, so there is one to race on.
+type writeAfterRead struct{ client.Client }
+
+func (r writeAfterRead) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	route := &gwapiv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace}}
+	if err := client.IgnoreAlreadyExists(r.Create(ctx, route)); err != nil {
+		return err
+	}
+	if err := r.Client.Get(ctx, key, obj, opts...); err != nil {
+		return err
+	}
+	stored := obj.DeepCopyObject().(client.Object)
+	stored.SetLabels(map[string]string{"read-at": stored.GetResourceVersion()})
+	return r.Update(ctx, stored)
+}
