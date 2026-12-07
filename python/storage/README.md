@@ -112,8 +112,10 @@ These are all handled by the `huggingface_hub` package, you can see all the avai
   nodes. Hub API calls still go directly to `HF_ENDPOINT`. `hf_xet` and `hf_transfer` are disabled, because they bypass
   the proxy.
 
-dfdaemon must fetch proxied requests over TLS (`proxy.rules: [{regex: ".*", useTLS: true}]`). Credentials are never
-sent to the proxy. With dfdaemon running as a host-network DaemonSet, point the storage initializer at its node:
+dfdaemon must fetch proxied requests over TLS (`proxy.rules: [{regex: ".*", useTLS: true}]`). Hub tokens and cookies
+are stripped, but signed download URLs still reach the proxy over plain HTTP. Trust the connection to dfdaemon and
+protect its request logs: these URLs grant temporary access to the files. With dfdaemon running as a host-network
+DaemonSet, point the storage initializer at its node:
 
 ```yaml
 apiVersion: serving.kserve.io/v1alpha1
