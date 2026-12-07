@@ -6869,7 +6869,7 @@ spec:
           - name: SSL_CERT_DIR
             value: /var/run/kserve/tls:/var/run/secrets/kubernetes.io/serviceaccount:/etc/pki/tls/certs
           - name: GOMEMLIMIT
-            value: '{{ eppGOMEMLIMIT .Spec.Router.Scheduler.Template }}'
+            value: '{{ eppGOMEMLIMIT .Spec.Router }}'
           image: ghcr.io/llm-d/llm-d-router-endpoint-picker:v1.1.0
           imagePullPolicy: IfNotPresent
           lifecycle:

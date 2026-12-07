@@ -57,7 +57,10 @@ func TestEPPGOMEMLIMITLeavesHeadroom(t *testing.T) {
 		}},
 	}
 
-	assert.Equal(t, "15461882266", eppGOMEMLIMIT(podSpec))
+	router := &v1alpha2.RouterSpec{
+		Scheduler: &v1alpha2.SchedulerSpec{Template: podSpec},
+	}
+	assert.Equal(t, "15461882266", eppGOMEMLIMIT(router))
 }
 
 func managedPoolService() *v1alpha2.LLMInferenceService {

@@ -1289,7 +1289,7 @@ func TestSchedulerPresetRendersGOMEMLIMITFromMemoryLimit(t *testing.T) {
 	if env.ValueFrom != nil {
 		t.Fatalf("Expected GOMEMLIMIT to be controller-rendered, got %#v", env)
 	}
-	if got := env.Value; got != "{{ eppGOMEMLIMIT .Spec.Router.Scheduler.Template }}" {
+	if got := env.Value; got != "{{ eppGOMEMLIMIT .Spec.Router }}" {
 		t.Errorf("GOMEMLIMIT template = %q, want the scheduler memory-limit helper", got)
 	}
 }

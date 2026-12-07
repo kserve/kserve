@@ -602,11 +602,12 @@ func (r *LLMISVCReconciler) expectedSchedulerDeployment(ctx context.Context, llm
 	return d, nil
 }
 
-func eppGOMEMLIMIT(podSpec *corev1.PodSpec) string {
-	if podSpec == nil {
+func eppGOMEMLIMIT(router *v1alpha2.RouterSpec) string {
+	if router == nil || router.Scheduler == nil || router.Scheduler.Template == nil {
 		return ""
 	}
 
+	podSpec := router.Scheduler.Template
 	container := utils.GetContainerWithName(podSpec, mainContainerName)
 	if container == nil {
 		return ""
