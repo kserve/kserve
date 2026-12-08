@@ -50,6 +50,7 @@ import (
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/constants"
+	"github.com/kserve/kserve/pkg/controller/manageropts"
 	"github.com/kserve/kserve/pkg/controller/v1alpha2/llmisvc"
 	kservemetrics "github.com/kserve/kserve/pkg/metrics"
 	"github.com/kserve/kserve/pkg/oteljson"
@@ -230,8 +231,8 @@ func main() {
 		Client:                 clientOpts,
 	}
 
-	if err := customizeManagerOptions(&mgrOpts); err != nil {
-		setupLog.Error(err, "failed to apply distribution-specific manager options")
+	if err := manageropts.Apply(&mgrOpts, llmisvc.PlatformOptions(cfg)...); err != nil {
+		setupLog.Error(err, "unable to apply platform manager options")
 		os.Exit(1)
 	}
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), mgrOpts)
