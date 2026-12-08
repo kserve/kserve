@@ -944,10 +944,12 @@ func (r *LLMISVCReconciler) EvaluateInferencePoolConditions(ctx context.Context,
 	// regardless of whether the pool is ready or even exists yet.
 	// Use the API group of the pool version the gateway actually accepts. This is
 	// consumed by resolveMemberBackendRef when building group HTTPRoute backendRefs,
-	// so it must match the version the gateway supports. Without a route, prefer
-	// the v1 pool if it exists.
+	// so it must match the version the gateway supports. Without a route, report v1
+	// when it exists unless a gateway ref has accepted only the v1alpha2 copy: with no
+	// refs nothing accepts either copy, and before acceptance the v1alpha2 copy may not
+	// exist at all.
 	poolGroup := gwapiv1.Group(constants.InferencePoolV1Alpha2APIGroupName)
-	if v1Ready || (llmSvc.Spec.Router.Route == nil && v1Err == nil) {
+	if v1Ready || (routeless && !v1alpha2Ready && v1Err == nil) {
 		poolGroup = gwapiv1.Group(constants.InferencePoolV1APIGroupName)
 	}
 	setRoutingPoolStatus(llmSvc,
