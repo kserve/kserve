@@ -1294,6 +1294,32 @@ func TestSchedulerPresetRendersGOMEMLIMITFromMemoryLimit(t *testing.T) {
 	}
 }
 
+func TestSchedulerPresetKeepsTLSMetricsScheme(t *testing.T) {
+	filePath := filepath.Join(
+		kservetesting.ProjectRoot(),
+		"config", "llmisvcconfig", "config-llm-scheduler.yaml",
+	)
+	data, err := os.ReadFile(filepath.Clean(filePath))
+	if err != nil {
+		t.Fatalf("Failed to read config-llm-scheduler.yaml: %v", err)
+	}
+	config := loadConfig(t, data, filePath)
+
+	out, err := llmisvc.ReplaceVariables(
+		llmisvc.LLMInferenceServiceSample(),
+		config,
+		&llmisvc.Config{EnableTLS: true},
+	)
+	if err != nil {
+		t.Fatalf("ReplaceVariables() returned unexpected error: %v", err)
+	}
+
+	container := findMainContainerForPresetTest(t, out.Spec.Router.Scheduler.Template.Containers)
+	if !strings.Contains(strings.Join(container.Command, "\n"), "--model-server-metrics-scheme=https") {
+		t.Fatalf("Expected TLS scheduler command to include the HTTPS metrics scheme, got: %q", container.Command)
+	}
+}
+
 func podSpecs(config *v1alpha2.LLMInferenceServiceConfig) map[string]*corev1.PodSpec {
 	out := map[string]*corev1.PodSpec{}
 	add := func(name string, pod *corev1.PodSpec) {
