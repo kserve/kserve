@@ -154,6 +154,9 @@ jobs:
         run: |
           make check
 
+      - name: Verify fork guard
+        run: make yq && YQ=bin/yq hack/verify-fork-guard.sh
+
       # Entries are immutable, so an exact hit means there is nothing to save.
       # A failed check saves nothing either, so a half-built cache never takes
       # the key.
