@@ -966,7 +966,7 @@ func (r *LLMISVCReconciler) EvaluateInferencePoolConditions(ctx context.Context,
 		"v1alpha2Err", v1alpha2Err,
 	)
 
-	// Both copies, so neither hides a gateway that rejects the other.
+	// Both copies, since a gateway may serve either one.
 	if routeless && (v1Err == nil || v1alpha2Err == nil) {
 		evaluateRoutelessPool(ctx, llmSvc, poolNamespace, poolName, v1Parents, v1alpha2Parents)
 		return nil

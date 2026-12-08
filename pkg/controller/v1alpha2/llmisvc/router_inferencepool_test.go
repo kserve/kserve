@@ -293,8 +293,8 @@ func TestInferencePoolReadinessWithoutRoute(t *testing.T) {
 }
 
 // Without a route, a managed single-port pool has a v1 and a v1alpha2 copy, and KServe cannot
-// tell which copy each gateway serves. Every listing of a referenced gateway counts, on either
-// copy, so a gateway rejecting one copy is not hidden by another gateway accepting the other.
+// tell which copy each gateway serves. A referenced gateway counts by the copy it accepts, so an
+// entry it left on the other copy does not block, and another gateway's rejection still does.
 func TestInferencePoolReadinessWithoutRouteAcrossPoolVersions(t *testing.T) {
 	const ns = "test-ns"
 	accepted := func(gateway string) parentVerdict {
@@ -334,12 +334,24 @@ func TestInferencePoolReadinessWithoutRouteAcrossPoolVersions(t *testing.T) {
 			wantMessage: []string{"Gateway test-ns/a on", "(" + constants.InferencePoolV1APIGroupName + ")", `Accepted="False"`},
 		},
 		{
-			name:        "not ready when one gateway rejects one of the two copies it lists",
-			v1:          []parentVerdict{accepted("a")},
-			v1alpha2:    []parentVerdict{rejected("a")},
+			name:       "ready when a gateway rejects the copy it does not serve",
+			v1:         []parentVerdict{accepted("a")},
+			v1alpha2:   []parentVerdict{rejected("a")},
+			wantStatus: corev1.ConditionTrue,
+		},
+		{
+			name:       "ready when a gateway accepted the copy it does not serve at an older generation",
+			v1:         []parentVerdict{accepted("a")},
+			v1alpha2:   []parentVerdict{{gateway: "a", accepted: metav1.ConditionTrue, stale: true}},
+			wantStatus: corev1.ConditionTrue,
+		},
+		{
+			name:        "not ready when a gateway rejects the only copy it lists, whatever another gateway does",
+			v1:          []parentVerdict{accepted("a"), rejected("b")},
+			v1alpha2:    []parentVerdict{accepted("a")},
 			wantStatus:  corev1.ConditionFalse,
 			wantReason:  "InferencePoolNotReady",
-			wantMessage: []string{"Gateway test-ns/a on", "(" + constants.InferencePoolV1Alpha2APIGroupName + ")", `Accepted="False"`},
+			wantMessage: []string{"Gateway test-ns/b on", "(" + constants.InferencePoolV1APIGroupName + ")", `Accepted="False"`},
 		},
 		{
 			name:       "ready when one gateway accepts both copies",

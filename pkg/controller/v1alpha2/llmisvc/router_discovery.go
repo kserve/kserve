@@ -910,18 +910,33 @@ func allAccepted(parents []poolParent) bool {
 }
 
 // decidingParent returns the entry that decides readiness, or false when no gateway in scope
-// lists any copy.
+// lists any copy. A gateway serves one copy, so it is judged by its best entry and an entry it
+// left on the copy it no longer serves does not count. The worst gateway decides.
 func decidingParent(copies ...[]poolParent) (poolParent, bool) {
-	var worst poolParent
-	listed := false
+	var byGateway []poolParent
+	index := make(map[types.NamespacedName]int)
 	for _, parents := range copies {
 		for _, p := range parents {
-			if !listed || p.verdict > worst.verdict {
-				worst, listed = p, true
+			i, seen := index[p.gateway]
+			switch {
+			case !seen:
+				index[p.gateway] = len(byGateway)
+				byGateway = append(byGateway, p)
+			case p.verdict < byGateway[i].verdict:
+				byGateway[i] = p
 			}
 		}
 	}
-	return worst, listed
+	if len(byGateway) == 0 {
+		return poolParent{}, false
+	}
+	worst := byGateway[0]
+	for _, p := range byGateway[1:] {
+		if p.verdict > worst.verdict {
+			worst = p
+		}
+	}
+	return worst, true
 }
 
 func v1PoolParents(pool *igwapi.InferencePool, inScope map[types.NamespacedName]struct{}) []poolParent {
