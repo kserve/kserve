@@ -416,9 +416,11 @@ func graphHandler(w http.ResponseWriter, req *http.Request) {
 	} else {
 		if json.Valid(response) {
 			w.Header().Set("Content-Type", "application/json")
+		} else {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		}
 		w.WriteHeader(statusCode)
-		if _, err := w.Write(response); err != nil { //nolint:gosec // G705: relays the graph steps' response by design
+		if _, err := w.Write(response); err != nil { //nolint:gosec // G705: non-JSON responses are served as text/plain, so browsers won't render them as HTML
 			log.Error(err, "failed to write graphHandler response")
 		}
 	}

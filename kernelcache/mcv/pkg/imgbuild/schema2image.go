@@ -126,6 +126,11 @@ func writeCompatLayerTar(w io.Writer, cacheDir, manifestDir, cacheTag, manifestT
 }
 
 func appendTreeToTar(tw *tar.Writer, srcDir, prefix string) error {
+	root, err := os.OpenRoot(srcDir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	return filepath.Walk(srcDir, func(path string, info os.FileInfo, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -156,7 +161,7 @@ func appendTreeToTar(tw *tar.Writer, srcDir, prefix string) error {
 		}
 
 		var file *os.File
-		file, err = os.Open(filepath.Clean(path)) //nolint:gosec // G122: new check; os.Root file handling is a repo-wide change
+		file, err = root.Open(rel)
 		if err != nil {
 			return err
 		}
