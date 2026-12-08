@@ -1998,7 +1998,7 @@ wheels = [
 
 [[package]]
 name = "kserve"
-version = "0.22.0rc0"
+version = "0.22.0rc1"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
@@ -2143,7 +2143,7 @@ test = [
 
 [[package]]
 name = "kserve-storage"
-version = "0.22.0rc0"
+version = "0.22.0rc1"
 source = { editable = "../storage" }
 dependencies = [
     { name = "aiohttp" },

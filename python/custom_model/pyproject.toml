@@ -11,7 +11,7 @@ dependencies = [
     "pillow>=13.0.0",
 ]
 name = "custom-model"
-version = "0.22.0rc0"
+version = "0.22.0rc1"
 description = "Custom model implementation. Not intended for use outside KServe Frameworks Images."
 
 [dependency-groups]
