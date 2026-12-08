@@ -13,12 +13,19 @@
 # limitations under the License.
 
 import asyncio
+import contextlib
 import inspect
 import sys
-from typing import Dict, List, Optional
+from typing import AsyncIterator, Dict, List, Optional, Set
 
 from ..errors import ModelNotFound, ModelNotReady
 from ..model_repository import ModelRepository
+
+
+class _ModelLock:
+    def __init__(self):
+        self.lock = asyncio.Lock()
+        self.users = 0
 
 
 class ModelRepositoryExtension:
@@ -33,7 +40,24 @@ class ModelRepositoryExtension:
 
     def __init__(self, model_registry: ModelRepository):
         self._model_registry = model_registry
-        self._load_locks: Dict[str, asyncio.Lock] = {}
+        # One lock per model name, held by loads and unloads of that model and
+        # removed once no request holds or waits for it.
+        self._model_locks: Dict[str, _ModelLock] = {}
+        self._loads: Set[asyncio.Task] = set()
+
+    @contextlib.asynccontextmanager
+    async def _model_lock(self, model_name: str) -> AsyncIterator[None]:
+        entry = self._model_locks.get(model_name)
+        if entry is None:
+            entry = self._model_locks[model_name] = _ModelLock()
+        entry.users += 1
+        try:
+            async with entry.lock:
+                yield
+        finally:
+            entry.users -= 1
+            if entry.users == 0:
+                del self._model_locks[model_name]
 
     async def index(self, filter_ready: Optional[bool] = False) -> List[Dict[str, str]]:
         """Returns information about every model available in a model repository.
@@ -76,12 +100,26 @@ class ModelRepositoryExtension:
         Raises:
             ModelNotReady: Exception if model loading fails.
         """
-        # Loads of the same model run one at a time, so two requests never hold
-        # two copies of the model in memory or race to register them.
-        lock = self._load_locks.setdefault(model_name, asyncio.Lock())
-        async with lock:
+        # The load runs in its own task, which holds the model's lock until the
+        # load really ends. If the caller is cancelled (a client deadline),
+        # the worker thread keeps loading, and a retry must wait for it rather
+        # than start a second copy.
+        load = asyncio.ensure_future(self._locked_load(model_name))
+        self._loads.add(load)
+        load.add_done_callback(self._load_done)
+        await asyncio.shield(load)
+
+    def _load_done(self, load: asyncio.Task) -> None:
+        self._loads.discard(load)
+        if not load.cancelled():
+            # Retrieve the error so an abandoned load doesn't log "exception
+            # was never retrieved"; the caller that awaited it already got it.
+            load.exception()
+
+    async def _locked_load(self, model_name: str) -> None:
+        async with self._model_lock(model_name):
             await self._load(model_name)
-        is_ready = await self._model_registry.is_model_ready(model_name)
+            is_ready = await self._model_registry.is_model_ready(model_name)
         if not is_ready:
             raise ModelNotReady(model_name)
 
@@ -110,7 +148,10 @@ class ModelRepositoryExtension:
         Raises:
             ModelNotFound: Exception if the requested model is not found.
         """
-        try:
-            self._model_registry.unload(model_name)
-        except KeyError:
-            raise ModelNotFound(model_name)
+        # Wait for a load in progress, so it can't register the model again
+        # after the unload has returned.
+        async with self._model_lock(model_name):
+            try:
+                self._model_registry.unload(model_name)
+            except KeyError:
+                raise ModelNotFound(model_name)

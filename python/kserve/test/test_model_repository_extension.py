@@ -166,3 +166,53 @@ async def test_concurrent_loads_of_one_model_run_one_at_a_time():
     )
     assert registry.max_concurrent_loads == 1
     assert registry.get_model("slow-model").ready
+
+
+@pytest.mark.asyncio
+async def test_cancelled_load_keeps_the_lock_until_the_load_finishes():
+    registry = SlowLoadingModelRepository()
+    model_repo_ext = ModelRepositoryExtension(model_registry=registry)
+    # A gRPC caller hits its deadline mid-load, then retries.
+    first = asyncio.create_task(model_repo_ext.load("slow-model"))
+    await asyncio.sleep(0.1)
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    await model_repo_ext.load("slow-model")
+    assert registry.max_concurrent_loads == 1
+    assert registry.get_model("slow-model").ready
+
+
+@pytest.mark.asyncio
+async def test_unload_during_load_leaves_the_model_unloaded():
+    registry = SlowLoadingModelRepository()
+    model_repo_ext = ModelRepositoryExtension(model_registry=registry)
+    load = asyncio.create_task(model_repo_ext.load("slow-model"))
+    await asyncio.sleep(0.1)
+    # The unload waits for the load in progress instead of running before it
+    # registers the model.
+    await model_repo_ext.unload("slow-model")
+    await load
+    assert registry.get_model("slow-model") is None
+
+
+@pytest.mark.asyncio
+async def test_model_locks_are_released_after_loads_and_unloads():
+    model_repo_ext = ModelRepositoryExtension(
+        model_registry=DummyModelRepository(test_load_success=False)
+    )
+    for i in range(3):
+        with pytest.raises(ModelNotReady):
+            await model_repo_ext.load(f"missing-{i}")
+    with pytest.raises(ModelNotFound):
+        await model_repo_ext.unload("missing-0")
+
+    registry = SlowLoadingModelRepository()
+    model_repo_ext_ok = ModelRepositoryExtension(model_registry=registry)
+    await asyncio.gather(
+        model_repo_ext_ok.load("slow-model"), model_repo_ext_ok.load("slow-model")
+    )
+    await model_repo_ext_ok.unload("slow-model")
+
+    assert model_repo_ext._model_locks == {}
+    assert model_repo_ext_ok._model_locks == {}
