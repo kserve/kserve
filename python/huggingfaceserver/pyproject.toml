@@ -15,7 +15,7 @@ dependencies = [
     "modelscope",
 ]
 name = "huggingfaceserver"
-version = "0.22.0rc0"
+version = "0.22.0rc1"
 description = "Model Server implementation for huggingface. Not intended for use outside KServe Frameworks Images."
 readme = "README.md"
 
