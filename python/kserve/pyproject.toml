@@ -119,7 +119,9 @@ dev = [
 
 [tool.uv]
 index-strategy = "unsafe-best-match"
-# vllm pins protobuf==7.36.1 on s390x only, which conflicts with protobuf<7 above; s390x is not a supported target.
+# vllm requires protobuf==7.36.1 on s390x only, but protobuf<7 above (the range grpcio-tools 1.81 requires,
+# so lifting it also means bumping grpcio-tools) rules that out: kserve[llm] cannot be locked for s390x.
+# This only narrows the lock files; the published package metadata is unchanged.
 environments = ["platform_machine != 's390x'"]
 # These are the same CVE fixes as with dependencies.
 # Keeping these here too unconditionally overrides versions even if a sub-dependency strictly requires an older version.

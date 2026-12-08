@@ -65,9 +65,15 @@ RUN --mount=type=cache,target=/root/.cache/uv cd huggingfaceserver && uv sync --
 # https://docs.vllm.ai/en/latest/models/extensions/fastsafetensor.html
 RUN --mount=type=cache,target=/root/.cache/uv cd huggingfaceserver && uv pip install "vllm[runai,tensorizer,fastsafetensors]"
 
-# install binary-only flashinfer kernels
-RUN flashinfer download-cubin \
+# flashinfer-cubin holds prebuilt kernel binaries (~1.8 GB; `flashinfer download-kernels` would add ~11 GB more
+# and is left out). Some kernels (e.g. TRT-LLM-gen) exist only as binaries and cannot be JIT-compiled, so
+# without this wheel they are fetched from NVIDIA's artifact server on first use, which fails offline.
+# The wheel is not on PyPI (hence not in the lock file) and must match flashinfer-python exactly.
+RUN flashinfer install-cubin-wheel \
     && python3 -c "import flashinfer, flashinfer_cubin; assert flashinfer.__version__ == flashinfer_cubin.__version__, f'Mismatch: {flashinfer.__version__} vs {flashinfer_cubin.__version__}'"
+
+# Catches version conflicts between the vllm extras and the lock file.
+RUN uv pip check
 
 # Install lmcache
 # Pinned because it is not in any lockfile: a newer release could break against the vllm/torch above.
@@ -97,7 +103,6 @@ ARG VENV_PATH
 ARG CUDA_VERSION
 
 ENV DEBIAN_FRONTEND=noninteractive
-ENV NVARCH=x86_64
 # Host driver requirements checked by the NVIDIA container runtime, copied from NVIDIA's image.
 # Keep in sync with CUDA_VERSION (the cuda>= part) when updating the base.
 ENV NVIDIA_REQUIRE_CUDA="cuda>=13.3 brand=unknown,driver>=535,driver<536 brand=grid,driver>=535,driver<536 brand=tesla,driver>=535,driver<536 brand=nvidia,driver>=535,driver<536 brand=quadro,driver>=535,driver<536 brand=quadrortx,driver>=535,driver<536 brand=nvidiartx,driver>=535,driver<536 brand=vapps,driver>=535,driver<536 brand=vpc,driver>=535,driver<536 brand=vcs,driver>=535,driver<536 brand=vws,driver>=535,driver<536 brand=cloudgaming,driver>=535,driver<536 brand=unknown,driver>=550,driver<551 brand=grid,driver>=550,driver<551 brand=tesla,driver>=550,driver<551 brand=nvidia,driver>=550,driver<551 brand=quadro,driver>=550,driver<551 brand=quadrortx,driver>=550,driver<551 brand=nvidiartx,driver>=550,driver<551 brand=vapps,driver>=550,driver<551 brand=vpc,driver>=550,driver<551 brand=vcs,driver>=550,driver<551 brand=vws,driver>=550,driver<551 brand=cloudgaming,driver>=550,driver<551 brand=unknown,driver>=560,driver<561 brand=grid,driver>=560,driver<561 brand=tesla,driver>=560,driver<561 brand=nvidia,driver>=560,driver<561 brand=quadro,driver>=560,driver<561 brand=quadrortx,driver>=560,driver<561 brand=nvidiartx,driver>=560,driver<561 brand=vapps,driver>=560,driver<561 brand=vpc,driver>=560,driver<561 brand=vcs,driver>=560,driver<561 brand=vws,driver>=560,driver<561 brand=cloudgaming,driver>=560,driver<561 brand=unknown,driver>=565,driver<566 brand=grid,driver>=565,driver<566 brand=tesla,driver>=565,driver<566 brand=nvidia,driver>=565,driver<566 brand=quadro,driver>=565,driver<566 brand=quadrortx,driver>=565,driver<566 brand=nvidiartx,driver>=565,driver<566 brand=vapps,driver>=565,driver<566 brand=vpc,driver>=565,driver<566 brand=vcs,driver>=565,driver<566 brand=vws,driver>=565,driver<566 brand=cloudgaming,driver>=565,driver<566 brand=unknown,driver>=570,driver<571 brand=grid,driver>=570,driver<571 brand=tesla,driver>=570,driver<571 brand=nvidia,driver>=570,driver<571 brand=quadro,driver>=570,driver<571 brand=quadrortx,driver>=570,driver<571 brand=nvidiartx,driver>=570,driver<571 brand=vapps,driver>=570,driver<571 brand=vpc,driver>=570,driver<571 brand=vcs,driver>=570,driver<571 brand=vws,driver>=570,driver<571 brand=cloudgaming,driver>=570,driver<571 brand=unknown,driver>=580,driver<581 brand=grid,driver>=580,driver<581 brand=tesla,driver>=580,driver<581 brand=nvidia,driver>=580,driver<581 brand=quadro,driver>=580,driver<581 brand=quadrortx,driver>=580,driver<581 brand=nvidiartx,driver>=580,driver<581 brand=vapps,driver>=580,driver<581 brand=vpc,driver>=580,driver<581 brand=vcs,driver>=580,driver<581 brand=vws,driver>=580,driver<581 brand=cloudgaming,driver>=580,driver<581"
@@ -118,6 +123,7 @@ WORKDIR ${WORKSPACE_DIR}
 # The NVIDIA keyring package registers the CUDA apt repository used below.
 RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
     gnupg2 curl ca-certificates && \
+    NVARCH=$(uname -m | sed 's/aarch64/sbsa/') && \
     curl -fsSLO https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2604/${NVARCH}/cuda-keyring_1.1-1_all.deb && \
     dpkg -i cuda-keyring_1.1-1_all.deb && \
     rm cuda-keyring_1.1-1_all.deb && \

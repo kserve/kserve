@@ -169,6 +169,7 @@ class VLLMModel(OpenAIEncoderModel, OpenAIGenerativeModel):  # pylint:disable=c-
                 reasoning_effort_map=self.args.reasoning_effort_map,
                 log_error_stack=self.args.log_error_stack,
             )
+            # Compiles the chat template and warms up multimodal processing now, not on the first request.
             online_renderer.warmup()
 
             self.openai_serving_chat = (
