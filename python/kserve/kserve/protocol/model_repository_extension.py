@@ -14,6 +14,7 @@
 
 import asyncio
 import contextlib
+import functools
 import inspect
 import sys
 from typing import AsyncIterator, Dict, List, Optional, Set
@@ -45,19 +46,34 @@ class ModelRepositoryExtension:
         self._model_locks: Dict[str, _ModelLock] = {}
         self._loads: Set[asyncio.Task] = set()
 
-    @contextlib.asynccontextmanager
-    async def _model_lock(self, model_name: str) -> AsyncIterator[None]:
+    async def _acquire_model_lock(self, model_name: str) -> _ModelLock:
         entry = self._model_locks.get(model_name)
         if entry is None:
             entry = self._model_locks[model_name] = _ModelLock()
         entry.users += 1
         try:
-            async with entry.lock:
-                yield
+            await entry.lock.acquire()
+        except BaseException:
+            self._forget_model_lock(model_name, entry)
+            raise
+        return entry
+
+    def _release_model_lock(self, model_name: str, entry: _ModelLock) -> None:
+        entry.lock.release()
+        self._forget_model_lock(model_name, entry)
+
+    def _forget_model_lock(self, model_name: str, entry: _ModelLock) -> None:
+        entry.users -= 1
+        if entry.users == 0:
+            del self._model_locks[model_name]
+
+    @contextlib.asynccontextmanager
+    async def _model_lock(self, model_name: str) -> AsyncIterator[None]:
+        entry = await self._acquire_model_lock(model_name)
+        try:
+            yield
         finally:
-            entry.users -= 1
-            if entry.users == 0:
-                del self._model_locks[model_name]
+            self._release_model_lock(model_name, entry)
 
     async def index(self, filter_ready: Optional[bool] = False) -> List[Dict[str, str]]:
         """Returns information about every model available in a model repository.
@@ -100,27 +116,34 @@ class ModelRepositoryExtension:
         Raises:
             ModelNotReady: Exception if model loading fails.
         """
-        # The load runs in its own task, which holds the model's lock until the
-        # load really ends. If the caller is cancelled (a client deadline),
-        # the worker thread keeps loading, and a retry must wait for it rather
-        # than start a second copy.
-        load = asyncio.ensure_future(self._locked_load(model_name))
+        # Waiting for the lock can be cancelled: a request that gives up before
+        # its load starts never loads the model. Once the lock is held, the
+        # load runs in its own task that keeps the lock until the load really
+        # ends, so a cancelled caller can't let a retry start a second copy
+        # while the worker thread is still loading.
+        entry = await self._acquire_model_lock(model_name)
+        try:
+            load = asyncio.ensure_future(self._load_and_check(model_name))
+        except BaseException:
+            self._release_model_lock(model_name, entry)
+            raise
         self._loads.add(load)
-        load.add_done_callback(self._load_done)
+        load.add_done_callback(functools.partial(self._load_done, model_name, entry))
         await asyncio.shield(load)
 
-    def _load_done(self, load: asyncio.Task) -> None:
+    def _load_done(
+        self, model_name: str, entry: _ModelLock, load: asyncio.Task
+    ) -> None:
         self._loads.discard(load)
+        self._release_model_lock(model_name, entry)
         if not load.cancelled():
             # Retrieve the error so an abandoned load doesn't log "exception
             # was never retrieved"; the caller that awaited it already got it.
             load.exception()
 
-    async def _locked_load(self, model_name: str) -> None:
-        async with self._model_lock(model_name):
-            await self._load(model_name)
-            is_ready = await self._model_registry.is_model_ready(model_name)
-        if not is_ready:
+    async def _load_and_check(self, model_name: str) -> None:
+        await self._load(model_name)
+        if not await self._model_registry.is_model_ready(model_name):
             raise ModelNotReady(model_name)
 
     async def _load(self, model_name: str) -> None:

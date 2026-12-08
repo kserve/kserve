@@ -105,8 +105,10 @@ class SlowLoadingModelRepository(ModelRepository):
         super().__init__()
         self.loading = 0
         self.max_concurrent_loads = 0
+        self.load_calls = 0
 
     def load_model(self, name: str) -> bool:
+        self.load_calls += 1
         self.loading += 1
         self.max_concurrent_loads = max(self.max_concurrent_loads, self.loading)
         time.sleep(self.LOAD_SECONDS)
@@ -216,3 +218,23 @@ async def test_model_locks_are_released_after_loads_and_unloads():
 
     assert model_repo_ext._model_locks == {}
     assert model_repo_ext_ok._model_locks == {}
+
+
+@pytest.mark.asyncio
+async def test_retries_cancelled_while_waiting_do_not_load_later():
+    registry = SlowLoadingModelRepository()
+    model_repo_ext = ModelRepositoryExtension(model_registry=registry)
+    first = asyncio.create_task(model_repo_ext.load("slow-model"))
+    await asyncio.sleep(0.1)
+    # Retries time out while the first load still holds the lock.
+    for _ in range(3):
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(model_repo_ext.load("slow-model"), 0.05)
+    await first
+    start = time.monotonic()
+    await model_repo_ext.unload("slow-model")
+    # The unload didn't wait behind reloads nobody is waiting for.
+    assert time.monotonic() - start < SlowLoadingModelRepository.LOAD_SECONDS / 2
+    assert registry.load_calls == 1
+    assert registry.get_model("slow-model") is None
+    assert model_repo_ext._model_locks == {}
