@@ -41,7 +41,7 @@ OPT_125M_OCI_MODEL_URI = os.environ.get(
     "OPT_125M_OCI_MODEL_URI",
     f"oci://kserve/opt-125m-modelcar:{os.environ.get('TAG', 'latest')}",
 )
-VLLM_CPU_IMAGE = os.environ.get("VLLM_CPU_IMAGE", "vllm/vllm-openai-cpu:v0.19.0")
+VLLM_CPU_IMAGE = os.environ.get("VLLM_CPU_IMAGE", "vllm/vllm-openai-cpu:v0.31.0")
 
 # Prometheus server address used by direct-KEDA `prometheus` triggers.
 PROMETHEUS_SERVER_ADDRESS = os.environ.get(
@@ -525,6 +525,14 @@ LLMINFERENCESERVICE_CONFIGS = {
     },
     "model-fb-opt-125m": {
         "model": {"uri": OPT_125M_MODEL_URI, "name": "facebook/opt-125m"},
+    },
+    "model-fb-opt-125m-modelscope": {
+        # Keep this independent of OPT_125M_MODEL_URI: CI overrides that URI
+        # with S3, but this test must download from ModelScope.
+        "model": {
+            "uri": "modelscope://facebook/opt-125m:master",
+            "name": "facebook/opt-125m",
+        },
     },
     "workload-single-gpu-modelexpress": _modelexpress_gpu_workload(),
     "model-modelexpress": {
