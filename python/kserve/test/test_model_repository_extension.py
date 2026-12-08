@@ -12,6 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import asyncio
+import time
+
 import pytest
 from kserve.errors import ModelNotFound, ModelNotReady
 from kserve.protocol.model_repository_extension import ModelRepositoryExtension
@@ -90,3 +93,76 @@ class TestModelRepositoryExtension:
         with pytest.raises(ModelNotFound) as e:
             await model_repo_ext.unload("FAKE_NAME")
         assert e.value.reason == "Model with name FAKE_NAME does not exist."
+
+
+class SlowLoadingModelRepository(ModelRepository):
+    """A repository that loads a model the way the built-in runtimes do: with a
+    blocking ``load_model`` (joblib.load, xgboost.Booster.load_model, ...)."""
+
+    LOAD_SECONDS = 0.5
+
+    def __init__(self):
+        super().__init__()
+        self.loading = 0
+        self.max_concurrent_loads = 0
+
+    def load_model(self, name: str) -> bool:
+        self.loading += 1
+        self.max_concurrent_loads = max(self.max_concurrent_loads, self.loading)
+        time.sleep(self.LOAD_SECONDS)
+        self.loading -= 1
+        model = DummyModel(name)
+        model.load()
+        self.update(model)
+        return model.ready
+
+
+class SyncLoadModelRepository(SlowLoadingModelRepository):
+    def load(self, name: str) -> bool:
+        return self.load_model(name)
+
+
+async def _max_event_loop_stall(coro) -> float:
+    """Run coro and return the longest time the event loop could not run
+    another task meanwhile."""
+    stalls = []
+    done = asyncio.Event()
+
+    async def heartbeat():
+        while not done.is_set():
+            start = time.monotonic()
+            await asyncio.sleep(0.01)
+            stalls.append(time.monotonic() - start)
+
+    beat = asyncio.create_task(heartbeat())
+    await asyncio.sleep(0)
+    try:
+        await coro
+    finally:
+        done.set()
+        await beat
+    return max(stalls)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "repository_cls", [SlowLoadingModelRepository, SyncLoadModelRepository]
+)
+async def test_load_does_not_block_event_loop(repository_cls):
+    model_repo_ext = ModelRepositoryExtension(model_registry=repository_cls())
+    stall = await _max_event_loop_stall(model_repo_ext.load("slow-model"))
+    assert model_repo_ext._model_registry.get_model("slow-model").ready
+    # The loop kept serving other requests (health probes, inference for
+    # other models) while the model loaded.
+    assert stall < SlowLoadingModelRepository.LOAD_SECONDS / 2
+
+
+@pytest.mark.asyncio
+async def test_concurrent_loads_of_one_model_run_one_at_a_time():
+    registry = SlowLoadingModelRepository()
+    model_repo_ext = ModelRepositoryExtension(model_registry=registry)
+    await asyncio.gather(
+        model_repo_ext.load("slow-model"), model_repo_ext.load("slow-model")
+    )
+    assert registry.max_concurrent_loads == 1
+    assert registry.get_model("slow-model").ready

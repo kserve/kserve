@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import asyncio
 import inspect
 import sys
 from typing import Dict, List, Optional
@@ -32,6 +33,7 @@ class ModelRepositoryExtension:
 
     def __init__(self, model_registry: ModelRepository):
         self._model_registry = model_registry
+        self._load_locks: Dict[str, asyncio.Lock] = {}
 
     async def index(self, filter_ready: Optional[bool] = False) -> List[Dict[str, str]]:
         """Returns information about every model available in a model repository.
@@ -74,20 +76,28 @@ class ModelRepositoryExtension:
         Raises:
             ModelNotReady: Exception if model loading fails.
         """
+        # Loads of the same model run one at a time, so two requests never hold
+        # two copies of the model in memory or race to register them.
+        lock = self._load_locks.setdefault(model_name, asyncio.Lock())
+        async with lock:
+            await self._load(model_name)
+        is_ready = await self._model_registry.is_model_ready(model_name)
+        if not is_ready:
+            raise ModelNotReady(model_name)
+
+    async def _load(self, model_name: str) -> None:
         try:
-            # For backward compatibility, the synchronous `load` has been kept here.
             if inspect.iscoroutinefunction(self._model_registry.load):
                 await self._model_registry.load(model_name)
             else:
-                self._model_registry.load(model_name)
+                # For backward compatibility, the synchronous `load` has been kept
+                # here. It runs in a worker thread so it doesn't block the event loop.
+                await asyncio.to_thread(self._model_registry.load, model_name)
         except Exception:
             ex_type, ex_value, ex_traceback = sys.exc_info()
             raise ModelNotReady(
                 model_name, f"Error type: {ex_type} error msg: {ex_value}"
             )
-        is_ready = await self._model_registry.is_model_ready(model_name)
-        if not is_ready:
-            raise ModelNotReady(model_name)
 
     async def unload(self, model_name: str) -> None:
         """Unload the specified model.

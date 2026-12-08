@@ -1269,7 +1269,6 @@ class TestMutiProcessServer:
         dummy_model = DummyModel("TestModel")
         dummy_model.load()
         model_repository.update(dummy_model)
-        model_repository.load("TestModel")
         data_plane = DataPlane(model_registry=model_repository)
         model_repository_extension = ModelRepositoryExtension(
             model_registry=model_repository
