@@ -16,6 +16,7 @@ limitations under the License.
 
 // +kubebuilder:rbac:groups=serving.kserve.io,resources=inferencegraphs;inferencegraphs/finalizers,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=serving.kserve.io,resources=inferencegraphs/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=serving.kserve.io,resources=inferenceservices,verbs=get;list;watch
 // +kubebuilder:rbac:groups=serving.knative.dev,resources=services,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=serving.knative.dev,resources=services/finalizers,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=serving.knative.dev,resources=services/status,verbs=get;update;patch
@@ -44,6 +45,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
@@ -145,6 +147,12 @@ func (r *InferenceGraphReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	r.Log.Info("Reconciling inference graph", "apiVersion", graph.APIVersion, "graph", graph.Name)
 
 	forceStopRuntime := utils.GetForceStopRuntime(graph)
+	// Remember StepsReady before the router status overwrites the conditions, so
+	// its LastTransitionTime stays stable while its status does not change.
+	var previousStepsReady *apis.Condition
+	if cond := graph.Status.GetCondition(StepsReady); cond != nil {
+		previousStepsReady = cond.DeepCopy()
+	}
 
 	configMap, err := v1beta1.GetInferenceServiceConfigMap(ctx, r.Clientset)
 	if err != nil {
@@ -275,6 +283,14 @@ func (r *InferenceGraphReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		}
 	}
 
+	if aggregateReadinessEnabled(graph) && !forceStopRuntime {
+		steps, err := checkSteps(ctx, r.Client, graph)
+		if err != nil {
+			return reconcile.Result{}, errors.Wrapf(err, "fails to check inference graph steps")
+		}
+		applyStepsReadiness(&graph.Status, steps, previousStepsReady, apis.VolatileTime{Inner: metav1.Now()})
+	}
+
 	// Handle InferenceGraph status updates based on the force stop annotation.
 	// If true, transition the service to a stopped and unready state; otherwise, ensure it's not marked as stopped.
 	transition_time := apis.VolatileTime{Inner: metav1.Now()}
@@ -379,7 +395,8 @@ func (r *InferenceGraphReconciler) SetupWithManager(mgr ctrl.Manager, deployConf
 	ctrlBuilder := ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha1.InferenceGraph{}).
 		Owns(&appsv1.Deployment{}).
-		Owns(&corev1.Service{})
+		Owns(&corev1.Service{}).
+		Watches(&v1beta1.InferenceService{}, handler.EnqueueRequestsFromMapFunc(r.graphsForInferenceService))
 
 	if err := r.extendControllerSetup(mgr, ctrlBuilder); err != nil {
 		return err

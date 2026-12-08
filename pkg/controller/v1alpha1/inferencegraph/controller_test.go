@@ -32,6 +32,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	"knative.dev/pkg/apis"
+	duckv1 "knative.dev/pkg/apis/duck/v1"
 	"knative.dev/serving/pkg/apis/autoscaling"
 	knservingv1 "knative.dev/serving/pkg/apis/serving/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -1854,6 +1855,150 @@ var _ = Describe("Inference Graph controller test", func() {
 			}
 			customizeRouterKnativeService(ig, expectedKnService)
 			expectKnServiceSpec(ctx, serviceKey, expectedKnService)
+		})
+	})
+
+	Context("When an InferenceGraph opts in to aggregate readiness", func() {
+		const namespace = "default"
+
+		newISVC := func(name string) *v1beta1.InferenceService {
+			return &v1beta1.InferenceService{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						SKLearn: &v1beta1.SKLearnSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
+								StorageURI: proto.String("gs://kfserving-examples/models/sklearn/1.0/model"),
+							},
+						},
+					},
+				},
+			}
+		}
+
+		// setISVCReady writes the status the InferenceService controller would write.
+		setISVCReady := func(ctx context.Context, name string, ready corev1.ConditionStatus) {
+			Eventually(func() error {
+				isvc := &v1beta1.InferenceService{}
+				if err := k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: namespace}, isvc); err != nil {
+					return err
+				}
+				isvc.Status.Address = &duckv1.Addressable{URL: &apis.URL{Scheme: "http", Host: name + "." + namespace + ".svc.cluster.local"}}
+				isvc.Status.Conditions = duckv1.Conditions{{Type: apis.ConditionReady, Status: ready}}
+				return k8sClient.Status().Update(ctx, isvc)
+			}, timeout, interval).Should(Succeed())
+		}
+
+		newGraph := func(name string, optIn bool) *v1alpha1.InferenceGraph {
+			annotations := map[string]string{"serving.kserve.io/deploymentMode": string(constants.Standard)}
+			if optIn {
+				annotations[constants.InferenceGraphAggregateReadinessAnnotationKey] = "true"
+			}
+			return &v1alpha1.InferenceGraph{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Annotations: annotations},
+				Spec: v1alpha1.InferenceGraphSpec{
+					Nodes: map[string]v1alpha1.InferenceRouter{
+						v1alpha1.GraphRootNodeName: {
+							RouterType: v1alpha1.Splitter,
+							Steps: []v1alpha1.InferenceStep{
+								{InferenceTarget: v1alpha1.InferenceTarget{ServiceName: name + "-a"}, Weight: proto.Int64(50)},
+								{InferenceTarget: v1alpha1.InferenceTarget{ServiceName: name + "-b"}, Weight: proto.Int64(50)},
+							},
+						},
+					},
+				},
+			}
+		}
+
+		setDeploymentAvailable := func(ctx context.Context, key types.NamespacedName) {
+			Eventually(func() error {
+				deployment := &appsv1.Deployment{}
+				if err := k8sClient.Get(ctx, key, deployment); err != nil {
+					return err
+				}
+				deployment.Status.Conditions = []appsv1.DeploymentCondition{{Type: appsv1.DeploymentAvailable, Status: corev1.ConditionTrue}}
+				return k8sClient.Status().Update(ctx, deployment)
+			}, timeout, interval).Should(Succeed())
+		}
+
+		conditionOf := func(ctx context.Context, key types.NamespacedName, t apis.ConditionType) func() *apis.Condition {
+			return func() *apis.Condition {
+				ig := &v1alpha1.InferenceGraph{}
+				if err := k8sClient.Get(ctx, key, ig); err != nil {
+					return nil
+				}
+				return ig.Status.GetCondition(t)
+			}
+		}
+
+		haveStatus := func(status corev1.ConditionStatus) OmegaMatcher {
+			return And(Not(BeNil()), HaveField("Status", status))
+		}
+
+		It("Should follow the InferenceServices behind the graph", func(ctx SpecContext) {
+			configMap := &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Name: constants.InferenceServiceConfigMapName, Namespace: constants.KServeNamespace},
+				Data:       configs,
+			}
+			Expect(k8sClient.Create(ctx, configMap)).To(Succeed())
+			DeferCleanup(k8sClient.Delete, configMap)
+
+			graph := newGraph("steps-ready-ig", true)
+			key := types.NamespacedName{Name: graph.Name, Namespace: namespace}
+			for _, name := range []string{graph.Name + "-a", graph.Name + "-b"} {
+				isvc := newISVC(name)
+				Expect(k8sClient.Create(ctx, isvc)).To(Succeed())
+				DeferCleanup(k8sClient.Delete, isvc)
+				setISVCReady(ctx, name, corev1.ConditionTrue)
+			}
+			Expect(k8sClient.Create(ctx, graph)).To(Succeed())
+			DeferCleanup(k8sClient.Delete, graph)
+			setDeploymentAvailable(ctx, key)
+
+			Eventually(conditionOf(ctx, key, StepsReady), timeout, interval).Should(haveStatus(corev1.ConditionTrue))
+			Eventually(conditionOf(ctx, key, apis.ConditionReady), timeout, interval).Should(haveStatus(corev1.ConditionTrue))
+
+			By("marking one Splitter branch not ready, without touching the graph")
+			setISVCReady(ctx, graph.Name+"-b", corev1.ConditionFalse)
+			Eventually(conditionOf(ctx, key, StepsReady), timeout, interval).Should(And(
+				haveStatus(corev1.ConditionFalse),
+				HaveField("Message", ContainSubstring(graph.Name+"-b")),
+			))
+			Eventually(conditionOf(ctx, key, apis.ConditionReady), timeout, interval).Should(And(
+				haveStatus(corev1.ConditionFalse),
+				HaveField("Reason", StepsNotReadyReason),
+			))
+
+			By("marking it ready again")
+			setISVCReady(ctx, graph.Name+"-b", corev1.ConditionTrue)
+			Eventually(conditionOf(ctx, key, StepsReady), timeout, interval).Should(haveStatus(corev1.ConditionTrue))
+			Eventually(conditionOf(ctx, key, apis.ConditionReady), timeout, interval).Should(haveStatus(corev1.ConditionTrue))
+		})
+
+		It("Should leave Ready to the router when the graph does not opt in", func(ctx SpecContext) {
+			configMap := &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Name: constants.InferenceServiceConfigMapName, Namespace: constants.KServeNamespace},
+				Data:       configs,
+			}
+			Expect(k8sClient.Create(ctx, configMap)).To(Succeed())
+			DeferCleanup(k8sClient.Delete, configMap)
+
+			graph := newGraph("steps-optout-ig", false)
+			key := types.NamespacedName{Name: graph.Name, Namespace: namespace}
+			for _, name := range []string{graph.Name + "-a", graph.Name + "-b"} {
+				isvc := newISVC(name)
+				Expect(k8sClient.Create(ctx, isvc)).To(Succeed())
+				DeferCleanup(k8sClient.Delete, isvc)
+				setISVCReady(ctx, name, corev1.ConditionTrue)
+			}
+			Expect(k8sClient.Create(ctx, graph)).To(Succeed())
+			DeferCleanup(k8sClient.Delete, graph)
+			setDeploymentAvailable(ctx, key)
+			Eventually(conditionOf(ctx, key, apis.ConditionReady), timeout, interval).Should(haveStatus(corev1.ConditionTrue))
+
+			setISVCReady(ctx, graph.Name+"-b", corev1.ConditionFalse)
+			Consistently(conditionOf(ctx, key, apis.ConditionReady), absenceWindow, interval).Should(haveStatus(corev1.ConditionTrue))
+			Expect(conditionOf(ctx, key, StepsReady)()).To(BeNil())
 		})
 	})
 })
