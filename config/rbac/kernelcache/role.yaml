@@ -96,6 +96,14 @@ rules:
   - patch
   - update
 - apiGroups:
+  - serving.knative.dev
+  resources:
+  - configurations
+  - revisions
+  - services
+  verbs:
+  - get
+- apiGroups:
   - serving.kserve.io
   resources:
   - kernelcachecaptures

@@ -30,6 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
+	knservingv1 "knative.dev/serving/pkg/apis/serving/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	controllerfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -89,7 +90,42 @@ func extractPullTestWorkload() []client.Object {
 	return []client.Object{isvc, deployment, replicaSet, cache}
 }
 
+// extractPullTestKnativeWorkload returns the extract KernelCache and the
+// InferenceService -> Knative Service -> Configuration -> Revision ->
+// Deployment -> ReplicaSet chain of a Knative-backed InferenceService.
+func extractPullTestKnativeWorkload() []client.Object {
+	isvc := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Name: "consumer", Namespace: "team", UID: "isvc-uid"}}
+	service := &knservingv1.Service{ObjectMeta: metav1.ObjectMeta{
+		Name: "consumer-predictor", Namespace: "team", UID: "ksvc-uid",
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(isvc, v1beta1.SchemeGroupVersion.WithKind("InferenceService"))},
+	}}
+	configuration := &knservingv1.Configuration{ObjectMeta: metav1.ObjectMeta{
+		Name: "consumer-predictor", Namespace: "team", UID: "configuration-uid",
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(service, knservingv1.SchemeGroupVersion.WithKind("Service"))},
+	}}
+	revision := &knservingv1.Revision{ObjectMeta: metav1.ObjectMeta{
+		Name: "consumer-predictor-00001", Namespace: "team", UID: "revision-uid",
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(configuration, knservingv1.SchemeGroupVersion.WithKind("Configuration"))},
+	}}
+	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+		Name: "consumer-predictor", Namespace: "team", UID: "deployment-uid",
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(revision, knservingv1.SchemeGroupVersion.WithKind("Revision"))},
+	}}
+	objects := extractPullTestWorkload()
+	// Keep the ReplicaSet and KernelCache; the Deployment is owned by the Revision.
+	return []client.Object{isvc, deployment, objects[2], objects[3], service, configuration, revision}
+}
+
 func extractPullTestScheme(t *testing.T) *runtime.Scheme {
+	t.Helper()
+	scheme := extractPullTestSchemeWithoutKnative(t)
+	if err := knservingv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	return scheme
+}
+
+func extractPullTestSchemeWithoutKnative(t *testing.T) *runtime.Scheme {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	for _, addToScheme := range []func(*runtime.Scheme) error{corev1.AddToScheme, rbacv1.AddToScheme, appsv1.AddToScheme, v1alpha1.AddToScheme, v1beta1.AddToScheme} {
@@ -126,10 +162,22 @@ func extractPullTokenReactor(t *testing.T, pod *corev1.Pod, bound *int) clientte
 }
 
 func TestExtractPullAccessReconcilerCreatesPodScopedSecretAndIdentity(t *testing.T) {
+	for name, workload := range map[string]func() []client.Object{
+		"deployment-backed": extractPullTestWorkload,
+		"knative-backed":    extractPullTestKnativeWorkload,
+	} {
+		t.Run(name, func(t *testing.T) {
+			testExtractPullAccessReconcilerCreatesPodScopedSecretAndIdentity(t, workload())
+		})
+	}
+}
+
+func testExtractPullAccessReconcilerCreatesPodScopedSecretAndIdentity(t *testing.T, workload []client.Object) {
+	t.Helper()
 	scheme := extractPullTestScheme(t)
 	pod := extractPullTestPod()
 	configMap := extractPullTestConfigMap()
-	k8sClient := controllerfake.NewClientBuilder().WithScheme(scheme).WithObjects(pod, configMap).WithObjects(extractPullTestWorkload()...).Build()
+	k8sClient := controllerfake.NewClientBuilder().WithScheme(scheme).WithObjects(pod, configMap).WithObjects(workload...).Build()
 	clientset := fake.NewSimpleClientset(pod.DeepCopy())
 	clientset.PrependReactor("create", "secrets", func(action clienttesting.Action) (bool, runtime.Object, error) {
 		action.(clienttesting.CreateAction).GetObject().(*corev1.Secret).UID = types.UID("extract-secret-uid")
@@ -260,7 +308,33 @@ func TestExtractPullAccessReconcilerIgnoresUntrustedPods(t *testing.T) {
 	for name, tc := range map[string]struct {
 		mutate  func(pod *corev1.Pod, objects []client.Object) []client.Object
 		removes bool
+		// knative uses the Knative-backed chain; noKnative also leaves the
+		// Knative types out of the scheme, as on a cluster without Knative.
+		knative   bool
+		noKnative bool
 	}{
+		"knative revision uid mismatch": {knative: true, mutate: func(pod *corev1.Pod, objects []client.Object) []client.Object {
+			objects[1].GetOwnerReferences()[0].UID = "other-revision-uid"
+			return objects
+		}},
+		"knative service not owned by an inference service": {knative: true, mutate: func(pod *corev1.Pod, objects []client.Object) []client.Object {
+			objects[4].SetOwnerReferences(nil)
+			return objects
+		}},
+		"knative configuration gone": {knative: true, mutate: func(pod *corev1.Pod, objects []client.Object) []client.Object {
+			return append(objects[:5], objects[6])
+		}},
+		"knative revision owned by a configuration of another group": {knative: true, mutate: func(pod *corev1.Pod, objects []client.Object) []client.Object {
+			objects[6].GetOwnerReferences()[0].APIVersion = "example.com/v1"
+			return objects
+		}},
+		"knative service owned by an llm inference service": {knative: true, mutate: func(pod *corev1.Pod, objects []client.Object) []client.Object {
+			objects[4].GetOwnerReferences()[0].Kind = "LLMInferenceService"
+			return objects
+		}},
+		"knative not installed": {knative: true, noKnative: true, mutate: func(pod *corev1.Pod, objects []client.Object) []client.Object {
+			return objects[:4]
+		}},
 		"no controller": {mutate: func(pod *corev1.Pod, objects []client.Object) []client.Object {
 			pod.OwnerReferences = nil
 			return objects
@@ -295,8 +369,15 @@ func TestExtractPullAccessReconcilerIgnoresUntrustedPods(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			scheme := extractPullTestScheme(t)
+			if tc.noKnative {
+				scheme = extractPullTestSchemeWithoutKnative(t)
+			}
 			pod := extractPullTestPod()
-			objects := tc.mutate(pod, extractPullTestWorkload())
+			workload := extractPullTestWorkload()
+			if tc.knative {
+				workload = extractPullTestKnativeWorkload()
+			}
+			objects := tc.mutate(pod, workload)
 			k8sClient := controllerfake.NewClientBuilder().WithScheme(scheme).
 				WithObjects(pod, extractPullTestConfigMap()).WithObjects(objects...).Build()
 			clientset := fake.NewSimpleClientset(pod.DeepCopy())

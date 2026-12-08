@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,7 +28,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -150,7 +153,9 @@ func extractPullEligible(ctx context.Context, reader client.Reader, pod *corev1.
 
 // controlledByServingWorkload follows the Pod's controller references through
 // its ReplicaSet and Deployment to an InferenceService or LLMInferenceService,
-// checking that each owner exists with the referenced UID.
+// checking that each owner exists with the referenced UID. A Knative-backed
+// InferenceService adds Revision -> Configuration -> Service between the
+// Deployment and the InferenceService; those owners are checked the same way.
 func controlledByServingWorkload(ctx context.Context, reader client.Reader, pod *corev1.Pod) (bool, error) {
 	replicaSetRef := metav1.GetControllerOf(pod)
 	if replicaSetRef == nil || replicaSetRef.APIVersion != appsv1.SchemeGroupVersion.String() || replicaSetRef.Kind != "ReplicaSet" {
@@ -174,26 +179,57 @@ func controlledByServingWorkload(ctx context.Context, reader client.Reader, pod 
 	if deployment.UID != deploymentRef.UID {
 		return false, nil
 	}
+	workloadKinds := []string{"InferenceService", "LLMInferenceService"}
 	workloadRef := metav1.GetControllerOf(deployment)
-	if workloadRef == nil || workloadRef.Name == "" || workloadRef.UID == "" {
+	if workloadRef != nil && workloadRef.Kind == "Revision" {
+		// Only an InferenceService runs on Knative.
+		workloadKinds = workloadKinds[:1]
+		for _, kind := range []string{"Revision", "Configuration", "Service"} {
+			owner, err := controllerOwner(ctx, reader, pod.Namespace, workloadRef, knativeServingGroup, kind)
+			if owner == nil || err != nil {
+				return false, err
+			}
+			workloadRef = metav1.GetControllerOf(owner)
+		}
+	}
+	if workloadRef == nil || !slices.Contains(workloadKinds, workloadRef.Kind) {
 		return false, nil
 	}
-	if workloadRef.Kind != "InferenceService" && workloadRef.Kind != "LLMInferenceService" {
-		return false, nil
+	workload, err := controllerOwner(ctx, reader, pod.Namespace, workloadRef, constants.KServeAPIGroupName, workloadRef.Kind)
+	return workload != nil, err
+}
+
+// knativeServingGroup is the API group of Knative Revisions, Configurations
+// and Services.
+const knativeServingGroup = "serving.knative.dev"
+
+// controllerOwner returns the metadata of the controller owner ref points to
+// when it has the given group and kind and exists with the referenced UID,
+// or nil otherwise. A kind the cluster does not serve (Knative not installed)
+// counts as missing.
+func controllerOwner(ctx context.Context, reader client.Reader, namespace string, ref *metav1.OwnerReference, group, kind string) (*metav1.PartialObjectMetadata, error) {
+	if ref == nil || ref.Kind != kind || ref.Name == "" || ref.UID == "" {
+		return nil, nil
 	}
-	groupVersion, err := schema.ParseGroupVersion(workloadRef.APIVersion)
+	groupVersion, err := schema.ParseGroupVersion(ref.APIVersion)
 	if err != nil {
-		return false, fmt.Errorf("parse workload owner API version %q: %w", workloadRef.APIVersion, err)
+		return nil, fmt.Errorf("parse %s owner API version %q: %w", kind, ref.APIVersion, err)
 	}
-	if groupVersion.Group != constants.KServeAPIGroupName {
-		return false, nil
+	if groupVersion.Group != group {
+		return nil, nil
 	}
-	workload := &metav1.PartialObjectMetadata{}
-	workload.SetGroupVersionKind(groupVersion.WithKind(workloadRef.Kind))
-	if err := reader.Get(ctx, client.ObjectKey{Namespace: pod.Namespace, Name: workloadRef.Name}, workload); err != nil {
-		return false, client.IgnoreNotFound(err)
+	owner := &metav1.PartialObjectMetadata{}
+	owner.SetGroupVersionKind(groupVersion.WithKind(kind))
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: ref.Name}, owner); err != nil {
+		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) || runtime.IsNotRegisteredError(err) {
+			return nil, nil
+		}
+		return nil, err
 	}
-	return workload.UID == workloadRef.UID, nil
+	if owner.UID != ref.UID {
+		return nil, nil
+	}
+	return owner, nil
 }
 
 func findInitContainer(containers []corev1.Container, name string) bool {
