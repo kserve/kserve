@@ -21,7 +21,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -134,12 +136,18 @@ func initializeAzureClient() (AzureClient, error) {
 		}
 		serviceUrl = fmt.Sprintf("https://%s.blob.core.windows.net/", accountName)
 	}
-	if _, ok := os.LookupEnv(azure.AzureStorageAccessKey); ok {
-		defaultCred, err := azidentity.NewDefaultAzureCredential(nil)
+	if accessKey, ok := os.LookupEnv(azure.AzureStorageAccessKey); ok {
+		// AZURE_STORAGE_ACCESS_KEY is the storage account key, so sign requests
+		// with it (Shared Key) instead of looking up an Azure AD identity.
+		accountName, err := azureAccountName(serviceUrl)
 		if err != nil {
 			return nil, err
 		}
-		client, err := azblob.NewClient(serviceUrl, defaultCred, &clientOptions)
+		sharedKeyCred, err := azblob.NewSharedKeyCredential(accountName, accessKey)
+		if err != nil {
+			return nil, fmt.Errorf("invalid %s: %w", azure.AzureStorageAccessKey, err)
+		}
+		client, err := azblob.NewClientWithSharedKeyCredential(serviceUrl, sharedKeyCred, &clientOptions)
 		if err != nil {
 			return nil, err
 		}
@@ -166,9 +174,45 @@ func initializeAzureClient() (AzureClient, error) {
 		}
 		azureClient = client
 	} else {
-		return nil, fmt.Errorf("one of %s or %s must be provided", azure.AzureStorageAccessKey, azure.AzureAccessToken)
+		// Service principal (AZURE_CLIENT_ID/AZURE_CLIENT_SECRET/AZURE_TENANT_ID),
+		// workload identity or managed identity.
+		defaultCred, err := azidentity.NewDefaultAzureCredential(nil)
+		if err != nil {
+			return nil, err
+		}
+		client, err := azblob.NewClient(serviceUrl, defaultCred, &clientOptions)
+		if err != nil {
+			return nil, err
+		}
+		azureClient = client
 	}
 	return azureClient, nil
+}
+
+// azureAccountName returns the storage account that a Shared Key signs for:
+// AZURE_ACCOUNT_NAME when set, otherwise the account in the service URL, which is
+// the first label of the host (https://<account>.blob.core.windows.net) or, for
+// an IP or localhost endpoint such as Azurite, the first path segment.
+func azureAccountName(serviceUrl string) (string, error) {
+	if accountName, ok := os.LookupEnv(azure.AzureAccountName); ok && accountName != "" {
+		return accountName, nil
+	}
+	u, err := url.Parse(serviceUrl)
+	if err != nil {
+		return "", fmt.Errorf("invalid %s %q: %w", azure.AzureServiceUrl, serviceUrl, err)
+	}
+	host := u.Hostname()
+	var accountName string
+	if net.ParseIP(host) != nil || host == "localhost" {
+		accountName, _, _ = strings.Cut(strings.TrimPrefix(u.Path, "/"), "/")
+	} else {
+		accountName, _, _ = strings.Cut(host, ".")
+	}
+	if accountName == "" {
+		return "", fmt.Errorf("cannot determine the storage account for %s from %s %q; set %s",
+			azure.AzureStorageAccessKey, azure.AzureServiceUrl, serviceUrl, azure.AzureAccountName)
+	}
+	return accountName, nil
 }
 
 func GetProvider(providers map[Protocol]Provider, protocol Protocol) (Provider, error) {
