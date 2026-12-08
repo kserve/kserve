@@ -10,6 +10,7 @@ FROM ubuntu:26.04 AS build
 
 ARG WORKSPACE_DIR
 ARG VENV_PATH
+ARG LMCACHE_VERSION=0.5.9
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -69,10 +70,11 @@ RUN flashinfer download-cubin \
     && python3 -c "import flashinfer, flashinfer_cubin; assert flashinfer.__version__ == flashinfer_cubin.__version__, f'Mismatch: {flashinfer.__version__} vs {flashinfer_cubin.__version__}'"
 
 # Install lmcache
+# Pinned because it is not in any lockfile: a newer release could break against the vllm/torch above.
 # --no-deps keeps the dependency versions locked for vllm: lmcache caps opentelemetry, grpcio and numpy
 # below what vllm requires (`uv pip check` fails otherwise), and its unpinned torch requirement could
 # pull in a torch that is ABI-incompatible with the torchvision installed for vllm.
-RUN --mount=type=cache,target=/root/.cache/uv cd huggingfaceserver && uv pip install --no-deps lmcache
+RUN --mount=type=cache,target=/root/.cache/uv cd huggingfaceserver && uv pip install --no-deps lmcache==${LMCACHE_VERSION}
 
 # Generate third-party licenses
 COPY pyproject.toml pyproject.toml
