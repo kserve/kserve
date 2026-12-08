@@ -113,7 +113,7 @@ func TestPresetFiles(t *testing.T) {
 										"--enable-ssrf-protection=true",
 										"--pool-group=inference.networking.k8s.io",
 										"--inference-pool=test-llm-preset-test/test-llm-preset-inference-pool",
-										"--secure-proxy=false",
+										"--secure-serving=false",
 										"",
 										"",
 										"",
