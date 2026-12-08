@@ -194,7 +194,7 @@ func TestEnsureLocalModelCacheBindingReleasesStaleBaseRefsBinding(t *testing.T) 
 				constants.LocalModelNamespaceLabel: "ns-a",
 			},
 			Annotations: map[string]string{
-				constants.LocalModelPVCNameAnnotationKey:              "old-pvc",
+				constants.LocalModelPVCNameAnnotationKey:             "old-pvc",
 				constants.LocalModelCachePolicyInternalAnnotationKey: constants.LocalModelCachePolicyFallbackToSource,
 			},
 		},
@@ -248,7 +248,7 @@ func TestEnsureLocalModelCacheBindingDropsRemovedAdapterFromBaseRefs(t *testing.
 				constants.LocalModelNamespaceLabel: "ns-a",
 			},
 			Annotations: map[string]string{
-				constants.LocalModelPVCNameAnnotationKey:              "shared-pvc",
+				constants.LocalModelPVCNameAnnotationKey:             "shared-pvc",
 				constants.LocalModelCachePolicyInternalAnnotationKey: constants.LocalModelCachePolicyFallbackToSource,
 			},
 		},

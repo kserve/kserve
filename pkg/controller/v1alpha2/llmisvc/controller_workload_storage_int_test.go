@@ -100,7 +100,6 @@ var _ = Describe("LLMInferenceService Controller - Storage configuration", func(
 						Gateway:   &v1alpha2.GatewaySpec{},
 						Scheduler: &v1alpha2.SchedulerSpec{},
 					},
-					Prefill: &v1alpha2.WorkloadSpec{},
 				},
 			}
 
