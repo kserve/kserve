@@ -79,7 +79,8 @@ envtest runs a real API server and etcd but NOT built-in controllers (Deployment
 - Long doc comments drift from the code and nobody rereads them. Write the contract only: what the function does and what a caller must know, in one to three lines.
 - A comment that walks through the branches repeats the code. Delete it.
 - Rejected alternatives, trade-offs and complexity notes are design history and go stale in the code. Put them in the commit message or PR description.
-- A known limitation buried in a paragraph gets missed. Write it in one line and link the issue.
+- A comment that warns against a refactor does not stop it. Write a test that fails on that refactor and drop the comment.
+- A known limitation buried in a paragraph gets missed. Write it in one line and link the issue that tracks it. If no issue does, open one first.
 - A comment that repeats the next line adds nothing. Delete it.
 - Godoc on API types under `pkg/apis/serving/` becomes the CRD schema and the SDK docs. Document the user contract there in full.
 
