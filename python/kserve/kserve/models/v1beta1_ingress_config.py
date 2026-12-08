@@ -432,7 +432,7 @@ class V1beta1IngressConfig(object):
     def llm_inference_service_epp_max_request_body_size(self):
         """Gets the llm_inference_service_epp_max_request_body_size of this V1beta1IngressConfig.  # noqa: E501
 
-        LLMInferenceServiceEPPMaxRequestBodySize caps the request body accepted by the llm-d-router EPP. Use a positive whole-byte Kubernetes quantity, such as 64MiB; unset means no limit.  # noqa: E501
+        LLMInferenceServiceEPPMaxRequestBodySize caps the request body accepted by the llm-d-router EPP. Use a non-negative whole-byte Kubernetes quantity, such as 64MiB or 0; unset renders 0.  # noqa: E501
 
         :return: The llm_inference_service_epp_max_request_body_size of this V1beta1IngressConfig.  # noqa: E501
         :rtype: str
@@ -443,7 +443,7 @@ class V1beta1IngressConfig(object):
     def llm_inference_service_epp_max_request_body_size(self, llm_inference_service_epp_max_request_body_size):
         """Sets the llm_inference_service_epp_max_request_body_size of this V1beta1IngressConfig.
 
-        LLMInferenceServiceEPPMaxRequestBodySize caps the request body accepted by the llm-d-router EPP. Use a positive whole-byte Kubernetes quantity, such as 64MiB; unset means no limit.  # noqa: E501
+        LLMInferenceServiceEPPMaxRequestBodySize caps the request body accepted by the llm-d-router EPP. Use a non-negative whole-byte Kubernetes quantity, such as 64MiB or 0; unset renders 0.  # noqa: E501
 
         :param llm_inference_service_epp_max_request_body_size: The llm_inference_service_epp_max_request_body_size of this V1beta1IngressConfig.  # noqa: E501
         :type: str

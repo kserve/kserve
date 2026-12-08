@@ -3697,8 +3697,13 @@ func TestReplaceVariables_EPPMaxRequestBodySize(t *testing.T) {
 		want []string
 	}{
 		{
-			name: "unset omits the flag",
-			want: []string{},
+			name: "unset disables the cap",
+			want: []string{"--max-request-body-size=0"},
+		},
+		{
+			name: "zero disables the cap",
+			size: "0",
+			want: []string{"--max-request-body-size=0"},
 		},
 		{
 			name: "configured size renders one flag",

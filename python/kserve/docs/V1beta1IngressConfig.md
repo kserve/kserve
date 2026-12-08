@@ -15,7 +15,7 @@ Name | Type | Description | Notes
 **ingress_gateway** | **str** |  | [optional] 
 **knative_local_gateway_service** | **str** |  | [optional] 
 **kserve_ingress_gateway** | **str** |  | [optional] 
-**llm_inference_service_epp_max_request_body_size** | **str** | LLMInferenceServiceEPPMaxRequestBodySize caps the request body accepted by the llm-d-router EPP. Use a positive whole-byte Kubernetes quantity, such as 64MiB; unset means no limit. | [optional] 
+**llm_inference_service_epp_max_request_body_size** | **str** | LLMInferenceServiceEPPMaxRequestBodySize caps the request body accepted by the llm-d-router EPP. Use a non-negative whole-byte Kubernetes quantity, such as 64MiB or 0; unset renders 0. | [optional] 
 **llm_inference_service_tls_cipher_suites** | **str** | LLMInferenceServiceTLSCipherSuites configures TLS 1.2 cipher suites using Go/IANA names; values are translated to OpenSSL names for vLLM. | [optional] 
 **llm_inference_service_tls_min_version** | **str** | LLMInferenceServiceTLSMinVersion configures the minimum TLS version for Go-based LLMISVC components. vLLM does not expose a minimum-version option. | [optional] 
 **local_gateway** | **str** |  | [optional] 

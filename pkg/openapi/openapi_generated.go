@@ -8442,7 +8442,7 @@ func schema_pkg_apis_serving_v1beta1_IngressConfig(ref common.ReferenceCallback)
 					},
 					"llmInferenceServiceEPPMaxRequestBodySize": {
 						SchemaProps: spec.SchemaProps{
-							Description: "LLMInferenceServiceEPPMaxRequestBodySize caps the request body accepted by the llm-d-router EPP. Use a positive whole-byte Kubernetes quantity, such as 64MiB; unset means no limit.",
+							Description: "LLMInferenceServiceEPPMaxRequestBodySize caps the request body accepted by the llm-d-router EPP. Use a non-negative whole-byte Kubernetes quantity, such as 64MiB or 0; unset renders 0.",
 							Type:        []string{"string"},
 							Format:      "",
 						},

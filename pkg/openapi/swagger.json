@@ -4615,7 +4615,7 @@
           "type": "string"
         },
         "llmInferenceServiceEPPMaxRequestBodySize": {
-          "description": "LLMInferenceServiceEPPMaxRequestBodySize caps the request body accepted by the llm-d-router EPP. Use a positive whole-byte Kubernetes quantity, such as 64MiB; unset means no limit.",
+          "description": "LLMInferenceServiceEPPMaxRequestBodySize caps the request body accepted by the llm-d-router EPP. Use a non-negative whole-byte Kubernetes quantity, such as 64MiB or 0; unset renders 0.",
           "type": "string"
         },
         "llmInferenceServiceTLSCipherSuites": {

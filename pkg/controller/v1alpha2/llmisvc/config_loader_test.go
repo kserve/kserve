@@ -89,22 +89,22 @@ func TestLoadConfigValidatesEPPMaxRequestBodySize(t *testing.T) {
 		{
 			name:    "invalid unit fails config loading",
 			value:   "64invalid",
-			wantErr: "positive whole-byte Kubernetes quantity",
+			wantErr: "non-negative whole-byte Kubernetes quantity",
 		},
 		{
-			name:    "zero is not a limit",
-			value:   "0",
-			wantErr: "positive whole-byte Kubernetes quantity",
+			name:  "zero disables the limit",
+			value: "0",
+			want:  "0",
 		},
 		{
 			name:    "negative size fails config loading",
 			value:   "-1Mi",
-			wantErr: "positive whole-byte Kubernetes quantity",
+			wantErr: "non-negative whole-byte Kubernetes quantity",
 		},
 		{
 			name:    "fractional byte count fails config loading",
 			value:   "1.5",
-			wantErr: "positive whole-byte Kubernetes quantity",
+			wantErr: "non-negative whole-byte Kubernetes quantity",
 		},
 	}
 

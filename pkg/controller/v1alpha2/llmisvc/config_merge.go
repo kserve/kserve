@@ -1296,11 +1296,11 @@ var templateFuncs = map[string]any{
 		return strings.Join(ports, ",")
 	},
 	"eppGOMEMLIMIT": eppGOMEMLIMIT,
-	// eppMaxRequestBodySizeArg renders the EPP body-size flag, or the omit marker
-	// when the cluster-wide ConfigMap setting is unset.
+	// eppMaxRequestBodySizeArg renders the EPP body-size flag. An unset
+	// cluster-wide setting becomes 0, which disables the per-request cap.
 	"eppMaxRequestBodySizeArg": func(value string) string {
 		if value == "" {
-			return OmittedArgMarker
+			value = "0"
 		}
 		return "--max-request-body-size=" + value
 	},

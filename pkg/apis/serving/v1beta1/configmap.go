@@ -136,7 +136,7 @@ type IngressConfig struct {
 	// LLMInferenceServiceTLSCipherSuites configures TLS 1.2 cipher suites using Go/IANA names; values are translated to OpenSSL names for vLLM.
 	LLMInferenceServiceTLSCipherSuites string `json:"llmInferenceServiceTLSCipherSuites,omitempty"`
 	// LLMInferenceServiceEPPMaxRequestBodySize caps the request body accepted by the llm-d-router EPP.
-	// Use a positive whole-byte Kubernetes quantity, such as 64MiB; unset means no limit.
+	// Use a non-negative whole-byte Kubernetes quantity, such as 64MiB or 0; unset renders 0.
 	LLMInferenceServiceEPPMaxRequestBodySize string `json:"llmInferenceServiceEPPMaxRequestBodySize,omitempty"`
 	DisableIstioVirtualHost                  bool   `json:"disableIstioVirtualHost,omitempty"`
 	PathTemplate                             string `json:"pathTemplate,omitempty"`

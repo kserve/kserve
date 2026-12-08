@@ -363,13 +363,13 @@ func validateEPPMaxRequestBodySize(value string) error {
 	}
 	quantity, err := resource.ParseQuantity(quantityValue)
 	if err != nil {
-		return fmt.Errorf("%q must be a positive whole-byte Kubernetes quantity, such as 64MiB: %w", value, err)
+		return fmt.Errorf("%q must be a non-negative whole-byte Kubernetes quantity, such as 64MiB or 0: %w", value, err)
 	}
-	if quantity.Sign() <= 0 {
-		return fmt.Errorf("%q must be a positive whole-byte Kubernetes quantity, such as 64MiB", value)
+	if quantity.Sign() < 0 {
+		return fmt.Errorf("%q must be a non-negative whole-byte Kubernetes quantity, such as 64MiB or 0", value)
 	}
 	if _, ok := quantity.AsInt64(); !ok {
-		return fmt.Errorf("%q must be a positive whole-byte Kubernetes quantity, such as 64MiB", value)
+		return fmt.Errorf("%q must be a non-negative whole-byte Kubernetes quantity, such as 64MiB or 0", value)
 	}
 	return nil
 }
