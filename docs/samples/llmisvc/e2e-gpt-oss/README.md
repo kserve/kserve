@@ -301,7 +301,7 @@ This can roll the affected workloads, so plan the change accordingly. Updating
 presets in place, rather than using release-versioned names, can also trigger
 rollouts for services referencing them.
 
-The default tokenizer preset pins vLLM v0.23.0, whose `vllm launch render` path
+The default tokenizer preset pins vLLM v0.31.0, whose `vllm launch render` path
 does not initialize tracing or emit render-request spans. Tokenizer span export
 requires an image containing the
 [renderer tracing fix](https://github.com/vllm-project/vllm/pull/61683);

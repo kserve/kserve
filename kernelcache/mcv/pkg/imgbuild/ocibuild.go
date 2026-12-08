@@ -384,6 +384,11 @@ func writeOCITree(ctx context.Context, tw *tar.Writer, directory, prefix string)
 	if err != nil {
 		return err
 	}
+	root, err := os.OpenRoot(directory)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	return filepath.WalkDir(directory, func(filename string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -413,7 +418,7 @@ func writeOCITree(ctx context.Context, tw *tar.Writer, directory, prefix string)
 		if info.IsDir() {
 			return nil
 		}
-		file, err := os.Open(filepath.Clean(filename))
+		file, err := root.Open(relative)
 		if err != nil {
 			return err
 		}

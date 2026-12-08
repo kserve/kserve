@@ -317,6 +317,30 @@ def chat_completions_payload(test_case: TestCase) -> Dict[str, Any]:
                 base_refs=[
                     "router-managed",
                     "workload-single-cpu",
+                    "model-fb-opt-125m-modelscope",
+                ],
+                prompt="KServe is a",
+                payload_formatter=completions_payload,
+                response_assertion=assert_200_with_choices,
+            ),
+            marks=[
+                pytest.mark.cluster_cpu,
+                pytest.mark.cluster_single_node,
+                pytest.mark.skipif(
+                    os.environ.get("KSERVE_E2E_MODELSCOPE") != "1",
+                    reason=(
+                        "ModelScope CDN access is unreliable on hosted CI runners; "
+                        "set KSERVE_E2E_MODELSCOPE=1 on a runner with ModelScope access."
+                    ),
+                ),
+            ],
+            id="cpu-modelscope",
+        ),
+        pytest.param(
+            TestCase(
+                base_refs=[
+                    "router-managed",
+                    "workload-single-cpu",
                     "model-fb-opt-125m-oci",
                 ],
                 prompt="KServe is a",

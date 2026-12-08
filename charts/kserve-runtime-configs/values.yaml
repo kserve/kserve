@@ -1,5 +1,5 @@
 kserve:
-  version: v0.22.0-rc0
+  version: v0.22.0-rc1
   llmisvcConfigs:
     enabled: false
   servingruntime:
@@ -22,7 +22,7 @@ kserve:
     mlserver:
       disabled: false
       image: docker.io/seldonio/mlserver
-      tag: 1.5.0
+      tag: 1.7.1
       modelClassPlaceholder: "{{.Labels.modelClass}}"
       imagePullSecrets: []
       imagePullPolicy: IfNotPresent
@@ -188,7 +188,7 @@ kserve:
     vllmserver:
       disabled: false
       image: vllm/vllm-openai
-      tag: v0.34.0
+      tag: v0.31.0
       lmcacheUseExperimental: "True"
       imagePullSecrets: []
       imagePullPolicy: IfNotPresent
