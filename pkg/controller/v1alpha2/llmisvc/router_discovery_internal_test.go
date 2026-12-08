@@ -139,11 +139,13 @@ func TestResolveSpecRefGateways(t *testing.T) {
 		}
 	}
 
-	t.Run("no refs resolves nothing without touching the API", func(t *testing.T) {
+	t.Run("resolves nothing without a router, a gateway or refs", func(t *testing.T) {
 		r := &LLMISVCReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).Build()}
-		got, err := r.resolveSpecRefGateways(t.Context(), svc())
-		if err != nil || len(got) != 0 {
-			t.Fatalf("got %v, %v; want empty, nil", got, err)
+		for _, spec := range []v1alpha2.LLMInferenceServiceSpec{{}, {Router: &v1alpha2.RouterSpec{}}, svc().Spec} {
+			got, err := r.resolveSpecRefGateways(t.Context(), &v1alpha2.LLMInferenceService{Spec: spec})
+			if err != nil || len(got) != 0 {
+				t.Fatalf("got %v, %v; want empty, nil", got, err)
+			}
 		}
 	})
 

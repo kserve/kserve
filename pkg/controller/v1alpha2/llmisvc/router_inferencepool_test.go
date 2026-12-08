@@ -135,6 +135,9 @@ func TestInferencePoolReadinessWithoutRoute(t *testing.T) {
 		// means the condition must be absent.
 		wantStatus corev1.ConditionStatus
 		wantReason string
+		// wantMessage lists substrings of the condition message; the pool's API group
+		// is checked with them.
+		wantMessage []string
 	}{
 		{
 			name:       "ready when only one of two refs attaches the pool",
@@ -149,25 +152,44 @@ func TestInferencePoolReadinessWithoutRoute(t *testing.T) {
 			wantStatus: corev1.ConditionTrue,
 		},
 		{
-			name:       "not ready when an attached ref rejects the pool",
-			refs:       []string{"a", "b"},
-			parents:    []parentVerdict{accepted("a"), rejected("b")},
-			wantStatus: corev1.ConditionFalse,
-			wantReason: "InferencePoolNotReady",
+			name:        "not ready when an attached ref rejects the pool",
+			refs:        []string{"a", "b"},
+			parents:     []parentVerdict{accepted("a"), rejected("b")},
+			wantStatus:  corev1.ConditionFalse,
+			wantReason:  "InferencePoolNotReady",
+			wantMessage: []string{"Gateway test-ns/b on", `Accepted="False"`},
 		},
 		{
-			name:       "not ready while an attached ref has not set Accepted",
-			refs:       []string{"a", "b"},
-			parents:    []parentVerdict{accepted("a"), {gateway: "b"}},
-			wantStatus: corev1.ConditionFalse,
-			wantReason: "InferencePoolNotReady",
+			name:        "not ready while an attached ref has not set Accepted",
+			refs:        []string{"a", "b"},
+			parents:     []parentVerdict{accepted("a"), {gateway: "b"}},
+			wantStatus:  corev1.ConditionFalse,
+			wantReason:  "InferencePoolNotReady",
+			wantMessage: []string{"Gateway test-ns/b has not set Accepted"},
 		},
 		{
-			name:       "not ready when an attached ref accepted an older pool generation",
-			refs:       []string{"a", "b"},
-			parents:    []parentVerdict{accepted("a"), {gateway: "b", accepted: metav1.ConditionTrue, stale: true}},
-			wantStatus: corev1.ConditionFalse,
-			wantReason: "InferencePoolNotReady",
+			name:        "not ready when an attached ref accepted an older pool generation",
+			refs:        []string{"a", "b"},
+			parents:     []parentVerdict{accepted("a"), {gateway: "b", accepted: metav1.ConditionTrue, stale: true}},
+			wantStatus:  corev1.ConditionFalse,
+			wantReason:  "InferencePoolNotReady",
+			wantMessage: []string{"Gateway test-ns/b last accepted", "at generation 1,"},
+		},
+		{
+			name:        "reports a rejection over a stale entry",
+			refs:        []string{"a", "b"},
+			parents:     []parentVerdict{{gateway: "a", accepted: metav1.ConditionTrue, stale: true}, rejected("b")},
+			wantStatus:  corev1.ConditionFalse,
+			wantReason:  "InferencePoolNotReady",
+			wantMessage: []string{"Gateway test-ns/b on", `Accepted="False"`},
+		},
+		{
+			name:        "reports a rejection over an entry without Accepted",
+			refs:        []string{"a", "b"},
+			parents:     []parentVerdict{{gateway: "a"}, rejected("b")},
+			wantStatus:  corev1.ConditionFalse,
+			wantReason:  "InferencePoolNotReady",
+			wantMessage: []string{"Gateway test-ns/b on", `Accepted="False"`},
 		},
 		{
 			name:       "waits when no ref attaches the pool",
@@ -220,13 +242,14 @@ func TestInferencePoolReadinessWithoutRoute(t *testing.T) {
 		name  string
 		pool  func(parents []parentVerdict) client.Object
 		sched *v1alpha2.SchedulerSpec
+		group string
 	}{
-		{"managed v1", v1Pool("test-llm-inference-pool"), managedPoolScheduler(8000)},
-		{"managed v1alpha2", v1alpha2Pool("test-llm-inference-pool"), managedPoolScheduler(8000)},
-		{"managed multi-port", v1Pool("test-llm-inference-pool"), managedPoolScheduler(8000, 8001)},
+		{"managed v1", v1Pool("test-llm-inference-pool"), managedPoolScheduler(8000), constants.InferencePoolV1APIGroupName},
+		{"managed v1alpha2", v1alpha2Pool("test-llm-inference-pool"), managedPoolScheduler(8000), constants.InferencePoolV1Alpha2APIGroupName},
+		{"managed multi-port", v1Pool("test-llm-inference-pool"), managedPoolScheduler(8000, 8001), constants.InferencePoolV1APIGroupName},
 		{"referenced", v1Pool("external-pool"), &v1alpha2.SchedulerSpec{
 			Pool: &v1alpha2.InferencePoolSpec{Ref: &corev1.LocalObjectReference{Name: "external-pool"}},
-		}},
+		}, constants.InferencePoolV1APIGroupName},
 	}
 
 	for _, pool := range pools {
@@ -257,6 +280,12 @@ func TestInferencePoolReadinessWithoutRoute(t *testing.T) {
 					if tt.wantStatus == corev1.ConditionFalse {
 						require.Equal(t, tt.wantReason, cond.Reason)
 					}
+					for _, want := range tt.wantMessage {
+						require.Contains(t, cond.Message, want)
+					}
+					if len(tt.wantMessage) > 0 {
+						require.Contains(t, cond.Message, "("+pool.group+")")
+					}
 				}
 			})
 		}
@@ -280,6 +309,7 @@ func TestInferencePoolReadinessWithoutRouteAcrossPoolVersions(t *testing.T) {
 		v1, v1alpha2 []parentVerdict
 		wantStatus   corev1.ConditionStatus
 		wantReason   string
+		wantMessage  []string
 	}{
 		{
 			name:       "ready when each ref accepts the copy it attaches",
@@ -288,25 +318,28 @@ func TestInferencePoolReadinessWithoutRouteAcrossPoolVersions(t *testing.T) {
 			wantStatus: corev1.ConditionTrue,
 		},
 		{
-			name:       "not ready when a ref rejects the v1alpha2 copy",
-			v1:         []parentVerdict{accepted("a")},
-			v1alpha2:   []parentVerdict{rejected("b")},
-			wantStatus: corev1.ConditionFalse,
-			wantReason: "InferencePoolNotReady",
+			name:        "not ready when a ref rejects the v1alpha2 copy",
+			v1:          []parentVerdict{accepted("a")},
+			v1alpha2:    []parentVerdict{rejected("b")},
+			wantStatus:  corev1.ConditionFalse,
+			wantReason:  "InferencePoolNotReady",
+			wantMessage: []string{"Gateway test-ns/b on", "(" + constants.InferencePoolV1Alpha2APIGroupName + ")", `Accepted="False"`},
 		},
 		{
-			name:       "not ready when a ref rejects the v1 copy",
-			v1:         []parentVerdict{rejected("a")},
-			v1alpha2:   []parentVerdict{accepted("b")},
-			wantStatus: corev1.ConditionFalse,
-			wantReason: "InferencePoolNotReady",
+			name:        "not ready when a ref rejects the v1 copy",
+			v1:          []parentVerdict{rejected("a")},
+			v1alpha2:    []parentVerdict{accepted("b")},
+			wantStatus:  corev1.ConditionFalse,
+			wantReason:  "InferencePoolNotReady",
+			wantMessage: []string{"Gateway test-ns/a on", "(" + constants.InferencePoolV1APIGroupName + ")", `Accepted="False"`},
 		},
 		{
-			name:       "not ready when one gateway rejects one of the two copies it lists",
-			v1:         []parentVerdict{accepted("a")},
-			v1alpha2:   []parentVerdict{rejected("a")},
-			wantStatus: corev1.ConditionFalse,
-			wantReason: "InferencePoolNotReady",
+			name:        "not ready when one gateway rejects one of the two copies it lists",
+			v1:          []parentVerdict{accepted("a")},
+			v1alpha2:    []parentVerdict{rejected("a")},
+			wantStatus:  corev1.ConditionFalse,
+			wantReason:  "InferencePoolNotReady",
+			wantMessage: []string{"Gateway test-ns/a on", "(" + constants.InferencePoolV1Alpha2APIGroupName + ")", `Accepted="False"`},
 		},
 		{
 			name:       "ready when one gateway accepts both copies",
@@ -352,8 +385,8 @@ func TestInferencePoolReadinessWithoutRouteAcrossPoolVersions(t *testing.T) {
 			if tt.wantStatus == corev1.ConditionFalse {
 				require.Equal(t, tt.wantReason, cond.Reason)
 			}
-			if tt.wantReason == "InferencePoolNotReady" {
-				require.Contains(t, cond.Message, `Accepted="False"`, "the rejection must be surfaced")
+			for _, want := range tt.wantMessage {
+				require.Contains(t, cond.Message, want)
 			}
 		})
 	}

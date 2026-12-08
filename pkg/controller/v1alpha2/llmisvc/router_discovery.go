@@ -854,7 +854,6 @@ func resolvedGatewayKeys(resolved []ResolvedGateway) []types.NamespacedName {
 	return keys
 }
 
-// gatewaySet indexes gateway keys so that each pool parent is matched in constant time.
 func gatewaySet(gateways []types.NamespacedName) map[types.NamespacedName]struct{} {
 	set := make(map[types.NamespacedName]struct{}, len(gateways))
 	for _, gw := range gateways {
@@ -863,45 +862,78 @@ func gatewaySet(gateways []types.NamespacedName) map[types.NamespacedName]struct
 	return set
 }
 
-// poolAcceptance is what one copy of an InferencePool says about the gateways in scope.
-// It is built in a single pass over the copy's parents.
-type poolAcceptance struct {
-	// listed counts the parent entries that belong to gateways in scope.
-	listed int
-	// rejected is the Accepted condition of the first such entry that is not True for
-	// the pool's current generation.
-	rejected *metav1.Condition
-	// pending is set when such an entry has no Accepted condition yet.
-	pending bool
+// poolVerdict is what a gateway's parent entry says about one copy of an InferencePool,
+// ordered from accepted to rejected.
+type poolVerdict int
+
+const (
+	poolAccepted poolVerdict = iota
+	poolStale
+	poolPending
+	poolRejected
+)
+
+// poolParent is the parent entry a gateway in scope holds on one copy of the pool.
+type poolParent struct {
+	gateway types.NamespacedName
+	// group is the API group of the copy the entry is on.
+	group   string
+	verdict poolVerdict
+	// detail is the Accepted condition behind a stale or rejected verdict.
+	detail *metav1.Condition
 }
 
-func (a *poolAcceptance) record(conditions []metav1.Condition, conditionType string, generation int64) {
-	a.listed++
+func newPoolParent(gateway types.NamespacedName, group string, conditions []metav1.Condition, conditionType string, generation int64) poolParent {
+	p := poolParent{gateway: gateway, group: group}
 	cond := meta.FindStatusCondition(conditions, conditionType)
-	if cond == nil {
-		a.pending = true
-		return
+	switch {
+	case cond == nil:
+		p.verdict = poolPending
+	case cond.Status != metav1.ConditionTrue:
+		p.verdict, p.detail = poolRejected, cond
+	case cond.ObservedGeneration > 0 && cond.ObservedGeneration < generation:
+		p.verdict, p.detail = poolStale, cond
+	default:
+		p.verdict = poolAccepted
 	}
-	stale := cond.ObservedGeneration > 0 && cond.ObservedGeneration < generation
-	if (cond.Status != metav1.ConditionTrue || stale) && a.rejected == nil {
-		a.rejected = cond
-	}
+	return p
 }
 
-// accepted reports whether the copy lists a gateway in scope and every such entry accepts it.
-func (a *poolAcceptance) accepted() bool {
-	return a.listed > 0 && a.rejected == nil && !a.pending
-}
-
-// v1PoolAcceptance checks each parent of a v1 pool once against the gateways in scope.
-func v1PoolAcceptance(pool *igwapi.InferencePool, inScope map[types.NamespacedName]struct{}) poolAcceptance {
-	var a poolAcceptance
-	for _, parent := range pool.Status.Parents {
-		if _, ok := inScope[v1ParentKey(parent, pool.Namespace)]; ok {
-			a.record(parent.Conditions, string(igwapi.InferencePoolConditionAccepted), pool.Generation)
+// allAccepted reports whether a gateway in scope lists the copy and every such entry accepts it.
+func allAccepted(parents []poolParent) bool {
+	for _, p := range parents {
+		if p.verdict != poolAccepted {
+			return false
 		}
 	}
-	return a
+	return len(parents) > 0
+}
+
+// decidingParent returns the entry that decides readiness, or false when no gateway in scope
+// lists any copy.
+func decidingParent(copies ...[]poolParent) (poolParent, bool) {
+	var worst poolParent
+	listed := false
+	for _, parents := range copies {
+		for _, p := range parents {
+			if !listed || p.verdict > worst.verdict {
+				worst, listed = p, true
+			}
+		}
+	}
+	return worst, listed
+}
+
+func v1PoolParents(pool *igwapi.InferencePool, inScope map[types.NamespacedName]struct{}) []poolParent {
+	var parents []poolParent
+	for _, parent := range pool.Status.Parents {
+		key := v1ParentKey(parent, pool.Namespace)
+		if _, ok := inScope[key]; ok {
+			parents = append(parents, newPoolParent(key, constants.InferencePoolV1APIGroupName,
+				parent.Conditions, string(igwapi.InferencePoolConditionAccepted), pool.Generation))
+		}
+	}
+	return parents
 }
 
 func v1ParentKey(parent igwapi.ParentStatus, defaultNS string) types.NamespacedName {
@@ -928,12 +960,9 @@ func uniqueResolvedGateways(resolved []ResolvedGateway) []ResolvedGateway {
 	return unique
 }
 
-// resolveSpecRefGateways resolves the Gateways named in spec.router.gateway.refs into
-// the same ResolvedGateway shape that DiscoverGateways produces for HTTPRoute parents.
-// The ref is turned into a synthetic ParentReference (carrying SectionName when the user
-// pinned a listener) so that spec-referenced gateways are indistinguishable from
-// route-derived ones to every downstream consumer: readiness evaluation, InferencePool
-// parent matching, and observed status.
+// resolveSpecRefGateways resolves the Gateways named in spec.router.gateway.refs into the
+// ResolvedGateway shape DiscoverGateways produces for HTTPRoute parents, with a synthetic
+// ParentReference so downstream consumers cannot tell the two apart.
 //
 // Gateways that no longer exist are skipped rather than failing resolution -
 // validateRouterReferences already reports missing refs via the RefsInvalid condition,

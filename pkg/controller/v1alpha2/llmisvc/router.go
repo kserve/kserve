@@ -530,8 +530,7 @@ func (r *LLMISVCReconciler) updateRoutingStatus(ctx context.Context, llmSvc *v1a
 				)),
 			},
 		}}
-		// Deduplicated only now: observed status above needs the sectionName of every
-		// ref, while readiness evaluation needs each Gateway once.
+		// Deduplicated only now: observed status above needs every ref's sectionName.
 		return uniqueResolvedGateways(specGateways), nil
 	}
 
@@ -589,14 +588,8 @@ func (r *LLMISVCReconciler) updateRoutingStatus(ctx context.Context, llmSvc *v1a
 		llmSvc.Status.Addresses = append(llmSvc.Status.Addresses, SourcedAddress(ctx, d, llmSvc))
 	}
 
-	// spec.router.gateway.refs is deliberately not merged in here. When a route exists it
-	// resolves its own gateways, and pool readiness requires every gateway in scope to
-	// have accepted the pool. A gateway declared in refs but not a parent of any route
-	// never has the pool attached, so including it would pin the service at
-	// WaitingForGateway for that gateway. The observed topology stays consistent with
-	// the readiness scope for the same reason.
-
-	// Deduplicate resolved gateways for downstream condition evaluation.
+	// Only route parents, never spec.router.gateway.refs: a ref that parents no route
+	// never has the pool attached, and readiness waits on every gateway in this scope.
 	return uniqueResolvedGateways(allResolved), nil
 }
 
@@ -847,16 +840,8 @@ func (r *LLMISVCReconciler) EvaluateInferencePoolConditions(ctx context.Context,
 		return nil
 	}
 
-	// Resolve gateway identities once for pool parent matching. resolvedGWs comes from
-	// the HTTPRoute parentRefs when a route exists, or from spec.router.gateway.refs when
-	// none does, so this scope is populated even in BYO-gateway deployments that have no
-	// managed HTTPRoute.
-	//
-	// Every gateway in scope has to accept the pool. Without a route, the external route
-	// that attaches the pool is invisible to KServe, so a ref is only in scope once it
-	// shows up in the pool's parents: with gateway.refs [a, b] and an external route that
-	// attaches the pool only to a, b never gets a parent entry and must not be waited for.
-	// evaluateRoutelessPool applies that rule.
+	// resolvedGWs comes from the HTTPRoute parentRefs when a route exists, and from
+	// spec.router.gateway.refs when none does.
 	gatewayKeys := resolvedGatewayKeys(resolvedGWs)
 	routeless := llmSvc.Spec.Router.Route == nil
 	var inScope map[types.NamespacedName]struct{}
@@ -887,7 +872,7 @@ func (r *LLMISVCReconciler) EvaluateInferencePoolConditions(ctx context.Context,
 			},
 		)
 		if routeless {
-			evaluateRoutelessPool(ctx, llmSvc, curr.Namespace, curr.Name, v1PoolAcceptance(curr, inScope))
+			evaluateRoutelessPool(ctx, llmSvc, curr.Namespace, curr.Name, v1PoolParents(curr, inScope))
 			return nil
 		}
 		return r.evaluateInferencePoolCondition(ctx, llmSvc, curr, gatewayKeys)
@@ -904,13 +889,13 @@ func (r *LLMISVCReconciler) EvaluateInferencePoolConditions(ctx context.Context,
 	// stale parent entries from previously-referenced gateways can block readiness.
 	v1Pool := &igwapi.InferencePool{}
 	v1Err := r.Get(ctx, types.NamespacedName{Namespace: poolNamespace, Name: poolName}, v1Pool)
-	var v1Acceptance poolAcceptance
+	var v1Parents []poolParent
 	v1Ready := false
 	switch {
 	case v1Err != nil:
 	case routeless:
-		v1Acceptance = v1PoolAcceptance(v1Pool, inScope)
-		v1Ready = v1Acceptance.accepted()
+		v1Parents = v1PoolParents(v1Pool, inScope)
+		v1Ready = allAccepted(v1Parents)
 	default:
 		v1Ready = IsInferencePoolReadyForGateways(v1Pool, gatewayKeys)
 	}
@@ -930,7 +915,7 @@ func (r *LLMISVCReconciler) EvaluateInferencePoolConditions(ctx context.Context,
 			return fmt.Errorf("failed to fetch v1 Inference Pool %s/%s: %w", poolNamespace, poolName, v1Err)
 		}
 		if routeless {
-			evaluateRoutelessPool(ctx, llmSvc, poolNamespace, poolName, v1Acceptance)
+			evaluateRoutelessPool(ctx, llmSvc, poolNamespace, poolName, v1Parents)
 			return nil
 		}
 		return r.evaluateInferencePoolCondition(ctx, llmSvc, v1Pool, gatewayKeys)
@@ -939,13 +924,13 @@ func (r *LLMISVCReconciler) EvaluateInferencePoolConditions(ctx context.Context,
 	// Check v1alpha2 pool - treat CRD-not-installed as "version unavailable" (not an error)
 	v1alpha2Pool := &igwapiv1alpha2.InferencePool{}
 	v1alpha2Err := r.Get(ctx, types.NamespacedName{Namespace: poolNamespace, Name: poolName}, v1alpha2Pool)
-	var v1alpha2Acceptance poolAcceptance
+	var v1alpha2Parents []poolParent
 	v1alpha2Ready := false
 	switch {
 	case v1alpha2Err != nil:
 	case routeless:
-		v1alpha2Acceptance = v1alpha2PoolAcceptance(v1alpha2Pool, inScope)
-		v1alpha2Ready = v1alpha2Acceptance.accepted()
+		v1alpha2Parents = v1alpha2PoolParents(v1alpha2Pool, inScope)
+		v1alpha2Ready = allAccepted(v1alpha2Parents)
 	default:
 		v1alpha2Ready = IsInferencePoolV1Alpha2ReadyForGateways(v1alpha2Pool, gatewayKeys)
 	}
@@ -981,10 +966,9 @@ func (r *LLMISVCReconciler) EvaluateInferencePoolConditions(ctx context.Context,
 		"v1alpha2Err", v1alpha2Err,
 	)
 
-	// Without a route, each gateway may attach either copy, so one copy being ready is
-	// not enough: a gateway rejecting the other copy must still block readiness.
+	// Both copies, so neither hides a gateway that rejects the other.
 	if routeless && (v1Err == nil || v1alpha2Err == nil) {
-		evaluateRoutelessPool(ctx, llmSvc, poolNamespace, poolName, v1Acceptance, v1alpha2Acceptance)
+		evaluateRoutelessPool(ctx, llmSvc, poolNamespace, poolName, v1Parents, v1alpha2Parents)
 		return nil
 	}
 
@@ -1045,47 +1029,40 @@ func (r *LLMISVCReconciler) EvaluateInferencePoolConditions(ctx context.Context,
 	return err
 }
 
-// evaluateRoutelessPool sets InferencePoolReady for a service without a route from what each
-// copy of its pool (v1, and v1alpha2 during the migration) says about spec.router.gateway.refs.
-// The external route that attaches the pool is invisible to KServe, so a ref counts once a
-// copy lists it among its parents. At least one copy has to list a ref, and every listing has
-// to accept the pool, on whichever copy it appears. One copy being accepted therefore does not
-// hide a gateway rejecting the other. Each copy was read in one pass over its parents, so the
-// whole check is linear in the refs plus the parents.
+// evaluateRoutelessPool sets InferencePoolReady for a service with no route from the parent
+// entries the given pool copies hold for gateways in spec.router.gateway.refs. A ref counts once
+// a copy lists it, since the external route that attaches the pool is invisible to KServe.
 //
-// With no refs the spec names no gateway, and there may be none: a standalone gateway can
-// call the EPP without any Gateway API object. The pool then says nothing about readiness,
-// so InferencePoolReady is left unset, as GatewaysReady and HTTPRoutesReady are when they
-// have nothing to evaluate. This asks the spec and not the resolved gateways, which are
-// also empty when resolution found nothing. The cost is that no condition then looks at
-// the pool: one that nothing attaches, or that a gateway rejects, still reads Ready=True.
-// Gating on it instead would wait forever whenever nothing writes status.parents.
-func evaluateRoutelessPool(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, namespace, name string, copies ...poolAcceptance) {
+// With no refs the condition is left unset, so a pool that no gateway attaches, or that a
+// gateway rejects, still reads Ready=True (#6694).
+func evaluateRoutelessPool(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, namespace, name string, copies ...[]poolParent) {
 	if !llmSvc.Spec.Router.Gateway.HasRefs() {
 		llmSvc.MarkInferencePoolReadyUnset()
 		return
 	}
 
-	listed, pending := 0, false
-	for _, c := range copies {
-		if cond := c.rejected; cond != nil {
-			llmSvc.MarkInferencePoolNotReady("InferencePoolNotReady", "%s/%s: %v=%#v (reason %q, message %q)",
-				namespace, name, cond.Type, cond.Status, cond.Reason, cond.Message)
-			return
-		}
-		listed += c.listed
-		pending = pending || c.pending
-	}
-
-	switch {
-	case listed == 0:
+	p, listed := decidingParent(copies...)
+	if !listed {
 		llmSvc.MarkInferencePoolNotReady("WaitingForGateway",
 			"Inference Pool %s/%s exists but no Gateway controller has accepted it yet", namespace, name)
-	case pending:
-		llmSvc.MarkInferencePoolNotReady("InferencePoolNotReady", "The inference pool %s/%s is not ready", namespace, name)
-	default:
+		return
+	}
+
+	switch p.verdict {
+	case poolAccepted:
 		llmSvc.MarkInferencePoolReady()
 		log.FromContext(ctx).V(2).Info("Inference Pool is ready", "pool", namespace+"/"+name)
+	case poolPending:
+		llmSvc.MarkInferencePoolNotReady("InferencePoolNotReady",
+			"Gateway %s has not set Accepted on Inference Pool %s/%s (%s) yet", p.gateway, namespace, name, p.group)
+	case poolStale:
+		llmSvc.MarkInferencePoolNotReady("InferencePoolNotReady",
+			"Gateway %s last accepted Inference Pool %s/%s (%s) at generation %d, which is no longer current",
+			p.gateway, namespace, name, p.group, p.detail.ObservedGeneration)
+	case poolRejected:
+		llmSvc.MarkInferencePoolNotReady("InferencePoolNotReady",
+			"Gateway %s on Inference Pool %s/%s (%s): %v=%#v (reason %q, message %q)",
+			p.gateway, namespace, name, p.group, p.detail.Type, p.detail.Status, p.detail.Reason, p.detail.Message)
 	}
 }
 
@@ -1131,15 +1108,10 @@ func (r *LLMISVCReconciler) evaluateInferencePoolCondition(ctx context.Context, 
 	return nil
 }
 
-// observedGatewaysFromResolved projects resolved gateways into observed status when no
-// KServe-managed HTTPRoute binds them, as in bring-your-own-gateway deployments where an
-// external controller attaches the InferencePool. HTTPRoutes is left empty because the
-// attaching route belongs to the gateway implementation.
-//
-// As in BuildObservedGateways, each Gateway gets one entry with its listeners merged.
-// spec.router.gateway.refs is not validated for uniqueness, so it can repeat a Gateway or
-// mix a whole-Gateway ref with listener pins. A ref without sectionName covers every
-// listener, so any such ref leaves Listeners nil regardless of the pins beside it.
+// observedGatewaysFromResolved builds observed status for gateways no KServe-managed
+// HTTPRoute binds, one entry per Gateway with its listeners merged. HTTPRoutes is left
+// empty because the attaching route belongs to the gateway implementation. A ref without
+// sectionName covers every listener, so it leaves Listeners nil whatever is pinned beside it.
 func observedGatewaysFromResolved(resolved []ResolvedGateway) []v1alpha2.ObservedGateway {
 	if len(resolved) == 0 {
 		return nil
