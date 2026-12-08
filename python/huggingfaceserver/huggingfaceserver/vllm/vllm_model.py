@@ -28,9 +28,13 @@ from vllm.entrypoints.pooling.scoring.serving import ServingScores
 from vllm.tool_parsers import ToolParserManager
 from vllm.entrypoints.openai.models.protocol import BaseModelPath
 from vllm.entrypoints.openai.models.serving import OpenAIServingModels
-from vllm.entrypoints.openai.cli_args import validate_parsed_serve_args
-from vllm.entrypoints.chat_utils import ChatTemplateConfig, load_chat_template
-from vllm.entrypoints.openai.engine.protocol import ErrorResponse as engineError
+from vllm.entrypoints.common.cli_args import (
+    resolve_default_chat_template_kwargs,
+    validate_parsed_serve_args,
+)
+from vllm.renderers.chat_utils import ChatTemplateConfig, load_chat_template
+from vllm.renderers.online_renderer import OnlineRenderer
+from vllm.entrypoints.serve.engine.protocol import ErrorResponse as engineError
 from vllm.reasoning import ReasoningParserManager
 
 from kserve.protocol.rest.openai.errors import create_error_response
@@ -71,7 +75,9 @@ class VLLMModel(OpenAIEncoderModel, OpenAIGenerativeModel):  # pylint:disable=c-
     ):
         super().__init__(model_name)
         self.args = args
-        validate_parsed_serve_args(args)
+        # vLLM's `--grpc-port` (optional Rust frontend) shares its dest with KServe's own `--grpc_port`, which
+        # is always set and rejected by vLLM's validation. KServe does not use that frontend, so hide the field.
+        validate_parsed_serve_args(Namespace(**{**vars(args), "grpc_port": None}))
         engine_args = build_vllm_engine_args(args)
         self.vllm_engine_args = engine_args
         self.request_logger = request_logger
@@ -129,10 +135,14 @@ class VLLMModel(OpenAIEncoderModel, OpenAIGenerativeModel):  # pylint:disable=c-
             supported_tasks = await self.engine_client.get_supported_tasks()
 
             resolved_chat_template = load_chat_template(self.args.chat_template)
+            default_chat_template_kwargs = resolve_default_chat_template_kwargs(
+                self.args
+            )
             chat_template_config = ChatTemplateConfig(
                 chat_template=resolved_chat_template,
                 chat_template_content_format=self.args.chat_template_content_format,
                 trust_request_chat_template=self.args.trust_request_chat_template,
+                trust_request_mm_kwargs=self.args.trust_request_mm_kwargs,
             )
 
             self.openai_serving_models = OpenAIServingModels(
@@ -142,41 +152,48 @@ class VLLMModel(OpenAIEncoderModel, OpenAIGenerativeModel):  # pylint:disable=c-
             )
             await self.openai_serving_models.init_static_loras()
 
-            from vllm.entrypoints.serve.render.serving import OpenAIServingRender
-
-            openai_serving_render = OpenAIServingRender(
+            online_renderer = OnlineRenderer(
                 model_config=vllm_config.model_config,
                 renderer=self.engine_client.renderer,
-                model_registry=self.openai_serving_models.registry,
                 request_logger=self.request_logger,
                 chat_template=resolved_chat_template,
                 chat_template_content_format=self.args.chat_template_content_format,
                 trust_request_chat_template=self.args.trust_request_chat_template,
+                trust_request_mm_kwargs=self.args.trust_request_mm_kwargs,
                 enable_auto_tools=self.args.enable_auto_tool_choice,
                 exclude_tools_when_tool_choice_none=self.args.exclude_tools_when_tool_choice_none,
                 tool_parser=self.args.tool_call_parser,
+                tool_strict_level=self.args.tool_strict_level,
                 reasoning_parser=self.args.structured_outputs_config.reasoning_parser,
+                default_chat_template_kwargs=default_chat_template_kwargs,
+                reasoning_effort_map=self.args.reasoning_effort_map,
                 log_error_stack=self.args.log_error_stack,
             )
+            # Compiles the chat template and warms up multimodal processing now, not on the first request.
+            online_renderer.warmup()
 
             self.openai_serving_chat = (
                 OpenAIServingChat(
                     self.engine_client,
                     self.openai_serving_models,
                     self.args.response_role,
-                    openai_serving_render=openai_serving_render,
+                    online_renderer=online_renderer,
                     request_logger=self.request_logger,
                     chat_template=resolved_chat_template,
                     chat_template_content_format=self.args.chat_template_content_format,
+                    default_chat_template_kwargs=default_chat_template_kwargs,
                     trust_request_chat_template=self.args.trust_request_chat_template,
                     return_tokens_as_token_ids=self.args.return_tokens_as_token_ids,
                     enable_auto_tools=self.args.enable_auto_tool_choice,
                     exclude_tools_when_tool_choice_none=self.args.exclude_tools_when_tool_choice_none,
                     tool_parser=self.args.tool_call_parser,
+                    tool_strict_level=self.args.tool_strict_level,
                     reasoning_parser=self.args.structured_outputs_config.reasoning_parser,
                     enable_prompt_tokens_details=self.args.enable_prompt_tokens_details,
                     enable_force_include_usage=self.args.enable_force_include_usage,
                     enable_log_outputs=self.args.enable_log_outputs,
+                    enable_log_deltas=self.args.enable_log_deltas,
+                    enable_per_request_metrics=self.args.enable_per_request_metrics,
                 )
                 if "generate" in supported_tasks
                 else None
@@ -186,11 +203,14 @@ class VLLMModel(OpenAIEncoderModel, OpenAIGenerativeModel):  # pylint:disable=c-
                 OpenAIServingCompletion(
                     self.engine_client,
                     self.openai_serving_models,
-                    openai_serving_render=openai_serving_render,
+                    online_renderer=online_renderer,
                     request_logger=self.request_logger,
                     return_tokens_as_token_ids=self.args.return_tokens_as_token_ids,
                     enable_prompt_tokens_details=self.args.enable_prompt_tokens_details,
                     enable_force_include_usage=self.args.enable_force_include_usage,
+                    enable_log_outputs=self.args.enable_log_outputs,
+                    enable_log_deltas=self.args.enable_log_deltas,
+                    enable_per_request_metrics=self.args.enable_per_request_metrics,
                 )
                 if "generate" in supported_tasks
                 else None

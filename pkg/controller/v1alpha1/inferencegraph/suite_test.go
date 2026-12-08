@@ -34,6 +34,7 @@ import (
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
 	"github.com/kserve/kserve/pkg/constants"
+	"github.com/kserve/kserve/pkg/controller/manageropts"
 	v1beta1controller "github.com/kserve/kserve/pkg/controller/v1beta1/inferenceservice"
 	pkgtest "github.com/kserve/kserve/pkg/testing"
 )
@@ -94,6 +95,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 			clientOpts, err := v1beta1controller.NewClientOptions(cfg)
 			Expect(err).NotTo(HaveOccurred())
 			opts.Client = clientOpts
+			Expect(manageropts.Apply(opts, v1beta1controller.PlatformOptions(cfg)...)).To(Succeed())
 		}).
 		// The suite manager/webhook must outlive BeforeSuite node context.
 		Start(context.Background())
