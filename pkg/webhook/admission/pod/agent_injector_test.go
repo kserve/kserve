@@ -200,7 +200,10 @@ func TestAgentInjector(t *testing.T) {
 									Protocol:      "TCP",
 								},
 							},
-							Env: []corev1.EnvVar{{Name: "SERVING_READINESS_PROBE", Value: "{\"tcpSocket\":{\"port\":8080},\"timeoutSeconds\":1,\"periodSeconds\":10,\"successThreshold\":1,\"failureThreshold\":3}"}},
+							Env: []corev1.EnvVar{
+								{Name: "SERVING_READINESS_PROBE", Value: "{\"tcpSocket\":{\"port\":8080},\"timeoutSeconds\":1,\"periodSeconds\":10,\"successThreshold\":1,\"failureThreshold\":3}"},
+								{Name: constants.HTTPStorageURIAllowlistEnvVar, Value: "[]"},
+							},
 							ReadinessProbe: &corev1.Probe{
 								ProbeHandler: corev1.ProbeHandler{
 									HTTPGet: &corev1.HTTPGetAction{
@@ -872,7 +875,10 @@ func TestAgentInjector(t *testing.T) {
 									Protocol:      "TCP",
 								},
 							},
-							Env: []corev1.EnvVar{{Name: "SERVING_READINESS_PROBE", Value: "{\"tcpSocket\":{\"port\":8080},\"timeoutSeconds\":1,\"periodSeconds\":10,\"successThreshold\":1,\"failureThreshold\":3}"}},
+							Env: []corev1.EnvVar{
+								{Name: "SERVING_READINESS_PROBE", Value: "{\"tcpSocket\":{\"port\":8080},\"timeoutSeconds\":1,\"periodSeconds\":10,\"successThreshold\":1,\"failureThreshold\":3}"},
+								{Name: constants.HTTPStorageURIAllowlistEnvVar, Value: "[]"},
+							},
 							ReadinessProbe: &corev1.Probe{
 								ProbeHandler: corev1.ProbeHandler{
 									HTTPGet: &corev1.HTTPGetAction{
@@ -963,6 +969,7 @@ func TestAgentInjector(t *testing.T) {
 							},
 							Env: []corev1.EnvVar{
 								{Name: "SERVING_READINESS_PROBE", Value: "{\"tcpSocket\":{\"port\":8080},\"timeoutSeconds\":1,\"periodSeconds\":10,\"successThreshold\":1,\"failureThreshold\":3}"},
+								{Name: constants.HTTPStorageURIAllowlistEnvVar, Value: "[]"},
 							},
 							ReadinessProbe: &corev1.Probe{
 								ProbeHandler: corev1.ProbeHandler{
@@ -1371,7 +1378,10 @@ func TestAgentInjector(t *testing.T) {
 									Protocol:      "TCP",
 								},
 							},
-							Env: []corev1.EnvVar{{Name: "SERVING_READINESS_PROBE", Value: "{\"tcpSocket\":{\"port\":8080},\"timeoutSeconds\":1,\"periodSeconds\":10,\"successThreshold\":1,\"failureThreshold\":3}"}},
+							Env: []corev1.EnvVar{
+								{Name: "SERVING_READINESS_PROBE", Value: "{\"tcpSocket\":{\"port\":8080},\"timeoutSeconds\":1,\"periodSeconds\":10,\"successThreshold\":1,\"failureThreshold\":3}"},
+								{Name: constants.HTTPStorageURIAllowlistEnvVar, Value: "[]"},
+							},
 							ReadinessProbe: &corev1.Probe{
 								ProbeHandler: corev1.ProbeHandler{
 									HTTPGet: &corev1.HTTPGetAction{
@@ -1793,7 +1803,10 @@ func TestAgentInjector(t *testing.T) {
 									Protocol:      "TCP",
 								},
 							},
-							Env: []corev1.EnvVar{{Name: "SERVING_READINESS_PROBE", Value: "{\"httpGet\":{\"path\":\"/v1/health/ready\",\"port\":8080,\"scheme\":\"HTTP\"},\"timeoutSeconds\":1,\"periodSeconds\":10,\"successThreshold\":1,\"failureThreshold\":3}"}},
+							Env: []corev1.EnvVar{
+								{Name: "SERVING_READINESS_PROBE", Value: "{\"httpGet\":{\"path\":\"/v1/health/ready\",\"port\":8080,\"scheme\":\"HTTP\"},\"timeoutSeconds\":1,\"periodSeconds\":10,\"successThreshold\":1,\"failureThreshold\":3}"},
+								{Name: constants.HTTPStorageURIAllowlistEnvVar, Value: "[]"},
+							},
 							ReadinessProbe: &corev1.Probe{
 								ProbeHandler: corev1.ProbeHandler{
 									HTTPGet: &corev1.HTTPGetAction{
@@ -2167,6 +2180,55 @@ func TestGetLoggerConfigs(t *testing.T) {
 		loggerConfigs, err := getLoggerConfigs(tc.pod, tc.configMap, tc.isvc)
 		g.Expect(err).Should(tc.matchers[1], tc.name)
 		g.Expect(loggerConfigs).Should(tc.matchers[0], tc.name)
+	}
+}
+
+func TestAgentHTTPAllowlistOverridesInheritedPolicy(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		allowlist []string
+		want      string
+	}{
+		{name: "empty cluster policy", want: `[]`},
+		{name: "configured cluster policy", allowlist: []string{"10.20.0.0/16"}, want: `["10.20.0.0/16"]`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			g := gomega.NewGomegaWithT(t)
+			config := *agentConfig
+			config.HTTPStorageURIAllowlist = test.allowlist
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: "default",
+					Annotations: map[string]string{
+						constants.AgentShouldInjectAnnotationKey:          "true",
+						constants.AgentModelDirAnnotationKey:              "/mnt/models",
+						constants.AgentModelConfigVolumeNameAnnotationKey: "modelconfig",
+					},
+				},
+				Spec: corev1.PodSpec{Containers: []corev1.Container{
+					{Name: constants.InferenceServiceContainerName},
+					{Name: "queue-proxy", Env: []corev1.EnvVar{
+						{Name: constants.HTTPStorageURIAllowlistEnvVar, Value: `["10.30.0.0/16"]`},
+					}},
+				}},
+			}
+			injector := &AgentInjector{
+				agentConfig:       &config,
+				credentialBuilder: credentials.NewCredentialBuilder(c, clientset, &corev1.ConfigMap{Data: map[string]string{}}),
+			}
+			g.Expect(injector.InjectAgent(pod)).To(gomega.Succeed())
+			var policyEnvs []corev1.EnvVar
+			for _, container := range pod.Spec.Containers {
+				if container.Name == constants.AgentContainerName {
+					for _, env := range container.Env {
+						if env.Name == constants.HTTPStorageURIAllowlistEnvVar {
+							policyEnvs = append(policyEnvs, env)
+						}
+					}
+				}
+			}
+			g.Expect(policyEnvs).To(gomega.Equal([]corev1.EnvVar{{Name: constants.HTTPStorageURIAllowlistEnvVar, Value: test.want}}))
+		})
 	}
 }
 
