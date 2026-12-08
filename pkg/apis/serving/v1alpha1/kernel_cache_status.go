@@ -155,7 +155,7 @@ type KernelCacheStatus struct {
 	State KernelCacheState `json:"state,omitempty"`
 
 	// MountType is the observed cache delivery mode.
-	// +kubebuilder:validation:Enum=oci
+	// +kubebuilder:validation:Enum=oci;extract
 	// +optional
 	MountType KernelCacheMountType `json:"mountType,omitempty"`
 
