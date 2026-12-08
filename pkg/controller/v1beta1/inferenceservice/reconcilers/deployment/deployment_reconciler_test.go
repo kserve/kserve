@@ -1485,8 +1485,22 @@ func TestApplyRolloutStrategyFromConfigmap(t *testing.T) {
 					},
 				},
 			},
-			expectedMaxSurge:       &intstr.IntOrString{Type: intstr.String, StrVal: "1"},
-			expectedMaxUnavailable: &intstr.IntOrString{Type: intstr.String, StrVal: "1"},
+			expectedMaxSurge:       &intstr.IntOrString{Type: intstr.Int, IntVal: 1},
+			expectedMaxUnavailable: &intstr.IntOrString{Type: intstr.Int, IntVal: 1},
+		},
+		{
+			name: "Percentages and padded numbers from the configmap",
+			deployConfig: &v1beta1.DeployConfig{
+				DefaultDeploymentMode: "Standard",
+				DeploymentRolloutStrategy: &v1beta1.DeploymentRolloutStrategy{
+					DefaultRollout: &v1beta1.RolloutSpec{
+						MaxSurge:       "30%",
+						MaxUnavailable: " 0 ",
+					},
+				},
+			},
+			expectedMaxSurge:       &intstr.IntOrString{Type: intstr.String, StrVal: "30%"},
+			expectedMaxUnavailable: &intstr.IntOrString{Type: intstr.Int, IntVal: 0},
 		},
 		{
 			name: "No rollout strategy applied for Serverless mode",
@@ -1577,8 +1591,8 @@ func TestCreateRawDeploymentWithPrecedence(t *testing.T) {
 					},
 				},
 			},
-			expectedMaxSurge:         &intstr.IntOrString{Type: intstr.String, StrVal: "2"},
-			expectedMaxUnavailable:   &intstr.IntOrString{Type: intstr.String, StrVal: "1"},
+			expectedMaxSurge:         &intstr.IntOrString{Type: intstr.Int, IntVal: 2},
+			expectedMaxUnavailable:   &intstr.IntOrString{Type: intstr.Int, IntVal: 1},
 			expectedFromUserStrategy: false,
 			description:              "Configmap strategy should be applied when no user strategy",
 		},
