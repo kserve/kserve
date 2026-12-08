@@ -63,10 +63,13 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # as the GPU image. kserve and kserve-storage are installed from source below.
 # setuptools is not taken from the lock either: the CPU build of vLLM requires exactly the version
 # installed above (a different one fails `uv pip check`), and it is already at the fixed floor.
+# `uv pip install` runs outside the project directory on purpose: inside it, uv would apply the
+# `override-dependencies` of huggingfaceserver/pyproject.toml, which replace the exact pins of the
+# requirements file with minimum versions, so the already installed vLLM versions (e.g. a newer
+# cryptography than the lock file's, which `msal` rejects) would stay.
 COPY huggingfaceserver/pyproject.toml huggingfaceserver/uv.lock huggingfaceserver/
 RUN --mount=type=cache,target=/root/.cache/uv \
-    cd huggingfaceserver && \
-    uv export --frozen --no-dev --no-hashes --no-emit-project \
+    uv export --project huggingfaceserver --frozen --no-dev --no-hashes --no-emit-project \
         --no-emit-package kserve --no-emit-package kserve-storage --no-emit-package setuptools \
         --prune vllm --prune torch -o /tmp/requirements.txt && \
     uv pip install --torch-backend cpu -r /tmp/requirements.txt
