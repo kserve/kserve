@@ -148,6 +148,27 @@ def test_model_server_no_ssl_keeps_default_port():
 
 
 @pytest.mark.parametrize(
+    "argv,expected",
+    [
+        ([], "v1"),
+        (["--predictor_protocol", "v2"], "v2"),
+        (["--protocol", "grpc-v2"], "grpc-v2"),
+        (["--protocol", "v2", "--predictor_protocol", "grpc-v2"], "grpc-v2"),
+    ],
+)
+def test_model_server_predictor_protocol_from_args(monkeypatch, argv, expected):
+    parsed_args, _ = model_server.parser.parse_known_args(argv)
+    monkeypatch.setattr(model_server, "args", parsed_args)
+    previous_config = model_server.kserve_context.get_predictor_config()
+    try:
+        ModelServer()
+        predictor_config = model_server.kserve_context.get_predictor_config()
+        assert predictor_config.predictor_protocol == expected
+    finally:
+        model_server.kserve_context.set_predictor_config(previous_config)
+
+
+@pytest.mark.parametrize(
     "ssl_certfile,ssl_keyfile",
     [
         ("/etc/tls/private/tls.crt", None),
