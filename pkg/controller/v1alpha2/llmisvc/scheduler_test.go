@@ -1726,7 +1726,9 @@ plugins:
           tokenizersCacheDir: /mnt/tokenizers
     kvEventsConfig:
       topicFilter: kv
-      zmqEndpoint: tcp://*:5557
+      discoverPods: true
+      podDiscoveryConfig:
+        socketPort: 5557
   type: precise-prefix-cache-scorer
 - type: load-aware-scorer
 - type: max-score-picker
@@ -1839,6 +1841,95 @@ schedulingProfiles:
 	if indexerConfig, ok := params["indexerConfig"].(map[string]interface{}); ok {
 		g.Expect(indexerConfig).NotTo(HaveKey("tokenProcessorConfig"), "tokenProcessorConfig must no longer be nested inside indexerConfig")
 		g.Expect(indexerConfig).NotTo(HaveKey("tokenizersPoolConfig"), "tokenizersPoolConfig is replaced by the standalone token-producer")
+	}
+}
+
+func TestSchedulerTransformRejectsUnsafeKVEventsZMQEndpoint(t *testing.T) {
+	configTemplate := `apiVersion: llm-d.ai/v1
+kind: EndpointPickerConfig
+plugins:
+- type: precise-prefix-cache-producer
+  parameters:
+    kvEventsConfig:
+      zmqEndpoint: %s
+      %s
+`
+
+	tests := []struct {
+		name        string
+		version     string
+		endpoint    string
+		allow       string
+		wantErr     bool
+		errContains string
+	}{
+		{
+			name:        "rejects a non-loopback endpoint for v1.1.0",
+			version:     "1.1.0",
+			endpoint:    "tcp://*:5557",
+			wantErr:     true,
+			errContains: "the workload publisher must change with it",
+		},
+		{
+			name:     "allows an explicit unsafe publisher opt-in",
+			version:  "1.1.0",
+			endpoint: "tcp://*:5557",
+			allow:    "allowUntrustedPublishers: true",
+		},
+		{
+			name:     "allows a loopback endpoint",
+			version:  "1.1.0",
+			endpoint: "tcp://127.0.0.1:5557",
+		},
+		{
+			name:     "keeps the old endpoint for v1.0.0",
+			version:  "1.0.0",
+			endpoint: "tcp://*:5557",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			config := fmt.Sprintf(configTemplate, tt.endpoint, tt.allow)
+			d := &appsv1.Deployment{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-scheduler", Namespace: "test-ns"},
+				Spec: appsv1.DeploymentSpec{
+					Template: corev1.PodTemplateSpec{
+						ObjectMeta: metav1.ObjectMeta{
+							Annotations: map[string]string{"app.kubernetes.io/version": tt.version},
+						},
+						Spec: corev1.PodSpec{
+							Containers: []corev1.Container{{Name: "main", Args: []string{"--config-text", config}}},
+						},
+					},
+				},
+			}
+
+			err := schedulerTransform(context.Background(), d, &v1alpha2.LLMInferenceService{}, false)
+			if tt.wantErr {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.errContains)
+				assert.Equal(t, config, d.Spec.Template.Spec.Containers[0].Args[1],
+					"the controller must not rewrite only the scheduler side")
+
+				llmSvc := &v1alpha2.LLMInferenceService{}
+				r := &LLMISVCReconciler{EventRecorder: record.NewFakeRecorder(1)}
+				terminalErr := r.schedulerReconcileError(llmSvc, fmt.Errorf("wrapped: %w", err))
+				require.ErrorIs(t, terminalErr, reconcile.TerminalError(nil))
+				condition := llmSvc.Status.GetCondition(v1alpha2.SchedulerWorkloadReady)
+				require.NotNil(t, condition)
+				assert.True(t, condition.IsFalse())
+				assert.Equal(t, "UnsafeKVEventsZMQEndpoint", condition.Reason)
+				select {
+				case event := <-r.EventRecorder.(*record.FakeRecorder).Events:
+					assert.Contains(t, event, "UnsafeKVEventsZMQEndpoint")
+				default:
+					t.Fatal("expected an UnsafeKVEventsZMQEndpoint event")
+				}
+				return
+			}
+			require.NoError(t, err)
+		})
 	}
 }
 

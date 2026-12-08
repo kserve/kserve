@@ -195,6 +195,13 @@ func (r *LLMISVCReconciler) schedulerReconcileError(llmSvc *v1alpha2.LLMInferenc
 		return reconcile.TerminalError(unsupported)
 	}
 
+	var unsafeEndpoint *unsafeKVEventsZMQEndpointError
+	if errors.As(err, &unsafeEndpoint) {
+		llmSvc.MarkSchedulerWorkloadNotReady("UnsafeKVEventsZMQEndpoint", "%s", unsafeEndpoint.Error())
+		r.Eventf(llmSvc, corev1.EventTypeWarning, "UnsafeKVEventsZMQEndpoint", "%s", unsafeEndpoint.Error())
+		return reconcile.TerminalError(unsafeEndpoint)
+	}
+
 	llmSvc.MarkSchedulerWorkloadNotReady("SchedulerReconcileError", "Failed to reconcile scheduler: %v", err.Error())
 	return fmt.Errorf("failed to reconcile scheduler: %w", err)
 }

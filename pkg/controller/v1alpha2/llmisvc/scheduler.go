@@ -1565,6 +1565,8 @@ func schedulerConfigDeclaresPlugin(d *appsv1.Deployment, pluginType string) bool
 
 type unsupportedSchedulerPluginError struct{ error }
 
+type unsafeKVEventsZMQEndpointError struct{ error }
+
 // checkRoleFiltersOnLegacyBothWorkload emits a Warning event and returns an
 // error, which stops the scheduler rollout, when EPPConfig uses
 // decode-filter or prefill-filter while pods are labelled llm-d.ai/role=both
@@ -1695,8 +1697,8 @@ func hasDeprecatedMetricFlags(d *appsv1.Deployment) bool {
 //     removed) to the fields that replaced them
 //  10. withRemoveKVBlockScorerConfig - drop indexerConfig.kvBlockScorerConfig from
 //     precise-prefix-cache-producer (v1.0.0 rejects the field)
-//  11. withMigrateKVEventsZMQEndpointV11 - replace an unsafe global ZMQ bind
-//     with per-pod discovery (v1.1.0 rejects the unsafe bind)
+//  11. withRejectKVEventsZMQEndpointV11 - reject an unsafe global ZMQ bind that
+//     would also require a matching workload publisher change (v1.1.0)
 func schedulerTransform(ctx context.Context, d *appsv1.Deployment, llmSvc *v1alpha2.LLMInferenceService, enableTLS bool) error {
 	version, ok := d.Spec.Template.Annotations["app.kubernetes.io/version"]
 	if !ok || version == "" {
@@ -1828,7 +1830,7 @@ func schedulerTransform(ctx context.Context, d *appsv1.Deployment, llmSvc *v1alp
 		opts = append(opts, withRemoveKVBlockScorerConfig)
 	}
 	if v.Compare(*semver.New("1.1.0")) >= 0 {
-		opts = append(opts, withMigrateKVEventsZMQEndpointV11)
+		opts = append(opts, withRejectKVEventsZMQEndpointV11)
 	}
 
 	if err := mutateSchedulerConfig(ctx, d, opts...); err != nil {
@@ -2050,10 +2052,10 @@ func withRemoveKVBlockScorerConfig(_ context.Context, u *unstructured.Unstructur
 	return nil
 }
 
-// withMigrateKVEventsZMQEndpointV11 replaces the deprecated global ZMQ socket
-// with per-pod discovery. llm-d-router v1.1.0 rejects a non-loopback global
-// bind unless the user explicitly allows untrusted publishers.
-func withMigrateKVEventsZMQEndpointV11(_ context.Context, u *unstructured.Unstructured) error {
+// withRejectKVEventsZMQEndpointV11 rejects the deprecated global ZMQ socket.
+// The workload publisher must change with the EPP, so KServe does not rewrite
+// only the scheduler side and silently stop KV events.
+func withRejectKVEventsZMQEndpointV11(_ context.Context, u *unstructured.Unstructured) error {
 	val, found, err := unstructured.NestedFieldNoCopy(u.Object, "plugins")
 	if err != nil || !found {
 		return err
@@ -2085,19 +2087,13 @@ func withMigrateKVEventsZMQEndpointV11(_ context.Context, u *unstructured.Unstru
 			continue
 		}
 
-		delete(kvEventsConfig, "zmqEndpoint")
-		kvEventsConfig["discoverPods"] = true
-
-		if port := zmqEndpointPort(endpoint); port > 0 {
-			podDiscoveryConfig, ok := kvEventsConfig["podDiscoveryConfig"].(map[string]interface{})
-			if !ok {
-				podDiscoveryConfig = make(map[string]interface{})
-				kvEventsConfig["podDiscoveryConfig"] = podDiscoveryConfig
-			}
-			if _, exists := podDiscoveryConfig["socketPort"]; !exists {
-				podDiscoveryConfig["socketPort"] = port
-			}
-		}
+		return &unsafeKVEventsZMQEndpointError{fmt.Errorf(
+			"llm-d-router v1.1.0 rejects non-loopback kvEventsConfig.zmqEndpoint %q unless allowUntrustedPublishers is true; "+
+				"KServe does not rewrite only the scheduler because the workload publisher must change with it. "+
+				"Keep the old mode by setting allowUntrustedPublishers: true and leaving the workload publisher pointed at the EPP Service, "+
+				"or update both sides: remove zmqEndpoint, set discoverPods: true, and make each workload bind its own ZMQ socket",
+			endpoint,
+		)}
 	}
 	return nil
 }
@@ -2112,18 +2108,6 @@ func isLocalZMQEndpoint(endpoint string) bool {
 		return false
 	}
 	return host == "localhost" || host == "127.0.0.1" || host == "::1"
-}
-
-func zmqEndpointPort(endpoint string) int {
-	_, portText, err := net.SplitHostPort(strings.TrimPrefix(endpoint, "tcp://"))
-	if err != nil {
-		return 0
-	}
-	port, err := strconv.Atoi(portText)
-	if err != nil {
-		return 0
-	}
-	return port
 }
 
 // withMigrateLLMDAPIVersion rewrites the deprecated EndpointPickerConfig

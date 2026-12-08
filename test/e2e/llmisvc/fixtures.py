@@ -1013,7 +1013,8 @@ LLMINFERENCESERVICE_CONFIGS = {
                                         "hashSeed": "42",
                                     },
                                     "kvEventsConfig": {
-                                        "zmqEndpoint": "tcp://*:5557",
+                                        "discoverPods": True,
+                                        "podDiscoveryConfig": {"socketPort": 5557},
                                     },
                                     "indexerConfig": {
                                         "tokenizersPoolConfig": {
@@ -1076,7 +1077,9 @@ LLMINFERENCESERVICE_CONFIGS = {
                                     "      blockSize: 16\n"
                                     '      hashSeed: "42"\n'
                                     "    kvEventsConfig:\n"
-                                    "      zmqEndpoint: tcp://*:5557\n"
+                                    "      discoverPods: true\n"
+                                    "      podDiscoveryConfig:\n"
+                                    "        socketPort: 5557\n"
                                     "    indexerConfig:\n"
                                     "      tokenizersPoolConfig:\n"
                                     "        modelName: facebook/opt-125m\n"
