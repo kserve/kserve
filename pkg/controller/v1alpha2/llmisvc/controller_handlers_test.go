@@ -143,7 +143,7 @@ func TestSetRoutingPoolStatusInitializesRouterWhenNeeded(t *testing.T) {
 	}
 
 	empty := &v1alpha2.LLMInferenceService{}
-	setRoutingPoolStatus(empty, poolRef, svcRef)
+	setRoutingPoolStatus(empty, poolRef, &svcRef)
 	g.Expect(empty.Status.Router).ToNot(BeNil())
 	g.Expect(empty.Status.Router.Gateways).To(BeEmpty())
 	g.Expect(empty.Status.Router.Scheduler).To(Equal(expectedScheduler))
@@ -163,7 +163,7 @@ func TestSetRoutingPoolStatusInitializesRouterWhenNeeded(t *testing.T) {
 			},
 		},
 	}
-	setRoutingPoolStatus(preSeeded, poolRef, svcRef)
+	setRoutingPoolStatus(preSeeded, poolRef, &svcRef)
 	g.Expect(preSeeded.Status.Router.Gateways).To(HaveLen(1))
 	g.Expect(string(preSeeded.Status.Router.Gateways[0].Name)).To(Equal("kserve-gateway"))
 	g.Expect(preSeeded.Status.Router.Scheduler).To(Equal(expectedScheduler))

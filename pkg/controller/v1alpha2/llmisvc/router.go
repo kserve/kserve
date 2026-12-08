@@ -859,18 +859,22 @@ func (r *LLMISVCReconciler) EvaluateInferencePoolConditions(ctx context.Context,
 			llmSvc.MarkInferencePoolNotReady("InferencePoolFetchError", err.Error())
 			return err
 		}
-		pickerRef := curr.Spec.EndpointPickerRef
+		// endpointPickerRef is optional on a v1 pool. Without it there is no picker to report.
+		var picker *gwapiv1.ObjectReference
+		if ref := curr.Spec.EndpointPickerRef; ref != nil {
+			picker = &gwapiv1.ObjectReference{
+				Group: gwapiv1.Group(ptr.Deref(ref.Group, "")),
+				Kind:  gwapiv1.Kind(cmp.Or(ref.Kind, "Service")),
+				Name:  gwapiv1.ObjectName(ref.Name),
+			}
+		}
 		setRoutingPoolStatus(llmSvc,
 			gwapiv1.ObjectReference{
 				Group: gwapiv1.Group("inference.networking.k8s.io"),
 				Kind:  "InferencePool",
 				Name:  gwapiv1.ObjectName(poolRef.Name),
 			},
-			gwapiv1.ObjectReference{
-				Group: gwapiv1.Group(ptr.Deref(pickerRef.Group, "")),
-				Kind:  gwapiv1.Kind(cmp.Or(pickerRef.Kind, "Service")),
-				Name:  gwapiv1.ObjectName(pickerRef.Name),
-			},
+			picker,
 		)
 		if routeless {
 			evaluateRoutelessPool(ctx, llmSvc, curr.Namespace, curr.Name, v1PoolParents(curr, inScope))
@@ -906,7 +910,7 @@ func (r *LLMISVCReconciler) EvaluateInferencePoolConditions(ctx context.Context,
 	if inferencePoolRequiresV1(&llmSvc.Spec) {
 		setRoutingPoolStatus(llmSvc,
 			gwapiv1.ObjectReference{Group: gwapiv1.Group(constants.InferencePoolV1APIGroupName), Kind: "InferencePool", Name: gwapiv1.ObjectName(poolName)},
-			gwapiv1.ObjectReference{Group: "", Kind: "Service", Name: gwapiv1.ObjectName(llmSvc.Spec.Router.EPPServiceName(llmSvc))},
+			&gwapiv1.ObjectReference{Group: "", Kind: "Service", Name: gwapiv1.ObjectName(llmSvc.Spec.Router.EPPServiceName(llmSvc))},
 		)
 		if v1Err != nil {
 			llmSvc.MarkInferencePoolNotReady("InferencePoolFetchError", "Failed to fetch v1 Inference Pool %s/%s: %v", poolNamespace, poolName, v1Err)
@@ -952,7 +956,7 @@ func (r *LLMISVCReconciler) EvaluateInferencePoolConditions(ctx context.Context,
 			Kind:  "InferencePool",
 			Name:  gwapiv1.ObjectName(poolName),
 		},
-		gwapiv1.ObjectReference{
+		&gwapiv1.ObjectReference{
 			Group: "",
 			Kind:  "Service",
 			Name:  gwapiv1.ObjectName(llmSvc.Spec.Router.EPPServiceName(llmSvc)),

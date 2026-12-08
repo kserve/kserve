@@ -270,6 +270,10 @@ func TestInferencePoolReadinessWithoutRoute(t *testing.T) {
 				resolved := addGatewayRefs(svc, ns, tt.refs...)
 
 				require.NoError(t, r.EvaluateInferencePoolConditions(t.Context(), svc, resolved))
+				if pool.sched.Pool.Ref != nil {
+					// The referenced pool has no endpointPickerRef, so no picker is reported.
+					require.Nil(t, svc.Status.Router.Scheduler.Service)
+				}
 
 				cond := svc.Status.GetCondition(v1alpha2.InferencePoolReady)
 				if tt.wantStatus == "" {
