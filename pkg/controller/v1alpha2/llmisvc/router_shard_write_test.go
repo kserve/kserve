@@ -304,15 +304,84 @@ func TestReconcileHTTPRouteShards_UnchangedShardsDryRunOnce(t *testing.T) {
 	}
 
 	shards, sources := reshard()
-	require.NoError(t, reconciler.reconcileHTTPRouteShards(t.Context(), llmSvc, shards, sources))
+	_, err := reconciler.reconcileHTTPRouteShards(t.Context(), llmSvc, shards, sources)
+	require.NoError(t, err)
 	assert.Equal(t, 2, dryRuns, "first reconcile dry-runs each new shard once")
 	assert.Equal(t, 2, writes, "first reconcile creates both shards")
 
 	dryRuns, writes = 0, 0
 	for range 3 {
 		shards, sources := reshard()
-		require.NoError(t, reconciler.reconcileHTTPRouteShards(t.Context(), llmSvc, shards, sources))
+		_, err := reconciler.reconcileHTTPRouteShards(t.Context(), llmSvc, shards, sources)
+		require.NoError(t, err)
 	}
 	assert.Equal(t, 6, dryRuns, "an unchanged reconcile dry-runs each shard once")
 	assert.Zero(t, writes, "an unchanged reconcile writes nothing")
+}
+
+// TestReconcileHTTPRouteShards_ReturnsShardsKeptForHandoff checks that a
+// shrink whose moved rules wait for the gateway returns the stale shard it
+// keeps, so status keeps listing a route that still serves them.
+func TestReconcileHTTPRouteShards_ReturnsShardsKeptForHandoff(t *testing.T) {
+	llmSvc := invalidRouteService()
+	gw := gwapiv1.ParentReference{Name: "test-gateway"}
+	rules := make([]gwapiv1.HTTPRouteRule, 0, 20)
+	for i := range 20 {
+		rules = append(rules, prefixRule(fmt.Sprintf("/r%d", i)))
+	}
+	shardsOf := func(rules []gwapiv1.HTTPRouteRule) ([]*gwapiv1.HTTPRoute, [][]int) {
+		route := managedRoute(llmSvc)
+		route.Spec.ParentRefs = []gwapiv1.ParentReference{gw}
+		route.Spec.Rules = rules
+		shards, sources, err := shardHTTPRouteWithSources(llmSvc, route)
+		require.NoError(t, err)
+		return shards, sources
+	}
+
+	// given two shards a gateway serves
+	stored, _ := shardsOf(rules)
+	require.Len(t, stored, 2)
+	objs := []client.Object{llmSvc}
+	for _, shard := range stored {
+		shard.Generation = 1
+		shard.Status.Parents = []gwapiv1.RouteParentStatus{{
+			ParentRef:      gw,
+			ControllerName: "example.com/gateway",
+			Conditions: []metav1.Condition{
+				{Type: string(gwapiv1.RouteConditionAccepted), Status: metav1.ConditionTrue, ObservedGeneration: 1},
+				{Type: string(gwapiv1.RouteConditionResolvedRefs), Status: metav1.ConditionTrue, ObservedGeneration: 1},
+			},
+		}}
+		objs = append(objs, shard)
+	}
+	restMapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{httpRouteGV})
+	restMapper.Add(httpRouteGV.WithKind("HTTPRoute"), meta.RESTScopeNamespace)
+	reconciler := &LLMISVCReconciler{
+		Client: fake.NewClientBuilder().
+			WithScheme(invalidRouteScheme(t)).
+			WithRESTMapper(restMapper).
+			WithObjects(objs...).
+			Build(),
+		EventRecorder: record.NewFakeRecorder(10),
+	}
+
+	// when the route shrinks into one shard that takes over the rules of the second
+	shards, sources := shardsOf(rules[4:])
+	require.Len(t, shards, 1)
+	retained, err := reconciler.reconcileHTTPRouteShards(t.Context(), llmSvc, shards, sources)
+	require.NoError(t, err)
+
+	// then the second shard stays and is returned for status
+	shard1 := managedHTTPRouteName(llmSvc.GetName(), 1)
+	require.Len(t, retained, 1)
+	assert.Equal(t, shard1, retained[0].GetName())
+	require.NoError(t, reconciler.Get(t.Context(), client.ObjectKey{Namespace: llmSvc.Namespace, Name: shard1}, &gwapiv1.HTTPRoute{}))
+
+	observed := BuildObservedGateways(append(slices.Clone(shards), retained...))
+	require.Len(t, observed, 1)
+	names := make([]string, 0, len(observed[0].HTTPRoutes))
+	for _, ref := range observed[0].HTTPRoutes {
+		names = append(names, string(ref.Name))
+	}
+	assert.ElementsMatch(t, []string{managedHTTPRouteName(llmSvc.GetName(), 0), shard1}, names)
 }

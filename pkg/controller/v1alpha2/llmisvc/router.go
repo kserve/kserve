@@ -274,6 +274,7 @@ func (r *LLMISVCReconciler) reconcileHTTPRoutes(ctx context.Context, llmSvc *v1a
 	}
 
 	route := llmSvc.Spec.Router.Route
+	var retainedShards []*gwapiv1.HTTPRoute
 
 	// If using custom routes via refs, delete our own
 	if route.HTTP.HasRefs() {
@@ -318,10 +319,12 @@ func (r *LLMISVCReconciler) reconcileHTTPRoutes(ctx context.Context, llmSvc *v1a
 		if len(shards) > limit {
 			return nil, httpRouteShardCapError(fmt.Sprintf("%d HTTPRoutes", len(shards)), limit, source)
 		}
-		if err := r.reconcileHTTPRouteShards(ctx, llmSvc, shards, sources); err != nil {
+		retained, err := r.reconcileHTTPRouteShards(ctx, llmSvc, shards, sources)
+		if err != nil {
 			return nil, err
 		}
 		referencedRoutes = append(referencedRoutes, shards...)
+		retainedShards = retained
 	}
 
 	// After the route write, so the condition describes the stored route; any
@@ -337,6 +340,12 @@ func (r *LLMISVCReconciler) reconcileHTTPRoutes(ctx context.Context, llmSvc *v1a
 	resolvedGWs, err := r.updateRoutingStatus(ctx, llmSvc, referencedRoutes...)
 	if err != nil {
 		return nil, err
+	}
+	// Shards a pending handoff keeps still serve traffic, so policy
+	// controllers reading the status list must keep seeing them until they
+	// are deleted. URLs and readiness come from the current shards only.
+	if len(retainedShards) > 0 && llmSvc.Status.Router != nil {
+		llmSvc.Status.Router.Gateways = BuildObservedGateways(append(slices.Clone(referencedRoutes), retainedShards...))
 	}
 
 	r.EvaluateHTTPRouteConditions(ctx, llmSvc, referencedRoutes)

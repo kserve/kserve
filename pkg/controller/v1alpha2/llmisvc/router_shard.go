@@ -653,19 +653,22 @@ func apiServerVerdict(err error) error {
 // That dry-run is also the defaults dry-run the comparison needs, so each
 // shard costs one dry-run per reconcile and only the shards that differ are
 // written.
-func (r *LLMISVCReconciler) reconcileHTTPRouteShards(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, shards []*gwapiv1.HTTPRoute, sources [][]int) error {
+//
+// It returns the stale shards a pending handoff keeps: they still serve
+// traffic, so the caller lists them in status until they are deleted.
+func (r *LLMISVCReconciler) reconcileHTTPRouteShards(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, shards []*gwapiv1.HTTPRoute, sources [][]int) ([]*gwapiv1.HTTPRoute, error) {
 	stored, err := managedHTTPRoutes(ctx, r.Client, llmSvc)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	shards, handoffPending := httpRouteShardHandoff(stored, shards)
 	writes, err := r.prepareHTTPRouteShards(ctx, llmSvc, shards, sources)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, i := range httpRouteShardWriteOrder(stored, shards) {
 		if err := r.writeHTTPRouteShard(ctx, llmSvc, shards[i], writes[i]); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if handoffPending {
@@ -673,11 +676,23 @@ func (r *LLMISVCReconciler) reconcileHTTPRouteShards(ctx context.Context, llmSvc
 		// shards stay too; the gateway accepting the new shards updates their
 		// status, which requeues the service and finishes the handoff.
 		log.FromContext(ctx).V(1).Info("HTTPRoute shard handoff pending gateway acceptance", "llmisvc", llmSvc.GetName())
-		return nil
+		return staleHTTPRouteShards(llmSvc, stored, len(shards)), nil
 	}
 	// Only after every current shard is written, so traffic covered by a
 	// shrinking route never loses its rules in between.
-	return r.deleteStaleHTTPRouteShards(ctx, llmSvc, len(shards))
+	return nil, r.deleteStaleHTTPRouteShards(ctx, llmSvc, len(shards))
+}
+
+// staleHTTPRouteShards returns the stored shards that deleteStaleHTTPRouteShards
+// would delete for keep current shards.
+func staleHTTPRouteShards(llmSvc *v1alpha2.LLMInferenceService, stored []*gwapiv1.HTTPRoute, keep int) []*gwapiv1.HTTPRoute {
+	var stale []*gwapiv1.HTTPRoute
+	for _, route := range stored {
+		if managedHTTPRouteIndex(llmSvc.GetName(), route.GetName()) >= max(keep, 1) {
+			stale = append(stale, route)
+		}
+	}
+	return stale
 }
 
 // httpRouteShardHandoff keeps a moved rule in the shard it leaves until the
