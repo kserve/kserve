@@ -46,8 +46,9 @@ java -jar ${SWAGGER_CODEGEN_JAR} generate -i ${SWAGGER_CODEGEN_FILE} -g python -
 # New fields are keyword-only so generated clients cannot silently rebind existing
 # positional arguments when this model grows.
 INGRESS_CONFIG_MODEL="${SDK_OUTPUT_PATH}/kserve/models/v1beta1_ingress_config.py"
-INGRESS_KWONLY=", *, llm_inference_service_tls_cipher_suites=None, llm_inference_service_tls_min_version=None, route_rule_naming=None):"
+INGRESS_KWONLY=", *, llm_inference_service_epp_max_request_body_size=None, llm_inference_service_tls_cipher_suites=None, llm_inference_service_tls_min_version=None, route_rule_naming=None):"
 sed -i'.bak' -e '/def __init__(.*, local_vars_configuration=None):/{
+s/, llm_inference_service_epp_max_request_body_size=None,/,/
 s/, llm_inference_service_tls_cipher_suites=None,/,/
 s/, llm_inference_service_tls_min_version=None,/,/
 s/, route_rule_naming=None,/,/
