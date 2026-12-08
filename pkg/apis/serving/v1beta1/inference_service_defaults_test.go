@@ -1942,8 +1942,8 @@ func TestSetLocalModelLabel_UnrelatedCacheInListDoesNotReAddWaitIntent(t *testin
 		unrelatedNamespace string
 		unrelatedFirst     bool
 	}{
-		"unrelated cache in another namespace first":  {unrelatedNamespace: "other-ns"},
-		"unrelated cache in the same namespace first":  {unrelatedNamespace: "default"},
+		"unrelated cache in another namespace first":  {unrelatedNamespace: "other-ns", unrelatedFirst: true},
+		"unrelated cache in the same namespace first":  {unrelatedNamespace: "default", unrelatedFirst: true},
 		"unrelated cache listed after the bound cache": {unrelatedNamespace: "other-ns", unrelatedFirst: false},
 	} {
 		t.Run(name, func(t *testing.T) {
