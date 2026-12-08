@@ -112,7 +112,8 @@ ENV CUDA_HOME=/usr/local/cuda
 # /usr/local/nvidia is where the NVIDIA container runtime mounts the driver libraries and tools.
 ENV PATH=/usr/local/nvidia/bin:/usr/local/cuda/bin:${PATH}
 ENV LD_LIBRARY_PATH=/usr/local/nvidia/lib:/usr/local/nvidia/lib64:/usr/local/cuda/lib64
-# Link-time stubs (libcuda.so) for the JIT compilation, there is no driver at build time.
+# Link-time stubs (libcuda.so) for the runtime JIT compilation: the container runtime mounts only the
+# versioned libcuda.so.1 of the driver, which `-lcuda` does not find.
 ENV LIBRARY_PATH=/usr/local/cuda/lib64/stubs
 ENV NVIDIA_VISIBLE_DEVICES=all
 ENV NVIDIA_DRIVER_CAPABILITIES=compute,utility
@@ -122,15 +123,16 @@ WORKDIR ${WORKSPACE_DIR}
 # apt-get upgrade picks up the Ubuntu security fixes published after the base image was built.
 # The NVIDIA keyring package registers the CUDA apt repository used below.
 RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
-    gnupg2 curl ca-certificates && \
+    curl ca-certificates && \
     NVARCH=$(uname -m | sed 's/aarch64/sbsa/') && \
     curl -fsSLO https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2604/${NVARCH}/cuda-keyring_1.1-1_all.deb && \
     dpkg -i cuda-keyring_1.1-1_all.deb && \
     rm cuda-keyring_1.1-1_all.deb && \
     rm -rf /var/lib/apt/lists/*
 
-# Only the toolchain, no CUDA runtime libraries: torch's wheels bundle the matching CUDA 13.0 libraries
-# (cublas, cusparse, nvtx, ...) and NCCL, so system copies would only add a second, possibly different version.
+# Only the toolchain: torch's wheels bundle the matching CUDA 13.0 libraries (cublas, cusparse, nvtx, ...)
+# and NCCL, so no CUDA runtime packages are requested. The -dev packages still pull in their matching 13.3
+# runtime libraries, which are unused: torch loads its own copies from the venv.
 # The packages are intentionally unversioned to follow the NVIDIA repository's latest build of this CUDA release.
 # vLLM/flashinfer JIT-compile CUDA kernels at runtime: cuda-minimal-build provides nvcc, the -dev packages
 # supply the headers it omits (nvrtc.h, curand.h, cublas headers). cuda-libraries-dev is avoided (>2 GB).
@@ -149,9 +151,6 @@ RUN CUDA_PKG_VERSION=$(echo ${CUDA_VERSION} | cut -d. -f1,2 | tr . -) && \
         apt-get install -y --no-install-recommends cuda-compat-${CUDA_PKG_VERSION}; \
     fi && \
     rm -rf /var/lib/apt/lists/*
-
-# Same as NVIDIA's base image: lets the dynamic linker find the CUDA libraries without LD_LIBRARY_PATH.
-RUN echo "/usr/local/cuda/lib64" >> /etc/ld.so.conf.d/nvidia.conf
 
 # Runtime dependencies: ffmpeg, libsm6, libxext6 and libgl1 for the image/video processing of multimodal models,
 # gcc and libc6-dev for the JIT compilation of the Triton kernels, libibverbs-dev for RDMA in multi-node inference.
