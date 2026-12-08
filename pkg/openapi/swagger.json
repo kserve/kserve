@@ -2407,8 +2407,12 @@
     "v1beta1.AuthenticationRef": {
       "type": "object",
       "properties": {
+        "kind": {
+          "description": "kind is the kind of the referenced authentication resource. Possible values are TriggerAuthentication and ClusterTriggerAuthentication. Defaults to TriggerAuthentication when empty.",
+          "type": "string"
+        },
         "name": {
-          "description": "name is the name of the authentication secret",
+          "description": "name is the name of the TriggerAuthentication or ClusterTriggerAuthentication",
           "type": "string",
           "default": ""
         }
@@ -4610,6 +4614,14 @@
         "kserveIngressGateway": {
           "type": "string"
         },
+        "llmInferenceServiceTLSCipherSuites": {
+          "description": "LLMInferenceServiceTLSCipherSuites configures TLS 1.2 cipher suites using Go/IANA names; values are translated to OpenSSL names for vLLM.",
+          "type": "string"
+        },
+        "llmInferenceServiceTLSMinVersion": {
+          "description": "LLMInferenceServiceTLSMinVersion configures the minimum TLS version for Go-based LLMISVC components. vLLM does not expose a minimum-version option.",
+          "type": "string"
+        },
         "localGateway": {
           "type": "string"
         },
@@ -4627,6 +4639,10 @@
           "type": "string"
         },
         "pathTemplate": {
+          "type": "string"
+        },
+        "routeRuleNaming": {
+          "description": "RouteRuleNaming is \"preset\" (the default) or \"unique\", which suffixes the LLMInferenceService HTTPRoute rule names per service. An unsupported value sets HTTPRoutesReady=False on the services that use it.",
           "type": "string"
         },
         "urlScheme": {
@@ -4725,6 +4741,10 @@
           "description": "Registry configures the OCI registry used by capture and prefetch operations.",
           "default": {},
           "$ref": "#/definitions/v1beta1.KernelCacheRegistryConfig"
+        },
+        "runtimeImagePrefetch": {
+          "default": {},
+          "$ref": "#/definitions/v1beta1.KernelCacheRuntimeImagePrefetchConfig"
         }
       }
     },
@@ -4811,6 +4831,18 @@
           "description": "Name is the name of the referenced Role or ClusterRole.",
           "type": "string",
           "default": ""
+        }
+      }
+    },
+    "v1beta1.KernelCacheRuntimeImagePrefetchConfig": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "jobTTLSecondsAfterFinished": {
+          "type": "integer",
+          "format": "int32"
         }
       }
     },
@@ -5029,6 +5061,11 @@
           "format": "int32"
         },
         "reconcilationFrequencyInSecs": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "sharedPVCImportFSGroup": {
+          "description": "SharedPVCImportFSGroup is applied to shared-PVC import Jobs, which run in the cache's own namespace. It is independent of FSGroup, which applies only to per-node download Jobs in JobNamespace. Leave it unset to let namespace admission assign the group.",
           "type": "integer",
           "format": "int64"
         }

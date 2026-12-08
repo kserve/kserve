@@ -82,19 +82,13 @@ const AnnotationModelBasedRoutingEnabled = "serving.kserve.io/model-based-routin
 // reports the outcome.
 const AnnotationModelBasedRoutingOnly = "serving.kserve.io/model-based-routing-only"
 
-// routingSpecAnnotations are spec.annotations keys the controller reads that are
-// kept off the workload Service and pod templates, where changing them would
-// roll the pods. Besides the router's keys, this includes the DisaggregatedSet
-// request that the P/D presets set. A key can only join before it ships:
-// dropping one that pod templates already carry changes their hash and rolls
-// every workload that has it on upgrade.
-var routingSpecAnnotations = []string{AnnotationModelBasedRoutingEnabled, AnnotationModelBasedRoutingOnly, AnnotationLoRAModelRoutingStrategy, constants.LLMDisaggregatedSetAnnotationKey}
-
 // AnnotationLoRAModelRoutingStrategy pins the LoRA routing strategy for one
 // service, overriding the cluster-wide loraModelRoutingStrategy. Read from
 // spec.annotations like AnnotationModelBasedRoutingEnabled, so a preset can
 // carry it; absent or empty means the ConfigMap value applies.
 const AnnotationLoRAModelRoutingStrategy = constants.LoRAModelRoutingStrategyAnnotationKey
+
+const AnnotationRouteRuleNaming = constants.RouteRuleNamingAnnotationKey
 
 // ErrPreconditionNotMet indicates a non-transient routing precondition failure
 // (e.g. a required CRD is missing or the routing strategy cannot be applied).
@@ -113,6 +107,16 @@ func (r *LLMISVCReconciler) reconcileRouter(ctx context.Context, llmSvc *v1alpha
 
 	// Ensure readiness is determined even if errors occur
 	defer llmSvc.DetermineRouterReadiness()
+
+	if !utils.GetForceStopRuntime(llmSvc) && managedInferencePoolMissingEndpointPickerRef(llmSvc) {
+		const reason = "EndpointPickerRefMissing"
+		message := "spec.router.scheduler.pool.spec.endpointPickerRef is required for a managed InferencePool"
+		llmSvc.MarkGatewaysReadyUnset()
+		llmSvc.MarkHTTPRoutesReadyUnset()
+		llmSvc.MarkSchedulerWorkloadNotReady(reason, "%s", message)
+		llmSvc.MarkInferencePoolNotReady(reason, "%s", message)
+		return reconcile.TerminalError(errors.New(message))
+	}
 
 	// Ensure platform-specific preconditions are met before proceeding.
 	// A non-transient precondition failure (e.g. missing CRD) marks status and stops
@@ -137,8 +141,7 @@ func (r *LLMISVCReconciler) reconcileRouter(ctx context.Context, llmSvc *v1alpha
 
 	// Reconcile the scheduler component that manages inference pools
 	if err := r.reconcileScheduler(ctx, llmSvc); err != nil {
-		llmSvc.MarkSchedulerWorkloadNotReady("SchedulerReconcileError", "Failed to reconcile scheduler: %v", err.Error())
-		return fmt.Errorf("failed to reconcile scheduler: %w", err)
+		return r.schedulerReconcileError(llmSvc, err)
 	}
 
 	// Reconcile HTTP routes for traffic routing
@@ -184,6 +187,18 @@ func (r *LLMISVCReconciler) reconcileRouter(ctx context.Context, llmSvc *v1alpha
 	return nil
 }
 
+func (r *LLMISVCReconciler) schedulerReconcileError(llmSvc *v1alpha2.LLMInferenceService, err error) error {
+	var unsupported *unsupportedSchedulerPluginError
+	if errors.As(err, &unsupported) {
+		llmSvc.MarkSchedulerWorkloadNotReady("UnsupportedSchedulerPlugin", "%s", unsupported.Error())
+		r.Eventf(llmSvc, corev1.EventTypeWarning, "UnsupportedSchedulerPlugin", "%s", unsupported.Error())
+		return reconcile.TerminalError(unsupported)
+	}
+
+	llmSvc.MarkSchedulerWorkloadNotReady("SchedulerReconcileError", "Failed to reconcile scheduler: %v", err.Error())
+	return fmt.Errorf("failed to reconcile scheduler: %w", err)
+}
+
 // reconcileHTTPRoutes manages HTTPRoute resources for traffic routing.
 // It handles both custom routes (via refs) and generated routes (via spec), and settles
 // HTTPRoutesReady from the route objects it holds - evaluating here rather than in the
@@ -199,14 +214,17 @@ func (r *LLMISVCReconciler) reconcileHTTPRoutes(ctx context.Context, llmSvc *v1a
 	if utils.GetForceStopRuntime(llmSvc) || llmSvc.Spec.Router == nil || llmSvc.Spec.Router.Route == nil {
 		llmSvc.MarkGroupReadyUnset()
 		llmSvc.MarkPerModelPathsDroppedUnset()
-		if _, err := r.updateRoutingStatus(ctx, llmSvc); err != nil {
+		// Gateways referenced in the spec are still part of the routing topology here,
+		// so they are returned for condition evaluation even though no HTTPRoute exists.
+		resolvedGWs, err := r.updateRoutingStatus(ctx, llmSvc)
+		if err != nil {
 			return nil, err
 		}
 		if err := Delete(ctx, r, llmSvc, expectedHTTPRoute); err != nil {
 			return nil, err
 		}
 		r.EvaluateHTTPRouteConditions(ctx, llmSvc, nil)
-		return nil, nil
+		return resolvedGWs, nil
 	}
 
 	// Checked only after the stop path above, which needs just the route's
@@ -260,7 +278,8 @@ func (r *LLMISVCReconciler) reconcileHTTPRoutes(ctx context.Context, llmSvc *v1a
 
 	if route.HTTP.HasSpec() {
 		// Model name collisions affect publisher paths and model-routing
-		// headers alike - both derive from the same fullyQualifiedModelName.
+		// headers. Headers carry the declared model name; publisher paths
+		// carry its publisherModelPath, so distinct names can share a path.
 		// Run unconditionally because publisher paths are always present.
 		others := &v1alpha2.LLMInferenceServiceList{}
 		if err := r.List(ctx, others, client.InNamespace(llmSvc.Namespace)); err != nil {
@@ -354,6 +373,14 @@ func (r *LLMISVCReconciler) expectedHTTPRoute(ctx context.Context, llmSvc *v1alp
 	if llmSvc.Spec.Router != nil && llmSvc.Spec.Router.Route != nil && llmSvc.Spec.Router.Route.HTTP.HasSpec() {
 		httpRoute.Spec = *llmSvc.Spec.Router.Route.HTTP.Spec.DeepCopy()
 
+		// The route preset ships modality rules for the omni runtime. Strip
+		// them for every other runtime so they do not consume the Gateway API
+		// rule and match caps that LoRA adapter expansion needs; this runs
+		// before the expansion so modality matches are not duplicated first.
+		if !isOmniRuntime(llmSvc.Spec.Runtime) {
+			httpRoute.Spec.Rules = stripModalityRouteRules(httpRoute.Spec.Rules)
+		}
+
 		if r.isModelBasedRoutingEnabled(ctx, llmSvc, cfg) {
 			if err := applyLoRAModelRouting(httpRoute.Spec.Rules, llmSvc, cfg); err != nil {
 				return httpRoute, err
@@ -363,6 +390,10 @@ func (r *LLMISVCReconciler) expectedHTTPRoute(ctx context.Context, llmSvc *v1alp
 				httpRoute.Spec.Rules,
 				cfg.ModelBasedRoutingHeaderName,
 			)
+		}
+
+		if err := applyRouteRuleNaming(httpRoute.Spec.Rules, llmSvc, cfg); err != nil {
+			return httpRoute, err
 		}
 	}
 
@@ -389,11 +420,13 @@ func (r *LLMISVCReconciler) expectedHTTPRoute(ctx context.Context, llmSvc *v1alp
 		infPoolV1Support = IsInferencePoolV1Supported(curr)
 	}
 
+	// Multiple target ports require v1 even before the gateway reports support.
+	// Single-port pools retain the migration path for older gateway controllers.
 	// Switch to v1 if:
 	// - Gateway accepted v1 (route using v1 and ResolvedRefs=True), OR
 	// - Gateway rejected v1alpha2 (route using v1alpha2 and ResolvedRefs=False/InvalidKind), OR
 	// - Already migrated (annotation exists - one-way lock)
-	if isMigrated || infPoolV1Support == metav1.ConditionTrue || infPoolV1Alpha2Support == metav1.ConditionFalse {
+	if inferencePoolRequiresV1(&llmSvc.Spec) || isMigrated || infPoolV1Support == metav1.ConditionTrue || infPoolV1Alpha2Support == metav1.ConditionFalse {
 		// Switch backendRef to v1 API group
 		for i := range httpRoute.Spec.Rules {
 			for j := range httpRoute.Spec.Rules[i].BackendRefs {
@@ -444,6 +477,7 @@ func (r *LLMISVCReconciler) updateRoutingStatus(ctx context.Context, llmSvc *v1a
 
 	if utils.GetForceStopRuntime(llmSvc) {
 		llmSvc.Status.Router = nil
+		llmSvc.Status.URL = nil
 		llmSvc.Status.Address = nil //nolint:staticcheck // retained for schema compatibility
 		llmSvc.Status.Addresses = nil
 		llmSvc.MarkHTTPRoutesNotReady("Stopped", "Service is stopped")
@@ -451,7 +485,30 @@ func (r *LLMISVCReconciler) updateRoutingStatus(ctx context.Context, llmSvc *v1a
 	}
 
 	if llmSvc.Spec.Router == nil || llmSvc.Spec.Router.Route == nil {
-		llmSvc.Status.Router = nil
+		// No KServe-managed or referenced HTTPRoute exists, so gateways cannot be
+		// discovered through route parentRefs. Resolve them from spec.router.gateway.refs
+		// instead: an external controller (Envoy AI Gateway, agentgateway, ...) attaches
+		// the InferencePool to that Gateway with its own route type, which KServe neither
+		// sees nor needs to understand.
+		specGateways, err := r.resolveSpecRefGateways(ctx, llmSvc)
+		if err != nil {
+			return nil, fmt.Errorf("failed to resolve referenced gateways: %w", err)
+		}
+
+		if len(specGateways) > 0 {
+			if llmSvc.Status.Router == nil {
+				llmSvc.Status.Router = &v1alpha2.RouterStatus{}
+			}
+			// No HTTPRoutes are listed for these gateways: the attaching route is
+			// owned by the gateway implementation and is not a KServe concern.
+			llmSvc.Status.Router.Gateways = observedGatewaysFromResolved(specGateways)
+			// A routing group is defined on the route, so none can exist here. Clear it
+			// explicitly now that status.router survives this path.
+			llmSvc.Status.Router.Group = nil
+		} else {
+			llmSvc.Status.Router = nil
+		}
+
 		urlFn := apis.HTTPS
 		statusCfg, err := r.loadConfig(ctx)
 		if err != nil {
@@ -460,6 +517,11 @@ func (r *LLMISVCReconciler) updateRoutingStatus(ctx context.Context, llmSvc *v1a
 		if !statusCfg.EnableTLS {
 			urlFn = apis.HTTP
 		}
+		// External URLs are deliberately not synthesized here: without the attaching
+		// route, the hostname and path it serves are unknowable, and a fabricated
+		// address is worse than none. A URL left from a route the service no longer has
+		// is cleared for the same reason.
+		llmSvc.Status.URL = nil
 		llmSvc.Status.Addresses = []v1alpha2.SourcedAddress{{
 			Addressable: duckv1.Addressable{
 				URL: urlFn(network.GetServiceHostname(
@@ -468,7 +530,8 @@ func (r *LLMISVCReconciler) updateRoutingStatus(ctx context.Context, llmSvc *v1a
 				)),
 			},
 		}}
-		return nil, nil
+		// Deduplicated only now: observed status above needs every ref's sectionName.
+		return uniqueResolvedGateways(specGateways), nil
 	}
 
 	cfg, err := r.loadConfig(ctx)
@@ -525,18 +588,9 @@ func (r *LLMISVCReconciler) updateRoutingStatus(ctx context.Context, llmSvc *v1a
 		llmSvc.Status.Addresses = append(llmSvc.Status.Addresses, SourcedAddress(ctx, d, llmSvc))
 	}
 
-	// Deduplicate resolved gateways for downstream condition evaluation.
-	seen := make(map[string]struct{})
-	deduped := allResolved[:0]
-	for _, gw := range allResolved {
-		key := gw.Gateway.Namespace + "/" + gw.Gateway.Name
-		if _, ok := seen[key]; !ok {
-			seen[key] = struct{}{}
-			deduped = append(deduped, gw)
-		}
-	}
-
-	return deduped, nil
+	// Only route parents, never spec.router.gateway.refs: a ref that parents no route
+	// never has the pool attached, and readiness waits on every gateway in this scope.
+	return uniqueResolvedGateways(allResolved), nil
 }
 
 // preferPathBasedURL selects the first URL whose path starts with
@@ -786,8 +840,14 @@ func (r *LLMISVCReconciler) EvaluateInferencePoolConditions(ctx context.Context,
 		return nil
 	}
 
-	// Resolve gateway identities once for pool parent matching.
+	// resolvedGWs comes from the HTTPRoute parentRefs when a route exists, and from
+	// spec.router.gateway.refs when none does.
 	gatewayKeys := resolvedGatewayKeys(resolvedGWs)
+	routeless := llmSvc.Spec.Router.Route == nil
+	var inScope map[types.NamespacedName]struct{}
+	if routeless {
+		inScope = gatewaySet(gatewayKeys)
+	}
 
 	// For referenced pools (external), only check that pool
 	if llmSvc.Spec.Router.Scheduler.Pool != nil && llmSvc.Spec.Router.Scheduler.Pool.Ref != nil && llmSvc.Spec.Router.Scheduler.Pool.Ref.Name != "" {
@@ -812,6 +872,10 @@ func (r *LLMISVCReconciler) EvaluateInferencePoolConditions(ctx context.Context,
 				Name:  gwapiv1.ObjectName(pickerRef.Name),
 			},
 		)
+		if routeless {
+			evaluateRoutelessPool(ctx, llmSvc, curr.Namespace, curr.Name, v1PoolParents(curr, inScope))
+			return nil
+		}
 		return r.evaluateInferencePoolCondition(ctx, llmSvc, curr, gatewayKeys)
 	}
 
@@ -826,12 +890,51 @@ func (r *LLMISVCReconciler) EvaluateInferencePoolConditions(ctx context.Context,
 	// stale parent entries from previously-referenced gateways can block readiness.
 	v1Pool := &igwapi.InferencePool{}
 	v1Err := r.Get(ctx, types.NamespacedName{Namespace: poolNamespace, Name: poolName}, v1Pool)
-	v1Ready := v1Err == nil && IsInferencePoolReadyForGateways(v1Pool, gatewayKeys)
+	var v1Parents []poolParent
+	v1Ready := false
+	switch {
+	case v1Err != nil:
+	case routeless:
+		v1Parents = v1PoolParents(v1Pool, inScope)
+		v1Ready = allAccepted(v1Parents)
+	default:
+		v1Ready = IsInferencePoolReadyForGateways(v1Pool, gatewayKeys)
+	}
+
+	// A ready legacy pool cannot establish readiness for multiple target ports.
+	// It may remain from an earlier single-port configuration of this service.
+	if inferencePoolRequiresV1(&llmSvc.Spec) {
+		setRoutingPoolStatus(llmSvc,
+			gwapiv1.ObjectReference{Group: gwapiv1.Group(constants.InferencePoolV1APIGroupName), Kind: "InferencePool", Name: gwapiv1.ObjectName(poolName)},
+			gwapiv1.ObjectReference{Group: "", Kind: "Service", Name: gwapiv1.ObjectName(llmSvc.Spec.Router.EPPServiceName(llmSvc))},
+		)
+		if v1Err != nil {
+			llmSvc.MarkInferencePoolNotReady("InferencePoolFetchError", "Failed to fetch v1 Inference Pool %s/%s: %v", poolNamespace, poolName, v1Err)
+			if apierrors.IsNotFound(v1Err) {
+				return nil
+			}
+			return fmt.Errorf("failed to fetch v1 Inference Pool %s/%s: %w", poolNamespace, poolName, v1Err)
+		}
+		if routeless {
+			evaluateRoutelessPool(ctx, llmSvc, poolNamespace, poolName, v1Parents)
+			return nil
+		}
+		return r.evaluateInferencePoolCondition(ctx, llmSvc, v1Pool, gatewayKeys)
+	}
 
 	// Check v1alpha2 pool - treat CRD-not-installed as "version unavailable" (not an error)
 	v1alpha2Pool := &igwapiv1alpha2.InferencePool{}
 	v1alpha2Err := r.Get(ctx, types.NamespacedName{Namespace: poolNamespace, Name: poolName}, v1alpha2Pool)
-	v1alpha2Ready := v1alpha2Err == nil && IsInferencePoolV1Alpha2ReadyForGateways(v1alpha2Pool, gatewayKeys)
+	var v1alpha2Parents []poolParent
+	v1alpha2Ready := false
+	switch {
+	case v1alpha2Err != nil:
+	case routeless:
+		v1alpha2Parents = v1alpha2PoolParents(v1alpha2Pool, inScope)
+		v1alpha2Ready = allAccepted(v1alpha2Parents)
+	default:
+		v1alpha2Ready = IsInferencePoolV1Alpha2ReadyForGateways(v1alpha2Pool, gatewayKeys)
+	}
 
 	// Record the pool and EPP service refs in status - the pool name is deterministic
 	// regardless of whether the pool is ready or even exists yet.
@@ -863,6 +966,12 @@ func (r *LLMISVCReconciler) EvaluateInferencePoolConditions(ctx context.Context,
 		"v1alpha2Ready", v1alpha2Ready,
 		"v1alpha2Err", v1alpha2Err,
 	)
+
+	// Both copies, since a gateway may serve either one.
+	if routeless && (v1Err == nil || v1alpha2Err == nil) {
+		evaluateRoutelessPool(ctx, llmSvc, poolNamespace, poolName, v1Parents, v1alpha2Parents)
+		return nil
+	}
 
 	// If at least one is ready, mark as ready
 	if v1Ready || v1alpha2Ready {
@@ -921,6 +1030,43 @@ func (r *LLMISVCReconciler) EvaluateInferencePoolConditions(ctx context.Context,
 	return err
 }
 
+// evaluateRoutelessPool sets InferencePoolReady for a service with no route from the parent
+// entries the given pool copies hold for gateways in spec.router.gateway.refs. A ref counts once
+// a copy lists it, since the external route that attaches the pool is invisible to KServe.
+//
+// With no refs the condition is left unset, so a pool that no gateway attaches, or that a
+// gateway rejects, still reads Ready=True (#6694).
+func evaluateRoutelessPool(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, namespace, name string, copies ...[]poolParent) {
+	if !llmSvc.Spec.Router.Gateway.HasRefs() {
+		llmSvc.MarkInferencePoolReadyUnset()
+		return
+	}
+
+	p, listed := decidingParent(copies...)
+	if !listed {
+		llmSvc.MarkInferencePoolNotReady("WaitingForGateway",
+			"Inference Pool %s/%s exists but no Gateway controller has accepted it yet", namespace, name)
+		return
+	}
+
+	switch p.verdict {
+	case poolAccepted:
+		llmSvc.MarkInferencePoolReady()
+		log.FromContext(ctx).V(2).Info("Inference Pool is ready", "pool", namespace+"/"+name)
+	case poolPending:
+		llmSvc.MarkInferencePoolNotReady("InferencePoolNotReady",
+			"Gateway %s has not set Accepted on Inference Pool %s/%s (%s) yet", p.gateway, namespace, name, p.group)
+	case poolStale:
+		llmSvc.MarkInferencePoolNotReady("InferencePoolNotReady",
+			"Gateway %s last accepted Inference Pool %s/%s (%s) at generation %d, which is no longer current",
+			p.gateway, namespace, name, p.group, p.detail.ObservedGeneration)
+	case poolRejected:
+		llmSvc.MarkInferencePoolNotReady("InferencePoolNotReady",
+			"Gateway %s on Inference Pool %s/%s (%s): %v=%#v (reason %q, message %q)",
+			p.gateway, namespace, name, p.group, p.detail.Type, p.detail.Status, p.detail.Reason, p.detail.Message)
+	}
+}
+
 // evaluateInferencePoolCondition evaluates a single v1 InferencePool and updates the condition.
 // Only pool parents matching the given gateway keys are considered.
 func (r *LLMISVCReconciler) evaluateInferencePoolCondition(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, curr *igwapi.InferencePool, gateways []types.NamespacedName) error {
@@ -961,6 +1107,64 @@ func (r *LLMISVCReconciler) evaluateInferencePoolCondition(ctx context.Context, 
 	llmSvc.MarkInferencePoolReady()
 	log.FromContext(ctx).V(2).Info("Inference Pool is ready", "pool", curr)
 	return nil
+}
+
+// observedGatewaysFromResolved builds observed status for gateways no KServe-managed
+// HTTPRoute binds, one entry per Gateway with its listeners merged. HTTPRoutes is left
+// empty because the attaching route belongs to the gateway implementation. A ref without
+// sectionName covers every listener, so it leaves Listeners nil whatever is pinned beside it.
+func observedGatewaysFromResolved(resolved []ResolvedGateway) []v1alpha2.ObservedGateway {
+	if len(resolved) == 0 {
+		return nil
+	}
+
+	type gatewayListeners struct {
+		pinned []gwapiv1.SectionName
+		all    bool
+	}
+
+	byGateway := make(map[types.NamespacedName]*gatewayListeners, len(resolved))
+	for _, rg := range resolved {
+		key := types.NamespacedName{Namespace: rg.Gateway.Namespace, Name: rg.Gateway.Name}
+		gl, ok := byGateway[key]
+		if !ok {
+			gl = &gatewayListeners{}
+			byGateway[key] = gl
+		}
+		if rg.ParentRef.SectionName == nil {
+			gl.all = true
+			continue
+		}
+		gl.pinned = append(gl.pinned, *rg.ParentRef.SectionName)
+	}
+
+	observed := make([]v1alpha2.ObservedGateway, 0, len(byGateway))
+	for key, gl := range byGateway {
+		var listeners []gwapiv1.SectionName
+		if !gl.all {
+			slices.Sort(gl.pinned)
+			listeners = slices.Compact(gl.pinned)
+		}
+
+		observed = append(observed, v1alpha2.ObservedGateway{
+			ObjectReference: gwapiv1.ObjectReference{
+				Group:     gwapiv1.Group(gwapiv1.GroupName),
+				Kind:      "Gateway",
+				Name:      gwapiv1.ObjectName(key.Name),
+				Namespace: ptr.To(gwapiv1.Namespace(key.Namespace)),
+			},
+			Listeners: listeners,
+		})
+	}
+
+	slices.SortFunc(observed, func(a, b v1alpha2.ObservedGateway) int {
+		if c := cmp.Compare(string(ptr.Deref(a.Namespace, "")), string(ptr.Deref(b.Namespace, ""))); c != 0 {
+			return c
+		}
+		return cmp.Compare(string(a.Name), string(b.Name))
+	})
+
+	return observed
 }
 
 // BuildObservedGateways constructs the RouterStatus.Gateways slice from HTTPRoutes.

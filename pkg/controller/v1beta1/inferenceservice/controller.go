@@ -270,7 +270,7 @@ func (r *InferenceServiceReconciler) Reconcile(ctx context.Context, req ctrl.Req
 			if err := r.updateStatus(ctx, isvc, deploymentMode); err != nil {
 				r.Log.Error(err, "Error updating status when Knative mode rejected")
 			}
-			return reconcile.Result{Requeue: false}, reconcile.TerminalError(fmt.Errorf("the resolved deployment mode of InferenceService '%s' is Knative, but Knative Serving is not available", isvc.Name))
+			return reconcile.Result{}, reconcile.TerminalError(fmt.Errorf("the resolved deployment mode of InferenceService '%s' is Knative, but Knative Serving is not available", isvc.Name))
 		}
 
 		// Retrieve the allow-zero-initial-scale value from the knative autoscaler configuration.
@@ -686,6 +686,15 @@ func (r *InferenceServiceReconciler) SetupWithManager(mgr ctrl.Manager, deployCo
 		}
 		return nil
 	}); err != nil {
+		return err
+	}
+
+	// The ServingRuntime validating webhook lists ServingRuntimes on every
+	// (pod) replica with failurePolicy: Fail, but webhook servers start
+	// serving before leader election. Register the informer immediately so
+	// strict-cache reads in the webhook do not fail with "not cached" on
+	// secondary replicas. This is idempotent with the controller watch below.
+	if _, err := mgr.GetCache().GetInformer(ctx, &v1alpha1.ServingRuntime{}); err != nil {
 		return err
 	}
 

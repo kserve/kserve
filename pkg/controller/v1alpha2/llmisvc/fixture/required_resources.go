@@ -180,11 +180,6 @@ func InferenceServiceCfgMapWithUrlScheme(ns, urlScheme string) *corev1.ConfigMap
 					"s3SecretAccessKeyName": "AWS_SECRET_ACCESS_KEY"
 				}
 			}`,
-		"autoscaling-wva-controller-config": `{
-				"prometheus": {
-					"url": "http://prometheus.monitoring:9090"
-				}
-			}`,
 	} // #nosec G101
 	configMap := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
@@ -202,7 +197,10 @@ func InferenceServiceCfgMapWithUrlScheme(ns, urlScheme string) *corev1.ConfigMap
 func SharedConfigPresets(ns string) []*v1alpha2.LLMInferenceServiceConfig {
 	configDir := filepath.Join(testing.ProjectRoot(), "config", "llmisvcconfig")
 	var configs []*v1alpha2.LLMInferenceServiceConfig
-	err := filepath.Walk(configDir, func(path string, info os.FileInfo, err error) error {
+	root, err := os.OpenRoot(configDir)
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	defer root.Close()
+	err = filepath.Walk(configDir, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
@@ -210,7 +208,11 @@ func SharedConfigPresets(ns string) []*v1alpha2.LLMInferenceServiceConfig {
 			return nil
 		}
 
-		data, err := os.ReadFile(filepath.Clean(path))
+		relPath, err := filepath.Rel(configDir, path)
+		if err != nil {
+			return err
+		}
+		data, err := root.ReadFile(relPath)
 		if err != nil {
 			return err
 		}

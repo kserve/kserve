@@ -1,11 +1,12 @@
 # Build the inference qpext binary
-FROM golang:1.26.8 AS deps
+FROM golang:1.27.4 AS deps
 
 WORKDIR /go/src/github.com/kserve/kserve/qpext
 COPY qpext/go.mod  go.mod
 COPY qpext/go.sum  go.sum
 RUN --mount=type=cache,target=/go/pkg/mod \
-    go mod download
+    # Retry once: the module proxy resets streams mid-download, and go sets no timeout of its own.
+    timeout -v 300 go mod download || timeout -v 300 go mod download
 
 # ---- Build stage (parallel with license on BuildKit) ----
 FROM deps AS builder

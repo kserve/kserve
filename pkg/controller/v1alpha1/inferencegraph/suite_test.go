@@ -29,10 +29,13 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
 	"github.com/kserve/kserve/pkg/constants"
+	"github.com/kserve/kserve/pkg/controller/manageropts"
+	v1beta1controller "github.com/kserve/kserve/pkg/controller/v1beta1/inferenceservice"
 	pkgtest "github.com/kserve/kserve/pkg/testing"
 )
 
@@ -50,7 +53,19 @@ func TestAPIs(t *testing.T) {
 }
 
 var _ = BeforeSuite(func(ctx SpecContext) {
+	// Mirror the production manager wiring in cmd/manager/main.go: the
+	// Deployment/Service informer caches are scoped to objects carrying the
+	// KServe managed label, while reads for these types bypass the cache via
+	// NewClientOptions. This ensures the InferenceGraph controller tests
+	// exercise the same watch paths as production.
+	cacheOpts, err := v1beta1controller.NewCacheOptions()
+	Expect(err).ToNot(HaveOccurred())
+
 	ctrlFunc := func(restCfg *rest.Config, mgr ctrl.Manager) error {
+		// Production shares the manager with the InferenceService controller.
+		if _, err := mgr.GetCache().GetInformer(context.Background(), &v1beta1.InferenceService{}, cache.BlockUntilSynced(false)); err != nil {
+			return err
+		}
 		clientset, err := kubernetes.NewForConfig(restCfg)
 		if err != nil {
 			return err
@@ -75,6 +90,13 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 
 	envTest := pkgtest.NewEnvTest().
 		WithControllers(ctrlFunc).
+		WithManagerOptions(func(opts *ctrl.Options, cfg *rest.Config) {
+			opts.Cache = cacheOpts
+			clientOpts, err := v1beta1controller.NewClientOptions(cfg)
+			Expect(err).NotTo(HaveOccurred())
+			opts.Client = clientOpts
+			Expect(manageropts.Apply(opts, v1beta1controller.PlatformOptions(cfg)...)).To(Succeed())
+		}).
 		// The suite manager/webhook must outlive BeforeSuite node context.
 		Start(context.Background())
 
