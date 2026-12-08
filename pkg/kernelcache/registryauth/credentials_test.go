@@ -137,13 +137,19 @@ func TestNoAuthDoesNotAccessKubernetes(t *testing.T) {
 	require.Empty(t, client.Actions())
 }
 
-func TestExtractPodAccessIsPodBoundAndPodScoped(t *testing.T) {
+// extractAccessName is the access Secret name the webhook records on an
+// extract Pod.
+const extractAccessName = "mcv-registry-consumer"
+
+func TestExtractPodAccessIsSecretBoundAndPodScoped(t *testing.T) {
 	ctx := context.Background()
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: "consumer", Namespace: "team", UID: types.UID("consumer-uid"),
-			Annotations: map[string]string{AccessSecretAnnotation: "mcv-registry-consumer"},
+			Annotations: map[string]string{AccessSecretAnnotation: extractAccessName},
 		},
+		// The workload keeps its own ServiceAccount; the pull identity is separate.
+		Spec: corev1.PodSpec{ServiceAccountName: "default"},
 	}
 	client := fake.NewSimpleClientset(pod)
 	// The fake clientset does not assign UIDs on create.
@@ -157,10 +163,12 @@ func TestExtractPodAccessIsPodBoundAndPodScoped(t *testing.T) {
 		req := action.(clienttesting.CreateAction).GetObject().(*authenticationv1.TokenRequest)
 		require.Equal(t, ExtractPullServiceAccountName, action.(clienttesting.CreateActionImpl).Name)
 		require.Equal(t, int64(600), *req.Spec.ExpirationSeconds)
+		// The API server rejects a token bound to a Pod that runs as a different
+		// ServiceAccount, so the token must be bound to the Pod-owned Secret.
 		require.NotNil(t, req.Spec.BoundObjectRef)
-		require.Equal(t, "Pod", req.Spec.BoundObjectRef.Kind)
-		require.Equal(t, pod.Name, req.Spec.BoundObjectRef.Name)
-		require.Equal(t, pod.UID, req.Spec.BoundObjectRef.UID)
+		require.Equal(t, "Secret", req.Spec.BoundObjectRef.Kind)
+		require.Equal(t, extractAccessName, req.Spec.BoundObjectRef.Name)
+		require.Equal(t, types.UID("extract-secret-uid"), req.Spec.BoundObjectRef.UID)
 		requests++
 		return true, &authenticationv1.TokenRequest{Status: authenticationv1.TokenRequestStatus{
 			Token: "pull-token", ExpirationTimestamp: metav1.NewTime(time.Now().Add(10 * time.Minute)),
@@ -178,7 +186,7 @@ func TestExtractPodAccessIsPodBoundAndPodScoped(t *testing.T) {
 
 	secret, err := manager.IssueForExtractPod(ctx, pod, cfg, 0)
 	require.NoError(t, err)
-	require.Equal(t, "mcv-registry-consumer", secret.Name)
+	require.Equal(t, extractAccessName, secret.Name)
 	require.Equal(t, "true", secret.Labels[ExtractPullLabel])
 	owner := metav1.GetControllerOf(secret)
 	require.NotNil(t, owner)

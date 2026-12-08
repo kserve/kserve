@@ -20,12 +20,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -33,7 +36,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
+	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
 	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
+	"github.com/kserve/kserve/pkg/constants"
 	kernelcacheconfig "github.com/kserve/kserve/pkg/kernelcache/config"
 	"github.com/kserve/kserve/pkg/kernelcache/registryauth"
 	"github.com/kserve/kserve/pkg/kernelcache/reporter"
@@ -85,6 +90,15 @@ func (r *KernelCacheExtractPullAccessReconciler) Reconcile(ctx context.Context, 
 		// credentials, so no pull access Secret is needed.
 		return ctrl.Result{}, registryauth.RevokeExtractPull(ctx, r.Client, pod.Namespace, pod.Name, pod.UID)
 	}
+	eligible, err := extractPullEligible(ctx, r.reader(), pod, cfg)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !eligible {
+		// The annotation and init container are user-writable, so they alone
+		// must not create the namespace pull identity or issue a token.
+		return ctrl.Result{}, registryauth.RevokeExtractPull(ctx, r.Client, pod.Namespace, pod.Name, pod.UID)
+	}
 	if r.Clientset == nil {
 		return ctrl.Result{}, errors.New("kernelcache extract pull access requires a Kubernetes clientset")
 	}
@@ -112,6 +126,74 @@ func (r *KernelCacheExtractPullAccessReconciler) reader() client.Reader {
 func isExtractPullPod(pod *corev1.Pod) bool {
 	return pod != nil && pod.Annotations[registryauth.AccessSecretAnnotation] != "" &&
 		findInitContainer(pod.Spec.InitContainers, "kernel-cache-extractor")
+}
+
+// extractPullEligible reports whether the Pod is an extract consumer the
+// controller trusts with registry pull access: it records a KernelCache in its
+// own namespace that resolves to the extract mount type, and it belongs to a
+// Deployment-backed InferenceService or LLMInferenceService through verified
+// controller references, as capture Pods do.
+func extractPullEligible(ctx context.Context, reader client.Reader, pod *corev1.Pod, cfg *v1beta1.KernelCacheConfig) (bool, error) {
+	namespace, name, found := strings.Cut(pod.Annotations[constants.KernelCacheUsageAnnotationKey], "/")
+	if !found || namespace != pod.Namespace || name == "" {
+		return false, nil
+	}
+	cache := &v1alpha1.KernelCache{}
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, cache); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	if v1alpha1.ResolveKernelCacheMountType(cache.Spec.MountType, cfg.DefaultMountType) != v1alpha1.KernelCacheMountTypeExtract {
+		return false, nil
+	}
+	return controlledByServingWorkload(ctx, reader, pod)
+}
+
+// controlledByServingWorkload follows the Pod's controller references through
+// its ReplicaSet and Deployment to an InferenceService or LLMInferenceService,
+// checking that each owner exists with the referenced UID.
+func controlledByServingWorkload(ctx context.Context, reader client.Reader, pod *corev1.Pod) (bool, error) {
+	replicaSetRef := metav1.GetControllerOf(pod)
+	if replicaSetRef == nil || replicaSetRef.APIVersion != appsv1.SchemeGroupVersion.String() || replicaSetRef.Kind != "ReplicaSet" {
+		return false, nil
+	}
+	replicaSet := &appsv1.ReplicaSet{}
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: pod.Namespace, Name: replicaSetRef.Name}, replicaSet); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	if replicaSet.UID != replicaSetRef.UID {
+		return false, nil
+	}
+	deploymentRef := metav1.GetControllerOf(replicaSet)
+	if deploymentRef == nil || deploymentRef.APIVersion != appsv1.SchemeGroupVersion.String() || deploymentRef.Kind != "Deployment" {
+		return false, nil
+	}
+	deployment := &appsv1.Deployment{}
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: pod.Namespace, Name: deploymentRef.Name}, deployment); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	if deployment.UID != deploymentRef.UID {
+		return false, nil
+	}
+	workloadRef := metav1.GetControllerOf(deployment)
+	if workloadRef == nil || workloadRef.Name == "" || workloadRef.UID == "" {
+		return false, nil
+	}
+	if workloadRef.Kind != "InferenceService" && workloadRef.Kind != "LLMInferenceService" {
+		return false, nil
+	}
+	groupVersion, err := schema.ParseGroupVersion(workloadRef.APIVersion)
+	if err != nil {
+		return false, fmt.Errorf("parse workload owner API version %q: %w", workloadRef.APIVersion, err)
+	}
+	if groupVersion.Group != constants.KServeAPIGroupName {
+		return false, nil
+	}
+	workload := &metav1.PartialObjectMetadata{}
+	workload.SetGroupVersionKind(groupVersion.WithKind(workloadRef.Kind))
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: pod.Namespace, Name: workloadRef.Name}, workload); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	return workload.UID == workloadRef.UID, nil
 }
 
 func findInitContainer(containers []corev1.Container, name string) bool {

@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -33,17 +34,19 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	controllerfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
+	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
 	"github.com/kserve/kserve/pkg/constants"
 	"github.com/kserve/kserve/pkg/kernelcache/registryauth"
 )
 
-const extractPullTestSecret = "mcv-registry-consumer"
+const extractPullTestAccessName = "mcv-registry-consumer"
 
-func extractPullTestConfigMap(authType string) *corev1.ConfigMap {
+func extractPullTestConfigMap() *corev1.ConfigMap {
 	return &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: constants.InferenceServiceConfigMapName, Namespace: constants.KServeNamespace},
 		Data: map[string]string{
-			"kernelcache": `{"enabled":true,"registry":{"endpoint":"registry.example:5000","auth":{"type":"` + authType + `",` +
+			"kernelcache": `{"enabled":true,"registry":{"endpoint":"registry.example:5000","auth":{"type":"serviceAccountToken",` +
 				`"pushRoleRef":{"kind":"ClusterRole","name":"registry-pusher"},"pullRoleRef":{"kind":"ClusterRole","name":"registry-puller"}}}}`,
 		},
 	}
@@ -53,7 +56,12 @@ func extractPullTestPod() *corev1.Pod {
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: "consumer", Namespace: "team", UID: types.UID("consumer-uid"),
-			Annotations: map[string]string{registryauth.AccessSecretAnnotation: extractPullTestSecret},
+			Annotations: map[string]string{
+				registryauth.AccessSecretAnnotation:     extractPullTestAccessName,
+				constants.KernelCacheUsageAnnotationKey: "team/consumer-cache",
+			},
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(
+				&metav1.ObjectMeta{Name: "consumer-predictor-abc", UID: "rs-uid"}, appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))},
 		},
 		Spec: corev1.PodSpec{
 			InitContainers: []corev1.Container{{Name: "kernel-cache-extractor"}},
@@ -62,10 +70,29 @@ func extractPullTestPod() *corev1.Pod {
 	}
 }
 
+// extractPullTestWorkload returns the extract KernelCache the Pod records and
+// the InferenceService -> Deployment -> ReplicaSet chain that controls it.
+func extractPullTestWorkload() []client.Object {
+	isvc := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Name: "consumer", Namespace: "team", UID: "isvc-uid"}}
+	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+		Name: "consumer-predictor", Namespace: "team", UID: "deployment-uid",
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(isvc, v1beta1.SchemeGroupVersion.WithKind("InferenceService"))},
+	}}
+	replicaSet := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{
+		Name: "consumer-predictor-abc", Namespace: "team", UID: "rs-uid",
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(deployment, appsv1.SchemeGroupVersion.WithKind("Deployment"))},
+	}}
+	cache := &v1alpha1.KernelCache{
+		ObjectMeta: metav1.ObjectMeta{Name: "consumer-cache", Namespace: "team"},
+		Spec:       v1alpha1.KernelCacheSpec{MountType: v1alpha1.KernelCacheMountTypeExtract},
+	}
+	return []client.Object{isvc, deployment, replicaSet, cache}
+}
+
 func extractPullTestScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
 	scheme := runtime.NewScheme()
-	for _, addToScheme := range []func(*runtime.Scheme) error{corev1.AddToScheme, rbacv1.AddToScheme} {
+	for _, addToScheme := range []func(*runtime.Scheme) error{corev1.AddToScheme, rbacv1.AddToScheme, appsv1.AddToScheme, v1alpha1.AddToScheme, v1beta1.AddToScheme} {
 		if err := addToScheme(scheme); err != nil {
 			t.Fatal(err)
 		}
@@ -82,8 +109,11 @@ func extractPullTokenReactor(t *testing.T, pod *corev1.Pod, bound *int) clientte
 		if action.(clienttesting.CreateActionImpl).Name != registryauth.ExtractPullServiceAccountName {
 			t.Errorf("token requested for %q", action.(clienttesting.CreateActionImpl).Name)
 		}
-		if req.Spec.BoundObjectRef == nil || req.Spec.BoundObjectRef.Kind != "Pod" || req.Spec.BoundObjectRef.UID != pod.UID {
-			t.Errorf("token is not bound to the extract Pod: %#v", req.Spec.BoundObjectRef)
+		// The API server rejects a token bound to a Pod running as another
+		// ServiceAccount, so the token is bound to the Pod-owned access Secret.
+		if req.Spec.BoundObjectRef == nil || req.Spec.BoundObjectRef.Kind != "Secret" ||
+			req.Spec.BoundObjectRef.Name != extractPullTestAccessName || req.Spec.BoundObjectRef.UID != "extract-secret-uid" {
+			t.Errorf("token is not bound to the access Secret of Pod %s: %#v", pod.Name, req.Spec.BoundObjectRef)
 		}
 		if req.Spec.ExpirationSeconds == nil || *req.Spec.ExpirationSeconds != 600 {
 			t.Errorf("unexpected token ttl: %v", req.Spec.ExpirationSeconds)
@@ -98,8 +128,8 @@ func extractPullTokenReactor(t *testing.T, pod *corev1.Pod, bound *int) clientte
 func TestExtractPullAccessReconcilerCreatesPodScopedSecretAndIdentity(t *testing.T) {
 	scheme := extractPullTestScheme(t)
 	pod := extractPullTestPod()
-	configMap := extractPullTestConfigMap("serviceAccountToken")
-	k8sClient := controllerfake.NewClientBuilder().WithScheme(scheme).WithObjects(pod, configMap).Build()
+	configMap := extractPullTestConfigMap()
+	k8sClient := controllerfake.NewClientBuilder().WithScheme(scheme).WithObjects(pod, configMap).WithObjects(extractPullTestWorkload()...).Build()
 	clientset := fake.NewSimpleClientset(pod.DeepCopy())
 	clientset.PrependReactor("create", "secrets", func(action clienttesting.Action) (bool, runtime.Object, error) {
 		action.(clienttesting.CreateAction).GetObject().(*corev1.Secret).UID = types.UID("extract-secret-uid")
@@ -120,10 +150,10 @@ func TestExtractPullAccessReconcilerCreatesPodScopedSecretAndIdentity(t *testing
 		t.Fatalf("expected requeue after half the 600s ttl, got %s", result.RequeueAfter)
 	}
 	if tokens != 1 {
-		t.Fatalf("expected one Pod-bound token request, got %d", tokens)
+		t.Fatalf("expected one Secret-bound token request, got %d", tokens)
 	}
 
-	secret, err := clientset.CoreV1().Secrets(pod.Namespace).Get(t.Context(), extractPullTestSecret, metav1.GetOptions{})
+	secret, err := clientset.CoreV1().Secrets(pod.Namespace).Get(t.Context(), extractPullTestAccessName, metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +189,7 @@ func TestExtractPullAccessReconcilerCreatesPodScopedSecretAndIdentity(t *testing
 func extractPullOwnedSecret(pod *corev1.Pod) *corev1.Secret {
 	owner := metav1.NewControllerRef(pod, corev1.SchemeGroupVersion.WithKind("Pod"))
 	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
-		Name: extractPullTestSecret, Namespace: pod.Namespace,
+		Name: extractPullTestAccessName, Namespace: pod.Namespace,
 		Labels:          map[string]string{registryauth.ManagedLabel: "true", registryauth.ExtractPullLabel: "true"},
 		OwnerReferences: []metav1.OwnerReference{*owner},
 	}}
@@ -169,7 +199,7 @@ func TestExtractPullAccessReconcilerRemovesSecretWhenPodIsGone(t *testing.T) {
 	scheme := extractPullTestScheme(t)
 	pod := extractPullTestPod()
 	secret := extractPullOwnedSecret(pod)
-	k8sClient := controllerfake.NewClientBuilder().WithScheme(scheme).WithObjects(secret, extractPullTestConfigMap("serviceAccountToken")).Build()
+	k8sClient := controllerfake.NewClientBuilder().WithScheme(scheme).WithObjects(secret, extractPullTestConfigMap()).Build()
 	reconciler := &KernelCacheExtractPullAccessReconciler{Client: k8sClient}
 
 	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pod)}); err != nil {
@@ -187,7 +217,7 @@ func TestExtractPullAccessReconcilerRemovesSecretWhenPodIsTerminating(t *testing
 	pod.DeletionTimestamp = &now
 	pod.Finalizers = []string{"example.com/hold"}
 	secret := extractPullOwnedSecret(pod)
-	k8sClient := controllerfake.NewClientBuilder().WithScheme(scheme).WithObjects(pod, secret, extractPullTestConfigMap("serviceAccountToken")).Build()
+	k8sClient := controllerfake.NewClientBuilder().WithScheme(scheme).WithObjects(pod, secret, extractPullTestConfigMap()).Build()
 	reconciler := &KernelCacheExtractPullAccessReconciler{Client: k8sClient}
 
 	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pod)}); err != nil {
@@ -205,7 +235,7 @@ func TestExtractPullAccessReconcilerIgnoresCapturePods(t *testing.T) {
 	pod.Spec.Containers = append(pod.Spec.Containers, corev1.Container{Name: "mcv"})
 	secret := extractPullOwnedSecret(pod)
 	secret.Labels = map[string]string{registryauth.ManagedLabel: "true"}
-	k8sClient := controllerfake.NewClientBuilder().WithScheme(scheme).WithObjects(pod, extractPullTestConfigMap("serviceAccountToken")).Build()
+	k8sClient := controllerfake.NewClientBuilder().WithScheme(scheme).WithObjects(pod, extractPullTestConfigMap()).Build()
 	reconciler := &KernelCacheExtractPullAccessReconciler{Client: k8sClient}
 
 	if isExtractPullPod(pod) {
@@ -220,5 +250,88 @@ func TestExtractPullAccessReconcilerIgnoresCapturePods(t *testing.T) {
 	}
 	if len(serviceAccounts.Items) != 0 {
 		t.Fatalf("expected no extract pull identity for a capture Pod, got %d ServiceAccounts", len(serviceAccounts.Items))
+	}
+}
+
+// An ordinary Pod can carry the access annotation and an init container named
+// kernel-cache-extractor. Without a verified serving workload and a recorded
+// extract KernelCache, it must not get the namespace pull identity or a token.
+func TestExtractPullAccessReconcilerIgnoresUntrustedPods(t *testing.T) {
+	for name, tc := range map[string]struct {
+		mutate  func(pod *corev1.Pod, objects []client.Object) []client.Object
+		removes bool
+	}{
+		"no controller": {mutate: func(pod *corev1.Pod, objects []client.Object) []client.Object {
+			pod.OwnerReferences = nil
+			return objects
+		}},
+		"replicaset uid mismatch": {mutate: func(pod *corev1.Pod, objects []client.Object) []client.Object {
+			pod.OwnerReferences[0].UID = "other-rs-uid"
+			return objects
+		}},
+		"deployment not owned by a serving workload": {mutate: func(pod *corev1.Pod, objects []client.Object) []client.Object {
+			objects[1].SetOwnerReferences(nil)
+			return objects
+		}},
+		"inference service gone": {mutate: func(pod *corev1.Pod, objects []client.Object) []client.Object {
+			return objects[1:]
+		}},
+		"no kernel cache usage": {mutate: func(pod *corev1.Pod, objects []client.Object) []client.Object {
+			delete(pod.Annotations, constants.KernelCacheUsageAnnotationKey)
+			return objects
+		}},
+		"kernel cache in another namespace": {mutate: func(pod *corev1.Pod, objects []client.Object) []client.Object {
+			pod.Annotations[constants.KernelCacheUsageAnnotationKey] = "other/consumer-cache"
+			return objects
+		}},
+		"kernel cache uses the oci mount type": {mutate: func(pod *corev1.Pod, objects []client.Object) []client.Object {
+			objects[3].(*v1alpha1.KernelCache).Spec.MountType = v1alpha1.KernelCacheMountTypeOCI
+			return objects
+		}},
+		"leftover access secret is removed": {removes: true, mutate: func(pod *corev1.Pod, objects []client.Object) []client.Object {
+			pod.OwnerReferences = nil
+			return append(objects, extractPullOwnedSecret(pod))
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			scheme := extractPullTestScheme(t)
+			pod := extractPullTestPod()
+			objects := tc.mutate(pod, extractPullTestWorkload())
+			k8sClient := controllerfake.NewClientBuilder().WithScheme(scheme).
+				WithObjects(pod, extractPullTestConfigMap()).WithObjects(objects...).Build()
+			clientset := fake.NewSimpleClientset(pod.DeepCopy())
+			tokens := 0
+			clientset.PrependReactor("create", "serviceaccounts", extractPullTokenReactor(t, pod, &tokens))
+			reconciler := &KernelCacheExtractPullAccessReconciler{
+				Client: k8sClient, Clientset: clientset,
+				OperatorNamespace: constants.KServeNamespace, OperatorServiceAccount: "kserve-localmodel-controller-manager",
+			}
+
+			if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pod)}); err != nil {
+				t.Fatal(err)
+			}
+			if tokens != 0 {
+				t.Fatalf("expected no token request for an untrusted Pod, got %d", tokens)
+			}
+			serviceAccounts := &corev1.ServiceAccountList{}
+			if err := k8sClient.List(t.Context(), serviceAccounts); err != nil {
+				t.Fatal(err)
+			}
+			bindings := &rbacv1.RoleBindingList{}
+			if err := k8sClient.List(t.Context(), bindings); err != nil {
+				t.Fatal(err)
+			}
+			if len(serviceAccounts.Items) != 0 || len(bindings.Items) != 0 {
+				t.Fatalf("expected no extract pull identity, got %d ServiceAccounts and %d RoleBindings", len(serviceAccounts.Items), len(bindings.Items))
+			}
+			if _, err := clientset.CoreV1().Secrets(pod.Namespace).Get(t.Context(), extractPullTestAccessName, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+				t.Fatalf("expected no access Secret to be minted, got %v", err)
+			}
+			if tc.removes {
+				if err := k8sClient.Get(t.Context(), client.ObjectKey{Namespace: pod.Namespace, Name: extractPullTestAccessName}, &corev1.Secret{}); !apierrors.IsNotFound(err) {
+					t.Fatalf("expected the leftover access Secret to be removed, got %v", err)
+				}
+			}
+		})
 	}
 }

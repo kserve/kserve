@@ -23,7 +23,6 @@ import (
 	"strings"
 	"time"
 
-	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -192,8 +191,11 @@ func (c *Credentials) IssueForExtractPod(ctx context.Context, pod *corev1.Pod, c
 		credential, err := provider.GetCredential(ctx, CredentialRequest{
 			Registry:           cfg.Endpoint,
 			ServiceAccountName: ExtractPullServiceAccountName,
-			Secret:             corev1.ObjectReference{APIVersion: "v1", Kind: "Secret", Namespace: current.Namespace, Name: current.Name, UID: current.UID},
-			BoundObject:        &authenticationv1.BoundObjectReference{Kind: "Pod", APIVersion: "v1", Name: live.Name, UID: live.UID},
+			// Bind the token to the Pod-owned Secret, as capture does. The API
+			// server rejects a Pod-bound token for a ServiceAccount the Pod does
+			// not run as, and the workload keeps its own ServiceAccount. Deleting
+			// the Secret, which happens with the Pod, invalidates the token.
+			Secret: corev1.ObjectReference{APIVersion: "v1", Kind: "Secret", Namespace: current.Namespace, Name: current.Name, UID: current.UID},
 		})
 		if err != nil {
 			return err
