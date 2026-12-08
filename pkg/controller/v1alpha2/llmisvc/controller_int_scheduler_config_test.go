@@ -214,6 +214,114 @@ schedulingProfiles:
 		})
 	})
 
+	Context("Unsafe ZMQ endpoint upgrade", func() {
+		It("keeps the old scheduler deployment and reports a terminal error", func(ctx SpecContext) {
+			svcName := "test-llm-unsafe-zmq-upgrade"
+			testNs := NewTestNamespace(ctx, envTest)
+
+			unsafeConfig := `
+apiVersion: llm-d.ai/v1alpha1
+kind: EndpointPickerConfig
+plugins:
+- type: precise-prefix-cache-producer
+  parameters:
+    kvEventsConfig:
+      zmqEndpoint: tcp://*:5557
+`
+
+			llmSvc := LLMInferenceService(svcName,
+				InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
+				WithModelURI("hf://facebook/opt-125m"),
+				WithManagedRoute(),
+				WithManagedGateway(),
+				WithManagedScheduler(),
+				WithSchedulerConfigInline(unsafeConfig),
+			)
+			llmSvc.Spec.Router.Scheduler.Annotations = map[string]string{
+				"app.kubernetes.io/version": "1.0.0",
+			}
+			llmSvc.Spec.Router.Scheduler.Template = &corev1.PodSpec{
+				Containers: []corev1.Container{{
+					Name:  "main",
+					Image: "ghcr.io/llm-d/llm-d-router-endpoint-picker:v1.0.0",
+					Ports: []corev1.ContainerPort{
+						{Name: "grpc", ContainerPort: 9002, Protocol: corev1.ProtocolTCP},
+						{Name: "grpc-health", ContainerPort: 9003, Protocol: corev1.ProtocolTCP},
+						{Name: "metrics", ContainerPort: 9090, Protocol: corev1.ProtocolTCP},
+					},
+				}},
+			}
+
+			Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
+			defer func() {
+				testNs.DeleteAndWait(ctx, llmSvc)
+			}()
+
+			deployment := &appsv1.Deployment{}
+			deploymentKey := types.NamespacedName{
+				Name:      kmeta.ChildName(svcName, "-kserve-router-scheduler"),
+				Namespace: testNs.Name,
+			}
+			Eventually(func(ctx context.Context) error {
+				return envTest.Get(ctx, deploymentKey, deployment)
+			}).WithContext(ctx).Should(Succeed())
+			oldImage := deployment.Spec.Template.Spec.Containers[0].Image
+
+			Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				current := &v1alpha2.LLMInferenceService{}
+				if err := envTest.Get(ctx, types.NamespacedName{Name: svcName, Namespace: testNs.Name}, current); err != nil {
+					return err
+				}
+				current.Spec.Router.Scheduler.Annotations = map[string]string{
+					"app.kubernetes.io/version": "1.1.0",
+				}
+				current.Spec.Router.Scheduler.Template.Containers[0].Image = "ghcr.io/llm-d/llm-d-router-endpoint-picker:v1.1.0"
+				return envTest.Update(ctx, current)
+			})).To(Succeed())
+
+			Eventually(func(g Gomega, ctx context.Context) {
+				updated := &v1alpha2.LLMInferenceService{}
+				g.Expect(envTest.Get(ctx, types.NamespacedName{Name: svcName, Namespace: testNs.Name}, updated)).To(Succeed())
+				condition := updated.Status.GetCondition(v1alpha2.SchedulerWorkloadReady)
+				g.Expect(condition).NotTo(BeNil())
+				g.Expect(condition.Reason).To(Equal("UnsafeKVEventsZMQEndpoint"))
+				g.Expect(condition.Message).To(ContainSubstring("any peer that can reach the socket"))
+			}).WithContext(ctx).Should(Succeed())
+
+			Consistently(func(g Gomega, ctx context.Context) {
+				current := &appsv1.Deployment{}
+				g.Expect(envTest.Get(ctx, deploymentKey, current)).To(Succeed())
+				g.Expect(current.Spec.Template.Spec.Containers[0].Image).To(Equal(oldImage))
+			}).WithContext(ctx).Should(Succeed())
+
+			safeConfig := `
+apiVersion: llm-d.ai/v1alpha1
+kind: EndpointPickerConfig
+plugins:
+- type: precise-prefix-cache-producer
+  parameters:
+    kvEventsConfig:
+      discoverPods: true
+      podDiscoveryConfig:
+        socketPort: 5557
+`
+			Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				current := &v1alpha2.LLMInferenceService{}
+				if err := envTest.Get(ctx, types.NamespacedName{Name: svcName, Namespace: testNs.Name}, current); err != nil {
+					return err
+				}
+				WithSchedulerConfigInline(safeConfig)(current)
+				return envTest.Update(ctx, current)
+			})).To(Succeed())
+
+			Eventually(func(g Gomega, ctx context.Context) {
+				current := &appsv1.Deployment{}
+				g.Expect(envTest.Get(ctx, deploymentKey, current)).To(Succeed())
+				g.Expect(current.Spec.Template.Spec.Containers[0].Image).To(Equal("ghcr.io/llm-d/llm-d-router-endpoint-picker:v1.1.0"))
+			}).WithContext(ctx).Should(Succeed())
+		})
+	})
+
 	Context("ConfigMap ref scheduler config", func() {
 		It("should resolve scheduler config from ConfigMap ref and use it in deployment", func(ctx SpecContext) {
 			// given

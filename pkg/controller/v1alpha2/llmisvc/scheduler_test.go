@@ -1882,6 +1882,11 @@ plugins:
 			endpoint: "tcp://127.0.0.1:5557",
 		},
 		{
+			name:     "allows any loopback IP",
+			version:  "1.1.0",
+			endpoint: "tcp://127.0.0.2:5557",
+		},
+		{
 			name:     "keeps the old endpoint for v1.0.0",
 			version:  "1.0.0",
 			endpoint: "tcp://*:5557",

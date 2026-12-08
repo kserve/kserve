@@ -2089,6 +2089,7 @@ func withRejectKVEventsZMQEndpointV11(_ context.Context, u *unstructured.Unstruc
 
 		return &unsafeKVEventsZMQEndpointError{fmt.Errorf(
 			"llm-d-router v1.1.0 rejects non-loopback kvEventsConfig.zmqEndpoint %q unless allowUntrustedPublishers is true; "+
+				"that option lets any peer that can reach the socket publish KV events under another pod identity, so use it only with a network policy that restricts access. "+
 				"KServe does not rewrite only the scheduler because the workload publisher must change with it. "+
 				"Keep the old mode by setting allowUntrustedPublishers: true and leaving the workload publisher pointed at the EPP Service, "+
 				"or update both sides: remove zmqEndpoint, set discoverPods: true, and make each workload bind its own ZMQ socket",
@@ -2107,7 +2108,11 @@ func isLocalZMQEndpoint(endpoint string) bool {
 	if err != nil {
 		return false
 	}
-	return host == "localhost" || host == "127.0.0.1" || host == "::1"
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // withMigrateLLMDAPIVersion rewrites the deprecated EndpointPickerConfig
