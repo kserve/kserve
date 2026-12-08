@@ -1671,21 +1671,9 @@ func replacePodSpecEnvOverrides(base, override *corev1.PodSpec) {
 
 	replaceContainerEnvOverrides(base.Containers, override.Containers)
 	replaceContainerEnvOverrides(base.InitContainers, override.InitContainers)
-	replaceEphemeralContainerEnvOverrides(base.EphemeralContainers, override.EphemeralContainers)
 }
 
 func replaceContainerEnvOverrides(base, override []corev1.Container) {
-	for i := range override {
-		for j := range base {
-			if base[j].Name == override[i].Name {
-				names := replaceableEnvNames(base[j].Env, override[i].Env)
-				base[j].Env = removeEnvVarsByName(base[j].Env, names)
-			}
-		}
-	}
-}
-
-func replaceEphemeralContainerEnvOverrides(base, override []corev1.EphemeralContainer) {
 	for i := range override {
 		for j := range base {
 			if base[j].Name == override[i].Name {

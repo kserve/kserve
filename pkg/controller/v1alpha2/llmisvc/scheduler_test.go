@@ -1910,7 +1910,7 @@ plugins:
 				},
 			}
 
-			err := schedulerTransform(context.Background(), d, &v1alpha2.LLMInferenceService{}, false)
+			err := schedulerTransform(t.Context(), d, &v1alpha2.LLMInferenceService{}, false)
 			if tt.wantErr {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tt.errContains)

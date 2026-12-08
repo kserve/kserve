@@ -36,6 +36,7 @@ spec:
             value: "42"
         securityContext:
           runAsNonRoot: true
+          runAsUser: 2000
         livenessProbe:
           initialDelaySeconds: 1200
         readinessProbe:

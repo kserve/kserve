@@ -929,7 +929,7 @@ func TestVLLMPresetsRenderRootPath(t *testing.T) {
 	}
 
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".yaml") {
+		if entry.IsDir() || entry.Name() == "kustomization.yaml" || !strings.HasSuffix(entry.Name(), ".yaml") {
 			continue
 		}
 
@@ -1317,6 +1317,44 @@ func TestSchedulerPresetKeepsTLSMetricsScheme(t *testing.T) {
 	container := findMainContainerForPresetTest(t, out.Spec.Router.Scheduler.Template.Containers)
 	if !strings.Contains(strings.Join(container.Command, "\n"), "--model-server-metrics-scheme=https") {
 		t.Fatalf("Expected TLS scheduler command to include the HTTPS metrics scheme, got: %q", container.Command)
+	}
+}
+
+func TestPresetUpstreamVLLMMainContainersSetNonRootUID(t *testing.T) {
+	presetsDir := filepath.Join(kservetesting.ProjectRoot(), "config", "llmisvcconfig")
+	entries, err := os.ReadDir(presetsDir)
+	if err != nil {
+		t.Fatalf("Failed to read preset directory: %v", err)
+	}
+
+	checked := 0
+	for _, entry := range entries {
+		if entry.IsDir() || entry.Name() == "kustomization.yaml" || !strings.HasSuffix(entry.Name(), ".yaml") {
+			continue
+		}
+
+		filePath := filepath.Join(presetsDir, entry.Name())
+		data, err := os.ReadFile(filepath.Clean(filePath))
+		if err != nil {
+			t.Fatalf("Failed to read %s: %v", filePath, err)
+		}
+		config := loadConfig(t, data, filePath)
+
+		for podName, pod := range podSpecs(config) {
+			for _, container := range pod.Containers {
+				if container.Name != "main" || !strings.Contains(container.Image, "vllm-openai:v0.34.0") {
+					continue
+				}
+				checked++
+				if container.SecurityContext == nil || container.SecurityContext.RunAsUser == nil || *container.SecurityContext.RunAsUser != 2000 {
+					t.Errorf("%s %s main container uses upstream vLLM v0.34.0 without runAsUser 2000", entry.Name(), podName)
+				}
+			}
+		}
+	}
+
+	if checked == 0 {
+		t.Fatal("no upstream vLLM v0.34.0 main containers checked")
 	}
 }
 

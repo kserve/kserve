@@ -44,6 +44,10 @@ KServe can also cap the EPP request body size cluster-wide. Edit the `ingress` o
 
 The value must be a non-negative whole-byte Kubernetes quantity, optionally with a trailing `B`. For example, `64Mi` and `64MiB` mean 67,108,864 bytes, while `64M` and `64MB` mean 64,000,000 bytes. Plain `16` means 16 bytes. `0` disables the per-request cap. Negative, fractional, and invalid-unit values are rejected when KServe loads the ConfigMap. When the key is absent, KServe renders `--max-request-body-size=0`, which preserves the previous no-limit behavior.
 
+This setting affects schedulers rendered from this release's default scheduler preset. Services pinned to an older preset, using a custom `spec.router.scheduler.template.command`, or using `pool.ref` do not inherit it.
+
+llm-d-router v1.1.0 rejects a body limit above `request-body-memory-limit`, which defaults to `GOMEMLIMIT/16`. With the default 16Gi scheduler memory limit, that bound is about 921MiB. Choose a body limit that is valid for the smallest scheduler memory limit in the cluster.
+
 ---
 
 ## 1. Create namespace

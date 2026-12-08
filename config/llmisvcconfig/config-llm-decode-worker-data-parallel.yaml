@@ -32,6 +32,7 @@ spec:
           # nvidia-cdi-hook requires a writable root filesystem
           readOnlyRootFilesystem: false
           runAsNonRoot: true
+          runAsUser: 2000
           capabilities:
             drop:
               - ALL
@@ -359,6 +360,7 @@ spec:
           # nvidia-cdi-hook requires a writable root filesystem
           readOnlyRootFilesystem: false
           runAsNonRoot: true
+          runAsUser: 2000
           capabilities:
             add:
               - "IPC_LOCK"
@@ -683,6 +685,7 @@ spec:
           # nvidia-cdi-hook requires a writable root filesystem
           readOnlyRootFilesystem: false
           runAsNonRoot: true
+          runAsUser: 2000
           capabilities:
             add:
               - "IPC_LOCK"

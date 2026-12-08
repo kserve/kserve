@@ -2912,6 +2912,7 @@ spec:
           - ALL
         readOnlyRootFilesystem: false
         runAsNonRoot: true
+        runAsUser: 2000
         seccompProfile:
           type: RuntimeDefault
       startupProbe:
@@ -3325,6 +3326,7 @@ spec:
           - ALL
         readOnlyRootFilesystem: false
         runAsNonRoot: true
+        runAsUser: 2000
         seccompProfile:
           type: RuntimeDefault
       startupProbe:
@@ -3407,6 +3409,7 @@ spec:
           - ALL
         readOnlyRootFilesystem: false
         runAsNonRoot: true
+        runAsUser: 2000
         seccompProfile:
           type: RuntimeDefault
       terminationMessagePath: /dev/termination-log
@@ -3695,6 +3698,7 @@ spec:
           - ALL
         readOnlyRootFilesystem: false
         runAsNonRoot: true
+        runAsUser: 2000
         seccompProfile:
           type: RuntimeDefault
       terminationMessagePath: /dev/termination-log
@@ -4947,6 +4951,7 @@ spec:
             - ALL
           readOnlyRootFilesystem: false
           runAsNonRoot: true
+          runAsUser: 2000
           seccompProfile:
             type: RuntimeDefault
         startupProbe:
@@ -5278,6 +5283,7 @@ spec:
             - ALL
           readOnlyRootFilesystem: false
           runAsNonRoot: true
+          runAsUser: 2000
           seccompProfile:
             type: RuntimeDefault
         startupProbe:
@@ -5579,6 +5585,7 @@ spec:
             - ALL
           readOnlyRootFilesystem: false
           runAsNonRoot: true
+          runAsUser: 2000
           seccompProfile:
             type: RuntimeDefault
         terminationMessagePath: /dev/termination-log
@@ -7258,6 +7265,7 @@ spec:
           - ALL
         readOnlyRootFilesystem: false
         runAsNonRoot: true
+        runAsUser: 2000
         seccompProfile:
           type: RuntimeDefault
       startupProbe:
@@ -7710,6 +7718,7 @@ spec:
           - ALL
         readOnlyRootFilesystem: false
         runAsNonRoot: true
+        runAsUser: 2000
         seccompProfile:
           type: RuntimeDefault
       startupProbe:
@@ -7984,6 +7993,7 @@ spec:
           - ALL
         readOnlyRootFilesystem: false
         runAsNonRoot: true
+        runAsUser: 2000
         seccompProfile:
           type: RuntimeDefault
       terminationMessagePath: /dev/termination-log
