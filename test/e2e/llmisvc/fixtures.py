@@ -1785,7 +1785,7 @@ LLMINFERENCESERVICE_CONFIGS = {
                         "--block-size",
                         "16",
                         "--zmq-endpoint",
-                        "tcp://{{ ChildName .ObjectMeta.Name `-epp-service` }}:5557",
+                        "tcp://*:5557",
                         "--hash-seed",
                         "42",
                         "--event-batch-size",

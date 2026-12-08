@@ -29,7 +29,7 @@ spec:
               {
                 "enable_kv_cache_events": true,
                 "publisher": "zmq",
-                "endpoint": "tcp://{{ ChildName .ObjectMeta.Name `-epp-service` }}.{{ .ObjectMeta.Namespace }}.svc.cluster.local:5557",
+                "endpoint": "tcp://*:5557",
                 "topic": "kv@$(POD_IP)@{{ .Spec.Model.Name }}"
               }
           - name: PYTHONHASHSEED
@@ -55,9 +55,8 @@ spec:
                 tokenProcessorConfig:
                   blockSize: 64          # Must match vLLM --block-size
                 kvEventsConfig:
-                  zmqEndpoint: "tcp://*:5557"
                   topicFilter: "kv@"
-                  discoverPods: false
+                  discoverPods: true
                 indexerConfig:
                   kvBlockIndexConfig:
                     enableMetrics: true   # Enable Prometheus metrics for KV cache index

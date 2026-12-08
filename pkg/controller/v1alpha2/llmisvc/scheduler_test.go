@@ -1760,7 +1760,7 @@ schedulingProfiles:
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{
 					Annotations: map[string]string{
-						"app.kubernetes.io/version": "0.10.0",
+						"app.kubernetes.io/version": "1.1.0",
 					},
 				},
 				Spec: corev1.PodSpec{
@@ -1828,6 +1828,13 @@ schedulingProfiles:
 
 	params, _ := producerPlugin["parameters"].(map[string]interface{})
 	g.Expect(params).To(HaveKey("tokenProcessorConfig"), "tokenProcessorConfig must be promoted to top-level parameters")
+	kvEventsConfig, ok := params["kvEventsConfig"].(map[string]interface{})
+	g.Expect(ok).To(BeTrue(), "expected kvEventsConfig on the decomposed producer")
+	g.Expect(kvEventsConfig).NotTo(HaveKey("zmqEndpoint"), "router v1.1.0 rejects a non-loopback EPP bind")
+	g.Expect(kvEventsConfig).To(HaveKeyWithValue("discoverPods", true), "the producer must discover engine sockets")
+	podDiscoveryConfig, ok := kvEventsConfig["podDiscoveryConfig"].(map[string]interface{})
+	g.Expect(ok).To(BeTrue(), "expected podDiscoveryConfig on the decomposed producer")
+	g.Expect(podDiscoveryConfig).To(HaveKeyWithValue("socketPort", int64(5557)))
 
 	if indexerConfig, ok := params["indexerConfig"].(map[string]interface{}); ok {
 		g.Expect(indexerConfig).NotTo(HaveKey("tokenProcessorConfig"), "tokenProcessorConfig must no longer be nested inside indexerConfig")
