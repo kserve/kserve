@@ -340,11 +340,19 @@ flag_sites() {
 # "Failed to infer device type" on a host without a GPU, so neither help nor
 # unknown-flag errors come out. VLLM_TARGET_DEVICE=cpu skips that detection;
 # other images ignore it.
+#
+# Python images ship most of their code uncompiled, so each fresh container
+# compiles the framework again, about half of a vLLM run. The bytecode goes to a
+# volume shared by the runs on one image. Not across images: Python reuses
+# bytecode whose source has the same size and mtime, and two builds can match.
 run_under() {
     local image=$1 prefix=$2 secs=$3
     shift 3
     local container="flagdrift-$$-$RANDOM"
-    local -a argv=(run --rm --name "$container" --network=none -e VLLM_TARGET_DEVICE=cpu)
+    local pycache
+    pycache="flagdrift-pyc-$$-$(cksum <<<"$image" | cut -d' ' -f1)"
+    local -a argv=(run --rm --name "$container" --network=none -e VLLM_TARGET_DEVICE=cpu
+        -e PYTHONPYCACHEPREFIX=/flagdrift-pycache -v "${pycache}:/flagdrift-pycache")
     if [[ -n $prefix ]]; then
         local -a pre
         read -r -a pre <<<"$prefix"
@@ -431,6 +439,11 @@ release_image() {
     fi
     HELD=""
     HELD_OURS=0
+    # The bytecode volumes of run_under go with the image they were built on.
+    local volume
+    while read -r volume; do
+        "$ENGINE" volume rm -f "$volume" >/dev/null 2>&1 || true
+    done < <("$ENGINE" volume ls -q --filter "name=flagdrift-pyc-$$-" 2>/dev/null || true)
 }
 
 # "present", "missing" or "unknown". Only an explicit not-found counts as

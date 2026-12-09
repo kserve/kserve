@@ -25,7 +25,8 @@ jobs:
   flag-drift:
     name: Verify bumped images accept our flags
     runs-on: ubuntu-latest
-    # Each vLLM replay loads the framework before it parses, about 15 s a run.
+    # Pulls of several GB per bumped image take most of the time, and each vLLM
+    # replay loads the framework before it parses, about 20 s on a runner.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
