@@ -1,179 +1,151 @@
-ARG BASE_IMAGE=ubuntu:24.04
 ARG VENV_PATH=/prod_venv
 
-FROM ${BASE_IMAGE} AS base
+#################### BUILD IMAGE ####################
+# vLLM has no CPU wheel on PyPI, so it is compiled from source here. Only the venv, the uv-managed
+# interpreter and the sources are copied into prod, no build toolchain ships.
+FROM ubuntu:26.04 AS builder
 
-ARG PYTHON=python3
+ENV DEBIAN_FRONTEND=noninteractive
 
-RUN apt-get update && \
-    apt-get upgrade -y && \
-    apt-get install --no-install-recommends --fix-missing -y \
-        g++-12 \
-        gcc-12 \
-        google-perftools \
-        libgl1 \
-        libglib2.0-0t64 \
-        libjemalloc2 \
-        libnuma1 \
-        numactl \
-        python3 \
-        python3.12-dev \
-        python3.12-venv \
-        curl && \
-    apt-get clean && \
-    apt-get autoclean && \
-    apt-get autoremove -y && \
-    rm -rf /var/lib/apt/lists/*
+# build-essential and libnuma-dev: compiler toolchain and NUMA headers of the vLLM CPU extension.
+# git: clones the vLLM tag.
+RUN apt-get update -y && apt-get install -y --no-install-recommends \
+    build-essential \
+    ca-certificates \
+    curl \
+    git \
+    libnuma-dev \
+    && rm -rf /var/lib/apt/lists/*
 
-RUN update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-12 10 --slave /usr/bin/g++ g++ /usr/bin/g++-12
-ENV CC=/usr/bin/gcc-12 CXX=/usr/bin/g++-12
-
-RUN ln -sf "$(which ${PYTHON})" /usr/bin/python
-
-FROM base AS builder
-
-# Install uv
+# Install uv and ensure it's in PATH
 RUN curl -LsSf https://astral.sh/uv/install.sh | sh && \
     ln -s /root/.local/bin/uv /usr/local/bin/uv
 
-# Install build dependencies
-RUN --mount=type=cache,target=/var/cache/apt \
-    apt-get update && \
-    apt-get install --no-install-recommends --fix-missing -y \
-        build-essential \
-        git \
-        libnuma-dev && \
-    apt-get clean && \
-    rm -rf /var/lib/apt/lists/*
+# The cache mounts below live on another filesystem than the venv, where uv's default hard links fail.
+ENV UV_LINK_MODE=copy
+# vLLM's CPU requirements pin torch to the CPU build (+cpu) on the PyTorch index, which only the
+# `unsafe-best-match` strategy picks up when PyPI offers the same version.
+ENV UV_INDEX_STRATEGY=unsafe-best-match
 
-# Activate virtual env
+# The venv uses a uv-managed interpreter instead of the Ubuntu one: Ubuntu 26.04 ships Python 3.14,
+# which is outside the supported range of the projects (requires-python <3.14), and the prod
+# image has no system Python at all. The interpreter is copied to prod as /opt/uv_python.
+ENV UV_PYTHON_INSTALL_DIR=/opt/uv_python
 ARG VENV_PATH
 ENV VIRTUAL_ENV=${VENV_PATH}
-RUN uv venv $VIRTUAL_ENV
+RUN uv venv --python 3.13 $VIRTUAL_ENV
 ENV PATH="$VIRTUAL_ENV/bin:$PATH"
 
-ARG TORCH_EXTRA_INDEX_URL="https://download.pytorch.org/whl/cpu"
-ARG TORCH_VERSION=2.11.0
+# Build vLLM first: it is by far the slowest step and only depends on VLLM_VERSION.
+# The version must be a git tag. Keep it in sync with the vllm pin in the `llm` extra of
+# python/kserve/pyproject.toml.
+# The x86 build contains both AVX2 and AVX512 kernels and selects them at runtime, so the image does
+# not depend on the CPU of the build machine.
+ARG VLLM_VERSION=0.34.0
+RUN git clone --depth 1 --branch v${VLLM_VERSION} https://github.com/vllm-project/vllm.git
 
-# Copy storage metadata for editable dependency resolution
-COPY storage/pyproject.toml storage/uv.lock storage/
+# vLLM's own requirement files pin torch (CPU build), torchvision and torchaudio to matching versions,
+# so no torch version is declared here.
+# --no-build-isolation below makes the build use the packages installed here, hence the build requirements.
+RUN --mount=type=cache,target=/root/.cache/uv \
+    cd vllm && \
+    uv pip install --torch-backend cpu -r requirements/build/cpu.txt -r requirements/cpu.txt
 
-# Install kserve dependencies (metadata-first for cache)
-COPY kserve/pyproject.toml kserve/uv.lock kserve/
-RUN cd kserve && \
-    uv sync --active --no-cache && \
-    uv cache clean && \
-    rm -rf ~/.cache/uv
+# --no-deps: the dependencies came from requirements/cpu.txt above, the requirement resolution
+# must not replace the CPU torch.
+RUN --mount=type=cache,target=/root/.cache/uv \
+    cd vllm && \
+    VLLM_TARGET_DEVICE=cpu uv pip install --no-deps --no-build-isolation .
 
-COPY kserve kserve
-RUN cd kserve && \
-    uv sync --active --no-cache && \
-    uv cache clean && \
-    rm -rf ~/.cache/uv
+# Install the locked dependencies of huggingfaceserver, except for the closure of vllm and torch: the
+# lock file resolves those for the GPU image (CUDA wheels, flashinfer, ...) and the CPU build above
+# already provides its own. The lock file keeps everything else on the same (security-fixed) versions
+# as the GPU image. kserve and kserve-storage are installed from source below.
+# setuptools is not taken from the lock either: the CPU build of vLLM requires exactly the version
+# installed above (a different one fails `uv pip check`), and it is already at the fixed floor.
+# `uv pip install` runs outside the project directory on purpose: inside it, uv would apply the
+# `override-dependencies` of huggingfaceserver/pyproject.toml, which replace the exact pins of the
+# requirements file with minimum versions, so the already installed vLLM versions (e.g. a newer
+# cryptography than the lock file's, which `msal` rejects) would stay.
+COPY huggingfaceserver/pyproject.toml huggingfaceserver/uv.lock huggingfaceserver/
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv export --project huggingfaceserver --frozen --no-dev --no-hashes --no-emit-project \
+        --no-emit-package kserve --no-emit-package kserve-storage --no-emit-package setuptools \
+        --prune vllm --prune torch -o /tmp/requirements.txt && \
+    uv pip install --torch-backend cpu -r /tmp/requirements.txt
 
-# Install kserve-storage
 COPY storage storage
-RUN cd storage && uv pip install . --no-cache
-
-# Install huggingfaceserver dependencies (metadata-first for cache)
-COPY huggingfaceserver/pyproject.toml huggingfaceserver/uv.lock huggingfaceserver/health_check.py huggingfaceserver/
-RUN cd huggingfaceserver && \
-    uv pip install --no-cache-dir --index-strategy unsafe-best-match --extra-index-url ${TORCH_EXTRA_INDEX_URL} \
-        torch==${TORCH_VERSION}+cpu \
-        torchvision \
-        torchaudio && \
-    uv sync --active --no-cache && \
-    uv cache clean && \
-    rm -rf ~/.cache/uv
+COPY kserve kserve
+# --no-deps: all dependencies are installed above.
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv pip install --no-deps ./storage ./kserve
 
 COPY huggingfaceserver huggingfaceserver
-RUN cd huggingfaceserver && \
-    uv sync --active --no-cache && \
-    uv cache clean && \
-    rm -rf ~/.cache/uv
 
-# install vllm
-ARG VLLM_VERSION=0.24.0
-ARG VLLM_CPU_DISABLE_AVX512=true
-ENV VLLM_CPU_DISABLE_AVX512=${VLLM_CPU_DISABLE_AVX512}
-ARG VLLM_CPU_AVX512BF16=1
-ENV VLLM_CPU_AVX512BF16=${VLLM_CPU_AVX512BF16}
-ARG VLLM_TARGET_DEVICE=cpu
-ENV VLLM_TARGET_DEVICE=${VLLM_TARGET_DEVICE}
-# Clone vLLM repo
-RUN git clone --single-branch --branch v${VLLM_VERSION} https://github.com/vllm-project/vllm.git
-
-# Install vLLM build requirements
-RUN cd vllm && \
-    uv pip install --no-cache -v --torch-backend cpu --index-strategy unsafe-best-match -r requirements/build/cpu.txt && \
-    uv cache clean
-
-# Install vLLM cpu requirements
-RUN cd vllm && \
-    uv pip install --no-cache -v --torch-backend cpu --index-strategy unsafe-best-match -r requirements/cpu.txt && \
-    uv cache clean
-
-# Build and install vLLM
-RUN cd vllm && \
-    VLLM_TARGET_DEVICE=${VLLM_TARGET_DEVICE} uv pip install --no-cache --no-build-isolation --index-strategy unsafe-best-match . && \
-    uv cache clean
-
-# Ensure CPU-only torch, torchvision, and torchaudio are installed.
-# Previous uv sync / pip install steps may have pulled CUDA wheels from PyPI;
-# this final reinstall from the CPU index guarantees CPU-only builds.
-RUN uv pip install --no-cache-dir --index-strategy unsafe-best-match --extra-index-url ${TORCH_EXTRA_INDEX_URL} --reinstall \
-    torch==${TORCH_VERSION}+cpu \
-    torchvision \
-    torchaudio
-
-# flashinfer-cubin is 427MB of CUDA kernel binaries that vllm's dependency
-# tree pulls in unconditionally; they are only loadable on a CUDA device and
-# are dead weight in the CPU image. Uninstall it last so vllm's dependency
-# resolution does not pull it back in.
-# https://pypi.org/project/flashinfer-cubin/ - pre-compiled cuda kernels
-# not needed on CPU images.
-RUN uv pip uninstall flashinfer-cubin
-
-# Cleanup vllm source code and caches
-RUN rm -rf /vllm /root/.cache/uv /root/.cache/pip /tmp/*
-
-RUN df -hT
+# Catches version conflicts between the vLLM requirements and the lock file.
+RUN uv pip check
 
 # Generate third-party licenses
 COPY pyproject.toml pyproject.toml
 COPY third_party/pip-licenses.py pip-licenses.py
 RUN mkdir -p third_party/library && python3 pip-licenses.py
+#################### BUILD IMAGE ####################
 
-# Build the final image
-FROM base AS prod
+#################### PROD IMAGE ####################
+FROM ubuntu:26.04 AS prod
 
-RUN echo 'ulimit -c 0' >> ~/.bashrc
+ENV DEBIAN_FRONTEND=noninteractive
+
+# apt-get upgrade picks up the Ubuntu security fixes published after the base image was built.
+# Recommended packages are skipped as they add e.g. a system Python.
+# ca-certificates: TLS trust store for the model downloads (Hugging Face Hub, S3, ...) at runtime.
+# g++ and libc6-dev: torch.compile (inductor) and triton-cpu JIT-compile kernels with a C++ compiler at
+# runtime, for the models that use them.
+# libnuma1 and numactl: vLLM's NUMA binding.
+# libtcmalloc-minimal4t64: allocator preloaded below.
+# ffmpeg, libsm6, libxext6 and libgl1: image/video processing of multimodal models.
+RUN apt-get update -y && apt-get upgrade -y && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    g++ \
+    libc6-dev \
+    libnuma1 \
+    numactl \
+    libtcmalloc-minimal4t64 \
+    ffmpeg \
+    libsm6 \
+    libxext6 \
+    libgl1 \
+    && rm -rf /var/lib/apt/lists/*
 
 # Activate virtual env
 ARG VENV_PATH
 ENV VIRTUAL_ENV=${VENV_PATH}
 ENV PATH="$VIRTUAL_ENV/bin:$PATH"
 
-# ubuntu:24.04 ships a default "ubuntu" user with UID 1000; remove it first
-# (same as the CUDA variant of this image).
-RUN userdel -r ubuntu || true && useradd kserve -m -u 1000 -d /home/kserve
+# Create non-root user. The ubuntu base image ships a default "ubuntu" user with UID 1000, remove it first.
+RUN userdel -r ubuntu && useradd kserve -m -u 1000 -d /home/kserve
 
+# The interpreter the venv's python links to, see the builder stage.
+COPY --from=builder /opt/uv_python /opt/uv_python
 COPY --from=builder --chown=kserve:kserve third_party third_party
 COPY --from=builder --chown=kserve:kserve $VIRTUAL_ENV $VIRTUAL_ENV
 COPY --from=builder --chown=kserve:kserve huggingfaceserver huggingfaceserver
-COPY --from=builder --chown=kserve:kserve kserve kserve
-COPY --from=builder --chown=kserve:kserve storage storage
-
-RUN df -hT
 
 # Set a writable Hugging Face home folder to avoid permission issue. See https://github.com/kserve/kserve/issues/3562
 ENV HF_HOME="/tmp/huggingface"
 # https://huggingface.co/docs/huggingface_hub/en/package_reference/environment_variables#hfhubdisabletelemetry
 ENV HF_HUB_DISABLE_TELEMETRY="1"
 
-# Use TCMalloc and jemalloc for better memory management
-ENV LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libtcmalloc.so.4:/usr/lib/x86_64-linux-gnu/libjemalloc.so.2:${LD_PRELOAD}
+# Preload the allocator and OpenMP runtime that vLLM recommends for CPU inference
+# (https://docs.vllm.ai/en/latest/getting_started/installation/cpu/):
+# - TCMalloc: faster than glibc malloc for the many small allocations of the CPU kernels.
+# - Intel OpenMP: shipped by the intel-openmp package that vLLM's CPU requirements install into the venv.
+# jemalloc is deliberately not preloaded as well: only one allocator can serve malloc (the first in
+# the list), the second would be loaded without being used.
+# The paths are x86_64-specific, as is this image.
+ENV LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libtcmalloc_minimal.so.4:${VIRTUAL_ENV}/lib/libiomp5.so
 
 USER 1000
 ENV PYTHONPATH=/huggingfaceserver
 ENTRYPOINT ["python", "-m", "huggingfaceserver"]
+#################### PROD IMAGE ####################
