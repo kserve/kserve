@@ -744,7 +744,7 @@ replay_prefix() {
     # it, which still prints the usage line. Output with neither means the
     # binary never parsed anything, and calling its flags accepted would be
     # worse than reporting nothing.
-    local control missing cmp
+    local control missing cmp old_control
     control=$(run_under "$qrun" "$prefix" "$REPLAY_TIMEOUT" "$CANARY" --help=all)
     if names_flag "$control" "$CANARY"; then
         replay_each "$prefix"
@@ -769,14 +769,25 @@ replay_prefix() {
             echo "- UNVERIFIED: ${label} is missing from \`${label_new}\` (\`${missing}\`) and ${cmp}, so its ${#flags[@]} flag(s) were not replayed"
             annotate warning "$image" "${prefix} is missing from ${label_new} and the old image could not be checked, so the flags passed to it were not replayed"
             advisory=$((advisory + 1))
-        elif missing_entrypoint "$prefix" "$(run_under "$qold" "$prefix" "$REPLAY_TIMEOUT" "$CANARY" --help=all)" >/dev/null; then
-            echo "- **SKIPPED**: ${label} does not start on \`${label_old}\` either, so this bump did not remove it; its ${#flags[@]} flag(s) were not replayed: \`${missing}\`"
-            annotate warning "$image" "${prefix} does not start on ${label_old} either, so the flags passed to it were not replayed: ${missing}"
-            advisory=$((advisory + 1))
         else
-            echo "- **FAIL**: ${label} is gone from \`${label_new}\`, so no container running it starts: \`${missing}\`"
-            annotate error "$image" "${label_new} no longer has ${prefix}: ${missing}"
-            blocking=$((blocking + 1))
+            old_control=$(run_under "$qold" "$prefix" "$REPLAY_TIMEOUT" "$CANARY" --help=all)
+            if missing_entrypoint "$prefix" "$old_control" >/dev/null; then
+                echo "- **SKIPPED**: ${label} does not start on \`${label_old}\` either, so this bump did not remove it; its ${#flags[@]} flag(s) were not replayed: \`${missing}\`"
+                annotate warning "$image" "${prefix} does not start on ${label_old} either, so the flags passed to it were not replayed: ${missing}"
+                advisory=$((advisory + 1))
+            else
+                # A missing command fails within a second, so an old image that
+                # timed out or broke without saying so most likely had it. A
+                # flake then blocks until a re-run, where a warning would let
+                # a removal through.
+                if ! names_flag "$old_control" "$CANARY" && ! grep -qiE '^usage:' <<<"$old_control"; then
+                    log "no usage output from ${qold} under '${prefix}' either, re-run the job if it was a flake; last lines:"
+                    log "$(tail -n 5 <<<"$old_control")"
+                fi
+                echo "- **FAIL**: ${label} is gone from \`${label_new}\`, so no container running it starts: \`${missing}\`"
+                annotate error "$image" "${label_new} no longer has ${prefix}: ${missing}"
+                blocking=$((blocking + 1))
+            fi
         fi
     else
         echo "- **SKIPPED**: ${label} produced no usage output here, so its"

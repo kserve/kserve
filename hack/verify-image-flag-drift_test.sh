@@ -196,10 +196,14 @@ check "listed_flags: vllm serve --help=all" \
     "$(listed_flags "$help_sample" | tr '\n' ' ' | sed 's/ $//')"
 
 # --- replay_prefix: a command the new image lacks ----------------------------
-# Blocks only when the old image had it: one it lacked too may come from a
-# volume, and one that cannot be checked must not block on a registry failure.
+# Blocks unless the old image lacked it too, which a volume may make up for, or
+# cannot be pulled. An old image that times out or fails otherwise still blocks:
+# a missing command fails at once, so it most likely had it.
 
-# name | on the stand-in | new image says | old image (has, lacks, unpullable, none) | want
+# A runtime error that is not a missing command, from docker 29.
+broken='docker: Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: "/etc/passwd": permission denied'
+
+# name | on the stand-in | new image says | old image (has, lacks, silent, broken, unpullable, none) | want
 while IFS='|' read -r name stand_in new old want; do
     fake_reset
     contexts=("python3 -m app"$'\t'"--port")
@@ -215,6 +219,8 @@ while IFS='|' read -r name stand_in new old want; do
     case $old in
     has) respond "$qold" "usage: app [-h] [--port PORT]" ;;
     lacks) respond "$qold" "/usr/local/bin/python3: No module named app" ;;
+    silent) respond "$qold" "" ;;
+    broken) respond "$qold" "$broken" ;;
     unpullable) touch "$FAKE/absent/${qold//[\/:@]/_}" "$FAKE/unpullable/${qold//[\/:@]/_}" ;;
     none) old_state=none label_old="" ;;
     esac
@@ -228,6 +234,8 @@ while IFS='|' read -r name stand_in new old want; do
 done <<'EOF'
 old image has it|no|/usr/local/bin/python3: No module named app|has|FAIL blocking=1
 old image lacks it too|no|/usr/local/bin/python3: No module named app|lacks|SKIPPED blocking=0
+old image times out|no|/usr/local/bin/python3: No module named app|silent|FAIL blocking=1
+old image cannot start|no|/usr/local/bin/python3: No module named app|broken|FAIL blocking=1
 old image cannot be pulled|no|/usr/local/bin/python3: No module named app|unpullable|UNVERIFIED blocking=0
 image not referenced before|no|/usr/local/bin/python3: No module named app|none|UNVERIFIED blocking=0
 old stand-in has the module|yes|/opt/venv/bin/python3: No module named app|has|FAIL blocking=1
