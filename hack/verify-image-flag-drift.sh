@@ -37,8 +37,9 @@
 # Check 3 is advisory: it reads what the manifests declare rather than what the
 # controller finally renders, so a flag stripped by a version-gated migration
 # would report as a false failure. That is the one prerequisite for promoting
-# it with REPLAY_BLOCKING=1. The exception is a command the new image no longer
-# has at all: no container on it starts, whatever the flags, so that blocks.
+# it with REPLAY_BLOCKING=1. The exception is a command the old image had and
+# the new one does not: no container on it starts, whatever the flags, so that
+# blocks.
 #
 # How flags are replayed depends on the parser, which one run with a made-up
 # flag identifies. Parsers that stop at the first unknown flag (pflag, Go's flag
@@ -53,6 +54,12 @@
 #        BASE_REF=<sha>^ HEAD_REF=<sha> ... to replay a past bump
 
 set -euo pipefail
+
+# declare -A and mapfile need bash 4; macOS ships 3.2 as /bin/bash.
+if ((BASH_VERSINFO[0] < 4)); then
+    echo "verify-image-flag-drift: needs bash 4 or newer, this is ${BASH_VERSION}" >&2
+    exit 1
+fi
 
 BASE_REF=${BASE_REF:-origin/master}
 HEAD_REF=${HEAD_REF:-HEAD}
@@ -345,14 +352,26 @@ flag_sites() {
 # compiles the framework again, about half of a vLLM run. The bytecode goes to a
 # volume shared by the runs on one image. Not across images: Python reuses
 # bytecode whose source has the same size and mtime, and two builds can match.
+# Root images only: docker creates the volume owned by root, so another user
+# could not write to it and would lose the bytecode the image ships as well.
+#
+# A Python PID 1 ignores the SIGTERM that timeout sends and docker forwards, so
+# the client gets a SIGKILL 10 s later and the container is removed by name.
+#
+# The output reaches the job log, where a line starting with "::" or holding
+# "##[" is a workflow command, so both are broken up.
 run_under() {
     local image=$1 prefix=$2 secs=$3
     shift 3
-    local container="flagdrift-$$-$RANDOM"
-    local pycache
-    pycache="flagdrift-pyc-$$-$(cksum <<<"$image" | cut -d' ' -f1)"
-    local -a argv=(run --rm --name "$container" --network=none -e VLLM_TARGET_DEVICE=cpu
-        -e PYTHONPYCACHEPREFIX=/flagdrift-pycache -v "${pycache}:/flagdrift-pycache")
+    local container="flagdrift-$$-$RANDOM" user
+    local -a argv=(run --rm --name "$container" --network=none -e VLLM_TARGET_DEVICE=cpu)
+    user=$("$ENGINE" image inspect --format '{{.Config.User}}' "$image" 2>/dev/null || true)
+    user=${user%%:*}
+    if [[ -z $user || $user == root || $user == 0 ]]; then
+        local pycache
+        pycache="flagdrift-pyc-$$-$(cksum <<<"$image" | cut -d' ' -f1)"
+        argv+=(-e PYTHONPYCACHEPREFIX=/flagdrift-pycache -v "${pycache}:/flagdrift-pycache")
+    fi
     if [[ -n $prefix ]]; then
         local -a pre
         read -r -a pre <<<"$prefix"
@@ -360,7 +379,8 @@ run_under() {
     else
         argv+=("$image" "$@")
     fi
-    timeout "$secs" "$ENGINE" "${argv[@]}" 2>&1 || true
+    timeout -k 10 "$secs" "$ENGINE" "${argv[@]}" 2>&1 |
+        sed -E 's/^([[:space:]]*)::/\1: :/; s/##\[/## [/g' || true
     "$ENGINE" rm -f "$container" >/dev/null 2>&1 || true
 }
 
@@ -373,11 +393,11 @@ help_flags() {
     listed_flags "$out"
 }
 
-# Flags a help text lists on their own lines. pflag and argparse both indent
-# them, and two spaces separate the option names from the description, which
-# can mention other flags.
+# Flags a help text lists on their own lines. pflag and argparse indent them by
+# at most six spaces and wrap descriptions deeper, and two spaces separate the
+# option names from the description, which can mention other flags.
 listed_flags() {
-    grep -E '^[[:space:]]+-' <<<"$1" | sed -E 's/^[[:space:]]+//; s/  .*//' |
+    grep -E '^[[:space:]]{1,8}-' <<<"$1" | sed -E 's/^[[:space:]]+//; s/  .*//' |
         grep -oE -- '--[A-Za-z][A-Za-z0-9._-]*' | sort -u || true
 }
 
@@ -392,9 +412,10 @@ names_flag() {
 }
 
 # The error line when the prefix itself is gone from the image: a module that
-# `python -m` cannot find, or an executable that is not there. A module missing
-# further down, while the one we run imports, is a broken image rather than a
-# moved entrypoint, so only the module or one of its parents counts.
+# `python -m` cannot find or cannot run, or an executable that is not there. A
+# module missing further down, while the one we run imports, is a broken image
+# rather than a moved entrypoint, so only the module, one of its parents or its
+# __main__ counts.
 missing_entrypoint() {
     local prefix=$1 out=$2 mod line
     local -a pre
@@ -403,12 +424,15 @@ missing_entrypoint() {
     if [[ ${#pre[@]} -ge 3 && ${pre[1]} == -m ]]; then
         line=$(grep -m1 -E "No module named '?[A-Za-z0-9_.]+" <<<"$out" || true)
         mod=$(grep -oE "No module named '?[A-Za-z0-9_.]+" <<<"$line" | sed -E "s/^No module named '?//" || true)
-        if [[ -n $mod && ( ${pre[2]} == "$mod" || ${pre[2]} == "$mod".* ) ]]; then
+        if [[ -n $mod && ( ${pre[2]} == "$mod" || ${pre[2]} == "$mod".* || $mod == "${pre[2]}.__main__" ) ]]; then
             echo "$line"
             return 0
         fi
     fi
-    line=$(grep -m1 -E 'executable file.*not found' <<<"$out" | grep -F -- "${pre[0]}" || true)
+    # docker says "executable file not found" for a name and "stat ...: no such
+    # file" for a path, podman "executable file `...` not found" for both.
+    line=$(grep -m1 -E 'executable file.*not found|exec: "[^"]*": stat .*no such file' <<<"$out" |
+        grep -F -- "${pre[0]}" || true)
     [[ -n $line ]] && echo "$line" && return 0
     return 1
 }
@@ -439,8 +463,12 @@ release_image() {
     fi
     HELD=""
     HELD_OURS=0
-    # The bytecode volumes of run_under go with the image they were built on.
-    local volume
+    # The bytecode volumes of run_under go with the image they were built on. A
+    # container a signal left running still holds its volume, so it goes first.
+    local id volume
+    while read -r id; do
+        "$ENGINE" rm -f "$id" >/dev/null 2>&1 || true
+    done < <("$ENGINE" ps -aq --filter "name=flagdrift-$$-" 2>/dev/null || true)
     while read -r volume; do
         "$ENGINE" volume rm -f "$volume" >/dev/null 2>&1 || true
     done < <("$ENGINE" volume ls -q --filter "name=flagdrift-pyc-$$-" 2>/dev/null || true)
@@ -456,8 +484,13 @@ tag_status() {
             echo "present"
             return
         fi
-        # Docker Hub and quay answer "no such manifest", ghcr "manifest unknown".
-        if grep -qiE 'manifest unknown|no such manifest|not found|MANIFEST_UNKNOWN|404' <<<"$out"; then
+        # docker prints "no such manifest" for a missing tag and for some 401s
+        # alike, as quay answers for a repository that does not exist. Only its
+        # debug log keeps the registry's own answer.
+        if grep -qi 'no such manifest' <<<"$out"; then
+            out=$("$ENGINE" -D manifest inspect "$image" 2>&1 | grep -i 'continuing on error') || true
+        fi
+        if grep -qiE 'manifest unknown|not found|MANIFEST_UNKNOWN|404' <<<"$out"; then
             echo "missing"
             return
         fi
@@ -640,12 +673,24 @@ check_image() {
     stand_in=${STAND_IN[$(qualify "$repo")]:-}
     sref="${stand_in}:${new_tag%%@*}"
     if [[ -n $stand_in && $new_tag != @* ]]; then
-        if [[ $(tag_status "$sref") == present ]]; then
+        case $(tag_status "$sref") in
+        present)
             qrun=$sref
             echo "- replayed on \`${qrun#docker.io/}\`, a smaller build of the same release"
-        else
-            echo "- note: \`${sref#docker.io/}\` could not be found, so the replay pulls the full image"
-        fi
+            ;;
+        missing)
+            echo "- note: \`${sref#docker.io/}\` does not exist, so the replay pulls the full image"
+            ;;
+        *)
+            # The full image is several times larger and comes from the same registry.
+            echo "- **SKIPPED**: registry lookup for \`${sref#docker.io/}\` failed after 3 attempts;" \
+                "flags not replayed. See the job log for the errors."
+            echo
+            annotate warning "$image" "registry lookup for ${sref#docker.io/} failed after 3 attempts, so the flags passed to ${label_new} were not replayed"
+            advisory=$((advisory + 1))
+            return
+            ;;
+        esac
     fi
 
     if ! ensure_image "$qrun"; then
@@ -656,11 +701,16 @@ check_image() {
         return
     fi
 
-    # The old image only serves the --help comparison in replay_each, so it is
-    # pulled there on first use and deleted with this bump.
+    # The old image serves the --help comparison of replay_each and confirms a
+    # missing command in replay_prefix, so it is pulled on first use and deleted
+    # with this bump. Like is compared with like: the old stand-in for a bump
+    # replayed on one.
     local qold="" old_state=none
     if [[ -n $old_tag ]]; then
         qold=$(qualify "$(image_ref "$repo" "$old_tag")")
+        if [[ $qrun != "$qimage" && $old_tag != @* ]]; then
+            qold="${stand_in}:${old_tag%%@*}"
+        fi
         old_state=pending
     fi
 
@@ -698,20 +748,29 @@ replay_prefix() {
     control=$(run_under "$qrun" "$prefix" "$REPLAY_TIMEOUT" "$CANARY" --help=all)
     if names_flag "$control" "$CANARY"; then
         replay_each "$prefix"
+        stand_in_caveat "$prefix"
     elif grep -qiE '^usage:' <<<"$control"; then
         replay_whole "$prefix" "$control"
+        stand_in_caveat "$prefix"
     elif missing=$(missing_entrypoint "$prefix" "$control"); then
         # A stand-in lays out its interpreters differently (the CPU vLLM image
-        # has /opt/venv/bin/python, the CUDA one only python3), so only the real
-        # image can settle whether the command exists.
-        if [[ $qrun == "$qimage" ]]; then
-            echo "- **FAIL**: ${label} is gone from \`${label_new}\`, so no container running it starts: \`${missing}\`"
-            annotate error "$image" "${label_new} no longer has ${prefix}: ${missing}"
-            blocking=$((blocking + 1))
-        else
+        # has /opt/venv/bin/python, the CUDA one only python3), so an executable
+        # missing there settles nothing. A missing module does: both builds ship
+        # the same Python package. A command the old image lacked as well is not
+        # this bump's doing: it may come from a volume.
+        if [[ $qrun != "$qimage" && $missing != *"No module named"* ]]; then
             echo "- UNVERIFIED: ${label} is missing from the stand-in \`${qrun#docker.io/}\` (\`${missing}\`), so its flags were not replayed"
             annotate warning "$image" "${prefix} is missing from the stand-in ${qrun#docker.io/}, so the flags passed to ${label_new} were not replayed"
             advisory=$((advisory + 1))
+        elif ensure_old &&
+            missing_entrypoint "$prefix" "$(run_under "$qold" "$prefix" "$REPLAY_TIMEOUT" "$CANARY" --help=all)" >/dev/null; then
+            echo "- **SKIPPED**: ${label} does not start on \`${label_old}\` either, so this bump did not remove it; its ${#flags[@]} flag(s) were not replayed: \`${missing}\`"
+            annotate warning "$image" "${prefix} does not start on ${label_old} either, so the flags passed to it were not replayed: ${missing}"
+            advisory=$((advisory + 1))
+        else
+            echo "- **FAIL**: ${label} is gone from \`${label_new}\`, so no container running it starts: \`${missing}\`"
+            annotate error "$image" "${label_new} no longer has ${prefix}: ${missing}"
+            blocking=$((blocking + 1))
         fi
     else
         echo "- **SKIPPED**: ${label} produced no usage output here, so its"
@@ -739,10 +798,66 @@ report_rejected() {
     fi
 }
 
+# vLLM's parser reads --a_b as --a-b and --a.key as --a, and names them that way
+# when it rejects them.
+vllm_spelling() {
+    local name=${1%%.*}
+    echo "${name//_/-}"
+}
+
+# Remove flag $1, in either spelling, and a separate value after it from the
+# caller's run_args, and set the caller's dropped to the name as written.
+drop_flag() {
+    local want=$1 i tok name
+    local -a kept=()
+    dropped=""
+    for ((i = 0; i < ${#run_args[@]}; i++)); do
+        tok=${run_args[i]}
+        name=${tok%%=*}
+        if [[ -z $dropped && ( $name == "$want" || $(vllm_spelling "$name") == "$want" ) ]]; then
+            dropped=$name
+            if [[ $tok != *=* && $((i + 1)) -lt ${#run_args[@]} && ${run_args[i + 1]} != -* ]]; then
+                i=$((i + 1))
+            fi
+            continue
+        fi
+        kept+=("$tok")
+    done
+    [[ -n $dropped ]] || return 1
+    run_args=("${kept[@]+"${kept[@]}"}")
+}
+
+# The stand-in has interpreters the real image may lack (the CUDA vLLM image has
+# no `python`), so a command run through one only proved that it starts there.
+# Summary only: it names no flag, and annotations are capped per step.
+stand_in_caveat() {
+    local -a pre
+    read -r -a pre <<<"$1"
+    [[ $qrun != "$qimage" && ${pre[0]:-} =~ (^|/)python[0-9.]*$ ]] || return 0
+    echo "- UNVERIFIED: ${label} only ran on the stand-in, and \`${repo}\` may have no \`${pre[0]}\`, so whether the container starts on \`${label_new}\` was not checked"
+    advisory=$((advisory + 1))
+}
+
+# The old image, pulled on first use. Reads and sets check_image's old_state.
+ensure_old() {
+    local out
+    if [[ $old_state == pending ]]; then
+        if "$ENGINE" image inspect "$qold" >/dev/null 2>&1; then
+            old_state=present
+        elif out=$("$ENGINE" pull -q "$qold" 2>&1); then
+            old_state=pulled
+        else
+            log "could not pull ${qold}: ${out//$'\n'/ }"
+            old_state=failed
+        fi
+    fi
+    [[ $old_state == present || $old_state == pulled ]]
+}
+
 # One `--flag --help` probe per flag, for parsers that fail on the first unknown
 # flag before they act on --help.
 replay_each() {
-    local prefix=$1 out
+    local prefix=$1
 
     # pflag's MarkDeprecated also sets Hidden and FlagUsages cannot render
     # hidden flags, so --help under-reports what the binary accepts - which is
@@ -750,17 +865,7 @@ replay_each() {
     # empty listing means "could not read it", so the diff needs both sides.
     local new_help old_help="" gone="" added=""
     new_help=$(help_flags "$qrun" "$prefix")
-    if [[ $old_state == pending ]]; then
-        if "$ENGINE" image inspect "$qold" >/dev/null 2>&1; then
-            old_state=present
-        elif out=$("$ENGINE" pull -q "$qold" 2>&1); then
-            old_state=pulled
-        else
-            log "could not pull ${qold}, skipping the --help comparison: ${out//$'\n'/ }"
-            old_state=failed
-        fi
-    fi
-    if [[ $old_state == present || $old_state == pulled ]]; then
+    if ensure_old; then
         old_help=$(help_flags "$qold" "$prefix")
     fi
     if [[ -n $old_help && -n $new_help ]]; then
@@ -829,63 +934,77 @@ replay_each() {
 # exists. And an error earlier in the parse, such as a bad value, stops it
 # before the unknown-flag check.
 replay_whole() {
-    local prefix=$1 control=$2 listed row argv out line tok name placed reached runs=0
+    local prefix=$1 control=$2 listed row argv out line tok name alt placed reached attempt why dropped runs=0
     listed=$(listed_flags "$control")
     if [[ -z $listed ]]; then
         listed=$(listed_flags "$(run_under "$qrun" "$prefix" "$REPLAY_TIMEOUT" --help)")
     fi
 
     local -A verdict=()
-    local -a run_args=() with=() stopped=() notes=()
+    local -a run_args=() with=() stopped=() valued=() notes=()
     for row in "${argvs[@]+"${argvs[@]}"}"; do
         [[ ${row%%$'\t'*} == "$prefix" ]] || continue
         argv=${row#*$'\t'}
         run_args=()
-        [[ -n $argv ]] && IFS=$'\x1f' read -r -a run_args <<<"$argv"
-        # Before any "--": everything after it is positional.
-        with=()
-        placed=0
-        for tok in "${run_args[@]+"${run_args[@]}"}"; do
-            if [[ $tok == -- && $placed -eq 0 ]]; then
-                with+=("$CANARY")
-                placed=1
-            fi
-            with+=("$tok")
-        done
-        ((placed)) || with+=("$CANARY")
+        # The extra separator keeps a trailing empty argument, which read drops.
+        [[ -n $argv ]] && IFS=$'\x1f' read -r -a run_args <<<"${argv}"$'\x1f'
+        # A value the parser rejects, such as a GPU-only one on the CPU stand-in,
+        # stops it before the unknown-flag check. The error names the argument,
+        # so the parser knows the flag, and the run is repeated without it.
+        for attempt in 1 2 3; do
+            # Before any "--": everything after it is positional.
+            with=()
+            placed=0
+            for tok in "${run_args[@]+"${run_args[@]}"}"; do
+                if [[ $tok == -- && $placed -eq 0 ]]; then
+                    with+=("$CANARY")
+                    placed=1
+                fi
+                with+=("$tok")
+            done
+            ((placed)) || with+=("$CANARY")
 
-        runs=$((runs + 1))
-        out=$(run_under "$qrun" "$prefix" "$REPLAY_TIMEOUT" "${with[@]}")
-        line=$(grep -oE 'unrecognized arguments: .*' <<<"$out" | tail -n 1 || true)
-        line=" ${line#unrecognized arguments: } "
-        reached=0
-        [[ $line == *" $CANARY "* ]] && reached=1
+            runs=$((runs + 1))
+            out=$(run_under "$qrun" "$prefix" "$REPLAY_TIMEOUT" "${with[@]}")
+            # Warnings, not the help text: those lines are indented.
+            mapfile -t -O "${#notes[@]}" notes < <(grep -iE 'deprecat|will be removed' <<<"$out" |
+                grep -vE '^[[:space:]]' | sed -E 's/^[^ ]*\.py:[0-9]+: //; s/^.*\] //' || true)
+            line=$(grep -oE 'unrecognized arguments: .*' <<<"$out" | tail -n 1 || true)
+            line=" ${line#unrecognized arguments: } "
+            reached=0
+            [[ $line == *" $CANARY "* ]] && reached=1
+            ((reached)) && break
+            why=$(grep -E '[Ee]rror:' <<<"$out" | tail -n 1 || true)
+            name=$(grep -oE 'error: argument --[A-Za-z][A-Za-z0-9._-]*' <<<"$why" | sed 's/^error: argument //' || true)
+            if ((attempt == 3)) || [[ -z $name ]] || ! drop_flag "$name"; then
+                stopped+=("$why")
+                break
+            fi
+            verdict[$dropped]=accepted
+            valued+=("$dropped"$'\t'"$why")
+        done
         for tok in "${run_args[@]+"${run_args[@]}"}"; do
             name=${tok%%=*}
             [[ $name =~ ^--[A-Za-z][A-Za-z0-9._-]*$ ]] || continue
+            alt=$(vllm_spelling "$name")
             if ((reached == 0)); then
                 verdict[$name]=${verdict[$name]:-unconfirmed}
-            elif [[ $line == *" $name "* || $line == *" $name="* ]]; then
+            elif [[ $line == *" $name "* || $line == *" $name="* || $line == *" $alt "* || $line == *" $alt="* ]]; then
                 verdict[$name]=rejected
             elif [[ ${verdict[$name]:-} != rejected ]]; then
                 verdict[$name]=accepted
             fi
         done
-        if ((reached == 0)); then
-            stopped+=("$(grep -E '[Ee]rror:' <<<"$out" | tail -n 1 || true)")
-        fi
-        # Warnings, not the help text: those lines are indented.
-        mapfile -t -O "${#notes[@]}" notes < <(grep -iE 'deprecat' <<<"$out" |
-            grep -vE '^[[:space:]]' | sed -E 's/^[^ ]*\.py:[0-9]+: //; s/^.*\] //' || true)
     done
 
     local flag n_rejected=0 ok=0 n_unlisted=0 n_listed=0 n_unknown=0
     local -a findings=()
     for flag in "${flags[@]}"; do
         [[ -z $flag ]] && continue
+        alt=$(vllm_spelling "$flag")
         if [[ ${verdict[$flag]:-} == rejected ]]; then
             report_rejected "$flag"
-        elif [[ -n $listed ]] && ! grep -qxF -- "$flag" <<<"$listed"; then
+        elif [[ -n $listed ]] && ! grep -qxF -e "$flag" -e "$alt" <<<"$listed"; then
             findings+=("- UNLISTED \`${flag}\` - not in the \`--help\` of ${label}: either hidden, or argparse took it as the prefix of a longer flag")
             mapfile -t -O "${#findings[@]}" findings < <(flag_sites "$flag")
             n_unlisted=$((n_unlisted + 1))
@@ -900,7 +1019,11 @@ replay_whole() {
         fi
     done
 
-    local why
+    for why in "${valued[@]+"${valued[@]}"}"; do
+        findings+=("- UNVERIFIED \`${why%%$'\t'*}\` - ${label} rejects its value here, so the other flags ran without it: \`${why#*$'\t'}\`")
+        annotate warning "$image" "${label_new} rejects the value of ${why%%$'\t'*} under ${prefix:-its entrypoint} on ${qrun#docker.io/}: ${why#*$'\t'}"
+        advisory=$((advisory + 1))
+    done
     for why in "${stopped[@]+"${stopped[@]}"}"; do
         findings+=("- UNVERIFIED - a run of ${label} stopped before its unknown-flag check${why:+: \`${why}\`}")
         annotate warning "$image" "a run of ${label_new} under ${prefix:-its entrypoint} stopped before its unknown-flag check${why:+: ${why}}"

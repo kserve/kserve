@@ -39,9 +39,16 @@ jobs:
       - name: Resolve base
         env:
           MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
-            base=$(git rev-parse HEAD^1)
+            # On any other checkout HEAD^1 is the PR's own previous commit.
+            if git rev-parse -q --verify HEAD^2 >/dev/null; then
+              base=$(git rev-parse HEAD^1)
+            else
+              echo "::warning::HEAD is not a merge commit, comparing with pull_request.base.sha"
+              base=$PR_BASE
+            fi
           else
             base=${MERGE_GROUP_BASE:-origin/master}
           fi
@@ -51,7 +58,7 @@ jobs:
         run: make yq
 
       # The replay pulls the bumped images, and a vLLM one alone is several GB:
-      # #6732 ran the runner out of disk. Freeing space takes a few minutes, so
+      # #6732 ran the runner out of disk. Freeing space takes one to three minutes, so
       # only a diff that touches an image line pays for it.
       - name: Detect image changes
         id: images
