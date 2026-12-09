@@ -281,7 +281,7 @@ func (r *LLMISVCReconciler) attachModelArtifacts(ctx context.Context, serviceAcc
 		degradedCacheMsg = binding.degradedMsg
 		modelUri = localmodelcache.BuildCachedPVCURI(binding.sourceURI, binding.pvcName, modelUri)
 		schema = "pvc"
-	} else if cacheRequired && !nativeModelExpress && (schema == "hf" || schema == "s3") {
+	} else if cacheRequired && !nativeModelExpress && (schema == "hf" || schema == "s3" || schema == "modelscope") {
 		// CacheRequired with no cache bound to the base model (no cache matched
 		// the URI, or the binding was released): fail closed rather than
 		// downloading the model from its original source URI. pvc:// and oci://

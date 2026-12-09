@@ -28,6 +28,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/tools/record"
 	"k8s.io/utils/ptr"
 	"knative.dev/pkg/apis"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -167,6 +168,56 @@ func TestAttachModelScopeArtifacts(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A ModelScope base model is subject to the same fail-closed gate as hf:// and
+// s3:// models: a workload that opted into local-model-cache-policy:
+// CacheRequired without a matching shared-PVC cache binding must wait for the
+// import instead of downloading the model from modelscope.com through the
+// storage-initializer.
+func TestAttachModelScopeArtifacts_CacheRequiredUnboundFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	r := &LLMISVCReconciler{
+		Clientset:     k8sfake.NewClientset(),
+		Client:        fake.NewClientBuilder().WithScheme(scheme).Build(),
+		EventRecorder: record.NewFakeRecorder(10),
+	}
+	const modelURI = "modelscope://Qwen/Qwen3-0.6B:master"
+	u, err := apis.ParseURL(modelURI)
+	require.NoError(t, err)
+	svc := &v1alpha2.LLMInferenceService{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test",
+			Namespace: "test",
+			// No LocalModelLabel: no cache is bound to the base model.
+			Annotations: map[string]string{
+				constants.LocalModelCachePolicyAnnotationKey: constants.LocalModelCachePolicyCacheRequired,
+			},
+		},
+		Spec: v1alpha2.LLMInferenceServiceSpec{Model: v1alpha2.LLMModelSpec{URI: *u}},
+	}
+	cfg := &Config{
+		StorageConfig: &kserveTypes.StorageInitializerConfig{
+			Image:         "storage-initializer:test",
+			CpuRequest:    "100m",
+			CpuLimit:      "1",
+			MemoryRequest: "100Mi",
+			MemoryLimit:   "1Gi",
+		},
+		CredentialConfig: &credentials.CredentialConfig{},
+	}
+	pod := &corev1.PodSpec{Containers: []corev1.Container{{Name: mainContainerName}}}
+
+	err = r.attachModelArtifacts(t.Context(), nil, svc, corev1.PodSpec{}, pod, cfg, mainContainerName, "/mnt/models", false)
+	require.Error(t, err)
+	require.ErrorIs(t, err, errLocalModelCacheNotReady)
+	require.Contains(t, err.Error(), "requires a local model cache")
+	require.Contains(t, err.Error(), modelURI)
+	// The storage-initializer must not be configured to download from the source.
+	require.Nil(t, utils.GetInitContainerWithName(pod, constants.StorageInitializerContainerName))
 }
 
 func TestExpectedTokenizerDeploymentModelScope(t *testing.T) {
