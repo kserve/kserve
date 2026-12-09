@@ -53,6 +53,15 @@ jobs:
           sudo sed -i 's/"security-severity": "undefined"/"security-severity": "0"/g' ./application/${{ matrix.image.name }}/docker.snyk.sarif
           sudo sed -i 's/"security-severity": "null"/"security-severity": "0"/g' ./application/${{ matrix.image.name }}/docker.snyk.sarif
 
+      - name: Remove invalid Snyk SARIF fixes
+        env:
+          SARIF_FILE: ./application/${{ matrix.image.name }}/docker.snyk.sarif
+        run: |
+          tmp=$(mktemp)
+          trap 'rm -f "$tmp"' EXIT
+          jq -e 'del(.runs[]?.results[]?.fixes[]? | select(any(.artifactChanges[]?.replacements[]?.insertedContent? | objects | select(has("text")); (.text | type) != "string")))' "$SARIF_FILE" > "$tmp"
+          sudo tee "$SARIF_FILE" < "$tmp" > /dev/null
+
       - name: Upload sarif file to Github Code Scanning
         if: always()
         uses: github/codeql-action/upload-sarif@5c8a8a642e79153f5d047b10ec1cba1d1cc65699 # v3.35.1
@@ -103,6 +112,15 @@ jobs:
           sudo sed -i 's/"security-severity": "undefined"/"security-severity": "0"/g' ./application/${{ matrix.image.name }}/docker.snyk.sarif
           sudo sed -i 's/"security-severity": "null"/"security-severity": "0"/g' ./application/${{ matrix.image.name }}/docker.snyk.sarif
 
+      - name: Remove invalid Snyk SARIF fixes
+        env:
+          SARIF_FILE: ./application/${{ matrix.image.name }}/docker.snyk.sarif
+        run: |
+          tmp=$(mktemp)
+          trap 'rm -f "$tmp"' EXIT
+          jq -e 'del(.runs[]?.results[]?.fixes[]? | select(any(.artifactChanges[]?.replacements[]?.insertedContent? | objects | select(has("text")); (.text | type) != "string")))' "$SARIF_FILE" > "$tmp"
+          sudo tee "$SARIF_FILE" < "$tmp" > /dev/null
+
       - name: Upload sarif file to Github Code Scanning
         if: always()
         uses: github/codeql-action/upload-sarif@5c8a8a642e79153f5d047b10ec1cba1d1cc65699 # v3.35.1
@@ -144,6 +162,15 @@ jobs:
         run: |
           sudo sed -i 's/"security-severity": "undefined"/"security-severity": "0"/g' ./application/${{ matrix.image.name }}/docker.snyk.sarif
           sudo sed -i 's/"security-severity": "null"/"security-severity": "0"/g' ./application/${{ matrix.image.name }}/docker.snyk.sarif
+
+      - name: Remove invalid Snyk SARIF fixes
+        env:
+          SARIF_FILE: ./application/${{ matrix.image.name }}/docker.snyk.sarif
+        run: |
+          tmp=$(mktemp)
+          trap 'rm -f "$tmp"' EXIT
+          jq -e 'del(.runs[]?.results[]?.fixes[]? | select(any(.artifactChanges[]?.replacements[]?.insertedContent? | objects | select(has("text")); (.text | type) != "string")))' "$SARIF_FILE" > "$tmp"
+          sudo tee "$SARIF_FILE" < "$tmp" > /dev/null
 
       - name: Upload sarif file to Github Code Scanning
         if: always()
