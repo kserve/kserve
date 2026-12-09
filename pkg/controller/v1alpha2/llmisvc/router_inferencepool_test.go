@@ -270,6 +270,10 @@ func TestInferencePoolReadinessWithoutRoute(t *testing.T) {
 				resolved := addGatewayRefs(svc, ns, tt.refs...)
 
 				require.NoError(t, r.EvaluateInferencePoolConditions(t.Context(), svc, resolved))
+				if pool.sched.Pool.Ref != nil {
+					// The referenced pool has no endpointPickerRef, so no picker is reported.
+					require.Nil(t, svc.Status.Router.Scheduler.Service)
+				}
 
 				cond := svc.Status.GetCondition(v1alpha2.InferencePoolReady)
 				if tt.wantStatus == "" {
@@ -400,6 +404,41 @@ func TestInferencePoolReadinessWithoutRouteAcrossPoolVersions(t *testing.T) {
 			for _, want := range tt.wantMessage {
 				require.Contains(t, cond.Message, want)
 			}
+		})
+	}
+}
+
+// Without a route, status.router.scheduler.inferencePool.group tells a consumer which copy to
+// use. A gateway ref that accepted only the v1alpha2 copy decides it, otherwise v1 is reported.
+func TestInferencePoolGroupWithoutRoute(t *testing.T) {
+	const ns = "test-ns"
+	for _, tt := range []struct {
+		name      string
+		refs      []string
+		v1alpha2  []parentVerdict
+		wantGroup string
+	}{
+		{"v1 without refs", nil, nil, constants.InferencePoolV1APIGroupName},
+		{"v1 before a ref accepts either copy", []string{"a"}, nil, constants.InferencePoolV1APIGroupName},
+		{"v1alpha2 when a ref accepts only that copy", []string{"a"}, []parentVerdict{{gateway: "a", accepted: metav1.ConditionTrue}}, constants.InferencePoolV1Alpha2APIGroupName},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			scheme := runtime.NewScheme()
+			require.NoError(t, igwapi.Install(scheme))
+			require.NoError(t, igwapiv1alpha2.Install(scheme))
+			v1Copy := v1Pool("test-llm-inference-pool")(nil)
+			v1Copy.SetNamespace(ns)
+			v1alpha2Copy := v1alpha2Pool("test-llm-inference-pool")(tt.v1alpha2)
+			v1alpha2Copy.SetNamespace(ns)
+			r := &LLMISVCReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(v1Copy, v1alpha2Copy).Build()}
+
+			svc := invalidRouteService()
+			svc.Spec.Router.Scheduler = managedPoolScheduler(8000)
+			svc.Spec.Router.Route = nil
+			resolved := addGatewayRefs(svc, ns, tt.refs...)
+
+			require.NoError(t, r.EvaluateInferencePoolConditions(t.Context(), svc, resolved))
+			require.Equal(t, gwapiv1.Group(tt.wantGroup), svc.Status.Router.Scheduler.InferencePool.Group)
 		})
 	}
 }

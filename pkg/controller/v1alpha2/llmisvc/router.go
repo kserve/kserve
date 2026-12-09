@@ -859,17 +859,22 @@ func (r *LLMISVCReconciler) EvaluateInferencePoolConditions(ctx context.Context,
 			llmSvc.MarkInferencePoolNotReady("InferencePoolFetchError", err.Error())
 			return err
 		}
+		// endpointPickerRef is optional on a v1 pool. Without it there is no picker to report.
+		var picker *gwapiv1.ObjectReference
+		if ref := curr.Spec.EndpointPickerRef; ref != nil {
+			picker = &gwapiv1.ObjectReference{
+				Group: gwapiv1.Group(ptr.Deref(ref.Group, "")),
+				Kind:  gwapiv1.Kind(cmp.Or(ref.Kind, "Service")),
+				Name:  gwapiv1.ObjectName(ref.Name),
+			}
+		}
 		setRoutingPoolStatus(llmSvc,
 			gwapiv1.ObjectReference{
 				Group: gwapiv1.Group("inference.networking.k8s.io"),
 				Kind:  "InferencePool",
 				Name:  gwapiv1.ObjectName(poolRef.Name),
 			},
-			gwapiv1.ObjectReference{
-				Group: "",
-				Kind:  "Service",
-				Name:  gwapiv1.ObjectName(llmSvc.Spec.Router.EPPServiceName(llmSvc)),
-			},
+			picker,
 		)
 		if routeless {
 			evaluateRoutelessPool(ctx, llmSvc, curr.Namespace, curr.Name, v1PoolParents(curr, inScope))
@@ -905,7 +910,7 @@ func (r *LLMISVCReconciler) EvaluateInferencePoolConditions(ctx context.Context,
 	if inferencePoolRequiresV1(&llmSvc.Spec) {
 		setRoutingPoolStatus(llmSvc,
 			gwapiv1.ObjectReference{Group: gwapiv1.Group(constants.InferencePoolV1APIGroupName), Kind: "InferencePool", Name: gwapiv1.ObjectName(poolName)},
-			gwapiv1.ObjectReference{Group: "", Kind: "Service", Name: gwapiv1.ObjectName(llmSvc.Spec.Router.EPPServiceName(llmSvc))},
+			&gwapiv1.ObjectReference{Group: "", Kind: "Service", Name: gwapiv1.ObjectName(llmSvc.Spec.Router.EPPServiceName(llmSvc))},
 		)
 		if v1Err != nil {
 			llmSvc.MarkInferencePoolNotReady("InferencePoolFetchError", "Failed to fetch v1 Inference Pool %s/%s: %v", poolNamespace, poolName, v1Err)
@@ -939,10 +944,12 @@ func (r *LLMISVCReconciler) EvaluateInferencePoolConditions(ctx context.Context,
 	// regardless of whether the pool is ready or even exists yet.
 	// Use the API group of the pool version the gateway actually accepts. This is
 	// consumed by resolveMemberBackendRef when building group HTTPRoute backendRefs,
-	// so it must match the version the gateway supports. Default to v1alpha2 (the
-	// pre-migration default) when neither version is ready yet.
+	// so it must match the version the gateway supports. Without a route, report v1
+	// when it exists unless a gateway ref has accepted only the v1alpha2 copy: with no
+	// refs nothing accepts either copy, and before acceptance the v1alpha2 copy may not
+	// exist at all.
 	poolGroup := gwapiv1.Group(constants.InferencePoolV1Alpha2APIGroupName)
-	if v1Ready {
+	if v1Ready || (routeless && !v1alpha2Ready && v1Err == nil) {
 		poolGroup = gwapiv1.Group(constants.InferencePoolV1APIGroupName)
 	}
 	setRoutingPoolStatus(llmSvc,
@@ -951,7 +958,7 @@ func (r *LLMISVCReconciler) EvaluateInferencePoolConditions(ctx context.Context,
 			Kind:  "InferencePool",
 			Name:  gwapiv1.ObjectName(poolName),
 		},
-		gwapiv1.ObjectReference{
+		&gwapiv1.ObjectReference{
 			Group: "",
 			Kind:  "Service",
 			Name:  gwapiv1.ObjectName(llmSvc.Spec.Router.EPPServiceName(llmSvc)),
