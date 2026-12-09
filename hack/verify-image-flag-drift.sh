@@ -1143,6 +1143,9 @@ main() {
     return 0
 }
 
-exec 3>&1
-main | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
-exit "${PIPESTATUS[0]}"
+# The tests source this file for its functions.
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    exec 3>&1
+    main | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+    exit "${PIPESTATUS[0]}"
+fi
