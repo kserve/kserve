@@ -27,6 +27,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"knative.dev/pkg/apis"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
@@ -121,19 +123,6 @@ func reachableTargets(graph *v1alpha1.InferenceGraph) (services []string, urls [
 	return services, urls
 }
 
-// referencesService reports whether any node of the graph has a step that
-// targets the named InferenceService.
-func referencesService(graph *v1alpha1.InferenceGraph, name string) bool {
-	for _, router := range graph.Spec.Nodes {
-		for _, step := range router.Steps {
-			if step.ServiceName == name {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // checkSteps reads the InferenceServices reachable from the graph's root.
 func checkSteps(ctx context.Context, c client.Client, graph *v1alpha1.InferenceGraph) (stepsReadiness, error) {
 	services, urls := reachableTargets(graph)
@@ -155,10 +144,11 @@ func checkSteps(ctx context.Context, c client.Client, graph *v1alpha1.InferenceG
 
 // applyStepsReadiness writes the StepsReady condition and folds it into Ready.
 // The router's own readiness is left in Ready when the steps are ready, so
-// Ready only changes when the steps hold the graph back. previous is the
-// StepsReady condition from before this reconcile, used to keep its
-// LastTransitionTime stable while its status does not change.
-func applyStepsReadiness(status *v1alpha1.InferenceGraphStatus, steps stepsReadiness, previous *apis.Condition, now apis.VolatileTime) {
+// Ready only changes when the steps hold the graph back. previousSteps and
+// previousReady are the graph's conditions from before this reconcile. They
+// keep each LastTransitionTime stable while its status does not change, and
+// move it to now when it does, so a recovery is never dated before the failure.
+func applyStepsReadiness(status *v1alpha1.InferenceGraphStatus, steps stepsReadiness, previousSteps, previousReady *apis.Condition, now apis.VolatileTime) {
 	stepsCond := apis.Condition{
 		Type:    StepsReady,
 		Status:  corev1.ConditionTrue,
@@ -168,28 +158,36 @@ func applyStepsReadiness(status *v1alpha1.InferenceGraphStatus, steps stepsReadi
 		stepsCond.Status = corev1.ConditionFalse
 		stepsCond.Reason = StepsNotReadyReason
 	}
-	if previous != nil && previous.Status == stepsCond.Status {
-		stepsCond.LastTransitionTime = previous.LastTransitionTime
-	} else {
-		stepsCond.LastTransitionTime = now
-	}
+	stepsCond.LastTransitionTime = transitionTime(previousSteps, stepsCond.Status, now)
 	setCondition(status, stepsCond)
 
-	if steps.ready() {
-		return
-	}
 	ready := status.GetCondition(apis.ConditionReady)
-	if ready == nil || ready.Status != corev1.ConditionTrue {
-		// The router itself is not ready; that reason takes precedence.
+	if ready == nil {
 		return
 	}
-	setCondition(status, apis.Condition{
-		Type:               apis.ConditionReady,
-		Status:             corev1.ConditionFalse,
-		Reason:             StepsNotReadyReason,
-		Message:            fmt.Sprintf("InferenceServices behind the graph are not ready (%s)", steps.message()),
-		LastTransitionTime: stepsCond.LastTransitionTime,
-	})
+	if !steps.ready() && ready.Status == corev1.ConditionTrue {
+		ready = &apis.Condition{
+			Type:    apis.ConditionReady,
+			Status:  corev1.ConditionFalse,
+			Reason:  StepsNotReadyReason,
+			Message: fmt.Sprintf("InferenceServices behind the graph are not ready (%s)", steps.message()),
+		}
+	} else {
+		// Either the steps are ready, or the router itself is not ready and its
+		// reason takes precedence. Keep the router's condition.
+		ready = ready.DeepCopy()
+	}
+	ready.LastTransitionTime = transitionTime(previousReady, ready.Status, now)
+	setCondition(status, *ready)
+}
+
+// transitionTime keeps the previous LastTransitionTime while the status is
+// unchanged and returns now when it changes.
+func transitionTime(previous *apis.Condition, status corev1.ConditionStatus, now apis.VolatileTime) apis.VolatileTime {
+	if previous != nil && previous.Status == status {
+		return previous.LastTransitionTime
+	}
+	return now
 }
 
 // setCondition replaces the condition of the same type, or appends it.
@@ -203,22 +201,58 @@ func setCondition(status *v1alpha1.InferenceGraphStatus, cond apis.Condition) {
 	status.Conditions = append(status.Conditions, cond)
 }
 
+// aggregateReadinessServicesIndex indexes opted-in graphs by the names of the
+// InferenceServices their steps reference, so an InferenceService event looks
+// up its graphs without listing every graph in the namespace.
+const aggregateReadinessServicesIndex = "aggregateReadinessServices"
+
+func indexAggregateReadinessServices(obj client.Object) []string {
+	graph, ok := obj.(*v1alpha1.InferenceGraph)
+	if !ok || !aggregateReadinessEnabled(graph) {
+		return nil
+	}
+	seen := map[string]bool{}
+	var names []string
+	for _, router := range graph.Spec.Nodes {
+		for _, step := range router.Steps {
+			if step.ServiceName != "" && !seen[step.ServiceName] {
+				seen[step.ServiceName] = true
+				names = append(names, step.ServiceName)
+			}
+		}
+	}
+	return names
+}
+
+// inferenceServiceReadinessChanged passes InferenceService creates and deletes,
+// and only those updates that change its readiness.
+var inferenceServiceReadinessChanged = predicate.Funcs{
+	UpdateFunc: func(e event.UpdateEvent) bool {
+		oldISVC, okOld := e.ObjectOld.(*v1beta1.InferenceService)
+		newISVC, okNew := e.ObjectNew.(*v1beta1.InferenceService)
+		if !okOld || !okNew {
+			return true
+		}
+		return oldISVC.Status.IsReady() != newISVC.Status.IsReady()
+	},
+}
+
 // graphsForInferenceService maps an InferenceService event to the graphs in
 // the same namespace that opted in to aggregate readiness and reference it.
 func (r *InferenceGraphReconciler) graphsForInferenceService(ctx context.Context, obj client.Object) []reconcile.Request {
 	graphs := &v1alpha1.InferenceGraphList{}
-	if err := r.List(ctx, graphs, client.InNamespace(obj.GetNamespace())); err != nil {
+	if err := r.List(ctx, graphs,
+		client.InNamespace(obj.GetNamespace()),
+		client.MatchingFields{aggregateReadinessServicesIndex: obj.GetName()},
+	); err != nil {
 		r.Log.Error(err, "failed to list inference graphs for inference service", "namespace", obj.GetNamespace(), "name", obj.GetName())
 		return nil
 	}
-	var requests []reconcile.Request
+	requests := make([]reconcile.Request, 0, len(graphs.Items))
 	for i := range graphs.Items {
-		graph := &graphs.Items[i]
-		if aggregateReadinessEnabled(graph) && referencesService(graph, obj.GetName()) {
-			requests = append(requests, reconcile.Request{
-				NamespacedName: types.NamespacedName{Namespace: graph.Namespace, Name: graph.Name},
-			})
-		}
+		requests = append(requests, reconcile.Request{
+			NamespacedName: types.NamespacedName{Namespace: graphs.Items[i].Namespace, Name: graphs.Items[i].Name},
+		})
 	}
 	return requests
 }
