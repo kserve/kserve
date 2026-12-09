@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -56,6 +57,8 @@ type Response struct {
 	Message     string        `json:"message"`
 	BatchID     string        `json:"batchId"`
 	Predictions []interface{} `json:"predictions"`
+	// StatusCode is the HTTP status of the response. It is not part of the body.
+	StatusCode int `json:"-"`
 }
 
 type ResponseError struct {
@@ -107,11 +110,18 @@ func (handler *BatchHandler) batchPredict() {
 	responseBody := rr.Body.Bytes()
 	if rr.Code != http.StatusOK {
 		handler.log.Errorf("error response with code %v", rr)
+		message, statusCode := string(responseBody), rr.Code
+		if statusCode == http.StatusNoContent || statusCode == http.StatusNotModified {
+			// net/http rejects a body with these statuses, so the JSON response could not reach the client.
+			message = fmt.Sprintf("predictor returned status %d, which cannot have a body", statusCode)
+			statusCode = http.StatusInternalServerError
+		}
 		for _, v := range handler.batcherInfo.ContextMap {
 			res := Response{
-				Message:     string(responseBody),
+				Message:     message,
 				BatchID:     "",
 				Predictions: nil,
+				StatusCode:  statusCode,
 			}
 			*v.ChannelOut <- res
 		}
@@ -121,8 +131,9 @@ func (handler *BatchHandler) batchPredict() {
 		if err != nil {
 			for _, v := range handler.batcherInfo.ContextMap {
 				res := Response{
-					Message: err.Error(),
-					BatchID: handler.batcherInfo.BatchID,
+					Message:    err.Error(),
+					BatchID:    handler.batcherInfo.BatchID,
+					StatusCode: http.StatusInternalServerError,
 				}
 				*v.ChannelOut <- res
 			}
@@ -130,8 +141,9 @@ func (handler *BatchHandler) batchPredict() {
 			if len(handler.batcherInfo.PredictionResponse.Predictions) != len(handler.batcherInfo.Instances) {
 				for _, v := range handler.batcherInfo.ContextMap {
 					res := Response{
-						Message: "size of prediction is not equal to the size of instances",
-						BatchID: handler.batcherInfo.BatchID,
+						Message:    "size of prediction is not equal to the size of instances",
+						BatchID:    handler.batcherInfo.BatchID,
+						StatusCode: http.StatusInternalServerError,
 					}
 					*v.ChannelOut <- res
 				}
@@ -145,6 +157,7 @@ func (handler *BatchHandler) batchPredict() {
 						Message:     "",
 						BatchID:     handler.batcherInfo.BatchID,
 						Predictions: predictions,
+						StatusCode:  http.StatusOK,
 					}
 					*v.ChannelOut <- res
 				}
@@ -257,7 +270,9 @@ func (handler *BatchHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rspbytes, err := json.Marshal(response)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
 	}
+	w.WriteHeader(response.StatusCode)
 	_, err = w.Write(rspbytes)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
