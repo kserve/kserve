@@ -25,7 +25,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
-	"knative.dev/pkg/network"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
 )
@@ -59,41 +58,14 @@ func GenerateDomainName(name string, obj metav1.ObjectMeta, ingressConfig *v1bet
 	}
 
 	domainName := buf.String()
-	if !ingressConfig.DisableIngressCreation {
-		urlErrs := validation.IsFullyQualifiedDomainName(field.NewPath("url"), domainName)
-		if urlErrs != nil {
-			return "", fmt.Errorf("invalid domain name %q: %w", domainName, urlErrs.ToAggregate())
+	if ingressConfig.DisableIngressCreation {
+		// No Ingress or HTTPRoute is created for this host, so the 63-character label limit
+		// does not apply, but it still goes into status.url and has to parse as a URL host.
+		if errs := validation.IsDNS1123Subdomain(domainName); len(errs) > 0 {
+			return "", fmt.Errorf("invalid domain name %q: %s", domainName, strings.Join(errs, "; "))
 		}
-	}
-
-	return domainName, nil
-}
-
-func GenerateInternalDomainName(name string, obj metav1.ObjectMeta, ingressConfig *v1beta1.IngressConfig) (string, error) {
-	values := DomainTemplateValues{
-		Name:          name,
-		Namespace:     obj.Namespace,
-		IngressDomain: network.GetClusterDomainName(),
-		Annotations:   obj.Annotations,
-		Labels:        obj.Labels,
-	}
-
-	tpl, err := template.New("domain-template").Parse(ingressConfig.DomainTemplate)
-	if err != nil {
-		return "", err
-	}
-
-	buf := bytes.Buffer{}
-	if err := tpl.Execute(&buf, values); err != nil {
-		return "", fmt.Errorf("error rendering the domain template: %w", err)
-	}
-
-	domainName := buf.String()
-	if !ingressConfig.DisableIngressCreation {
-		urlErrs := validation.IsFullyQualifiedDomainName(field.NewPath("url"), domainName)
-		if urlErrs != nil {
-			return "", fmt.Errorf("invalid domain name %q: %w", domainName, urlErrs.ToAggregate())
-		}
+	} else if urlErrs := validation.IsFullyQualifiedDomainName(field.NewPath("url"), domainName); urlErrs != nil {
+		return "", fmt.Errorf("invalid domain name %q: %w", domainName, urlErrs.ToAggregate())
 	}
 
 	return domainName, nil

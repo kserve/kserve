@@ -107,7 +107,7 @@ func TestCreateRawURL(t *testing.T) {
 			expectedURL:     "",
 			isErrorExpected: true,
 		},
-		// DisableIngressCreation=true should skip DNS label validation
+		// DisableIngressCreation=true should relax only the 63-character DNS label limit
 		"disableIngressCreation should not block on DNS label too long": {
 			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
