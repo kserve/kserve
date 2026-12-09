@@ -103,6 +103,16 @@ jobs:
           sudo sed -i 's/"security-severity": "undefined"/"security-severity": "0"/g' ./application/${{ matrix.image.name }}/docker.snyk.sarif
           sudo sed -i 's/"security-severity": "null"/"security-severity": "0"/g' ./application/${{ matrix.image.name }}/docker.snyk.sarif
 
+      - name: Remove invalid Snyk SARIF fix suggestions
+        run: |
+          sarif=./application/${{ matrix.image.name }}/docker.snyk.sarif
+          tmp=$(mktemp)
+          trap 'rm -f "$tmp"' EXIT
+          jq 'del(.runs[].results[]?.fixes[]? | select(any(.artifactChanges[]?.replacements[]?;
+            (.insertedContent | type == "object") and (.insertedContent | has("text") and (.text | type != "string")))))
+            | del(.runs[].results[]? | select(.fixes? == []) | .fixes)' "$sarif" > "$tmp"
+          sudo cp "$tmp" "$sarif"
+
       - name: Upload sarif file to Github Code Scanning
         if: always()
         uses: github/codeql-action/upload-sarif@5c8a8a642e79153f5d047b10ec1cba1d1cc65699 # v3.35.1
