@@ -44,6 +44,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 	"knative.dev/pkg/kmeta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -2506,6 +2507,62 @@ var _ = Describe("LLMInferenceService Controller", func() {
 			Expect(notReadyEvents(ctx)).To(Equal(int32(1)), describeEvents)
 		})
 	})
+
+	Context("Main workload readiness", func() {
+		It("should not be ready when the Deployment is Available with no ready replicas", func(ctx SpecContext) {
+			svcName := "test-llm-no-ready-replicas"
+			testNs := NewTestNamespace(ctx, envTest)
+
+			llmSvc := LLMInferenceService(svcName,
+				InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
+				WithModelURI("hf://facebook/opt-125m"),
+				WithModelName("facebook/opt-125m"),
+				WithReplicas(1),
+				WithRolloutStrategy(&v1alpha2.RolloutStrategy{MaxUnavailable: ptr.To(intstr.FromInt32(1)), MaxSurge: ptr.To(intstr.FromInt32(0))}),
+				WithManagedRoute(),
+				WithManagedGateway(),
+			)
+
+			Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
+			defer func() { testNs.DeleteAndWait(ctx, llmSvc) }()
+
+			ensureRouterManagedResourcesAreReady(ctx, envTest.Client, llmSvc)
+			ensureWorkloadDeploymentReady(ctx, envTest.Client, llmSvc)
+
+			Eventually(func(g Gomega, ctx context.Context) {
+				current := &v1alpha2.LLMInferenceService{}
+				g.Expect(envTest.Get(ctx, client.ObjectKeyFromObject(llmSvc), current)).To(Succeed())
+				g.Expect(current.Status).To(HaveCondition("Ready", "True"))
+			}).WithContext(ctx).Should(Succeed())
+
+			// when - the only pod stops being ready; with maxUnavailable >= replicas the
+			// Deployment controller needs zero available pods, so it keeps Available=True
+			deployName := types.NamespacedName{Name: kmeta.ChildName(llmSvc.GetName(), "-kserve"), Namespace: llmSvc.GetNamespace()}
+			Eventually(func(g Gomega, ctx context.Context) {
+				dep := &appsv1.Deployment{}
+				g.Expect(envTest.Get(ctx, deployName, dep)).To(Succeed())
+				dep.Status.Replicas = 1
+				dep.Status.ReadyReplicas = 0
+				dep.Status.AvailableReplicas = 0
+				dep.Status.UnavailableReplicas = 1
+				dep.Status.Conditions = []appsv1.DeploymentCondition{{
+					Type:    appsv1.DeploymentAvailable,
+					Status:  corev1.ConditionTrue,
+					Reason:  "MinimumReplicasAvailable",
+					Message: "Deployment has minimum availability.",
+				}}
+				g.Expect(envTest.Status().Update(ctx, dep)).To(Succeed())
+			}).WithContext(ctx).Should(Succeed())
+
+			// then
+			Eventually(func(g Gomega, ctx context.Context) {
+				current := &v1alpha2.LLMInferenceService{}
+				g.Expect(envTest.Get(ctx, client.ObjectKeyFromObject(llmSvc), current)).To(Succeed())
+				g.Expect(current.Status).To(HaveCondition(string(v1alpha2.MainWorkloadReady), "False"))
+				g.Expect(current.Status).To(HaveCondition("Ready", "False"))
+			}).WithContext(ctx).Should(Succeed())
+		})
+	})
 })
 
 func LLMInferenceServiceIsReady(llmSvc *v1alpha2.LLMInferenceService, assertFns ...func(g Gomega, current *v1alpha2.LLMInferenceService)) func(g Gomega, ctx context.Context) error {
@@ -2926,6 +2983,9 @@ func ensureWorkloadDeploymentReady(ctx context.Context, c client.Client, llmSvc 
 		dep := &appsv1.Deployment{}
 		g.Expect(c.Get(ctx, deployName, dep)).To(Succeed())
 
+		dep.Status.Replicas = 1
+		dep.Status.ReadyReplicas = 1
+		dep.Status.AvailableReplicas = 1
 		dep.Status.Conditions = []appsv1.DeploymentCondition{
 			{
 				Type:   appsv1.DeploymentAvailable,
