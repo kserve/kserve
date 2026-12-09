@@ -30,6 +30,9 @@ spec:
         - "--port=8080"
         - "--served-model-name={{.Name}}"
         - "--model=/mnt/models"
+        # vllm serve starts one API server per data-parallel rank by default, and
+        # refuses to start with more than one when runtime LoRA updates are on.
+        - "--api-server-count=1"
       env:
         - name: LMCACHE_USE_EXPERIMENTAL
           value: "True"

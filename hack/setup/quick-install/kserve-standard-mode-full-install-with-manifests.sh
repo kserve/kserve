@@ -2136,6 +2136,7 @@ spec:
     - --port=8080
     - --served-model-name={{.Name}}
     - --model=/mnt/models
+    - --api-server-count=1
     command:
     - vllm
     - serve
