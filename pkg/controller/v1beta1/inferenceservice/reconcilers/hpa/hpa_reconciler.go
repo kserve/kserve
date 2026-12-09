@@ -202,6 +202,12 @@ func (r *HPAReconciler) checkHPAExist(ctx context.Context, client client.Client)
 		return constants.CheckResultUnknown, nil, err
 	}
 
+	// An HPA KServe does not own is managed by someone else when the autoscaler class is
+	// "external" or "none". Updating it would take it over and the next reconcile would delete it.
+	if !isOwnedByInferenceService(existingHPA) && isAutoscalingExternalOrNone(r.HPA) {
+		return constants.CheckResultSkipped, existingHPA, nil
+	}
+
 	// existed, check equivalent
 	if shouldDeleteHPA(existingHPA, r.HPA) {
 		return constants.CheckResultDelete, existingHPA, nil
@@ -224,18 +230,23 @@ func semanticHPAEquals(desired, existing *autoscalingv2.HorizontalPodAutoscaler)
 	return equality.Semantic.DeepEqual(desired.Spec, existing.Spec) && !autoscalerClassChanged
 }
 
-func shouldDeleteHPA(existing *autoscalingv2.HorizontalPodAutoscaler, desired *autoscalingv2.HorizontalPodAutoscaler) bool {
-	// Check if the HPA is owned by an InferenceService
-	isOwnedByKServe := false
-	for _, ownerRef := range existing.OwnerReferences {
+func isOwnedByInferenceService(hpa *autoscalingv2.HorizontalPodAutoscaler) bool {
+	for _, ownerRef := range hpa.OwnerReferences {
 		if strings.HasPrefix(ownerRef.APIVersion, "serving.kserve.io") && ownerRef.Kind == "InferenceService" {
-			isOwnedByKServe = true
-			break
+			return true
 		}
 	}
+	return false
+}
 
+func isAutoscalingExternalOrNone(desired *autoscalingv2.HorizontalPodAutoscaler) bool {
+	desiredAutoscalerClass, hasDesiredAutoscalerClass := desired.Annotations[constants.AutoscalerClass]
+	return hasDesiredAutoscalerClass && (constants.AutoscalerClassType(desiredAutoscalerClass) == constants.AutoscalerClassExternal || constants.AutoscalerClassType(desiredAutoscalerClass) == constants.AutoscalerClassNone)
+}
+
+func shouldDeleteHPA(existing *autoscalingv2.HorizontalPodAutoscaler, desired *autoscalingv2.HorizontalPodAutoscaler) bool {
 	// If not owned by an InferenceService, do not delete
-	if !isOwnedByKServe {
+	if !isOwnedByInferenceService(existing) {
 		return false
 	}
 
@@ -245,9 +256,7 @@ func shouldDeleteHPA(existing *autoscalingv2.HorizontalPodAutoscaler, desired *a
 		return true
 	}
 
-	// Check if the autoscaler class in the desired object is "external" or "none"
-	desiredAutoscalerClass, hasDesiredAutoscalerClass := desired.Annotations[constants.AutoscalerClass]
-	return hasDesiredAutoscalerClass && (constants.AutoscalerClassType(desiredAutoscalerClass) == constants.AutoscalerClassExternal || constants.AutoscalerClassType(desiredAutoscalerClass) == constants.AutoscalerClassNone)
+	return isAutoscalingExternalOrNone(desired)
 }
 
 func shouldCreateHPA(desired *autoscalingv2.HorizontalPodAutoscaler) bool {
