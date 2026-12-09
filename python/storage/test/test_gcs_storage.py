@@ -236,3 +236,183 @@ def test_gcs_no_patterns_downloads_all(mock_client):
     assert mock_safetensors.download_to_filename.called
     assert mock_bin.download_to_filename.called
     assert mock_json.download_to_filename.called
+
+
+# Exact object generation pinning (kserve/kserve#6739). Real HTTP transport
+# tests live separately; these cover input validation and the download flow.
+
+GENERATION = "9007199254740993"  # above 2**53, so a float would round it
+
+
+def _pinned_bucket(mock_client, download_side_effect):
+    mock_blob = mock.MagicMock()
+    mock_blob.download_to_filename.side_effect = download_side_effect
+    mock_bucket = mock.MagicMock()
+    mock_bucket.blob.return_value = mock_blob
+    mock_client.return_value.bucket.return_value = mock_bucket
+    return mock_bucket, mock_blob
+
+
+def _write(content):
+    def _download(path):
+        with open(path, "w") as f:
+            f.write(content)
+
+    return _download
+
+
+@mock.patch("google.cloud.storage.Client")
+def test_gcs_generation_downloads_exact_object(mock_client, tmp_path):
+    mock_bucket, mock_blob = _pinned_bucket(mock_client, _write("retained model"))
+
+    model_dir = Storage._download_gcs(
+        "gs://models/nested/model.bin", str(tmp_path), generation=GENERATION
+    )
+
+    assert model_dir == str(tmp_path)
+    mock_client.return_value.bucket.assert_called_once_with("models")
+    mock_bucket.blob.assert_called_once_with(
+        "nested/model.bin", generation=9007199254740993
+    )
+    mock_blob.download_to_filename.assert_called_once()
+    # No listing: the exact object is read directly.
+    mock_bucket.list_blobs.assert_not_called()
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["model.bin"]
+    assert (tmp_path / "model.bin").read_text() == "retained model"
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param("NotFound", id="missing generation"),
+        pytest.param("Forbidden", id="denied read"),
+    ],
+)
+@mock.patch("google.cloud.storage.Client")
+def test_gcs_generation_errors_do_not_fall_back(mock_client, tmp_path, error):
+    from google.api_core import exceptions as api_exceptions
+
+    (tmp_path / "model.bin").write_text("previous local model")
+    mock_bucket, mock_blob = _pinned_bucket(
+        mock_client, getattr(api_exceptions, error)("boom")
+    )
+
+    with pytest.raises(RuntimeError):
+        Storage._download_gcs(
+            "gs://models/model.bin", str(tmp_path), generation=GENERATION
+        )
+
+    mock_blob.download_to_filename.assert_called_once()
+    mock_bucket.list_blobs.assert_not_called()
+    # Only the pinned blob was requested; nothing read the live object.
+    mock_bucket.blob.assert_called_once_with("model.bin", generation=int(GENERATION))
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["model.bin"]
+    assert (tmp_path / "model.bin").read_text() == "previous local model"
+
+
+@mock.patch("google.cloud.storage.Client")
+def test_gcs_generation_failed_download_leaves_no_partial_file(mock_client, tmp_path):
+    (tmp_path / "model.bin").write_text("previous local model")
+
+    def _partial_then_fail(path):
+        with open(path, "w") as f:
+            f.write("partial")
+        raise Exception("checksum mismatch")
+
+    _pinned_bucket(mock_client, _partial_then_fail)
+
+    with pytest.raises(Exception, match="checksum mismatch"):
+        Storage._download_gcs(
+            "gs://models/model.bin", str(tmp_path), generation=GENERATION
+        )
+
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["model.bin"]
+    assert (tmp_path / "model.bin").read_text() == "previous local model"
+
+
+@pytest.mark.parametrize(
+    "generation",
+    [
+        "",
+        "0",
+        "00",
+        "-1",
+        "+1",
+        "1e3",
+        " 1",
+        "1 ",
+        "1\n",
+        "0x10",
+        "1.0",
+        "²",
+        "9223372036854775808",
+    ],
+)
+@mock.patch("google.cloud.storage.Client")
+def test_gcs_generation_rejects_invalid_generation(mock_client, tmp_path, generation):
+    with pytest.raises(ValueError, match="positive decimal int64"):
+        Storage._download_gcs(
+            "gs://models/model.bin", str(tmp_path), generation=generation
+        )
+    mock_client.assert_not_called()
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "gs://models",
+        "gs://models/",
+        "gs://models/folder/",
+        "gs:///model.bin",
+        "s3://models/model.bin",
+    ],
+)
+@mock.patch("google.cloud.storage.Client")
+def test_gcs_generation_rejects_non_object_uri(mock_client, tmp_path, uri):
+    with pytest.raises(ValueError, match="exact object URI"):
+        Storage._download_gcs(uri, str(tmp_path), generation="1")
+    mock_client.assert_not_called()
+
+
+def test_gcs_generation_accepts_int64_max():
+    assert Storage._parse_gcs_generation("9223372036854775807") == 2**63 - 1
+
+
+@pytest.mark.parametrize(
+    "patterns",
+    [{"allow_patterns": ["*.bin"]}, {"ignore_patterns": ["*.json"]}],
+)
+@mock.patch("google.cloud.storage.Client")
+def test_gcs_generation_rejects_file_patterns(mock_client, tmp_path, patterns):
+    with pytest.raises(ValueError, match="single object"):
+        Storage._download_gcs(
+            "gs://models/model.bin", str(tmp_path), generation="1", **patterns
+        )
+    mock_client.assert_not_called()
+
+
+@mock.patch.object(Storage, "_unpack_archive_file")
+@mock.patch("google.cloud.storage.Client")
+def test_gcs_generation_unpacks_archive(mock_client, mock_unpack, tmp_path):
+    _pinned_bucket(mock_client, _write("archive bytes"))
+    mock_unpack.return_value = str(tmp_path)
+
+    Storage._download_gcs("gs://models/model.zip", str(tmp_path), generation="1")
+
+    mock_unpack.assert_called_once_with(
+        str(tmp_path / "model.zip"), "application/zip", str(tmp_path)
+    )
+
+
+@mock.patch("google.cloud.storage.Client")
+def test_gcs_unpinned_download_does_not_send_generation(mock_client):
+    mock_file = create_mock_dir_with_file("bar", "mock.object")
+    mock_bucket = mock.MagicMock()
+    mock_bucket.blob.return_value = mock_file
+    mock_client.return_value.bucket.return_value = mock_bucket
+
+    Storage._download_gcs("gs://foo/bar/mock.object", "/tmp/dest")
+
+    mock_bucket.blob.assert_called_once_with("bar/mock.object")
+    mock_bucket.list_blobs.assert_called()
