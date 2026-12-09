@@ -207,6 +207,18 @@ func TestBatcherResponseStatus(t *testing.T) {
 			expectedMessage:     gomega.Equal("invalid instances"),
 			expectedPredictions: gomega.BeEmpty(),
 		},
+		"predictor returns no content": {
+			predictorStatus:     http.StatusNoContent,
+			expectedStatus:      http.StatusInternalServerError,
+			expectedMessage:     gomega.Equal("predictor returned status 204, which cannot have a body"),
+			expectedPredictions: gomega.BeEmpty(),
+		},
+		"predictor returns not modified": {
+			predictorStatus:     http.StatusNotModified,
+			expectedStatus:      http.StatusInternalServerError,
+			expectedMessage:     gomega.Equal("predictor returned status 304, which cannot have a body"),
+			expectedPredictions: gomega.BeEmpty(),
+		},
 		"predictor response is not valid JSON": {
 			predictorStatus:     http.StatusOK,
 			predictorBody:       "not json",

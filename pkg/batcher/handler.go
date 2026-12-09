@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -109,12 +110,18 @@ func (handler *BatchHandler) batchPredict() {
 	responseBody := rr.Body.Bytes()
 	if rr.Code != http.StatusOK {
 		handler.log.Errorf("error response with code %v", rr)
+		message, statusCode := string(responseBody), rr.Code
+		if statusCode == http.StatusNoContent || statusCode == http.StatusNotModified {
+			// net/http rejects a body with these statuses, so the JSON response could not reach the client.
+			message = fmt.Sprintf("predictor returned status %d, which cannot have a body", statusCode)
+			statusCode = http.StatusInternalServerError
+		}
 		for _, v := range handler.batcherInfo.ContextMap {
 			res := Response{
-				Message:     string(responseBody),
+				Message:     message,
 				BatchID:     "",
 				Predictions: nil,
-				StatusCode:  rr.Code,
+				StatusCode:  statusCode,
 			}
 			*v.ChannelOut <- res
 		}
