@@ -1185,3 +1185,55 @@ func TestCryptoRandIntUpperBoundWithFix(t *testing.T) {
 			"rand.Int(100) returned out-of-range value %d on iteration %d", n.Int64(), i)
 	}
 }
+
+func TestGraphHandlerContentType(t *testing.T) {
+	testCases := []struct {
+		name                string
+		stepResponse        string
+		expectedContentType string
+	}{
+		{
+			name:                "json response",
+			stepResponse:        `{"predictions":"1"}`,
+			expectedContentType: "application/json",
+		},
+		{
+			name:                "html response is served as plain text",
+			stepResponse:        `<html><script>alert(1)</script></html>`,
+			expectedContentType: "text/plain; charset=utf-8",
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			model := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
+				_, _ = rw.Write([]byte(testCase.stepResponse))
+			}))
+			defer model.Close()
+
+			inferenceGraph = &v1alpha1.InferenceGraphSpec{
+				Nodes: map[string]v1alpha1.InferenceRouter{
+					v1alpha1.GraphRootNodeName: {
+						RouterType: v1alpha1.Sequence,
+						Steps: []v1alpha1.InferenceStep{
+							{StepName: "model", InferenceTarget: v1alpha1.InferenceTarget{ServiceURL: model.URL}},
+						},
+					},
+				},
+			}
+			router := httptest.NewServer(http.HandlerFunc(graphHandler))
+			defer router.Close()
+
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, router.URL, bytes.NewBufferString(`{}`))
+			require.NoError(t, err)
+			resp, err := http.DefaultClient.Do(req)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			body, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+
+			assert.Equal(t, testCase.expectedContentType, resp.Header.Get("Content-Type"))
+			assert.Equal(t, testCase.stepResponse, string(body))
+		})
+	}
+}
