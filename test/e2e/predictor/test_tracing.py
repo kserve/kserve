@@ -199,10 +199,26 @@ CANARY_VARIANT = "v2"
 def _require_gateway_api(network_layer: str) -> None:
     if network_layer == "gateway-api" or "gatewayapi" in network_layer:
         return
-    pytest.fail(
+    pytest.skip(
         "deterministic weighted canary routing requires Gateway API; "
         f"received network layer {network_layer!r}"
     )
+
+
+@pytest.mark.tracing_scope
+@pytest.mark.parametrize("network_layer", ["istio-ingress"])
+def test_canary_trace_skips_unsupported_network_layers(network_layer):
+    with pytest.raises(pytest.skip.Exception, match="requires Gateway API"):
+        _require_gateway_api(network_layer)
+
+
+@pytest.mark.tracing_scope
+@pytest.mark.parametrize(
+    "network_layer",
+    ["gateway-api", "envoy-gatewayapi", "istio-gatewayapi"],
+)
+def test_canary_trace_accepts_gateway_api_network_layers(network_layer):
+    _require_gateway_api(network_layer)
 
 
 def _make_predictor(name=None, min_replicas=1) -> V1beta1PredictorSpec:

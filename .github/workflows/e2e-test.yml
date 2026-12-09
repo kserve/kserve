@@ -1152,13 +1152,12 @@ jobs:
       - name: Run E2E tests
         timeout-minutes: 30
         run: |
-          # Only the canary tracing case requires Gateway API routing.
-          if [[ "${{ matrix.network-layer }}" == "istio-ingress" ]]; then
-            case="test_canary_trace_contains_predictor_variant"
-            target="predictor/test_tracing.py::$case"
-            export PYTEST_ARGS="${PYTEST_ARGS:-} --deselect=$target"
-          fi
           ./test/scripts/gh-actions/run-e2e-tests.sh "raw" "6" ${{ matrix.network-layer }}
+
+      - name: Run canary tracing network-layer guard tests
+        if: matrix.network-layer == 'istio-ingress'
+        run: |
+          ./test/scripts/gh-actions/run-e2e-tests.sh "tracing_scope" "1" "istio-ingress"
 
       # Run dual protocol (gRPC/REST) test only for gatewayapi as it is the only one supporting it currently.
       - name: Run E2E tests - Dual Protocol
