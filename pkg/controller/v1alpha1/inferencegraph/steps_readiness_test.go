@@ -30,6 +30,7 @@ import (
 	"knative.dev/pkg/apis"
 	duckv1 "knative.dev/pkg/apis/duck/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
@@ -219,7 +220,7 @@ func TestApplyStepsReadiness(t *testing.T) {
 
 	t.Run("ready steps keep the router's Ready", func(t *testing.T) {
 		status := routerReady()
-		applyStepsReadiness(&status, stepsReadiness{Unchecked: []string{"http://ext"}}, nil, now)
+		applyStepsReadiness(&status, stepsReadiness{Unchecked: []string{"http://ext"}}, nil, nil, now)
 		if c := status.GetCondition(apis.ConditionReady); c.Status != corev1.ConditionTrue || c.Reason != "" {
 			t.Errorf("Ready = %+v, want plain True", c)
 		}
@@ -231,7 +232,7 @@ func TestApplyStepsReadiness(t *testing.T) {
 
 	t.Run("unready steps make Ready false", func(t *testing.T) {
 		status := routerReady()
-		applyStepsReadiness(&status, stepsReadiness{NotReady: []string{"a"}}, nil, now)
+		applyStepsReadiness(&status, stepsReadiness{NotReady: []string{"a"}}, nil, nil, now)
 		c := status.GetCondition(apis.ConditionReady)
 		if c.Status != corev1.ConditionFalse || c.Reason != StepsNotReadyReason {
 			t.Errorf("Ready = %+v, want False/%s", c, StepsNotReadyReason)
@@ -245,7 +246,7 @@ func TestApplyStepsReadiness(t *testing.T) {
 		status := v1alpha1.InferenceGraphStatus{Status: duckv1.Status{Conditions: duckv1.Conditions{
 			{Type: apis.ConditionReady, Status: corev1.ConditionFalse, Reason: "RevisionMissing"},
 		}}}
-		applyStepsReadiness(&status, stepsReadiness{NotReady: []string{"a"}}, nil, now)
+		applyStepsReadiness(&status, stepsReadiness{NotReady: []string{"a"}}, nil, nil, now)
 		if c := status.GetCondition(apis.ConditionReady); c.Reason != "RevisionMissing" {
 			t.Errorf("Ready reason = %q, want RevisionMissing", c.Reason)
 		}
@@ -254,7 +255,7 @@ func TestApplyStepsReadiness(t *testing.T) {
 	t.Run("transition time is kept while the status is unchanged", func(t *testing.T) {
 		status := routerReady()
 		previous := &apis.Condition{Type: StepsReady, Status: corev1.ConditionTrue, LastTransitionTime: earlier}
-		applyStepsReadiness(&status, stepsReadiness{}, previous, now)
+		applyStepsReadiness(&status, stepsReadiness{}, previous, nil, now)
 		if c := status.GetCondition(StepsReady); c.LastTransitionTime != earlier {
 			t.Errorf("LastTransitionTime = %v, want %v", c.LastTransitionTime, earlier)
 		}
@@ -263,11 +264,54 @@ func TestApplyStepsReadiness(t *testing.T) {
 	t.Run("transition time moves when the status changes", func(t *testing.T) {
 		status := routerReady()
 		previous := &apis.Condition{Type: StepsReady, Status: corev1.ConditionTrue, LastTransitionTime: earlier}
-		applyStepsReadiness(&status, stepsReadiness{NotFound: []string{"a"}}, previous, now)
+		applyStepsReadiness(&status, stepsReadiness{NotFound: []string{"a"}}, previous, nil, now)
 		if c := status.GetCondition(StepsReady); c.LastTransitionTime != now {
 			t.Errorf("LastTransitionTime = %v, want %v", c.LastTransitionTime, now)
 		}
 	})
+
+	t.Run("recovery moves Ready's transition time past the failure", func(t *testing.T) {
+		// Knative copies the ksvc's Ready, which still carries the time the
+		// router became ready, earlier than the steps' failure.
+		status := v1alpha1.InferenceGraphStatus{Status: duckv1.Status{Conditions: duckv1.Conditions{
+			{Type: apis.ConditionReady, Status: corev1.ConditionTrue, LastTransitionTime: apis.VolatileTime{Inner: metav1.NewTime(time.Unix(10, 0))}},
+		}}}
+		previousSteps := &apis.Condition{Type: StepsReady, Status: corev1.ConditionFalse, LastTransitionTime: earlier}
+		previousReady := &apis.Condition{Type: apis.ConditionReady, Status: corev1.ConditionFalse, LastTransitionTime: earlier}
+		applyStepsReadiness(&status, stepsReadiness{}, previousSteps, previousReady, now)
+		c := status.GetCondition(apis.ConditionReady)
+		if c.Status != corev1.ConditionTrue || c.LastTransitionTime != now {
+			t.Errorf("Ready = %+v, want True at %v", c, now)
+		}
+	})
+
+	t.Run("Ready keeps its transition time while it stays false", func(t *testing.T) {
+		status := routerReady()
+		previousSteps := &apis.Condition{Type: StepsReady, Status: corev1.ConditionFalse, LastTransitionTime: earlier}
+		previousReady := &apis.Condition{Type: apis.ConditionReady, Status: corev1.ConditionFalse, LastTransitionTime: earlier}
+		applyStepsReadiness(&status, stepsReadiness{NotReady: []string{"a"}}, previousSteps, previousReady, now)
+		if c := status.GetCondition(apis.ConditionReady); c.LastTransitionTime != earlier {
+			t.Errorf("LastTransitionTime = %v, want %v", c.LastTransitionTime, earlier)
+		}
+	})
+}
+
+func TestInferenceServiceReadinessChanged(t *testing.T) {
+	update := func(oldReady, newReady bool) event.UpdateEvent {
+		return event.UpdateEvent{ObjectOld: isvc("a", oldReady), ObjectNew: isvc("a", newReady)}
+	}
+	if inferenceServiceReadinessChanged.Update(update(true, true)) {
+		t.Error("an update that keeps readiness should be dropped")
+	}
+	if !inferenceServiceReadinessChanged.Update(update(true, false)) {
+		t.Error("an update that changes readiness should pass")
+	}
+	if !inferenceServiceReadinessChanged.Create(event.CreateEvent{Object: isvc("a", true)}) {
+		t.Error("creates should pass")
+	}
+	if !inferenceServiceReadinessChanged.Delete(event.DeleteEvent{Object: isvc("a", true)}) {
+		t.Error("deletes should pass")
+	}
 }
 
 func TestGraphsForInferenceService(t *testing.T) {
@@ -284,12 +328,14 @@ func TestGraphsForInferenceService(t *testing.T) {
 	otherNamespace := optIn("other-ns", svcStep("a"))
 	otherNamespace.Namespace = "other"
 
-	c := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(
-		optIn("uses-a", svcStep("a")),
-		optIn("uses-b", svcStep("b")),
-		notOptedIn,
-		otherNamespace,
-	).Build()
+	c := fake.NewClientBuilder().WithScheme(testScheme(t)).
+		WithIndex(&v1alpha1.InferenceGraph{}, aggregateReadinessServicesIndex, indexAggregateReadinessServices).
+		WithObjects(
+			optIn("uses-a", svcStep("a")),
+			optIn("uses-b", svcStep("b")),
+			notOptedIn,
+			otherNamespace,
+		).Build()
 	r := &InferenceGraphReconciler{Client: c, Log: logr.Discard()}
 
 	got := r.graphsForInferenceService(context.Background(), isvc("a", true))

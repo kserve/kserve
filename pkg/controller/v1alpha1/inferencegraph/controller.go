@@ -43,6 +43,7 @@ import (
 	"knative.dev/pkg/apis"
 	knservingv1 "knative.dev/serving/pkg/apis/serving/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -147,11 +148,14 @@ func (r *InferenceGraphReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	r.Log.Info("Reconciling inference graph", "apiVersion", graph.APIVersion, "graph", graph.Name)
 
 	forceStopRuntime := utils.GetForceStopRuntime(graph)
-	// Remember StepsReady before the router status overwrites the conditions, so
-	// its LastTransitionTime stays stable while its status does not change.
-	var previousStepsReady *apis.Condition
+	// Remember StepsReady and Ready before the router status overwrites the
+	// conditions, so their LastTransitionTime only moves when their status does.
+	var previousStepsReady, previousReady *apis.Condition
 	if cond := graph.Status.GetCondition(StepsReady); cond != nil {
 		previousStepsReady = cond.DeepCopy()
+	}
+	if cond := graph.Status.GetCondition(apis.ConditionReady); cond != nil {
+		previousReady = cond.DeepCopy()
 	}
 
 	configMap, err := v1beta1.GetInferenceServiceConfigMap(ctx, r.Clientset)
@@ -288,7 +292,7 @@ func (r *InferenceGraphReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		if err != nil {
 			return reconcile.Result{}, errors.Wrapf(err, "fails to check inference graph steps")
 		}
-		applyStepsReadiness(&graph.Status, steps, previousStepsReady, apis.VolatileTime{Inner: metav1.Now()})
+		applyStepsReadiness(&graph.Status, steps, previousStepsReady, previousReady, apis.VolatileTime{Inner: metav1.Now()})
 	}
 
 	// Handle InferenceGraph status updates based on the force stop annotation.
@@ -392,11 +396,18 @@ func (r *InferenceGraphReconciler) SetupWithManager(mgr ctrl.Manager, deployConf
 		return err
 	}
 
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &v1alpha1.InferenceGraph{},
+		aggregateReadinessServicesIndex, indexAggregateReadinessServices); err != nil {
+		return err
+	}
+
 	ctrlBuilder := ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha1.InferenceGraph{}).
 		Owns(&appsv1.Deployment{}).
 		Owns(&corev1.Service{}).
-		Watches(&v1beta1.InferenceService{}, handler.EnqueueRequestsFromMapFunc(r.graphsForInferenceService))
+		Watches(&v1beta1.InferenceService{},
+			handler.EnqueueRequestsFromMapFunc(r.graphsForInferenceService),
+			builder.WithPredicates(inferenceServiceReadinessChanged))
 
 	if err := r.extendControllerSetup(mgr, ctrlBuilder); err != nil {
 		return err
