@@ -1,0 +1,317 @@
+#!/usr/bin/env bash
+# Table tests for how verify-image-flag-drift.sh reads the output of docker,
+# podman and the parsers it replays. The samples are real output: docker 29,
+# podman 6 and vllm/vllm-openai-cpu:v0.31.0. The container engine is a fake, so
+# nothing is pulled and no daemon is needed.
+#
+# Usage: hack/verify-image-flag-drift_test.sh
+set -uo pipefail
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=hack/verify-image-flag-drift.sh
+source "$here/verify-image-flag-drift.sh"
+set +e
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+# Outside a git checkout, so flag_sites lists no manifest lines.
+cd "$work" || exit 1
+# Annotations and the job log go to fd 3, and would annotate this run in CI.
+exec 3>/dev/null
+unset GITHUB_ACTIONS
+sleep() { :; }
+
+# Registry lookups answer from FAKE_MANIFEST, and FAKE_DEBUG for "-D". "run"
+# prints the next response queued for the image in its argv, the last one again
+# when the queue runs out, and logs the argv to $FAKE/calls. Images marked
+# absent fail "image inspect", unpullable ones fail "pull".
+export FAKE=$work/fake
+ENGINE=$work/engine
+cat >"$ENGINE" <<'EOF'
+#!/usr/bin/env bash
+key() { printf '%s' "${1//[\/:@]/_}"; }
+case $1 in
+-D)
+    printf '%s\n' "${FAKE_DEBUG:-}"
+    exit 1
+    ;;
+manifest)
+    [[ ${FAKE_MANIFEST:-} == present ]] && exit 0
+    printf '%s\n' "${FAKE_MANIFEST:-}"
+    exit 1
+    ;;
+image) [[ ! -e $FAKE/absent/$(key "${@: -1}") ]] ;;
+pull)
+    [[ -e $FAKE/unpullable/$(key "${@: -1}") ]] || exit 0
+    echo "Error response from daemon: unauthorized: authentication required"
+    exit 1
+    ;;
+run)
+    for arg; do
+        dir=$FAKE/run/$(key "$arg")
+        [[ -d $dir ]] || continue
+        n=$(($(cat "$dir/.n" 2>/dev/null || echo 0) + 1))
+        echo "$n" >"$dir/.n"
+        while ((n > 1)) && [[ ! -e $dir/$n ]]; do n=$((n - 1)); done
+        echo "$*" >>"$FAKE/calls"
+        cat "$dir/$n"
+        exit 0
+    done
+    echo "fake engine: nothing queued for: $*"
+    exit 125
+    ;;
+rm | rmi | ps | volume) exit 0 ;;
+*)
+    echo "fake engine: unexpected call: $*" >&2
+    exit 2
+    ;;
+esac
+EOF
+chmod +x "$ENGINE"
+
+fake_reset() {
+    rm -rf "$FAKE"
+    mkdir -p "$FAKE/run" "$FAKE/absent" "$FAKE/unpullable"
+}
+
+# Queue the output of the next run of image $1.
+respond() {
+    local dir=$FAKE/run/${1//[\/:@]/_} i=1
+    mkdir -p "$dir"
+    while [[ -e $dir/$i ]]; do i=$((i + 1)); done
+    printf '%s\n' "$2" >"$dir/$i"
+}
+
+fails=0 total=0
+check() { # name want got
+    total=$((total + 1))
+    [[ $2 == "$3" ]] && return 0
+    fails=$((fails + 1))
+    printf 'FAIL %s\n  want: %s\n  got:  %s\n' "$1" "$2" "$3"
+}
+
+# Every line of want, as a whole line of got.
+check_lines() { # name want got
+    local line missing=""
+    while IFS= read -r line; do
+        [[ -z $line ]] || grep -qxF -- "$line" <<<"$3" || missing+="    ${line}"$'\n'
+    done <<<"$2"
+    total=$((total + 1))
+    [[ -z $missing ]] && return 0
+    fails=$((fails + 1))
+    printf 'FAIL %s\n  missing:\n%s  got:\n%s\n' "$1" "$missing" "    ${3//$'\n'/$'\n'    }"
+}
+
+# --- tag_status ---------------------------------------------------------------
+# docker says "no such manifest" for a 404 and a quay 401 alike; only -D tells.
+
+# name | manifest inspect | docker -D | want
+while IFS='|' read -r name manifest debug want; do
+    fake_reset
+    got=$(FAKE_MANIFEST=$manifest FAKE_DEBUG=$debug tag_status example.com/app:v1)
+    check "tag_status: $name" "$want" "$got"
+done <<'EOF'
+tag exists|present||present
+docker, missing tag|no such manifest: docker.io/library/busybox:nope-xyz|time="2026-12-09T14:53:38+01:00" level=debug msg="continuing on error (errcode.Errors) manifest unknown: manifest unknown"|missing
+docker, quay 401 for a missing repository|no such manifest: quay.io/kserve-nonexistent-xyz/app:v1|time="2026-12-09T14:53:45+01:00" level=debug msg="continuing on error (errcode.Errors) unauthorized: access to the requested resource is not authorized"|unknown
+docker, ghcr denied|Get "https://ghcr.io/v2/kserve/nope-xyz/manifests/v1": denied||unknown
+podman, missing tag|Error: reading image "docker://busybox:nope-xyz": reading manifest nope-xyz in docker.io/library/busybox: manifest unknown||missing
+podman, quay 401 for a missing repository|Error: reading image "docker://quay.io/kserve-nonexistent-xyz/app:v1": reading manifest v1 in quay.io/kserve-nonexistent-xyz/app: unauthorized: access to the requested resource is not authorized||unknown
+EOF
+
+# --- missing_entrypoint ---------------------------------------------------------
+# Only the command itself counts as missing, not a module it imports.
+
+# name | argv prefix | output | want
+while IFS='|' read -r name prefix out want; do
+    got=present
+    missing_entrypoint "$prefix" "$out" >/dev/null && got=missing
+    check "missing_entrypoint: $name" "$want" "$got"
+done <<'EOF'
+module gone|python3 -m vllm.entrypoints.api_server|/opt/venv/bin/python3: No module named vllm.entrypoints.api_server|missing
+package without __main__|python3 -m email|/usr/local/bin/python3: No module named email.__main__; 'email' is a package and cannot be directly executed|missing
+module present, dependency gone|python3 -m vllm.entrypoints.openai.api_server|ModuleNotFoundError: No module named 'torch'|present
+docker, executable gone|nosuchbin|docker: Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: "nosuchbin": executable file not found in $PATH|missing
+docker, path gone|/usr/local/bin/python3.12 -m http.server|docker: Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: "/usr/local/bin/python3.12": stat /usr/local/bin/python3.12: no such file or directory|missing
+podman, executable gone|nosuchbin|Error: runc: runc create failed: unable to start container process: error during container init: exec: "nosuchbin": executable file not found in $PATH: OCI runtime attempted to invoke a command that was not found|missing
+podman, path gone|/usr/local/bin/nosuch|Error: runc: runc create failed: unable to start container process: error during container init: exec: "/usr/local/bin/nosuch": stat /usr/local/bin/nosuch: no such file or directory: OCI runtime attempted to invoke a command that was not found|missing
+parser ran|vllm serve|usage: vllm serve [model_tag] [options]|present
+EOF
+
+# --- names_flag -------------------------------------------------------------------
+
+# name | output | flag | want
+while IFS='|' read -r name out flag want; do
+    got=no
+    names_flag "$out" "$flag" && got=yes
+    check "names_flag: $name" "$want" "$got"
+done <<'EOF'
+pflag|Error: unknown flag: --foo|--foo|yes
+Go flag package|flag provided but not defined: -foo|--foo|yes
+getopt|unrecognized option '--foo'|--foo|yes
+click|Error: No such option: --foo|--foo|yes
+argparse, first unknown|vllm: error: unrecognized arguments: --gone-flag --kserve-flag-drift-canary|--gone-flag|yes
+longer flag rejected|Error: unknown flag: --max-model-len|--max-model|no
+dot is literal|Error: unknown flag: --axb|--a.b|no
+EOF
+
+# --- probe: one flag per run, for Go parsers ------------------------------------
+
+# name | output | want
+while IFS='|' read -r name out want; do
+    fake_reset
+    respond example.com/app:v1 "$out"
+    check "probe: $name" "$want" "$(probe example.com/app:v1 "" --foo)"
+done <<'EOF'
+rejected|Error: unknown flag: --foo|rejected
+deprecated|Flag --foo has been deprecated, use --bar instead|deprecated|Flag --foo has been deprecated, use --bar instead
+container never started|docker: Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed|unknown
+help printed|Usage of app:|ok
+EOF
+
+# --- listed_flags -------------------------------------------------------------------
+# Wrapped description lines can start with a flag; only option lines count.
+
+help_sample=$(
+    cat <<'EOF'
+usage: vllm serve [model_tag] [options]
+  -h, --help            show this help message and exit
+  --port PORT           Port number. (default: 8000)
+  --max-model-len MAX_MODEL_LEN
+  --model MODEL         Name or path of the Hugging Face model to use. It is
+  --mm-processor-device {auto,cpu}
+  --enable-log-requests, --no-enable-log-requests
+                        Enable logging request information, dependent on log
+                        level:
+                        - INFO: Request ID, parameters and LoRA request.
+  --interleave-mm-strings, --no-interleave-mm-strings
+                        Enable fully interleaved support for multimodal
+                        prompts, while using
+                        --chat-template-content-format=string. (default:
+                        False)
+EOF
+)
+check "listed_flags: vllm serve --help=all" \
+    "--enable-log-requests --help --interleave-mm-strings --max-model-len --mm-processor-device --model --no-enable-log-requests --no-interleave-mm-strings --port" \
+    "$(listed_flags "$help_sample" | tr '\n' ' ' | sed 's/ $//')"
+
+# --- replay_prefix: a command the new image lacks ----------------------------
+# Blocks unless the old image lacked it too, which a volume may make up for, or
+# cannot be pulled. An old image that times out or fails otherwise still blocks:
+# a missing command fails at once, so it most likely had it.
+
+# A runtime error that is not a missing command, from docker 29.
+broken='docker: Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: "/etc/passwd": permission denied'
+
+# name | on the stand-in | new image says | old image (has, lacks, silent, broken, unpullable, none) | want
+while IFS='|' read -r name stand_in new old want; do
+    fake_reset
+    contexts=("python3 -m app"$'\t'"--port")
+    argvs=()
+    image=docker.io/library/app:v2 qimage=docker.io/library/app:v2 qold=docker.io/library/app:v1
+    repo=docker.io/library/app label_new=v2 label_old=v1 old_state=pending
+    if [[ $stand_in == yes ]]; then
+        qrun=docker.io/library/app-cpu:v2 qold=docker.io/library/app-cpu:v1
+    else
+        qrun=$qimage
+    fi
+    respond "$qrun" "$new"
+    case $old in
+    has) respond "$qold" "usage: app [-h] [--port PORT]" ;;
+    lacks) respond "$qold" "/usr/local/bin/python3: No module named app" ;;
+    silent) respond "$qold" "" ;;
+    broken) respond "$qold" "$broken" ;;
+    unpullable) touch "$FAKE/absent/${qold//[\/:@]/_}" "$FAKE/unpullable/${qold//[\/:@]/_}" ;;
+    none) old_state=none label_old="" ;;
+    esac
+    out=$(
+        blocking=0 advisory=0
+        replay_prefix "python3 -m app"
+        echo "blocking=${blocking}"
+    )
+    got=$(grep -m1 -oE '^- (\*\*)?[A-Z]+' <<<"$out" | sed -E 's/^- (\*\*)?//')
+    check "missing command: $name" "$want" "${got} $(tail -n 1 <<<"$out")"
+done <<'EOF'
+old image has it|no|/usr/local/bin/python3: No module named app|has|FAIL blocking=1
+old image lacks it too|no|/usr/local/bin/python3: No module named app|lacks|SKIPPED blocking=0
+old image times out|no|/usr/local/bin/python3: No module named app|silent|FAIL blocking=1
+old image cannot start|no|/usr/local/bin/python3: No module named app|broken|FAIL blocking=1
+old image cannot be pulled|no|/usr/local/bin/python3: No module named app|unpullable|UNVERIFIED blocking=0
+image not referenced before|no|/usr/local/bin/python3: No module named app|none|UNVERIFIED blocking=0
+old stand-in has the module|yes|/opt/venv/bin/python3: No module named app|has|FAIL blocking=1
+stand-in lacks the interpreter|yes|docker: Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: "python3": executable file not found in $PATH|has|UNVERIFIED blocking=0
+EOF
+
+# --- replay_whole: argparse --------------------------------------------------------
+
+# Replays one vllm serve container with the given args, queueing the control
+# (the help above) and then each run's output. Prints the findings.
+replay_vllm() { # args joined by \x1f, outputs of the runs...
+    fake_reset
+    local argv=$1 tok
+    local -a toks=()
+    shift
+    image=docker.io/vllm/vllm-openai:v0.31.0 qimage=$image qrun=$image qold=""
+    repo=docker.io/vllm/vllm-openai label_new=v0.31.0 label_old="" old_state=none
+    contexts=() argvs=("vllm serve"$'\t'"$argv")
+    IFS=$'\x1f' read -r -a toks <<<"$argv"
+    for tok in "${toks[@]}"; do contexts+=("vllm serve"$'\t'"${tok%%=*}"); done
+    respond "$qrun" "$help_sample"
+    for tok; do respond "$qrun" "$tok"; done
+    blocking=0 advisory=0
+    replay_prefix "vllm serve"
+}
+
+# shellcheck disable=SC2016 # vLLM's own backticks
+model_note='With `vllm serve`, you should provide the model as a positional argument or in a config file instead of via the `--model` option. The `--model` option will be removed in a future version.'
+
+out=$(replay_vllm "--model=m"$'\x1f'"--port=8080"$'\x1f'"--gone_flag"$'\x1f'"--max-model=128" "$(
+    cat <<EOF
+$model_note
+usage: vllm [-h] [-v]
+            {chat,complete,serve,launch,bench,collect-env,preload,run-batch,snapshot}
+            ...
+vllm: error: unrecognized arguments: --gone-flag --kserve-flag-drift-canary
+EOF
+)")
+check_lines "argparse: removed, abbreviated and deprecated flags" "$(
+    cat <<EOF
+- \`vllm serve\`: replayed 4 flag(s) in 1 run(s): 2 ok, 1 rejected, 1 unlisted
+- **REJECTED** \`--gone_flag\` - \`vllm serve\` does not know this flag, so the container will not start with the arguments we render
+- UNLISTED \`--max-model\` - not in the \`--help\` of \`vllm serve\`: either hidden, or argparse took it as the prefix of a longer flag
+- DEPRECATED - $model_note
+EOF
+)" "$out"
+
+out=$(replay_vllm "--model=m"$'\x1f'"--mm-processor-device=cuda"$'\x1f'"--gone-flag" "$(
+    cat <<EOF
+$model_note
+usage: vllm serve [model_tag] [options]
+vllm serve: error: argument --mm-processor-device: invalid choice: 'cuda' (choose from auto, cpu)
+EOF
+)" "$(
+    cat <<EOF
+$model_note
+vllm: error: unrecognized arguments: --gone-flag --kserve-flag-drift-canary
+EOF
+)")
+check_lines "argparse: a rejected value is retried without its flag" "$(
+    cat <<'EOF'
+- `vllm serve`: replayed 3 flag(s) in 2 run(s): 2 ok, 1 rejected
+- **REJECTED** `--gone-flag` - `vllm serve` does not know this flag, so the container will not start with the arguments we render
+- UNVERIFIED `--mm-processor-device` - `vllm serve` rejects its value here, so the other flags ran without it: `vllm serve: error: argument --mm-processor-device: invalid choice: 'cuda' (choose from auto, cpu)`
+EOF
+)" "$out"
+check "argparse: the retry leaves the value out" "--model=m --gone-flag --kserve-flag-drift-canary" \
+    "$(tail -n 1 "$FAKE/calls" | grep -oE -- '--model=m.*')"
+
+out=$(replay_vllm "--model=m"$'\x1f'"--port=8080" "RuntimeError: Failed to infer device type")
+check_lines "argparse: a run that dies before parsing" "$(
+    cat <<'EOF'
+- `vllm serve`: replayed 2 flag(s) in 1 run(s): 0 ok, 2 only checked against --help
+- UNVERIFIED - a run of `vllm serve` stopped before its unknown-flag check: `RuntimeError: Failed to infer device type`
+EOF
+)" "$out"
+
+echo "$((total - fails))/${total} passed"
+((fails == 0))
