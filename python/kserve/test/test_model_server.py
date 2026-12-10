@@ -28,11 +28,14 @@ UNKNOWN_MODEL_TYPE_ERR_MESSAGE = "Unknown model collection type"
 def test_model_server_json_response_without_orjson(monkeypatch):
     monkeypatch.setattr("fastapi.responses.orjson", None, raising=False)
     response = model_server.app.router.default_response_class(
-        content={1: np.array([2, 3], dtype=np.int32)}
+        content={
+            1: np.array([2, 3], dtype=np.int32),
+            2: np.array([0.1], dtype=np.float32),
+        }
     )
 
     assert response.headers["content-type"] == "application/json"
-    assert response.body == b'{"1":[2,3]}'
+    assert response.body == b'{"1":[2,3],"2":[0.1]}'
 
 
 def test_model_server_start_no_models():
