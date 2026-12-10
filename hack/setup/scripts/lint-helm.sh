@@ -9,6 +9,7 @@
 #   - Templates are valid YAML
 #   - Required fields are present
 #   - No syntax errors in Go templates
+#   - The llmisvc CRD charts point the conversion webhook at the release namespace or webhookNamespace
 #
 # Usage: bash hack/setup/scripts/lint-helm.sh
 #
@@ -29,6 +30,22 @@ for chart in charts/*; do
       exit_code=1
     fi
   fi
+done
+
+# expect_llmisvc_webhook_ns <chart> <namespace> <helm template args...>
+expect_llmisvc_webhook_ns() {
+  local chart=$1 ns=$2 out
+  shift 2
+  out=$(helm template t "$chart" "$@")
+  if [[ $(grep -cE "inject-ca-from: '?${ns}/llmisvc-serving-cert'?$" <<<"$out") -ne 2 ]] ||
+    [[ $(grep -cE "^ +namespace: '?${ns}'?$" <<<"$out") -ne 2 ]]; then
+    echo "✗ $(basename "$chart") does not send CRD conversion to ${ns} ($*)"
+    exit_code=1
+  fi
+}
+for chart in charts/kserve-llmisvc-crd charts/kserve-llmisvc-crd-minimal; do
+  expect_llmisvc_webhook_ns "$chart" llmisvc-a --namespace llmisvc-a
+  expect_llmisvc_webhook_ns "$chart" llmisvc-b --namespace llmisvc-a --set webhookNamespace=llmisvc-b
 done
 
 if [ $exit_code -eq 0 ]; then
