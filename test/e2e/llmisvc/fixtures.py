@@ -1883,7 +1883,9 @@ LLMINFERENCESERVICE_CONFIGS = {
             },
         },
     },
-    "scheduler-flow-control-concurrency-detector": {
+    # Top-level saturationDetector, removed in llm-d-router v0.11.0: the EPP boots
+    # only if the controller takes it off the top level.
+    "scheduler-flow-control-legacy-saturation-detector": {
         "router": {
             "scheduler": {
                 "config": {
