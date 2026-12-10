@@ -18,6 +18,7 @@ import json
 import os
 import re
 import time
+from collections import Counter
 
 import pytest
 from ..common.utils import project_root
@@ -27,7 +28,7 @@ from ..common.gw_api import (
 )
 from kserve import KServeClient, constants, V1alpha1LLMInferenceService
 from kubernetes import client, config
-from typing import List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from .logging import logger
 
@@ -41,7 +42,7 @@ OPT_125M_OCI_MODEL_URI = os.environ.get(
     "OPT_125M_OCI_MODEL_URI",
     f"oci://kserve/opt-125m-modelcar:{os.environ.get('TAG', 'latest')}",
 )
-VLLM_CPU_IMAGE = os.environ.get("VLLM_CPU_IMAGE", "vllm/vllm-openai-cpu:v0.19.0")
+VLLM_CPU_IMAGE = os.environ.get("VLLM_CPU_IMAGE", "vllm/vllm-openai-cpu:v0.31.0")
 
 # Prometheus server address used by direct-KEDA `prometheus` triggers.
 PROMETHEUS_SERVER_ADDRESS = os.environ.get(
@@ -89,6 +90,30 @@ def _vllm_running_requests_trigger(pod_prefix_template, threshold):
         "avg(vllm:num_requests_running{"
         'namespace="{{ .ObjectMeta.Namespace }}",'
         'pod=~"^' + pod_prefix_template + '-[a-z0-9]+-[a-z0-9]+$"'
+        "})"
+    )
+    return {
+        "type": "prometheus",
+        "name": "vllm-running-requests",
+        "metadata": {
+            "serverAddress": PROMETHEUS_SERVER_ADDRESS,
+            "query": query,
+            "threshold": threshold,
+            "unsafeSsl": "true",
+        },
+    }
+
+
+def _ds_vllm_running_requests_trigger(role, threshold="1"):
+    """Build a KEDA `prometheus` trigger for one DisaggregatedSet role.
+
+    The regex matches the role's pods, named
+    <svc>-kserve-pd-<slice>-<revision>-<role>-<group index>.
+    """
+    query = (
+        "avg(vllm:num_requests_running{"
+        'namespace="{{ .ObjectMeta.Namespace }}",'
+        'pod=~"^{{ .ObjectMeta.Name }}-kserve-pd-[0-9]+-[a-z0-9]+-' + role + '-[0-9]+$"'
         "})"
     )
     return {
@@ -501,6 +526,14 @@ LLMINFERENCESERVICE_CONFIGS = {
     },
     "model-fb-opt-125m": {
         "model": {"uri": OPT_125M_MODEL_URI, "name": "facebook/opt-125m"},
+    },
+    "model-fb-opt-125m-modelscope": {
+        # Keep this independent of OPT_125M_MODEL_URI: CI overrides that URI
+        # with S3, but this test must download from ModelScope.
+        "model": {
+            "uri": "modelscope://facebook/opt-125m:master",
+            "name": "facebook/opt-125m",
+        },
     },
     "workload-single-gpu-modelexpress": _modelexpress_gpu_workload(),
     "model-modelexpress": {
@@ -941,7 +974,7 @@ LLMINFERENCESERVICE_CONFIGS = {
             "scheduler": {
                 "config": {
                     "inline": {
-                        "apiVersion": "llm-d.ai/v1alpha1",
+                        "apiVersion": "llm-d.ai/v1",
                         "kind": "EndpointPickerConfig",
                         "plugins": [
                             {"type": "single-profile-handler"},
@@ -969,7 +1002,7 @@ LLMINFERENCESERVICE_CONFIGS = {
             "scheduler": {
                 "config": {
                     "inline": {
-                        "apiVersion": "llm-d.ai/v1alpha1",
+                        "apiVersion": "llm-d.ai/v1",
                         "kind": "EndpointPickerConfig",
                         "plugins": [
                             {"type": "single-profile-handler"},
@@ -1034,7 +1067,7 @@ LLMINFERENCESERVICE_CONFIGS = {
                             "args": [
                                 "--config-text",
                                 (
-                                    "apiVersion: llm-d.ai/v1alpha1\n"
+                                    "apiVersion: llm-d.ai/v1\n"
                                     "kind: EndpointPickerConfig\n"
                                     "plugins:\n"
                                     "- type: single-profile-handler\n"
@@ -1080,7 +1113,7 @@ LLMINFERENCESERVICE_CONFIGS = {
             "scheduler": {
                 "config": {
                     "inline": {
-                        "apiVersion": "llm-d.ai/v1alpha1",
+                        "apiVersion": "llm-d.ai/v1",
                         "kind": "EndpointPickerConfig",
                         "plugins": [
                             {"type": "single-profile-handler"},
@@ -1322,7 +1355,7 @@ LLMINFERENCESERVICE_CONFIGS = {
                                 "vllm:kv_cache_usage_perc",
                                 "--config-text",
                                 (
-                                    "apiVersion: llm-d.ai/v1alpha1\n"
+                                    "apiVersion: llm-d.ai/v1\n"
                                     "kind: EndpointPickerConfig\n"
                                     "plugins:\n"
                                     "- type: single-profile-handler\n"
@@ -1571,6 +1604,13 @@ LLMINFERENCESERVICE_CONFIGS = {
             "prometheus.io/path": "/metrics",
         },
     },
+    # Suffixes the managed HTTPRoute rule names with the service's identity, so
+    # services on a shared gateway no longer share rule names.
+    "route-rule-naming-unique": {
+        "annotations": {
+            "serving.kserve.io/route-rule-naming": "unique",
+        },
+    },
     # Like "prometheus-scrape" but for the P/D simulator, which listens on
     # different ports per role: main/decode on 8001, prefill on 8000. The
     # prefill pod template is a separate WorkloadSpec, so it needs its own
@@ -1697,6 +1737,34 @@ LLMINFERENCESERVICE_CONFIGS = {
             },
         }
     },
+    # Direct KEDA triggers for roles on the DisaggregatedSet backend. Role pods
+    # are named <svc>-kserve-pd-<slice>-<revision>-<role>-<group index>.
+    "scaling-prefill-ds-keda": {
+        "prefill": {
+            "scaling": {
+                "minReplicas": 1,
+                "maxReplicas": 3,
+                "keda": {
+                    "pollingInterval": 5,
+                    "cooldownPeriod": 10,
+                    "initialCooldownPeriod": 0,
+                    "triggers": [_ds_vllm_running_requests_trigger("prefill")],
+                },
+            }
+        }
+    },
+    "scaling-decode-ds-keda": {
+        "scaling": {
+            "minReplicas": 1,
+            "maxReplicas": 3,
+            "keda": {
+                "pollingInterval": 5,
+                "cooldownPeriod": 10,
+                "initialCooldownPeriod": 0,
+                "triggers": [_ds_vllm_running_requests_trigger("decode")],
+            },
+        }
+    },
     "workload-llmd-simulator-kvcache": {
         "replicas": 2,
         "model": {"uri": OPT_125M_MODEL_URI, "name": "facebook/opt-125m"},
@@ -1756,7 +1824,7 @@ LLMINFERENCESERVICE_CONFIGS = {
             "scheduler": {
                 "config": {
                     "inline": {
-                        "apiVersion": "llm-d.ai/v1alpha1",
+                        "apiVersion": "llm-d.ai/v1",
                         "kind": "EndpointPickerConfig",
                         "featureGates": ["flowControl"],
                         "plugins": [
@@ -1843,6 +1911,39 @@ LLMINFERENCESERVICE_CONFIGS = {
             },
         },
     },
+    # Saturated by one in-flight request per endpoint, so with one simulator
+    # replica every further request waits in the flow control queue.
+    "scheduler-flow-control-one-slot": {
+        "router": {
+            "scheduler": {
+                "config": {
+                    "inline": {
+                        "apiVersion": "llm-d.ai/v1",
+                        "kind": "EndpointPickerConfig",
+                        "featureGates": ["flowControl"],
+                        "plugins": [
+                            {"type": "queue-scorer"},
+                            {
+                                "type": "concurrency-detector",
+                                "parameters": {"maxConcurrency": 1},
+                            },
+                        ],
+                        "flowControl": {
+                            "saturationDetector": {
+                                "pluginRef": "concurrency-detector",
+                            },
+                        },
+                        "schedulingProfiles": [
+                            {
+                                "name": "default",
+                                "plugins": [{"pluginRef": "queue-scorer"}],
+                            },
+                        ],
+                    },
+                },
+            },
+        },
+    },
     "tracing-enabled": {
         "tracing": {
             "exporterEndpoint": "http://jaeger.observability.svc.cluster.local:4317",
@@ -1852,6 +1953,15 @@ LLMINFERENCESERVICE_CONFIGS = {
         }
     },
 }
+
+# Fixed latency: 400 ms to the first token, then 100 ms per token, so a request's
+# duration follows from its max_tokens (with ignore_eos).
+LLMINFERENCESERVICE_CONFIGS["workload-llmd-simulator-latency"] = copy.deepcopy(
+    LLMINFERENCESERVICE_CONFIGS["workload-llmd-simulator"]
+)
+LLMINFERENCESERVICE_CONFIGS["workload-llmd-simulator-latency"]["template"][
+    "containers"
+][0]["args"] += ["--time-to-first-token", "400ms", "--inter-token-latency", "100ms"]
 
 
 def _setup_test_case_service(
@@ -2094,8 +2204,62 @@ def inject_k8s_proxy():
         logger.info("No HTTP proxy configured for k8s client")
 
 
+def has_istio():
+    try:
+        client.ApiextensionsV1Api().read_custom_resource_definition(
+            "destinationrules.networking.istio.io"
+        )
+        return True
+    except client.ApiException:
+        return False
+
+
+def apply_epp_tls_workaround(ns):
+    """Apply Istio DestinationRules for EPP TLS. Idempotent.
+
+    Istio's sidecar proxy enforces mTLS between services by default, but
+    the EPP scheduler generates its own self-signed TLS cert rather than
+    using Istio mesh certs. Without a DestinationRule, Istio initiates
+    mTLS to EPP, EPP presents its self-signed cert, and Istio rejects
+    the connection - leaving InferencePool stuck in WaitingForGateway.
+
+    The DestinationRule switches to SIMPLE TLS (accept any server cert)
+    for EPP services, bypassing the mTLS mismatch. Only needed on Istio;
+    Envoy Gateway handles EPP TLS natively.
+    """
+    core = client.CoreV1Api()
+    api = client.CustomObjectsApi()
+    svcs = core.list_namespaced_service(ns)
+    for svc in svcs.items:
+        if "epp" not in svc.metadata.name:
+            continue
+        name = f"{svc.metadata.name}-tls"
+        body = {
+            "apiVersion": "networking.istio.io/v1",
+            "kind": "DestinationRule",
+            "metadata": {"name": name, "namespace": ns},
+            "spec": {
+                "host": f"{svc.metadata.name}.{ns}.svc.cluster.local",
+                "trafficPolicy": {
+                    "tls": {"mode": "SIMPLE", "insecureSkipVerify": True}
+                },
+            },
+        }
+        try:
+            api.create_namespaced_custom_object(
+                "networking.istio.io", "v1", ns, "destinationrules", body
+            )
+        except client.ApiException as e:
+            if e.status == 409:
+                api.patch_namespaced_custom_object(
+                    "networking.istio.io", "v1", ns, "destinationrules", name, body
+                )
+            else:
+                raise
+
+
 # Scheduler config YAML used for ConfigMap ref tests
-SCHEDULER_CONFIG_YAML = """apiVersion: llm-d.ai/v1alpha1
+SCHEDULER_CONFIG_YAML = """apiVersion: llm-d.ai/v1
 kind: EndpointPickerConfig
 plugins:
 - type: single-profile-handler
@@ -2170,8 +2334,62 @@ def delete_scheduler_configmap(namespace):
             raise
 
 
+EPP_METRICS_PORT = 9090
+_METRIC_SAMPLE = re.compile(r"^(\w+)(?:\{(.*)\})?\s+(\S+)$")
+_METRIC_LABEL = re.compile(r'(\w+)="((?:[^"\\]|\\.)*)"')
+
+
+def epp_metrics(core_api: client.CoreV1Api, namespace: str, name: str) -> str:
+    """Prometheus text of every running scheduler pod of the service, read
+    through the API server pod proxy. The proxy sends no token, so the
+    scheduler needs --metrics-endpoint-auth=false (scheduler-prometheus-scrape),
+    which the EPP rejects when LLMInferenceService TLS is on.
+    A missing pod raises rather than reading as no metrics."""
+    pods = core_api.list_namespaced_pod(
+        namespace,
+        label_selector=(
+            "app.kubernetes.io/component=llminferenceservice-router-scheduler,"
+            f"app.kubernetes.io/name={name}"
+        ),
+    ).items
+    running = [p.metadata.name for p in pods if p.status.phase == "Running"]
+    if not running:
+        raise AssertionError(
+            f"no running scheduler pod for {namespace}/{name} "
+            f"(pods: {[p.metadata.name for p in pods]})"
+        )
+    return "\n".join(
+        core_api.connect_get_namespaced_pod_proxy_with_path(
+            f"{pod}:{EPP_METRICS_PORT}", namespace, "metrics", _preload_content=False
+        ).data.decode()
+        for pod in running
+    )
+
+
+def epp_metric_by_priority(
+    core_api: client.CoreV1Api, namespace: str, name: str, metric: str
+) -> Counter:
+    """Sum of an EPP metric per priority label, over all other labels and
+    scheduler pods. A series at zero stays in, as a zero count."""
+    totals = Counter()
+    for labels, value in metric_samples(epp_metrics(core_api, namespace, name), metric):
+        totals[labels.get("priority", "")] += value
+    return totals
+
+
+def metric_samples(text: str, metric: str) -> List[Tuple[Dict[str, str], float]]:
+    """(labels, value) of each sample of metric in Prometheus text."""
+    samples = []
+    for line in text.splitlines():
+        m = _METRIC_SAMPLE.match(line)
+        if m and m.group(1) == metric:
+            labels = dict(_METRIC_LABEL.findall(m.group(2) or ""))
+            samples.append((labels, float(m.group(3))))
+    return samples
+
+
 INFERENCE_OBJECTIVE_GROUP = "llm-d.ai"
-INFERENCE_OBJECTIVE_VERSION = "v1alpha2"
+INFERENCE_OBJECTIVE_VERSION = "v1"
 INFERENCE_OBJECTIVE_PLURAL = "inferenceobjectives"
 
 
@@ -2195,7 +2413,7 @@ def create_inference_objectives(pool_name, objectives, namespace):
                 "namespace": namespace,
             },
             "spec": {
-                "poolRef": {"name": pool_name},
+                "poolRefs": [{"name": pool_name}],
                 "priority": obj["priority"],
             },
         }

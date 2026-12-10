@@ -28,7 +28,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -51,7 +50,7 @@ import (
 // where changing them would roll the pods. A key can only join before it ships:
 // dropping one that pod templates already carry changes their hash and rolls
 // every workload that has it on upgrade.
-var nonPropagatedSpecAnnotations = []string{AnnotationModelBasedRoutingEnabled, AnnotationModelBasedRoutingOnly, AnnotationLoRAModelRoutingStrategy, constants.LLMDisaggregatedSetAnnotationKey}
+var nonPropagatedSpecAnnotations = []string{AnnotationModelBasedRoutingEnabled, AnnotationModelBasedRoutingOnly, AnnotationLoRAModelRoutingStrategy, AnnotationRouteRuleNaming, constants.LLMDisaggregatedSetAnnotationKey}
 
 // sidecarSSRFProtectionRules defines RBAC rules for the routing sidecar
 // These permissions are needed to discover and monitor inference pools and pods.
@@ -149,7 +148,7 @@ func (r *LLMISVCReconciler) reconcileWorkload(ctx context.Context, llmSvc *v1alp
 	// Reconcile the KEDA ScaledObject when scaling is configured.
 	// A missing CRD is a hard error: the LLMISVC is misconfigured and deployment is blocked.
 	if err := r.reconcileScaling(ctx, llmSvc, config, useDisaggregatedSet); err != nil {
-		if meta.IsNoMatchError(err) {
+		if ignoreMissing(r.Client, err) {
 			r.Eventf(llmSvc, corev1.EventTypeWarning, "ScalingCRDNotFound",
 				"Required scaling CRD not installed: %v", err)
 			llmSvc.MarkMainWorkloadNotReady("ScalingCRDNotFound", err.Error())
@@ -161,6 +160,9 @@ func (r *LLMISVCReconciler) reconcileWorkload(ctx context.Context, llmSvc *v1alp
 
 	return nil
 }
+
+// workloadServicePort is the port exposed by the workload Service (see reconcileWorkloadService).
+const workloadServicePort int32 = 8000
 
 func (r *LLMISVCReconciler) reconcileWorkloadService(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, config *Config) error {
 	workloadServiceProtocol := "http"
@@ -194,10 +196,10 @@ func (r *LLMISVCReconciler) reconcileWorkloadService(ctx context.Context, llmSvc
 					Name:        workloadServiceProtocol,
 					Protocol:    corev1.ProtocolTCP,
 					AppProtocol: ptr.To(workloadServiceProtocol),
-					Port:        8000,
+					Port:        workloadServicePort,
 					TargetPort: intstr.IntOrString{
 						Type:   intstr.Int,
-						IntVal: 8000,
+						IntVal: workloadServicePort,
 					},
 				},
 			},
@@ -292,7 +294,7 @@ func (r *LLMISVCReconciler) currentMainWorkloadRole(ctx context.Context, llmSvc 
 		lws := &lwsapi.LeaderWorkerSet{}
 		key := types.NamespacedName{Namespace: llmSvc.GetNamespace(), Name: mainLWSName(llmSvc)}
 		if err := r.Get(ctx, key, lws); err != nil {
-			if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+			if ignoreMissing(r.Client, err) {
 				return "", nil
 			}
 			return "", fmt.Errorf("failed to get current leader worker set %s: %w", key, err)

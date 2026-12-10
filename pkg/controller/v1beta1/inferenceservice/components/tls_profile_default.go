@@ -16,10 +16,15 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package main
+package components
 
-import ctrl "sigs.k8s.io/controller-runtime"
+import (
+	"context"
 
-// customizeManagerOptions is a hook for distribution-specific manager configuration
-// such as adding extra cache watches or modifying controller options.
-func customizeManagerOptions(_ *ctrl.Options) error { return nil }
+	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+func injectTLSSecurityProfile(_ context.Context, _ client.Reader, _ *corev1.PodSpec) error {
+	return nil
+}

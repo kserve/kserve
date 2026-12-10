@@ -25,12 +25,8 @@ import (
 	"strconv"
 	"time"
 
-	appsv1 "k8s.io/api/apps/v1"
-	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	apixclient "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
@@ -41,7 +37,6 @@ import (
 	"k8s.io/client-go/tools/record"
 	"knative.dev/pkg/apiextensions/storageversion"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/config"
 	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/config"
@@ -55,6 +50,7 @@ import (
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/constants"
+	"github.com/kserve/kserve/pkg/controller/manageropts"
 	"github.com/kserve/kserve/pkg/controller/v1alpha2/llmisvc"
 	kservemetrics "github.com/kserve/kserve/pkg/metrics"
 	"github.com/kserve/kserve/pkg/oteljson"
@@ -218,8 +214,11 @@ func main() {
 		os.Exit(1)
 	}
 
-	llmSvcCacheSelector, _ := metav1.LabelSelectorAsSelector(&llmisvc.ChildResourcesLabelSelector)
-
+	clientOpts, err := llmisvc.NewClientOptions(cfg)
+	if err != nil {
+		setupLog.Error(err, "unable to create client options")
+		os.Exit(1)
+	}
 	mgrOpts := ctrl.Options{
 		Scheme:                 scheme,
 		Metrics:                metricsServerOptions,
@@ -228,38 +227,12 @@ func main() {
 		LeaderElection:         options.enableLeaderElection,
 		LeaderElectionID:       "llminferenceservice-kserve-controller-manager",
 		Controller:             ctrlconfig.Controller{MaxConcurrentReconciles: options.maxConcurrentReconciles},
-		Cache: cache.Options{
-			ByObject: map[client.Object]cache.ByObject{
-				&corev1.Secret{}: {
-					Label: llmSvcCacheSelector,
-				},
-				&corev1.ConfigMap{}: {
-					Namespaces: map[string]cache.Config{
-						cache.AllNamespaces: {
-							LabelSelector: llmSvcCacheSelector,
-						},
-						constants.KServeNamespace: {
-							// Namespace-specific cache configs do not merge with AllNamespaces.
-							// Keep the system namespace scope limited to the global config read by LLMISVC.
-							FieldSelector: fields.OneTermEqualSelector("metadata.name", constants.InferenceServiceConfigMapName),
-						},
-					},
-				},
-				&appsv1.Deployment{}: {
-					Label: llmSvcCacheSelector,
-				},
-				&corev1.Pod{}: {
-					Label: llmSvcCacheSelector,
-				},
-				&autoscalingv2.HorizontalPodAutoscaler{}: {
-					Label: llmSvcCacheSelector,
-				},
-			},
-		},
+		Cache:                  llmisvc.NewCacheOptions(),
+		Client:                 clientOpts,
 	}
 
-	if err := customizeManagerOptions(&mgrOpts); err != nil {
-		setupLog.Error(err, "failed to apply distribution-specific manager options")
+	if err := manageropts.Apply(&mgrOpts, llmisvc.PlatformOptions(cfg)...); err != nil {
+		setupLog.Error(err, "unable to apply platform manager options")
 		os.Exit(1)
 	}
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), mgrOpts)
@@ -268,7 +241,16 @@ func main() {
 		os.Exit(1)
 	}
 
-	ctrlmetrics.Registry.MustRegister(llmisvc.NewInfoMetricsCollector(mgr.GetClient()))
+	// Register custom Prometheus metrics collectors for LLMInferenceService metrics.
+	// All replicas emit the same cluster-level series from LLMInferenceService status. When
+	// Prometheus scrapes llmisvc-controller-manager-service, kube-proxy load-balances across
+	// pods but each scrape produces one target sample, so series are not duplicated. If
+	// scraping individual pods, aggregate with max() rather than sum(). Metrics are served
+	// with controller-runtime TLS and the built-in auth filter on the metrics port.
+	setupLog.Info("Registering custom Prometheus metrics collectors")
+	client := mgr.GetClient()
+	ctrlmetrics.Registry.MustRegister(llmisvc.NewInfoMetricsCollector(client))
+	ctrlmetrics.Registry.MustRegister(llmisvc.NewWorkloadMetricsCollector(client))
 
 	// Register webhooks: validation (v1alpha1, v1alpha2) and conversion
 	v1alpha2LLMValidator := &v1alpha2.LLMInferenceServiceValidator{}

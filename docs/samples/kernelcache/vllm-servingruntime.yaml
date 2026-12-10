@@ -14,10 +14,10 @@ spec:
     - --port=8080
     - --served-model-name={{.Name}}
     - --model=/mnt/models
+    - --api-server-count=1
     command:
-    - python3
-    - -m
-    - vllm.entrypoints.openai.api_server
+    - vllm
+    - serve
     env:
     - name: LMCACHE_USE_EXPERIMENTAL
       value: "True"
@@ -31,7 +31,7 @@ spec:
       value: /tmp/vllm
     - name: HOME
       value: /tmp
-    image: vllm/vllm-openai:v0.28.0
+    image: vllm/vllm-openai:v0.31.0
     name: kserve-container
     readinessProbe:
       failureThreshold: 3

@@ -22,8 +22,9 @@ from kserve.logging import logger
 try:
     from vllm.engine.arg_utils import AsyncEngineArgs
     from vllm.engine.protocol import EngineClient
-    from vllm.entrypoints.openai.cli_args import make_arg_parser
+    from vllm.entrypoints.common.cli_args import make_arg_parser
     from vllm.model_executor.models import ModelRegistry
+    from vllm.platforms import current_platform
     from vllm.usage.usage_lib import UsageContext
 
     _vllm = True
@@ -58,7 +59,13 @@ def infer_vllm_supported_from_model_architecture(
 def maybe_add_vllm_cli_parser(parser: ArgumentParser) -> ArgumentParser:
     if not _vllm:
         return parser
-    return make_arg_parser(parser)
+    parser = make_arg_parser(parser)
+    if current_platform.is_cpu():
+        # vLLM's kernel warmup JIT-compiles the GPU sampler kernels with Triton-CPU at startup, which
+        # takes over 10 minutes (vLLM 0.34) and outlasts the readiness probe. An explicit
+        # --kernel-config replaces this default.
+        parser.set_defaults(kernel_config={"enable_jit_warmup": False})
+    return parser
 
 
 def build_vllm_engine_args(args) -> "AsyncEngineArgs":

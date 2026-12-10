@@ -315,6 +315,26 @@ type LLMModelSpec struct {
 	// Allows for specifying one or more LoRA adapters to be applied to the base model.
 	// +optional
 	LoRA *LoRASpec `json:"lora,omitempty"`
+
+	// Confidential enables confidential model serving with encrypted model artifacts.
+	// When enabled, the storage initializer decrypts model files using keys obtained
+	// from a Key Broker Service (KBS) via TEE attestation.
+	// +optional
+	Confidential *ConfidentialSpec `json:"confidential,omitempty"`
+}
+
+// ConfidentialSpec enables confidential model serving with encrypted model artifacts.
+// When enabled, the storage initializer will decrypt model files using keys obtained
+// from a Key Broker Service (KBS) via TEE attestation.
+type ConfidentialSpec struct {
+	// Enabled controls whether confidential model serving is active.
+	// When true, the confidential storage initializer image is used and
+	// encrypted model artifacts are decrypted after download.
+	Enabled bool `json:"enabled"`
+	// ResourceId is the KBS resource identifier for the decryption key,
+	// in the format kbs:///<repo>/<type>/<tag>.
+	// +optional
+	ResourceId *string `json:"resourceId,omitempty"`
 }
 
 // LoRASpec defines the configuration for LoRA adapters.
@@ -350,7 +370,7 @@ type LoRASpec struct {
 
 // StorageInitializerSpec defines the configuration for the storage initializer.
 // The storage initializer is an initContainer responsible for downloading model artifacts
-// from remote storage (s3://, hf://) before the main container starts.
+// from remote storage (s3://, hf://, modelscope://) before the main container starts.
 //
 // Example - Disable storage initializer:
 //
@@ -363,7 +383,7 @@ type LoRASpec struct {
 //	  enabled: true
 type StorageInitializerSpec struct {
 	// Enabled controls whether the storage-initializer initContainer is created.
-	// When nil or true, storage-initializer is created for applicable URIs (s3://, hf://).
+	// When nil or true, storage-initializer is created for applicable URIs (s3://, hf://, modelscope://).
 	// When explicitly set to false, storage-initializer creation is skipped.
 	// This is useful when models are pre-loaded via alternative mechanisms (e.g., custom init containers, modelcars).
 	// Default: true (nil is treated as true for backward compatibility)

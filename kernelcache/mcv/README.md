@@ -1,6 +1,6 @@
 # Model Cache Vault (MCV)
 
-<img src="logo/mcv.png" alt="mcv" width="20%" height="auto">
+<img src="logo/mcv.jpg" alt="mcv" width="20%" height="auto">
 
 A Model/GPU kernel cache container packaging utility inspired by
 [WASM](https://github.com/solo-io/wasm/blob/master/spec/README.md).
@@ -28,7 +28,7 @@ A Model/GPU kernel cache container packaging utility inspired by
 
 ### Requirements
 
-- Go 1.25.0 or later
+- Go 1.27.4 or later
 - GCC, if on OSx, make sure to install GNU GCC: `brew install gcc`. Plus it requires `CGO_ENABLED=1`
 
 ### Install dependencies
