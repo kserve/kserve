@@ -4034,7 +4034,7 @@ spec:
         value: /var/cache/vllm/vllm
       - name: FLASHINFER_WORKSPACE_BASE
         value: /var/cache/vllm/flashinfer
-      image: docker.io/vllm/vllm-openai:v0.31.0
+      image: vllm/vllm-openai:v0.34.0
       imagePullPolicy: IfNotPresent
       lifecycle:
         preStop:
@@ -4101,6 +4101,7 @@ spec:
           - ALL
         readOnlyRootFilesystem: false
         runAsNonRoot: true
+        runAsUser: 2000
         seccompProfile:
           type: RuntimeDefault
       startupProbe:
@@ -4483,7 +4484,7 @@ spec:
         value: /var/cache/vllm/vllm
       - name: FLASHINFER_WORKSPACE_BASE
         value: /var/cache/vllm/flashinfer
-      image: docker.io/vllm/vllm-openai:v0.31.0
+      image: vllm/vllm-openai:v0.34.0
       imagePullPolicy: IfNotPresent
       lifecycle:
         preStop:
@@ -4550,6 +4551,7 @@ spec:
           - ALL
         readOnlyRootFilesystem: false
         runAsNonRoot: true
+        runAsUser: 2000
         seccompProfile:
           type: RuntimeDefault
       startupProbe:
@@ -5908,7 +5910,7 @@ spec:
           value: /var/cache/vllm/vllm
         - name: FLASHINFER_WORKSPACE_BASE
           value: /var/cache/vllm/flashinfer
-        image: docker.io/vllm/vllm-openai:v0.31.0
+        image: vllm/vllm-openai:v0.34.0
         imagePullPolicy: IfNotPresent
         lifecycle:
           preStop:
@@ -5975,6 +5977,7 @@ spec:
             - ALL
           readOnlyRootFilesystem: false
           runAsNonRoot: true
+          runAsUser: 2000
           seccompProfile:
             type: RuntimeDefault
         startupProbe:
@@ -6268,7 +6271,7 @@ spec:
           value: /var/cache/vllm/vllm
         - name: FLASHINFER_WORKSPACE_BASE
           value: /var/cache/vllm/flashinfer
-        image: docker.io/vllm/vllm-openai:v0.31.0
+        image: vllm/vllm-openai:v0.34.0
         imagePullPolicy: IfNotPresent
         lifecycle:
           preStop:
@@ -6335,6 +6338,7 @@ spec:
             - ALL
           readOnlyRootFilesystem: false
           runAsNonRoot: true
+          runAsUser: 2000
           seccompProfile:
             type: RuntimeDefault
         startupProbe:
