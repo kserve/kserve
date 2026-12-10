@@ -18,7 +18,7 @@ from typing import Union, List, Tuple, Any, Optional, Sequence, Mapping, Dict
 
 import grpc
 import httpx
-from orjson import orjson
+import meteorjson
 from opentelemetry import propagate, trace
 
 from .constants.constants import PredictorProtocol, INFERENCE_CONTENT_LENGTH_HEADER
@@ -497,7 +497,7 @@ class InferenceRESTClient:
                 headers[INFERENCE_CONTENT_LENGTH_HEADER] = str(json_length)
                 headers["content-type"] = "application/octet-stream"
         if isinstance(data, dict):
-            data = orjson.dumps(data)
+            data = meteorjson.dumps(data)
             if not any(k.lower() == "content-type" for k in headers):
                 headers["content-type"] = "application/json"
         if trace.get_current_span().get_span_context().is_valid:
@@ -523,7 +523,7 @@ class InferenceRESTClient:
             response_headers.update(response.headers)
         # If inference graph result, return it as dict
         if is_graph_endpoint:
-            output = orjson.loads(response.content)
+            output = meteorjson.loads(response.content)
         elif is_v2(self._config.protocol):
             json_length = response.headers.get(
                 INFERENCE_CONTENT_LENGTH_HEADER, len(response.content)
@@ -531,7 +531,7 @@ class InferenceRESTClient:
             output = InferResponse.from_bytes(response.content, int(json_length))
         # Should be v1 protocol result, return it as dict
         else:
-            output = orjson.loads(response.content)
+            output = meteorjson.loads(response.content)
         return output
 
     async def explain(
@@ -564,7 +564,7 @@ class InferenceRESTClient:
         if self._config.verbose:
             logger.info("url: %s", url)
             logger.info("request data: %s", data)
-        data = orjson.dumps(data)
+        data = meteorjson.dumps(data)
         headers = dict(headers) if headers else {}
         if not any(k.lower() == "content-type" for k in headers):
             headers["content-type"] = "application/json"
@@ -577,7 +577,7 @@ class InferenceRESTClient:
             )
         if not response.is_success:
             raise self._construct_http_status_error(response)
-        return orjson.loads(response.content)
+        return meteorjson.loads(response.content)
 
     async def is_server_ready(
         self,

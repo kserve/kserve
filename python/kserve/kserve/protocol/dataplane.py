@@ -18,7 +18,7 @@ from inspect import iscoroutinefunction
 from typing import Dict, Optional, Tuple, Union, cast
 
 import cloudevents.exceptions as ce
-import orjson
+import meteorjson
 from cloudevents.http import CloudEvent, from_http
 from cloudevents.sdk.converters.util import has_binary_headers
 from grpc import RpcError
@@ -356,8 +356,8 @@ class DataPlane:
                 return body, attributes
         if type(body) is bytes:
             try:
-                body = orjson.loads(body)
-            except orjson.JSONDecodeError as e:
+                body = meteorjson.loads(body)
+            except meteorjson.JSONDecodeError as e:
                 raise InvalidInput(f"Unrecognized request format: {e}")
 
         decoded_body, attributes = self.decode_cloudevent(body)
@@ -372,8 +372,8 @@ class DataPlane:
             attributes = body._get_attributes()
             decoded_body = body.get_data()
             try:
-                decoded_body = orjson.loads(decoded_body.decode("UTF-8"))
-            except (orjson.JSONDecodeError, UnicodeDecodeError) as e:
+                decoded_body = meteorjson.loads(decoded_body.decode("UTF-8"))
+            except (meteorjson.JSONDecodeError, UnicodeDecodeError) as e:
                 # If decoding or parsing failed, check if it was supposed to be JSON UTF-8
                 if "content-type" in body._attributes and (
                     body._attributes["content-type"] == "application/cloudevents+json"
