@@ -157,7 +157,17 @@ func injectVLLMTracing(t *v1alpha2.TracingSpec, namespace, llmisvcName, serviceN
 		corev1.EnvVar{Name: tracing.EnvOtelTracesSamplerArg, Value: ptr.Deref(t.SamplerArg, "")},
 	)
 	if certificate := ptr.Deref(t.ExporterCertificate, ""); certificate != "" {
-		tracingEnvVars = append(tracingEnvVars, corev1.EnvVar{Name: tracing.EnvOtelTracesCertificate, Value: certificate})
+		tracesCert := corev1.EnvVar{Name: tracing.EnvOtelTracesCertificate, Value: certificate}
+		genericCert := *tracesCert.DeepCopy()
+		// Some vLLM exporters read the generic certificate variable even for traces.
+		for _, env := range container.Env {
+			if env.Name == tracing.EnvOtelTracesCertificate {
+				genericCert = *env.DeepCopy()
+				break
+			}
+		}
+		genericCert.Name = tracing.EnvOtelExporterCertificate
+		tracingEnvVars = append(tracingEnvVars, tracesCert, genericCert)
 	}
 	tracingEnvVars = append(tracingEnvVars, resourceAttrs...)
 

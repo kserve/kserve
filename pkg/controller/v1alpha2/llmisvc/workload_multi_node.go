@@ -80,6 +80,7 @@ func (r *LLMISVCReconciler) reconcileMultiNodeMainWorkload(ctx context.Context, 
 	if err != nil {
 		return fmt.Errorf("failed to build the expected main LWS: %w", err)
 	}
+	r.warnTracingCertificateLeaderWorkerMounts(ctx, llmSvc, "inference server", &expected.Spec.LeaderWorkerTemplate)
 	if err := Reconcile(ctx, r, llmSvc, &lwsapi.LeaderWorkerSet{}, expected, semanticLWSIsEqual, PreserveLWSReplicas()); err != nil {
 		return err
 	}
@@ -105,6 +106,7 @@ func (r *LLMISVCReconciler) reconcileMultiNodePrefillWorkload(ctx context.Contex
 	if err != nil {
 		return fmt.Errorf("failed to build the expected prefill LWS: %w", err)
 	}
+	r.warnTracingCertificateLeaderWorkerMounts(ctx, llmSvc, "prefill inference server", &expected.Spec.LeaderWorkerTemplate)
 	if err := Reconcile(ctx, r, llmSvc, &lwsapi.LeaderWorkerSet{}, expected, semanticLWSIsEqual, PreserveLWSReplicas()); err != nil {
 		return err
 	}
