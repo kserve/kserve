@@ -215,6 +215,9 @@ func TestCreateInferenceGraphPodSpec(t *testing.T) {
 						RunAsNonRoot:             proto.Bool(true),
 						ReadOnlyRootFilesystem:   proto.Bool(true),
 						AllowPrivilegeEscalation: proto.Bool(false),
+						SeccompProfile: &corev1.SeccompProfile{
+							Type: corev1.SeccompProfileTypeRuntimeDefault,
+						},
 						Capabilities: &corev1.Capabilities{
 							Drop: []corev1.Capability{corev1.Capability("ALL")},
 						},
@@ -255,6 +258,9 @@ func TestCreateInferenceGraphPodSpec(t *testing.T) {
 						RunAsNonRoot:             proto.Bool(true),
 						ReadOnlyRootFilesystem:   proto.Bool(true),
 						AllowPrivilegeEscalation: proto.Bool(false),
+						SeccompProfile: &corev1.SeccompProfile{
+							Type: corev1.SeccompProfileTypeRuntimeDefault,
+						},
 						Capabilities: &corev1.Capabilities{
 							Drop: []corev1.Capability{corev1.Capability("ALL")},
 						},
@@ -289,6 +295,9 @@ func TestCreateInferenceGraphPodSpec(t *testing.T) {
 						RunAsNonRoot:             proto.Bool(true),
 						ReadOnlyRootFilesystem:   proto.Bool(true),
 						AllowPrivilegeEscalation: proto.Bool(false),
+						SeccompProfile: &corev1.SeccompProfile{
+							Type: corev1.SeccompProfileTypeRuntimeDefault,
+						},
 						Capabilities: &corev1.Capabilities{
 							Drop: []corev1.Capability{corev1.Capability("ALL")},
 						},
@@ -323,6 +332,9 @@ func TestCreateInferenceGraphPodSpec(t *testing.T) {
 						RunAsNonRoot:             proto.Bool(true),
 						ReadOnlyRootFilesystem:   proto.Bool(true),
 						AllowPrivilegeEscalation: proto.Bool(false),
+						SeccompProfile: &corev1.SeccompProfile{
+							Type: corev1.SeccompProfileTypeRuntimeDefault,
+						},
 						Capabilities: &corev1.Capabilities{
 							Drop: []corev1.Capability{corev1.Capability("ALL")},
 						},
