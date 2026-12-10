@@ -5480,6 +5480,10 @@
         "schemaPath": {
           "description": "The path to the model schema file in the storage.",
           "type": "string"
+        },
+        "version": {
+          "description": "Version is a proposed provider-specific model artifact identifier. This prototype rejects the field until a version-aware downloader is wired.",
+          "type": "string"
         }
       }
     },

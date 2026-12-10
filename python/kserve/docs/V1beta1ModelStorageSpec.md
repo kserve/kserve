@@ -7,6 +7,7 @@ Name | Type | Description | Notes
 **parameters** | **dict(str, str)** | Parameters to override the default storage credentials and config. | [optional] 
 **path** | **str** | The path to the object in the storage. Note that this path is relative to the storage URI. | [optional] 
 **schema_path** | **str** | The path to the model schema file in the storage. | [optional] 
+**version** | **str** | Version is a proposed provider-specific model artifact identifier. This prototype rejects the field until a version-aware downloader is wired. | [optional] 
 
 [[Back to Model list]](../README.md#documentation-for-models) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to README]](../README.md)
 

@@ -16585,6 +16585,13 @@ spec:
                                   type: string
                                 schemaPath:
                                   type: string
+                                version:
+                                  minLength: 1
+                                  type: string
+                                  x-kubernetes-validations:
+                                  - message: storage.version requires a version-aware
+                                      downloader and is disabled in this prototype
+                                    rule: "false"
                               type: object
                             storageUri:
                               type: string
@@ -18120,6 +18127,13 @@ spec:
                                   type: string
                                 schemaPath:
                                   type: string
+                                version:
+                                  minLength: 1
+                                  type: string
+                                  x-kubernetes-validations:
+                                  - message: storage.version requires a version-aware
+                                      downloader and is disabled in this prototype
+                                    rule: "false"
                               type: object
                             storageUri:
                               type: string
@@ -18949,6 +18963,13 @@ spec:
                                   type: string
                                 schemaPath:
                                   type: string
+                                version:
+                                  minLength: 1
+                                  type: string
+                                  x-kubernetes-validations:
+                                  - message: storage.version requires a version-aware
+                                      downloader and is disabled in this prototype
+                                    rule: "false"
                               type: object
                             storageUri:
                               type: string
@@ -19734,6 +19755,13 @@ spec:
                                   type: string
                                 schemaPath:
                                   type: string
+                                version:
+                                  minLength: 1
+                                  type: string
+                                  x-kubernetes-validations:
+                                  - message: storage.version requires a version-aware
+                                      downloader and is disabled in this prototype
+                                    rule: "false"
                               type: object
                             storageUri:
                               type: string
@@ -20523,6 +20551,13 @@ spec:
                                   type: string
                                 schemaPath:
                                   type: string
+                                version:
+                                  minLength: 1
+                                  type: string
+                                  x-kubernetes-validations:
+                                  - message: storage.version requires a version-aware
+                                      downloader and is disabled in this prototype
+                                    rule: "false"
                               type: object
                             storageUri:
                               type: string
@@ -21297,6 +21332,13 @@ spec:
                                   type: string
                                 schemaPath:
                                   type: string
+                                version:
+                                  minLength: 1
+                                  type: string
+                                  x-kubernetes-validations:
+                                  - message: storage.version requires a version-aware
+                                      downloader and is disabled in this prototype
+                                    rule: "false"
                               type: object
                             storageUri:
                               type: string
@@ -22078,6 +22120,13 @@ spec:
                                   type: string
                                 schemaPath:
                                   type: string
+                                version:
+                                  minLength: 1
+                                  type: string
+                                  x-kubernetes-validations:
+                                  - message: storage.version requires a version-aware
+                                      downloader and is disabled in this prototype
+                                    rule: "false"
                               type: object
                             storageUri:
                               type: string
@@ -23036,6 +23085,13 @@ spec:
                                   type: string
                                 schemaPath:
                                   type: string
+                                version:
+                                  minLength: 1
+                                  type: string
+                                  x-kubernetes-validations:
+                                  - message: storage.version requires a version-aware
+                                      downloader and is disabled in this prototype
+                                    rule: "false"
                               type: object
                             storageUri:
                               type: string
@@ -23831,6 +23887,13 @@ spec:
                                   type: string
                                 schemaPath:
                                   type: string
+                                version:
+                                  minLength: 1
+                                  type: string
+                                  x-kubernetes-validations:
+                                  - message: storage.version requires a version-aware
+                                      downloader and is disabled in this prototype
+                                    rule: "false"
                               type: object
                             storageUri:
                               type: string
@@ -24685,6 +24748,13 @@ spec:
                                   type: string
                                 schemaPath:
                                   type: string
+                                version:
+                                  minLength: 1
+                                  type: string
+                                  x-kubernetes-validations:
+                                  - message: storage.version requires a version-aware
+                                      downloader and is disabled in this prototype
+                                    rule: "false"
                               type: object
                             storageUri:
                               type: string
@@ -30203,6 +30273,13 @@ spec:
                                   type: string
                                 schemaPath:
                                   type: string
+                                version:
+                                  minLength: 1
+                                  type: string
+                                  x-kubernetes-validations:
+                                  - message: storage.version requires a version-aware
+                                      downloader and is disabled in this prototype
+                                    rule: "false"
                               type: object
                             storageUri:
                               type: string
@@ -31422,6 +31499,13 @@ spec:
                             type: string
                           schemaPath:
                             type: string
+                          version:
+                            minLength: 1
+                            type: string
+                            x-kubernetes-validations:
+                            - message: storage.version requires a version-aware downloader
+                                and is disabled in this prototype
+                              rule: "false"
                         type: object
                       storageUri:
                         type: string
@@ -36752,6 +36836,13 @@ spec:
                             type: string
                           schemaPath:
                             type: string
+                          version:
+                            minLength: 1
+                            type: string
+                            x-kubernetes-validations:
+                            - message: storage.version requires a version-aware downloader
+                                and is disabled in this prototype
+                              rule: "false"
                         type: object
                       storageUri:
                         type: string
@@ -38277,6 +38368,13 @@ spec:
                             type: string
                           schemaPath:
                             type: string
+                          version:
+                            minLength: 1
+                            type: string
+                            x-kubernetes-validations:
+                            - message: storage.version requires a version-aware downloader
+                                and is disabled in this prototype
+                              rule: "false"
                         type: object
                       storageUri:
                         type: string
@@ -39096,6 +39194,13 @@ spec:
                             type: string
                           schemaPath:
                             type: string
+                          version:
+                            minLength: 1
+                            type: string
+                            x-kubernetes-validations:
+                            - message: storage.version requires a version-aware downloader
+                                and is disabled in this prototype
+                              rule: "false"
                         type: object
                       storageUri:
                         type: string
@@ -39870,6 +39975,13 @@ spec:
                             type: string
                           schemaPath:
                             type: string
+                          version:
+                            minLength: 1
+                            type: string
+                            x-kubernetes-validations:
+                            - message: storage.version requires a version-aware downloader
+                                and is disabled in this prototype
+                              rule: "false"
                         type: object
                       storageUri:
                         type: string
@@ -40647,6 +40759,13 @@ spec:
                             type: string
                           schemaPath:
                             type: string
+                          version:
+                            minLength: 1
+                            type: string
+                            x-kubernetes-validations:
+                            - message: storage.version requires a version-aware downloader
+                                and is disabled in this prototype
+                              rule: "false"
                         type: object
                       storageUri:
                         type: string
@@ -41411,6 +41530,13 @@ spec:
                             type: string
                           schemaPath:
                             type: string
+                          version:
+                            minLength: 1
+                            type: string
+                            x-kubernetes-validations:
+                            - message: storage.version requires a version-aware downloader
+                                and is disabled in this prototype
+                              rule: "false"
                         type: object
                       storageUri:
                         type: string
@@ -42182,6 +42308,13 @@ spec:
                             type: string
                           schemaPath:
                             type: string
+                          version:
+                            minLength: 1
+                            type: string
+                            x-kubernetes-validations:
+                            - message: storage.version requires a version-aware downloader
+                                and is disabled in this prototype
+                              rule: "false"
                         type: object
                       storageUri:
                         type: string
@@ -43130,6 +43263,13 @@ spec:
                             type: string
                           schemaPath:
                             type: string
+                          version:
+                            minLength: 1
+                            type: string
+                            x-kubernetes-validations:
+                            - message: storage.version requires a version-aware downloader
+                                and is disabled in this prototype
+                              rule: "false"
                         type: object
                       storageUri:
                         type: string
@@ -43915,6 +44055,13 @@ spec:
                             type: string
                           schemaPath:
                             type: string
+                          version:
+                            minLength: 1
+                            type: string
+                            x-kubernetes-validations:
+                            - message: storage.version requires a version-aware downloader
+                                and is disabled in this prototype
+                              rule: "false"
                         type: object
                       storageUri:
                         type: string
@@ -44759,6 +44906,13 @@ spec:
                             type: string
                           schemaPath:
                             type: string
+                          version:
+                            minLength: 1
+                            type: string
+                            x-kubernetes-validations:
+                            - message: storage.version requires a version-aware downloader
+                                and is disabled in this prototype
+                              rule: "false"
                         type: object
                       storageUri:
                         type: string
@@ -50267,6 +50421,13 @@ spec:
                             type: string
                           schemaPath:
                             type: string
+                          version:
+                            minLength: 1
+                            type: string
+                            x-kubernetes-validations:
+                            - message: storage.version requires a version-aware downloader
+                                and is disabled in this prototype
+                              rule: "false"
                         type: object
                       storageUri:
                         type: string
