@@ -29,8 +29,62 @@ import (
 	lwsapi "sigs.k8s.io/lws/api/leaderworkerset/v1"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
+	"github.com/kserve/kserve/pkg/constants"
 	"github.com/kserve/kserve/pkg/tracing"
 )
+
+func TestWarnTracingCertificateRoutingSidecar(t *testing.T) {
+	const caPath = "/etc/otel/ca/ca.crt"
+	for _, tc := range []struct {
+		name, volume, want string
+		optIn              bool
+	}{
+		{name: "missing mount", optIn: true, want: "TracingCertificateMountNotFound"},
+		{name: "missing file", volume: "missing-ca", optIn: true, want: "TracingCertificateFileNotFound"},
+		{name: "certificate available", volume: "ca", optIn: true},
+		{name: "tracing not enabled for sidecar"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &v1alpha2.LLMInferenceService{ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"}, Spec: v1alpha2.LLMInferenceServiceSpec{Tracing: &v1alpha2.TracingSpec{ExporterEndpoint: ptr.To("https://collector:4317"), ExporterCertificate: ptr.To(caPath)}}}
+			sidecar := corev1.Container{Name: constants.LLMISVCRoutingSidecarContainerName}
+			if tc.optIn {
+				sidecar.Env = []corev1.EnvVar{{Name: tracingConfigVersionEnvVar, Value: "1"}}
+			}
+			if tc.volume != "" {
+				sidecar.VolumeMounts = []corev1.VolumeMount{{Name: tc.volume, MountPath: "/etc/otel/ca"}}
+			}
+			pod := &corev1.PodSpec{
+				Volumes: []corev1.Volume{
+					{Name: "ca", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "ca"}}}},
+					{Name: "missing-ca", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "missing-ca"}}}},
+				},
+				Containers:     []corev1.Container{{Name: "main", VolumeMounts: []corev1.VolumeMount{{Name: "ca", MountPath: "/etc/otel/ca"}}}},
+				InitContainers: []corev1.Container{{Name: "storage-initializer"}, sidecar},
+			}
+			injectServerTracingIntoPodSpec(svc.Spec.Tracing, svc.Namespace, svc.Name, "-decode", pod)
+			recorder := record.NewFakeRecorder(10)
+			good := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "ca", Namespace: "default"}, Data: map[string]string{"ca.crt": "certificate"}}
+			bad := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "missing-ca", Namespace: "default"}, Data: map[string]string{"other.crt": "certificate"}}
+			r := &LLMISVCReconciler{Client: roleTestClient(t, good, bad), EventRecorder: recorder}
+			r.warnTracingCertificateMount(t.Context(), svc, "inference server", pod)
+			select {
+			case event := <-recorder.Events:
+				if tc.want == "" || !strings.Contains(event, tc.want) || !strings.Contains(event, constants.LLMISVCRoutingSidecarContainerName) {
+					t.Fatalf("unexpected event: %s", event)
+				}
+				select {
+				case extra := <-recorder.Events:
+					t.Fatalf("unexpected extra event: %s", extra)
+				default:
+				}
+			default:
+				if tc.want != "" {
+					t.Fatalf("expected %s event", tc.want)
+				}
+			}
+		})
+	}
+}
 
 func TestWarnTracingCertificateProjectedFile(t *testing.T) {
 	const certificate = "/etc/otel/ca/ca.crt"

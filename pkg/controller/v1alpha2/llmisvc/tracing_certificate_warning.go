@@ -19,6 +19,7 @@ package llmisvc
 import (
 	"context"
 	"path"
+	"slices"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -42,7 +43,7 @@ func (r *LLMISVCReconciler) warnTracingCertificateMount(ctx context.Context, svc
 	if r.EventRecorder == nil || svc.Spec.Tracing == nil || svc.Spec.Tracing.ExporterCertificate == nil || *svc.Spec.Tracing.ExporterCertificate == "" || pod == nil {
 		return
 	}
-	for _, container := range pod.Containers {
+	for _, container := range slices.Concat(pod.Containers, pod.InitContainers) {
 		seen := make(map[string]bool)
 		for _, env := range container.Env {
 			if env.Name != tracing.EnvOtelTracesCertificate && env.Name != tracing.EnvOtelExporterCertificate {
