@@ -14,6 +14,11 @@
 
 import base64
 import os
+import secrets
+
+import portforward
+import requests
+import yaml
 
 import pytest
 from kubernetes import client
@@ -37,12 +42,17 @@ from ..common.utils import (
     completion_stream,
     classify,
     rerank,
+    project_root,
 )
 from .test_output import (
     vllm_text_embedding_expected_output,
 )
 
 from kserve.logging import trace_logger
+
+
+EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
+EMBEDDING_MODEL_REVISION = "8b3219a92973c328a8e22fadcfa821b5dc75636a"
 
 
 def _assert_embedding_matches_reference(actual, reference, *, threshold: float = 0.999):
@@ -70,6 +80,133 @@ def _assert_embedding_matches_reference(actual, reference, *, threshold: float =
     assert cosine >= threshold, (
         f"embedding cosine similarity {cosine:.6f} below threshold {threshold}"
     )
+
+
+@pytest.mark.vllm_runtime
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        "config/runtimes/kserve-vllmserver.yaml",
+        "charts/kserve-runtime-configs/files/runtimes/resources.yaml",
+        "hack/setup/quick-install/kserve-knative-mode-full-install-with-manifests.sh",
+        "hack/setup/quick-install/kserve-standard-mode-full-install-with-manifests.sh",
+        "hack/setup/quick-install/llmisvc-full-install-with-manifests.sh",
+        "hack/setup/quick-install/localmodel-full-install-with-manifests.sh",
+    ],
+)
+def test_vllm_probes_do_not_require_api_key(manifest):
+    source = (project_root() / manifest).read_text()
+    if manifest.endswith(".sh"):
+        # Parse the embedded runtime YAML without executing the install script.
+        marker = "KSERVE_RUNTIME_MANIFEST_EOF"
+        source = source.split(f"cat <<'{marker}'\n", 1)[1].split(f"\n{marker}", 1)[0]
+    runtimes = [
+        doc
+        for doc in yaml.safe_load_all(source)
+        if doc and doc.get("metadata", {}).get("name") == "kserve-vllmserver"
+    ]
+    assert len(runtimes) == 1
+    container = next(
+        c for c in runtimes[0]["spec"]["containers"] if c["name"] == "kserve-container"
+    )
+    for probe in ("startupProbe", "readinessProbe"):
+        assert container[probe]["httpGet"]["path"] == "/health"
+        assert not container[probe]["httpGet"].get("httpHeaders")
+
+
+@pytest.mark.vllm_runtime
+def test_vllm_api_key_readiness_and_inference(test_namespace):
+    """Readiness must succeed while the OpenAI endpoint requires authentication."""
+    service_name = "vllm-api-key"
+    api_key = secrets.token_hex(16)
+    predictor = V1beta1PredictorSpec(
+        min_replicas=1,
+        model=V1beta1ModelSpec(
+            model_format=V1beta1ModelFormat(name="vLLM"),
+            runtime="kserve-vllmserver",
+            env=[client.V1EnvVar(name="VLLM_CPU_KVCACHE_SPACE", value="1")],
+            args=[
+                "--model",
+                EMBEDDING_MODEL,
+                "--revision",
+                EMBEDDING_MODEL_REVISION,
+                "--tokenizer_revision",
+                EMBEDDING_MODEL_REVISION,
+                "--runner",
+                "pooling",
+                "--convert",
+                "embed",
+                "--served-model-name",
+                service_name,
+                "--api-key",
+                api_key,
+            ],
+            resources=V1ResourceRequirements(
+                requests={"cpu": "2", "memory": "8Gi"},
+                limits={"cpu": "4", "memory": "16Gi"},
+            ),
+        ),
+    )
+    isvc = V1beta1InferenceService(
+        api_version=constants.KSERVE_V1BETA1,
+        kind=constants.KSERVE_KIND_INFERENCESERVICE,
+        metadata=client.V1ObjectMeta(
+            name=service_name,
+            namespace=test_namespace,
+            annotations={"serving.kserve.io/deploymentMode": "Standard"},
+        ),
+        spec=V1beta1InferenceServiceSpec(predictor=predictor),
+    )
+    kubeconfig = os.path.expanduser(os.environ.get("KUBECONFIG", "~/.kube/config"))
+    kserve_client = KServeClient(config_file=kubeconfig)
+    kserve_client.create(isvc)
+    try:
+        kserve_client.wait_isvc_ready(service_name, namespace=test_namespace)
+        pods = kserve_client.core_api.list_namespaced_pod(
+            test_namespace,
+            label_selector=f"serving.kserve.io/inferenceservice={service_name}",
+        ).items
+        pod = next(
+            (
+                pod
+                for pod in pods
+                if not pod.metadata.deletion_timestamp
+                and any(
+                    condition.type == "Ready" and condition.status == "True"
+                    for condition in pod.status.conditions or []
+                )
+            ),
+            None,
+        )
+        assert pod is not None, "Ready InferenceService has no ready predictor Pod"
+        container = next(c for c in pod.spec.containers if c.name == "kserve-container")
+        for probe in (container.startup_probe, container.readiness_probe):
+            assert probe.http_get.path == "/health"
+            assert not probe.http_get.http_headers
+
+        # Probe and authentication behavior belong to the runtime itself.
+        with portforward.forward(
+            test_namespace,
+            pod.metadata.name,
+            0,
+            container.readiness_probe.http_get.port,
+            config_path=kubeconfig,
+            bind_ip="127.0.0.1",
+            waiting=5,
+        ) as forwarder:
+            url = f"http://127.0.0.1:{forwarder.from_port}"
+            unauthorized = requests.get(f"{url}/v1/models", timeout=30)
+            assert unauthorized.status_code == 401
+            response = requests.post(
+                f"{url}/v1/embeddings",
+                headers={"Authorization": f"Bearer {api_key}"},
+                json={"model": service_name, "input": ["KServe readiness probe"]},
+                timeout=120,
+            )
+            response.raise_for_status()
+            assert len(response.json()["data"][0]["embedding"]) == 384
+    finally:
+        kserve_client.delete(service_name, namespace=test_namespace)
 
 
 @pytest.mark.vllm_runtime
@@ -392,11 +529,11 @@ async def test_vllm_openai_text_embedding(test_namespace):
             ],
             args=[
                 "--model",
-                "sentence-transformers/all-MiniLM-L6-v2",
+                EMBEDDING_MODEL,
                 "--revision",
-                "8b3219a92973c328a8e22fadcfa821b5dc75636a",
+                EMBEDDING_MODEL_REVISION,
                 "--tokenizer_revision",
-                "8b3219a92973c328a8e22fadcfa821b5dc75636a",
+                EMBEDDING_MODEL_REVISION,
                 "--runner",
                 "pooling",
                 "--convert",

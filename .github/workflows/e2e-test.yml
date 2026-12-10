@@ -1201,7 +1201,8 @@ jobs:
 
   test-autoscaling:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # Include cluster setup and cleanup around the 30-minute test step.
+    timeout-minutes: 45
     needs:
       [detect-changes, kserve-image-build, predictor-runtime-build, explainer-runtime-build]
     strategy:
@@ -1596,7 +1597,8 @@ jobs:
 
   test-vllm-runtime:
     runs-on: cncf-ubuntu-16-64-x86
-    timeout-minutes: 25
+    # Allow cluster setup before the 65-minute test step.
+    timeout-minutes: 90
     needs: [detect-changes, kserve-image-build, predictor-runtime-build]
     strategy:
       fail-fast: false
