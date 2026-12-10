@@ -146,6 +146,12 @@ func TestConfigValidatorAcceptsSelection(t *testing.T) {
 			}},
 		},
 		{name: "no requirements", selection: &SelectionSpec{}},
+		{
+			name: "fractional native resource",
+			selection: &SelectionSpec{Requirements: []LabeledPlacementRequirement{{PlacementRequirement: PlacementRequirement{
+				Node: &NodeRequirement{Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m")}},
+			}}}},
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			config := &LLMInferenceServiceConfig{
@@ -191,11 +197,27 @@ func TestConfigValidatorRejectsInvalidSelection(t *testing.T) {
 			path:      "spec.selection.requirements[0].node.nodeSelector[kubernetes.io/hostname]",
 		},
 		{
+			name:      "negative resource",
+			selection: SelectionSpec{Requirements: topLevel(NodeRequirement{Resources: corev1.ResourceList{"amd.com/gpu": resource.MustParse("-4")}})},
+			path:      "spec.selection.requirements[0].node.resources[amd.com/gpu]",
+		},
+		{
+			name:      "fractional extended resource",
+			selection: SelectionSpec{Requirements: topLevel(NodeRequirement{Resources: corev1.ResourceList{"amd.com/gpu": resource.MustParse("500m")}})},
+			path:      "spec.selection.requirements[0].node.resources[amd.com/gpu]",
+		},
+		{
+			name:      "invalid resource name",
+			selection: SelectionSpec{Requirements: topLevel(NodeRequirement{Resources: corev1.ResourceList{"amd gpu": resource.MustParse("4")}})},
+			path:      "spec.selection.requirements[0].node.resources[amd gpu]",
+		},
+		{
 			name: "match expression that doesn't parse",
 			selection: SelectionSpec{Requirements: topLevel(NodeRequirement{MatchExpressions: []corev1.NodeSelectorRequirement{
+				{Key: "amd.com/gpu.product-name", Operator: corev1.NodeSelectorOpIn, Values: []string{"MI300X"}},
 				{Key: "amd.com/gpu.vram", Operator: corev1.NodeSelectorOpGt, Values: []string{"192GB"}},
 			}})},
-			path: "spec.selection.requirements[0].node.matchExpressions",
+			path: "spec.selection.requirements[0].node.matchExpressions[1]",
 		},
 		{
 			name: "hostname in match expression",

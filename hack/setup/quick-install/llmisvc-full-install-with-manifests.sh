@@ -27446,6 +27446,7 @@ spec:
                     type: array
                     x-kubernetes-list-type: atomic
                   roles:
+                    minProperties: 1
                     properties:
                       decode:
                         minProperties: 1
@@ -53493,6 +53494,7 @@ spec:
                     type: array
                     x-kubernetes-list-type: atomic
                   roles:
+                    minProperties: 1
                     properties:
                       decode:
                         minProperties: 1
@@ -80249,6 +80251,7 @@ spec:
                     type: array
                     x-kubernetes-list-type: atomic
                   roles:
+                    minProperties: 1
                     properties:
                       decode:
                         minProperties: 1
@@ -107334,6 +107337,7 @@ spec:
                     type: array
                     x-kubernetes-list-type: atomic
                   roles:
+                    minProperties: 1
                     properties:
                       decode:
                         minProperties: 1
