@@ -168,12 +168,7 @@ func (p *Predictor) buildPredictorResources(ctx context.Context, isvc *v1beta1.I
 			return nil, errors.New(msg)
 		}
 		podSpec = corev1.PodSpec(isvc.Spec.Predictor.PodSpec)
-		// GetContainer returns nil when no container is named kserve-container
-		// (e.g. a leading transformer-container with the predictor container
-		// unnamed). Leave the user-provided podSpec untouched in that case.
-		if predContainer != nil {
-			placePredictorContainer(&podSpec, predContainer)
-		}
+		placePredictorContainer(&podSpec, predContainer)
 	}
 
 	// Add InferenceService name as environment variable to all containers

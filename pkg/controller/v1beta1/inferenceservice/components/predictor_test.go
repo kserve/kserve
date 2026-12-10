@@ -328,11 +328,9 @@ func TestBuildPredictorResourcesCustomPredictorWithoutKServeContainer(t *testing
 	}
 
 	// A custom predictor with no container named kserve-container must not
-	// panic, and both containers must survive untouched.
+	// panic: it is reported as an invalid spec instead.
 	res, err := p.buildPredictorResources(context.Background(), isvc, false)
-	require.NoError(t, err)
-	require.NotNil(t, res)
-	assert.Len(t, res.podSpec.Containers, 2)
-	assert.Equal(t, constants.TransformerContainerName, res.podSpec.Containers[0].Name)
-	assert.Equal(t, "my-predictor", res.podSpec.Containers[1].Name)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `predictor has no container named "kserve-container"`)
+	require.Nil(t, res)
 }
