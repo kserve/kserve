@@ -31,6 +31,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"knative.dev/pkg/kmp"
 	"knative.dev/pkg/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
 	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
@@ -6863,4 +6864,76 @@ func TestModelVolumeSource(t *testing.T) {
 		g.Expect(modelVol.PersistentVolumeClaim.ClaimName).To(gomega.Equal("my-pvc"))
 		g.Expect(modelVol.Ephemeral).To(gomega.BeNil(), "ModelVolumeSource must not override pvc:// URI")
 	})
+}
+
+func TestVersionedStorageInitializerTransport(t *testing.T) {
+	const uri = "gs://models/iris/model.joblib"
+	const source = `{"uri":"gs://models/iris/model.joblib","version":"9007199254740993"}`
+	injector := &StorageInitializerInjector{
+		credentialBuilder: credentials.NewCredentialBuilder(c, clientset, &corev1.ConfigMap{}),
+		config:            storageInitializerConfig,
+		client:            c,
+	}
+	newPod := func() *corev1.Pod {
+		return &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: "default",
+				Annotations: map[string]string{
+					constants.StorageInitializerSourceUriInternalAnnotationKey: uri,
+					constants.StorageInitializerVersionedSourceAnnotationKey:   source,
+				},
+			},
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: constants.InferenceServiceContainerName}}},
+		}
+	}
+
+	pinned := newPod()
+	require.NoError(t, injector.InjectStorageInitializer(t.Context(), pinned))
+	require.NoError(t, injector.InjectStorageInitializer(t.Context(), pinned))
+	require.Len(t, pinned.Spec.InitContainers, 1)
+
+	unpinned := newPod()
+	delete(unpinned.Annotations, constants.StorageInitializerVersionedSourceAnnotationKey)
+	require.NoError(t, injector.InjectStorageInitializer(t.Context(), unpinned))
+	require.Len(t, unpinned.Spec.InitContainers, 1)
+	legacy := &unpinned.Spec.InitContainers[0]
+	require.Equal(t, []string{uri, constants.DefaultModelLocalMountPath}, legacy.Args)
+	want := legacy.DeepCopy()
+	want.Command = []string{utils.VersionedStorageInitializerCommand}
+	want.Args = append(want.Args, utils.VersionedStorageSourceArgPrefix+source)
+	assert.Equal(t, *want, pinned.Spec.InitContainers[0])
+	assert.Equal(t, unpinned.Spec.Volumes, pinned.Spec.Volumes)
+
+	t.Run("custom storage container", func(t *testing.T) {
+		custom := &v1alpha1.ClusterStorageContainer{
+			ObjectMeta: metav1.ObjectMeta{Name: "custom-gcs"},
+			Spec: v1alpha1.StorageContainerSpec{
+				WorkloadType:        v1alpha1.InitContainer,
+				SupportedUriFormats: []v1alpha1.SupportedUriFormat{{Prefix: "gs://"}},
+			},
+		}
+		customInjector := *injector
+		customInjector.client = fake.NewClientBuilder().WithScheme(c.Scheme()).WithObjects(custom).Build()
+		pod := newPod()
+		require.ErrorContains(t, customInjector.InjectStorageInitializer(t.Context(), pod), "custom storage containers")
+		assert.Empty(t, pod.Spec.InitContainers)
+	})
+
+	for name, mutate := range map[string]func(*corev1.Pod){
+		"cache": func(p *corev1.Pod) { p.Labels = map[string]string{constants.LocalModelLabel: "cache"} },
+		"agent": func(p *corev1.Pod) { p.Annotations[constants.AgentShouldInjectAnnotationKey] = "true" },
+		"conflicting URI": func(p *corev1.Pod) {
+			p.Annotations[constants.StorageInitializerSourceUriInternalAnnotationKey] = uri + ".other"
+		},
+		"legacy initializer":   func(p *corev1.Pod) { p.Spec.InitContainers = []corev1.Container{*legacy} },
+		"malformed annotation": func(p *corev1.Pod) { p.Annotations[constants.StorageInitializerVersionedSourceAnnotationKey] = "{}" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			pod := newPod()
+			mutate(pod)
+			before := pod.Spec.DeepCopy()
+			require.Error(t, injector.InjectStorageInitializer(t.Context(), pod))
+			assert.Equal(t, *before, pod.Spec)
+		})
+	}
 }

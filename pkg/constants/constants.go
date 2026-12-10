@@ -173,6 +173,7 @@ var (
 var (
 	InferenceServiceInternalAnnotationsPrefix        = "internal." + KServeAPIGroupName
 	StorageInitializerSourceUriInternalAnnotationKey = InferenceServiceInternalAnnotationsPrefix + "/storage-initializer-sourceuri"
+	StorageInitializerVersionedSourceAnnotationKey   = InferenceServiceInternalAnnotationsPrefix + "/storage-initializer-versioned-source"
 	StorageSpecAnnotationKey                         = InferenceServiceInternalAnnotationsPrefix + "/storage-spec"
 	StorageSpecParamAnnotationKey                    = InferenceServiceInternalAnnotationsPrefix + "/storage-spec-param"
 	StorageSpecKeyAnnotationKey                      = InferenceServiceInternalAnnotationsPrefix + "/storage-spec-key"
@@ -601,6 +602,7 @@ var (
 		autoscaling.MinScaleAnnotationKey,
 		autoscaling.MaxScaleAnnotationKey,
 		StorageInitializerSourceUriInternalAnnotationKey,
+		StorageInitializerVersionedSourceAnnotationKey,
 		"kubectl.kubernetes.io/last-applied-configuration",
 		ModelFormatAnnotationKey,
 	}

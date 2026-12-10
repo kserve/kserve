@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -1081,6 +1082,24 @@ func applyConfidentialConfig(initContainer *corev1.Container, annotations map[st
 // Knative supports init containers so storage initializer is added as init container directly
 // in the controller for new multiple storage URI scenarios.
 func (mi *StorageInitializerInjector) InjectStorageInitializer(ctx context.Context, pod *corev1.Pod) error {
+	versionedAnnotation, versioned := pod.Annotations[constants.StorageInitializerVersionedSourceAnnotationKey]
+	if versioned {
+		source, err := utils.ParseVersionedStorageSource(versionedAnnotation)
+		if err != nil {
+			return err
+		}
+		if pod.Annotations[constants.StorageInitializerSourceUriInternalAnnotationKey] != source.URI {
+			return errors.New("versioned storage source does not match the initializer source URI")
+		}
+		if _, cached := pod.Labels[constants.LocalModelLabel]; cached {
+			return errors.New("versioned storage is unsupported with LocalModelCache")
+		}
+		for _, key := range []string{constants.AgentShouldInjectAnnotationKey, constants.StorageSpecAnnotationKey, constants.ConfidentialEnabledAnnotationKey} {
+			if _, exists := pod.Annotations[key]; exists {
+				return errors.New("versioned storage is unsupported for the agent, StorageSpec credentials, or confidential downloads")
+			}
+		}
+	}
 	// Only inject if the required annotations are set
 	srcURI, ok := pod.Annotations[constants.StorageInitializerSourceUriInternalAnnotationKey]
 	if !ok {
@@ -1133,6 +1152,10 @@ func (mi *StorageInitializerInjector) InjectStorageInitializer(ctx context.Conte
 		return err
 	}
 
+	if versioned && storageContainerSpec != nil {
+		return errors.New("custom storage containers do not support versioned storage")
+	}
+
 	storageInitializerParams := &StorageInitializerParams{
 		Namespace:            pod.Namespace,
 		StorageURIs:          storageURIs,
@@ -1147,7 +1170,28 @@ func (mi *StorageInitializerInjector) InjectStorageInitializer(ctx context.Conte
 		IsLegacyURI:          true,
 	}
 
-	return CommonStorageInitialization(ctx, storageInitializerParams)
+	if !versioned {
+		return CommonStorageInitialization(ctx, storageInitializerParams)
+	}
+	args := []string{srcURI, constants.DefaultModelLocalMountPath, utils.VersionedStorageSourceArgPrefix + versionedAnnotation}
+	if existing := utils.GetInitContainerWithName(&pod.Spec, constants.StorageInitializerContainerName); existing != nil {
+		if slices.Equal(existing.Command, []string{utils.VersionedStorageInitializerCommand}) && slices.Equal(existing.Args, args) {
+			return nil
+		}
+		return errors.New("existing storage initializer does not match the versioned storage source")
+	}
+	if err := CommonStorageInitialization(ctx, storageInitializerParams); err != nil {
+		return err
+	}
+	init := utils.GetInitContainerWithName(&pod.Spec, constants.StorageInitializerContainerName)
+	if init == nil || !slices.Equal(init.Args, args[:2]) {
+		return errors.New("versioned storage initializer was not injected with the original source")
+	}
+	// Override the entrypoint as well as adding an odd number of positional
+	// arguments. Images without the versioned entrypoint cannot start.
+	init.Command = []string{utils.VersionedStorageInitializerCommand}
+	init.Args = args
+	return nil
 }
 
 // SetIstioCniSecurityContext determines if Istio is installed in using the CNI plugin. If so,

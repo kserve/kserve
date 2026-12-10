@@ -32,7 +32,7 @@ import ssl
 import tarfile
 import tempfile
 import time
-from typing import List, Optional, TYPE_CHECKING
+from typing import Callable, List, Optional, TYPE_CHECKING
 import zipfile
 from pathlib import Path
 from typing import Tuple
@@ -568,6 +568,11 @@ def _login_from_docker_config(
         return
 
 
+# Provider PRs can supply adapters once their API and transport are agreed.
+# There is no production adapter in this prototype.
+_VERSIONED_DOWNLOADERS: dict[str, Callable[[str, str, str], str]] = {}
+
+
 class Storage(object):
     @staticmethod
     def download_files(
@@ -597,7 +602,14 @@ class Storage(object):
         out_dir: Optional[str] = None,
         allow_patterns: Optional[List[str]] = None,
         ignore_patterns: Optional[List[str]] = None,
+        *,
+        version: Optional[str] = None,
     ) -> str:
+        if version is not None:
+            if allow_patterns is not None or ignore_patterns is not None:
+                raise ValueError("versioned storage does not support path filters")
+            return Storage._download_versioned(uri, out_dir, version)
+
         start = time.monotonic()
         Storage._update_with_storage_spec()
 
@@ -700,6 +712,42 @@ class Storage(object):
         logger.info("Successfully copied %s to %s", uri, out_dir)
         logger.info(f"Model downloaded in {time.monotonic() - start} seconds.")
         return model_dir
+
+    @staticmethod
+    def _download_versioned(uri: str, out_dir: Optional[str], version: str) -> str:
+        source = urlparse(uri)
+        if (
+            not uri.startswith(_GCS_PREFIX)
+            or not source.hostname
+            or source.username is not None
+            or source.port is not None
+            or not source.path
+            or source.path.endswith("/")
+            or "?" in uri
+            or "#" in uri
+        ):
+            raise ValueError(
+                "version transport prototype requires a direct GCS object URI"
+            )
+        significant_digits = version.lstrip("0")
+        if (
+            not re.fullmatch(r"[0-9]+", version)
+            or not significant_digits
+            or len(significant_digits) > 19
+            or int(significant_digits) > 2**63 - 1
+        ):
+            raise ValueError("GCS generation must be a positive decimal int64")
+        downloader = _VERSIONED_DOWNLOADERS.get(source.scheme)
+        if downloader is None:
+            raise RuntimeError("no version-aware GCS downloader is registered")
+        Storage._update_with_storage_spec()
+        Storage._configure_global_ca_bundle()
+        if out_dir is None:
+            out_dir = tempfile.mkdtemp()
+        else:
+            os.makedirs(out_dir, exist_ok=True)
+        # Never retry this request through the unpinned path.
+        return downloader(uri, out_dir, version)
 
     @staticmethod
     def _update_with_storage_spec():
