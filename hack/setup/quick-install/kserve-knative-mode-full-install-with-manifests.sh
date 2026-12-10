@@ -2969,7 +2969,7 @@ spec:
       - --enable-ssrf-protection=true
       - --pool-group=inference.networking.k8s.io
       - --inference-pool={{ .GlobalConfig.InferencePoolNamespacedName }}
-      - '{{ if .GlobalConfig.EnableTLS }}--secure-serving=true{{else}}--secure-serving=false{{-
+      - '{{ if .GlobalConfig.EnableTLS }}--secure-proxy=true{{else}}--secure-proxy=false{{-
         end }}'
       - '{{ if .GlobalConfig.EnableTLS }}--cert-path=/var/run/kserve/tls{{- end }}'
       - '{{ if .GlobalConfig.EnableTLS }}--enable-tls=decoder{{- end }}'
@@ -3383,7 +3383,7 @@ spec:
       - --enable-ssrf-protection=true
       - --pool-group=inference.networking.k8s.io
       - --inference-pool={{ .GlobalConfig.InferencePoolNamespacedName }}
-      - '{{ if .GlobalConfig.EnableTLS }}--secure-serving=true{{else}}--secure-serving=false{{-
+      - '{{ if .GlobalConfig.EnableTLS }}--secure-proxy=true{{else}}--secure-proxy=false{{-
         end }}'
       - '{{ if .GlobalConfig.EnableTLS }}--cert-path=/var/run/kserve/tls{{- end }}'
       - '{{ if .GlobalConfig.EnableTLS }}--enable-tls=decoder{{- end }}'
@@ -4139,7 +4139,7 @@ spec:
       - --enable-ssrf-protection=true
       - --pool-group=inference.networking.k8s.io
       - --inference-pool={{ .GlobalConfig.InferencePoolNamespacedName }}
-      - '{{ if .GlobalConfig.EnableTLS }}--secure-serving=true{{else}}--secure-serving=false{{-
+      - '{{ if .GlobalConfig.EnableTLS }}--secure-proxy=true{{else}}--secure-proxy=false{{-
         end }}'
       - '{{ if .GlobalConfig.EnableTLS }}--cert-path=/var/run/kserve/tls{{- end }}'
       - '{{ if .GlobalConfig.EnableTLS }}--enable-tls=decoder{{- end }}'
@@ -4588,7 +4588,7 @@ spec:
       - --enable-ssrf-protection=true
       - --pool-group=inference.networking.k8s.io
       - --inference-pool={{ .GlobalConfig.InferencePoolNamespacedName }}
-      - '{{ if .GlobalConfig.EnableTLS }}--secure-serving=true{{else}}--secure-serving=false{{-
+      - '{{ if .GlobalConfig.EnableTLS }}--secure-proxy=true{{else}}--secure-proxy=false{{-
         end }}'
       - '{{ if .GlobalConfig.EnableTLS }}--cert-path=/var/run/kserve/tls{{- end }}'
       - '{{ if .GlobalConfig.EnableTLS }}--enable-tls=decoder{{- end }}'

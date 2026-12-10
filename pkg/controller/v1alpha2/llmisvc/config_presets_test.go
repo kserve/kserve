@@ -21,6 +21,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -113,7 +114,7 @@ func TestPresetFiles(t *testing.T) {
 										"--enable-ssrf-protection=true",
 										"--pool-group=inference.networking.k8s.io",
 										"--inference-pool=test-llm-preset-test/test-llm-preset-inference-pool",
-										"--secure-serving=false",
+										"--secure-proxy=false",
 										"",
 										"",
 										"",
@@ -1236,6 +1237,11 @@ func TestPresetRenderingInvariants(t *testing.T) {
 					if container.Name == constants.LLMISVCRoutingSidecarContainerName {
 						if version, _ := utils.GetEnvVarValue(container.Env, "KSERVE_TRACING_CONFIG_VERSION"); version != "1" {
 							t.Errorf("%s routing sidecar must opt in to tracing injection", path)
+						}
+						// Sidecars below llm-d-router v1.0.0 only accept --secure-proxy; later ones keep it as an alias.
+						argv := strings.Join(slices.Concat(container.Command, container.Args), " ")
+						if !strings.Contains(argv, "--secure-proxy=") || strings.Contains(argv, "--secure-serving") {
+							t.Errorf("%s routing sidecar must set --secure-proxy, not --secure-serving", path)
 						}
 					}
 				}
