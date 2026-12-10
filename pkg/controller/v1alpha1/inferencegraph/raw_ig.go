@@ -74,6 +74,9 @@ func createInferenceGraphPodSpec(graph *v1alpha1.InferenceGraph, config *RouterC
 					Capabilities: &corev1.Capabilities{
 						Drop: []corev1.Capability{corev1.Capability("ALL")},
 					},
+					SeccompProfile: &corev1.SeccompProfile{
+						Type: corev1.SeccompProfileTypeRuntimeDefault,
+					},
 				},
 			},
 		},
