@@ -252,6 +252,136 @@ func TestInjectLoRAAffinityScorerIdempotent(t *testing.T) {
 	g.Expect(cfg.Spec.Router.Scheduler.Config.Inline.Raw).To(Equal(once))
 }
 
+// TestInjectLoRAResidencyScorerDefault asserts the residency scorer is
+// injected into the single-profile default preset: added to the top-level
+// plugins list with the required baseModels parameter, and referenced
+// (weight 4) in the default profile. The affinity scorer must not leak in
+// alongside it.
+func TestInjectLoRAResidencyScorerDefault(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	// Before injection the preset must not reference the scorer.
+	_, before := loadSchedulerPresetInline(g, "config-llm-scheduler-eppconfig-default.yaml")
+	g.Expect(pluginTypeSet(before)).NotTo(HaveKey(loraResidencyScorerPlugin))
+
+	cfg, _ := loadSchedulerPresetInline(g, "config-llm-scheduler-eppconfig-default.yaml")
+	g.Expect(injectLoRAResidencyScorer(cfg, "test-base-model")).To(Succeed())
+
+	after := map[string]interface{}{}
+	g.Expect(yaml.Unmarshal(cfg.Spec.Router.Scheduler.Config.Inline.Raw, &after)).To(Succeed())
+
+	g.Expect(pluginTypeSet(after)).To(HaveKey(loraResidencyScorerPlugin))
+	g.Expect(pluginTypeSet(after)).NotTo(HaveKey(loraAffinityScorerPlugin))
+
+	// The plugin definition must carry the baseModels parameter: the
+	// residency scorer cannot distinguish a base-model request from a cold
+	// adapter without it and refuses to start.
+	var baseModels []interface{}
+	for _, p := range after["plugins"].([]interface{}) {
+		if pm, ok := p.(map[string]interface{}); ok && pm["type"] == loraResidencyScorerPlugin {
+			params, _ := pm["parameters"].(map[string]interface{})
+			baseModels, _ = params["baseModels"].([]interface{})
+		}
+	}
+	g.Expect(baseModels).To(Equal([]interface{}{"test-base-model"}))
+
+	refs, found := profilePluginRefs(after, "default")
+	g.Expect(found).To(BeTrue())
+	g.Expect(refs).To(Equal([]pluginRefWeight{
+		{Ref: "prefix-cache-affinity-filter"},
+		{Ref: "token-load-scorer"},
+		{Ref: loraResidencyScorerPlugin, Weight: 4},
+	}))
+}
+
+// TestInjectLoRAResidencyScorerPD asserts the residency scorer is injected
+// into both P/D profiles, appended at the end of each.
+func TestInjectLoRAResidencyScorerPD(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	cfg, _ := loadSchedulerPresetInline(g, "config-llm-scheduler-eppconfig-default-pd.yaml")
+	g.Expect(injectLoRAResidencyScorer(cfg, "test-base-model")).To(Succeed())
+
+	after := map[string]interface{}{}
+	g.Expect(yaml.Unmarshal(cfg.Spec.Router.Scheduler.Config.Inline.Raw, &after)).To(Succeed())
+
+	g.Expect(pluginTypeSet(after)).To(HaveKey(loraResidencyScorerPlugin))
+
+	prefill, found := profilePluginRefs(after, "prefill")
+	g.Expect(found).To(BeTrue())
+	g.Expect(prefill).To(Equal([]pluginRefWeight{
+		{Ref: "prefill-filter"},
+		{Ref: "prefix-cache-affinity-filter"},
+		{Ref: "token-load-scorer"},
+		{Ref: "max-score-picker"},
+		{Ref: loraResidencyScorerPlugin, Weight: 4},
+	}))
+
+	decode, found := profilePluginRefs(after, "decode")
+	g.Expect(found).To(BeTrue())
+	g.Expect(decode).To(Equal([]pluginRefWeight{
+		{Ref: "decode-filter"},
+		{Ref: "active-request-scorer"},
+		{Ref: "max-score-picker"},
+		{Ref: loraResidencyScorerPlugin, Weight: 4},
+	}))
+}
+
+// TestInjectLoRAResidencyScorerIdempotent asserts a second injection is a
+// no-op so repeated reconciliations don't accumulate duplicate plugin
+// references.
+func TestInjectLoRAResidencyScorerIdempotent(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	cfg, _ := loadSchedulerPresetInline(g, "config-llm-scheduler-eppconfig-default.yaml")
+	g.Expect(injectLoRAResidencyScorer(cfg, "test-base-model")).To(Succeed())
+	once := cfg.Spec.Router.Scheduler.Config.Inline.Raw
+
+	g.Expect(injectLoRAResidencyScorer(cfg, "test-base-model")).To(Succeed())
+	g.Expect(cfg.Spec.Router.Scheduler.Config.Inline.Raw).To(Equal(once))
+}
+
+// TestRouterVersionSupportsPlugin asserts the version gate opens only for
+// llm-d-router versions at or above the plugin minimum, and stays closed when
+// the annotation is absent, empty, or unparseable.
+func TestRouterVersionSupportsPlugin(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	for _, tc := range []struct {
+		version string
+		want    bool
+	}{
+		{"1.0.0", false},
+		{"1.1.0", false},
+		{"1.2.0", true},
+		{"1.3.1", true},
+		{"2.0.0", true},
+		{"", false},
+		{"garbage", false},
+	} {
+		cfg := &v1alpha2.LLMInferenceServiceConfig{
+			Spec: v1alpha2.LLMInferenceServiceSpec{
+				Router: &v1alpha2.RouterSpec{
+					Scheduler: &v1alpha2.SchedulerSpec{
+						Annotations: map[string]string{"app.kubernetes.io/version": tc.version},
+					},
+				},
+			},
+		}
+		g.Expect(routerVersionSupportsPlugin(t.Context(), cfg, loraResidencyScorerMinVersion)).
+			To(Equal(tc.want), "for declared llm-d-router version %q", tc.version)
+	}
+
+	// Absent annotation and absent router/scheduler also stay closed.
+	noAnnotation := &v1alpha2.LLMInferenceServiceConfig{
+		Spec: v1alpha2.LLMInferenceServiceSpec{
+			Router: &v1alpha2.RouterSpec{Scheduler: &v1alpha2.SchedulerSpec{}},
+		},
+	}
+	g.Expect(routerVersionSupportsPlugin(t.Context(), noAnnotation, loraResidencyScorerMinVersion)).To(BeFalse())
+	g.Expect(routerVersionSupportsPlugin(t.Context(), &v1alpha2.LLMInferenceServiceConfig{}, loraResidencyScorerMinVersion)).To(BeFalse())
+}
+
 // TestPreserveSchedulerConfig covers the config resolution priorities:
 //  1. Inline config wins.
 //  2. Template carries its own config flag - return nil.
