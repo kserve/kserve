@@ -208,6 +208,7 @@ type NodeRequirement struct {
 
 // RoleRequirements holds the requirements of single roles. A role is a workload
 // whose pods need their own nodes.
+// +kubebuilder:validation:MinProperties=1
 type RoleRequirements struct {
 	// Decode is the main workload: the decode workload of a service with
 	// prefill, and the only workload of a service without.

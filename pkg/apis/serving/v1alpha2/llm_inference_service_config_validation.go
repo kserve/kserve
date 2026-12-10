@@ -19,11 +19,14 @@ package v1alpha2
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1validation "k8s.io/apimachinery/pkg/apis/meta/v1/validation"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/component-helpers/scheduling/corev1/nodeaffinity"
 	"k8s.io/utils/ptr"
@@ -203,7 +206,7 @@ func validateRequirements(requirements []PlacementRequirement, path *field.Path)
 }
 
 func validateRequirement(requirement PlacementRequirement, path *field.Path) field.ErrorList {
-	const hostnameDetail = "requirements match hardware, not individual nodes"
+	const hostnameDetail = "it names one node, not a kind of node"
 	var allErrs field.ErrorList
 
 	node := ptr.Deref(requirement.Node, NodeRequirement{})
@@ -213,15 +216,28 @@ func validateRequirement(requirement PlacementRequirement, path *field.Path) fie
 		allErrs = append(allErrs, field.Forbidden(nodeSelectorPath.Key(corev1.LabelHostname), hostnameDetail))
 	}
 
-	expressionsPath := path.Child("node", "matchExpressions")
-	for i, expression := range node.MatchExpressions {
-		if expression.Key == corev1.LabelHostname {
-			allErrs = append(allErrs, field.Forbidden(expressionsPath.Index(i).Child("key"), hostnameDetail))
+	resourcesPath := path.Child("node", "resources")
+	for _, name := range slices.Sorted(maps.Keys(node.Resources)) {
+		resourcePath := resourcesPath.Key(string(name))
+		for _, msg := range validation.IsQualifiedName(string(name)) {
+			allErrs = append(allErrs, field.Invalid(resourcePath, name, msg))
+		}
+		if quantity := node.Resources[name]; quantity.Sign() < 0 {
+			allErrs = append(allErrs, field.Invalid(resourcePath, quantity.String(), "must be greater than or equal to 0"))
 		}
 	}
-	selector := &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{MatchExpressions: node.MatchExpressions}}}
-	if _, err := nodeaffinity.NewNodeSelector(selector); err != nil {
-		allErrs = append(allErrs, field.Invalid(expressionsPath, node.MatchExpressions, err.Error()))
+
+	expressionsPath := path.Child("node", "matchExpressions")
+	for i, expression := range node.MatchExpressions {
+		expressionPath := expressionsPath.Index(i)
+		if expression.Key == corev1.LabelHostname {
+			allErrs = append(allErrs, field.Forbidden(expressionPath.Child("key"), hostnameDetail))
+			continue
+		}
+		term := corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{expression}}
+		if _, err := nodeaffinity.NewNodeSelector(&corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{term}}); err != nil {
+			allErrs = append(allErrs, field.Invalid(expressionPath, expression, err.Error()))
+		}
 	}
 
 	return allErrs
