@@ -1243,6 +1243,10 @@ func TestPresetRenderingInvariants(t *testing.T) {
 						if !strings.Contains(argv, "--secure-proxy=") || strings.Contains(argv, "--secure-serving") {
 							t.Errorf("%s routing sidecar must set --secure-proxy, not --secure-serving", path)
 						}
+						// The sidecar image runs as 65532; the 2000 pinned on vLLM containers is not its UID.
+						if sc := container.SecurityContext; sc != nil && sc.RunAsUser != nil {
+							t.Errorf("%s routing sidecar sets runAsUser %d", path, *sc.RunAsUser)
+						}
 					}
 				}
 				if pod.TerminationGracePeriodSeconds == nil {
