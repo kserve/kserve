@@ -29,8 +29,10 @@ from .fixtures import (
     create_scheduler_configmap,
     delete_scheduler_configmap,
     ensure_pvc_with_model,
+    epp_metrics,
     generate_test_id,
     inject_k8s_proxy,
+    metric_samples,
 )
 from .test_resources import (
     make_router_gateway,
@@ -233,6 +235,9 @@ class TestCase:
     extra_headers: Optional[Dict[str, str]] = None
     url_getter: Optional[Callable] = None
     expected_gateway: Optional[str] = None
+    # Assert the EPP indexes the workload's KV events. Needs EPP metrics without
+    # auth, as scheduler-prometheus-scrape sets.
+    expect_kv_events: bool = False
     namespace: Optional[str] = None
     before_test: List[Callable[..., Any]] = field(default_factory=list)
     after_test: List[Callable[..., Any]] = field(default_factory=list)
@@ -661,10 +666,12 @@ def chat_completions_payload(test_case: TestCase) -> Dict[str, Any]:
                 base_refs=[
                     "router-managed",
                     "scheduler-with-tokenizer-kvcache",
+                    "scheduler-prometheus-scrape",
                     "workload-llmd-simulator-kvcache",
                 ],
                 prompt="KServe is a",
                 service_name="tokenizer-clean-path-test",
+                expect_kv_events=True,
             ),
             marks=[
                 pytest.mark.cluster_cpu,
@@ -679,10 +686,12 @@ def chat_completions_payload(test_case: TestCase) -> Dict[str, Any]:
                 base_refs=[
                     "router-managed",
                     "scheduler-with-precise-prefix-cache-inline-config",
+                    "scheduler-prometheus-scrape",
                     "workload-llmd-simulator-kvcache",
                 ],
                 prompt="KServe is a",
                 service_name="tokenizer-migration-path-test",
+                expect_kv_events=True,
             ),
             marks=[
                 pytest.mark.cluster_cpu,
@@ -702,6 +711,7 @@ def chat_completions_payload(test_case: TestCase) -> Dict[str, Any]:
                 ],
                 prompt="KServe is a",
                 service_name="tokenizer-template-args-test",
+                expect_kv_events=True,
             ),
             marks=[
                 pytest.mark.cluster_cpu,
@@ -970,6 +980,8 @@ def test_llm_inference_service(test_case: TestCase):  # noqa: F811
                 service_name,
                 test_case.llm_service.metadata.namespace,
             )
+        if test_case.expect_kv_events:
+            assert_kv_events_indexed(kserve_client, test_case)
     except Exception as e:
         test_failed = True
         logger.error(
@@ -1178,6 +1190,51 @@ def assert_tokenizer_pipeline_wired(
                 )
         except Exception as e:
             logger.warning("Could not read tokenizer logs: %s", e)
+
+
+# 240 tokens: whole KV blocks at the 16 and 64 tokens per block the fixtures use.
+KV_EVENTS_PROMPT = (
+    "KServe routes a request to the replica that cached its prefix. " * 20
+)
+
+
+def assert_kv_events_indexed(
+    kserve_client: KServeClient, test_case: TestCase, timeout_seconds: int = 180
+):
+    """The EPP admits KV blocks to its index only from the workload's KV events,
+    so admissions prove the events reach it. Each try sends a new prefix: the
+    engine publishes only blocks it has not cached, and a late subscriber misses
+    what was published before it connected.
+    """
+    core_api = client.CoreV1Api()
+    llm_isvc = test_case.llm_service
+    url = get_llm_service_url(kserve_client, llm_isvc) + "/v1/completions"
+
+    def indexed():
+        payload = {
+            "model": test_case.model_name,
+            "prompt": f"{time.time_ns()} {KV_EVENTS_PROMPT}",
+            "max_tokens": 1,
+        }
+        resp = post_with_retry(
+            url, json_data=payload, timeout=test_case.response_timeout
+        )
+        metrics = epp_metrics(
+            core_api, llm_isvc.metadata.namespace, llm_isvc.metadata.name
+        )
+
+        def total(metric):
+            return sum(v for _, v in metric_samples(metrics, f"llm_d_epp_{metric}"))
+
+        received = total("kv_cache_events_messages_received_total")
+        admitted = total("kv_cache_index_admissions_total")
+        assert admitted > 0, (
+            f"EPP indexed no KV blocks from {received:g} KV event messages "
+            f"(last request: {resp.status_code})"
+        )
+        logger.info(f"EPP indexed {admitted:g} KV blocks from {received:g} messages")
+
+    wait_for(indexed, timeout=timeout_seconds, interval=5.0)
 
 
 @log_execution

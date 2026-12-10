@@ -18,6 +18,7 @@ import json
 import os
 import re
 import time
+from collections import Counter
 
 import pytest
 from ..common.utils import project_root
@@ -27,7 +28,7 @@ from ..common.gw_api import (
 )
 from kserve import KServeClient, constants, V1alpha1LLMInferenceService
 from kubernetes import client, config
-from typing import List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from .logging import logger
 
@@ -1100,6 +1101,13 @@ LLMINFERENCESERVICE_CONFIGS = {
                                     "    weight: 3\n"
                                     "  - pluginRef: max-score-picker\n"
                                 ),
+                                # These replace the args scheduler-prometheus-scrape
+                                # sets, so metrics auth goes off here for epp_metrics.
+                                # With LLMInferenceService TLS on, the EPP accepts
+                                # that only once the preset's --metrics-cert-dir is
+                                # emptied.
+                                "--metrics-endpoint-auth=false",
+                                "--metrics-cert-dir=",
                             ],
                         }
                     ],
@@ -2289,6 +2297,60 @@ def delete_scheduler_configmap(namespace):
     except client.rest.ApiException as e:
         if e.status != 404:  # Ignore not found
             raise
+
+
+EPP_METRICS_PORT = 9090
+_METRIC_SAMPLE = re.compile(r"^(\w+)(?:\{(.*)\})?\s+(\S+)$")
+_METRIC_LABEL = re.compile(r'(\w+)="((?:[^"\\]|\\.)*)"')
+
+
+def epp_metrics(core_api: client.CoreV1Api, namespace: str, name: str) -> str:
+    """Prometheus text of every running scheduler pod of the service, read
+    through the API server pod proxy. The proxy sends no token, so the
+    scheduler needs --metrics-endpoint-auth=false (scheduler-prometheus-scrape),
+    which the EPP rejects when LLMInferenceService TLS is on.
+    A missing pod raises rather than reading as no metrics."""
+    pods = core_api.list_namespaced_pod(
+        namespace,
+        label_selector=(
+            "app.kubernetes.io/component=llminferenceservice-router-scheduler,"
+            f"app.kubernetes.io/name={name}"
+        ),
+    ).items
+    running = [p.metadata.name for p in pods if p.status.phase == "Running"]
+    if not running:
+        raise AssertionError(
+            f"no running scheduler pod for {namespace}/{name} "
+            f"(pods: {[p.metadata.name for p in pods]})"
+        )
+    return "\n".join(
+        core_api.connect_get_namespaced_pod_proxy_with_path(
+            f"{pod}:{EPP_METRICS_PORT}", namespace, "metrics", _preload_content=False
+        ).data.decode()
+        for pod in running
+    )
+
+
+def epp_metric_by_priority(
+    core_api: client.CoreV1Api, namespace: str, name: str, metric: str
+) -> Counter:
+    """Sum of an EPP metric per priority label, over all other labels and
+    scheduler pods. A series at zero stays in, as a zero count."""
+    totals = Counter()
+    for labels, value in metric_samples(epp_metrics(core_api, namespace, name), metric):
+        totals[labels.get("priority", "")] += value
+    return totals
+
+
+def metric_samples(text: str, metric: str) -> List[Tuple[Dict[str, str], float]]:
+    """(labels, value) of each sample of metric in Prometheus text."""
+    samples = []
+    for line in text.splitlines():
+        m = _METRIC_SAMPLE.match(line)
+        if m and m.group(1) == metric:
+            labels = dict(_METRIC_LABEL.findall(m.group(2) or ""))
+            samples.append((labels, float(m.group(3))))
+    return samples
 
 
 INFERENCE_OBJECTIVE_GROUP = "llm-d.ai"
