@@ -41,6 +41,7 @@ from .fixtures import (
 from .logging import log_execution, logger
 from .test_llm_inference_service import (
     TestCase,
+    assert_flow_control,
     completions_payload,
     create_llmisvc,
     get_llm_service_url,
@@ -119,7 +120,8 @@ def _two_services(*extra_refs: str) -> TestCase:
 @log_execution
 def test_each_service_scheduled_by_own_epp(test_case: TestCase, unique_names: bool):
     """Requests to each service raise its own EPP's request counter by at least
-    the number sent and leave the other service's EPP counter unchanged."""
+    the number sent and leave the other service's EPP counter unchanged. The
+    default config leaves EPP flow control off, in status and in the EPP."""
     inject_k8s_proxy()
 
     kserve_client = KServeClient(
@@ -138,6 +140,8 @@ def test_each_service_scheduled_by_own_epp(test_case: TestCase, unique_names: bo
             create_llmisvc(kserve_client, tc.llm_service)
         for tc in services:
             wait_for_llm_isvc_ready(kserve_client, tc.llm_service, tc.wait_timeout)
+        for name in names:
+            assert_flow_control(kserve_client, name, namespace, "Disabled")
         # A fixed gateway passes either way, so check the names are what this
         # param is about: shared preset names are the collision's precondition.
         rule_names = [
@@ -208,6 +212,17 @@ def test_each_service_scheduled_by_own_epp(test_case: TestCase, unique_names: bo
         assert not violations, "requests not scheduled by their own EPP: " + "; ".join(
             violations
         )
+
+        # With the gate off the EPP records flow control series only for
+        # requests below priority 0, which it checks for saturation. This test
+        # sends priority 0, so any such series means flow control is on.
+        for name in names:
+            fc_samples = [
+                line
+                for line in epp_metrics(core_api, namespace, name).splitlines()
+                if line.startswith("llm_d_epp_flow_control_")
+            ]
+            assert not fc_samples, f"{name}: flow control metrics {fc_samples[:3]}"
     except Exception:
         test_failed = True
         for name in names:

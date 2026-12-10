@@ -1287,6 +1287,25 @@ def get_llmisvc(
         ) from e
 
 
+def get_scheduler_status(
+    kserve_client: KServeClient, name: str, namespace: str
+) -> Dict[str, Any]:
+    """status.router.scheduler, read through v1alpha2: the v1alpha1 conversion
+    drops status.router."""
+    status = get_llmisvc(
+        kserve_client, name, namespace, version=constants.KSERVE_V1ALPHA2_VERSION
+    ).get("status", {})
+    return (status.get("router") or {}).get("scheduler") or {}
+
+
+def assert_flow_control(
+    kserve_client: KServeClient, name: str, namespace: str, want: str
+) -> None:
+    scheduler = get_scheduler_status(kserve_client, name, namespace)
+    got = (scheduler.get("features") or {}).get("flowControl")
+    assert got == want, f"{name}: flowControl {got!r}, want {want!r}: {scheduler}"
+
+
 @log_execution
 def wait_for_model_response(
     kserve_client: KServeClient,

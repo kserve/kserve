@@ -796,7 +796,48 @@ type ObservedSchedulerStatus struct {
 	// Service is the EPP Service observed for this service.
 	// +optional
 	Service *gwapiv1.ObjectReference `json:"service,omitempty"`
+
+	// Features reports EPP features as configured in the scheduler Deployment
+	// the controller manages. Unset when the service references an
+	// InferencePool instead of managing one.
+	// +optional
+	Features *SchedulerFeatures `json:"features,omitempty"`
 }
+
+// SchedulerFeatures reports EPP features as configured in the scheduler
+// Deployment, not as running: the SchedulerWorkloadReady condition says
+// whether the EPP runs. Like the rest of ObservedSchedulerStatus, it reflects
+// the last successful routing reconciliation and can lag the Deployment while
+// the Ready condition is False.
+type SchedulerFeatures struct {
+	// FlowControl reports whether the EPP starts with the flowControl feature
+	// gate. Only then does it queue requests and serve them by
+	// InferenceObjective priority; without it, priorities of 0 and above are
+	// treated the same. Read from featureGates in the scheduler config, then
+	// --feature-gates on the "main" container, the last entry naming the gate
+	// deciding. Absent until a controller that reports it reconciles the
+	// service; older controllers do not maintain it.
+	// +optional
+	FlowControl FlowControlState `json:"flowControl,omitempty"`
+}
+
+// FlowControlState is the state of the EPP flowControl feature gate. Treat a
+// value this list does not name as Unknown.
+// +kubebuilder:validation:Enum=Enabled;Disabled;Unknown
+type FlowControlState string
+
+const (
+	// FlowControlEnabled indicates the last setting of the gate turns it on.
+	FlowControlEnabled FlowControlState = "Enabled"
+	// FlowControlDisabled indicates nothing sets the gate, which the EPP
+	// versions KServe ships leave off, or the last setting turns it off.
+	FlowControlDisabled FlowControlState = "Disabled"
+	// FlowControlUnknown indicates the controller cannot determine the setting
+	// from the Deployment, for example when the config comes from
+	// --config-file, a value is a $(VAR) reference, the EPP runs from a shell
+	// script, or a value is one the EPP rejects at start-up.
+	FlowControlUnknown FlowControlState = "Unknown"
+)
 
 // RouterStatus records the networking resources observed during the last
 // successful routing reconciliation.

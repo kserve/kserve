@@ -32,6 +32,7 @@ from .fixtures import (
 from .logging import log_execution, logger
 from .test_llm_inference_service import (
     TestCase,
+    assert_flow_control,
     completions_payload,
     create_response_assertion,
     create_llmisvc,
@@ -135,6 +136,7 @@ def test_flow_control_smoke(test_case: TestCase, flow_control_auth):
         wait_for_llm_isvc_ready(
             kserve_client, test_case.llm_service, test_case.wait_timeout
         )
+        assert_flow_control(kserve_client, service_name, test_case.namespace, "Enabled")
         print(f"{prefix} Waiting for model response")
         wait_for_model_response(kserve_client, test_case, test_case.wait_timeout)
 
@@ -296,6 +298,7 @@ def test_flow_control_serves_higher_priority_first(test_case: TestCase):
         wait_for_llm_isvc_ready(
             kserve_client, test_case.llm_service, test_case.wait_timeout
         )
+        assert_flow_control(kserve_client, name, namespace, "Enabled")
         wait_for_model_response(kserve_client, test_case, test_case.wait_timeout)
         url = (
             get_llm_service_url(kserve_client, test_case.llm_service)
