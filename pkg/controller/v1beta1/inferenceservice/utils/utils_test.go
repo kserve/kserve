@@ -2347,6 +2347,48 @@ func TestGetPredictorEndpoint(t *testing.T) {
 			expectedUrl: "http://sklearn-predictor.default.svc.cluster.local/v2/models/sklearn/infer",
 			expectedErr: gomega.BeNil(),
 		},
+		"CustomPredictorProtocolReadFromPredictorContainer": {
+			isvc: InferenceService{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "sklearn",
+					Namespace: namespace,
+				},
+				Spec: InferenceServiceSpec{
+					Predictor: PredictorSpec{
+						PodSpec: PodSpec{
+							Containers: []corev1.Container{
+								{
+									Name:  "metrics-sidecar",
+									Image: "kserve/metrics-sidecar:1.0",
+								},
+								{
+									Name:  constants.InferenceServiceContainerName,
+									Image: "kserve/testImage:1.0",
+									Env: []corev1.EnvVar{
+										{
+											Name:  constants.CustomSpecProtocolEnvVarKey,
+											Value: string(constants.ProtocolV2),
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+				Status: InferenceServiceStatus{
+					Address: &knativeV1.Addressable{
+						URL: &apis.URL{
+							Scheme: "http",
+							Host:   "sklearn-predictor.default.svc.cluster.local",
+						},
+					},
+				},
+			},
+			// The predictor declares v2 on kserve-container behind a sidecar, so the
+			// endpoint has to be built from the predictor's protocol, not the sidecar's.
+			expectedUrl: "http://sklearn-predictor.default.svc.cluster.local/v2/models/sklearn/infer",
+			expectedErr: gomega.BeNil(),
+		},
 	}
 
 	for name, scenario := range scenarios {
