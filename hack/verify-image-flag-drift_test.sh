@@ -8,6 +8,12 @@
 set -uo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# contexts_for reads manifests through yq, and the tests leave the checkout.
+if ! YQ=$(command -v "${YQ:-yq}"); then
+    echo "yq not found; run 'make yq' and set YQ=./bin/yq" >&2
+    exit 1
+fi
+YQ=$(cd "$(dirname "$YQ")" && pwd)/$(basename "$YQ")
 # shellcheck source=hack/verify-image-flag-drift.sh
 source "$here/verify-image-flag-drift.sh"
 set +e
@@ -312,6 +318,163 @@ check_lines "argparse: a run that dies before parsing" "$(
 - UNVERIFIED - a run of `vllm serve` stopped before its unknown-flag check: `RuntimeError: Failed to infer device type`
 EOF
 )" "$out"
+
+# --- inline shell launches ------------------------------------------------------
+# The command an entrypoint script launches, read without running the script.
+
+# Words of each launch, then the flags the script mentions elsewhere after "|".
+launches() { # script positional...
+    local out
+    out=$(shell_launches "$@")
+    printf '%s|%s' "$(sed -n 's/^L//p' <<<"$out" | tr '\037' ' ')" "$(sed -n 's/^O//p' <<<"$out")"
+}
+
+# name | script | positional parameters | want
+while IFS='|' read -r name script params want; do
+    # shellcheck disable=SC2086 # params is a word list
+    check "shell: $name" "$want" "$(launches "$script" $params | cut -d'|' -f1)"
+done <<'EOF'
+exec line|cd /app; exec vllm serve /mnt/models --port 8000||vllm serve /mnt/models --port 8000
+a variable carrying flags replays every value set|A="--old"; if new; then A="--new /p"; fi; exec vllm serve $A||vllm serve --old --new /p
+a plain value takes the first one set|R=0; R=$((W * 2)); exec vllm serve --rank $R||vllm serve --rank 0
+an unset variable is 1 as a flag value, else gone|exec vllm serve --address ${DP_ADDRESS} --port 8000 ${EXTRA_ARGS}||vllm serve --address 1 --port 8000
+defaults|exec vllm serve ${M:-/mnt/models} --api-server-count ${N:-8}||vllm serve /mnt/models --api-server-count 8
+positional parameters|exec vllm serve --port 8000 "$@"|--max-model-len {{.Len}}|vllm serve --port 8000 --max-model-len 1
+templates|exec vllm serve --name "{{ .Name }}" --root /{{ .NS }}/{{ .Name }} --p={{ .P }} {{- if .TLS -}}--ssl{{- end }}||vllm serve --name 1 --root /x/x --p=1 --ssl
+else branch: a value is dropped, flags are kept|exec vllm serve --port {{ if .P }}{{ .P }}{{ else }}5555{{ end }} {{ if .A }}--a{{ else }}--b{{ end }}||vllm serve --port 1 --a --b
+eval with escaped quotes|KV="--kv '{\"a\":1}'"; eval "exec vllm serve ${KV} $@"||vllm serve --kv {"a":1}
+an assignment inside an echo is not one|A="--x"; echo "using A=--y"; exec vllm serve ${A}||vllm serve --x
+one command without exec|vllm serve /mnt/models --port 8000 $VLLM_ADDITIONAL_ARGS||vllm serve /mnt/models --port 8000
+nothing launched|echo start; vllm serve --port 8000; echo done||
+EOF
+
+shell_sample=$(
+    cat <<'EOF'
+# --disable-uvicorn-access-log was the flag before 0.16
+VLLM_VERSION=$(vllm --version 2>/dev/null | tail -1)
+{{ if .TLS }}TLS_ARGS="--ssl-ciphers {{ .Ciphers }}"
+{{ end }}eval "exec vllm serve \
+  --port 8000 \
+  ${TLS_ARGS} \
+  $@"
+EOF
+)
+check "shell: continuation lines, comments and other invocations" \
+    "vllm serve --port 8000 --ssl-ciphers 1|--version" "$(launches "$shell_sample")"
+
+# --- contexts_for: a manifest with shell entrypoints, through yq ---------------
+
+tree=$work/tree
+git init -q "$tree"
+mkdir -p "$tree/config"
+cat >"$tree/config/app.yaml" <<'EOF'
+containers:
+  - image: example.com/app:v2
+    command:
+      - /bin/bash
+      - -c
+      - |-
+        PORT_ARGS="--port 8000"
+        echo "starting $(app --version)"
+        eval "exec app serve ${PORT_ARGS} \
+          --name {{ .Name }} \
+          $@"
+      - "--"
+    args: ["--max-len", "4096"]
+  - image: example.com/app:v2
+    command: ["/bin/sh", "-c"]
+    args:
+      - >
+        app serve --folded 1
+        --model {{ .Model }}
+  - image: example.com/app:v2
+    command: ["/bin/sh", "-c"]
+    args:
+      - |
+        for i in 1 2; do app warmup --n "$i"; done
+        app serve --never-read
+  - image: example.com/app:v2
+    command: ["app", "serve"]
+    args:
+      - --config-text
+      - |
+        a: 1
+      - --plain
+EOF
+cat >"$tree/config/shell-only.yaml" <<'EOF'
+spec:
+  containers:
+    - image: example.com/app:v2
+      command: ["/bin/sh", "-c", "exec app serve --port 8000"]
+EOF
+git -C "$tree" add -A
+HEAD_REF=$(git -C "$tree" write-tree)
+got=$(cd "$tree" && contexts_for example.com/app config/app.yaml | tr '\037' ' ')
+check_lines "contexts_for: shell entrypoints" "$(
+    cat <<'EOF'
+app serve	--port
+app serve	--name
+app serve	--max-len
+!ARGV	app serve	--port 8000 --name 1 --max-len 4096
+!LAUNCH	app serve	--version
+app serve	--folded
+app serve	--model
+!ARGV	app serve	--folded 1 --model 1
+!SHELL		2
+app serve	--config-text
+app serve	--plain
+!ARGV	app serve	--config-text --plain
+EOF
+)" "$got"
+
+# --- check_image: a shell launch replayed like a direct one ---------------------
+
+fake_reset
+respond example.com/app:v2 "usage: app serve [options]
+  --port PORT
+  --name NAME
+  --folded FOLDED
+  --model MODEL
+  --config-text CONFIG_TEXT
+  --plain"
+respond example.com/app:v2 "app: error: unrecognized arguments: --max-len --kserve-flag-drift-canary"
+out=$(
+    cd "$tree" || exit 1
+    blocking=0 advisory=0
+    FAKE_MANIFEST=present check_image example.com/app "" v2 config/app.yaml
+)
+check "check_image: shell launch" "$(
+    cat <<'EOF'
+### example.com/app
+
+`not referenced before` -> `v2`
+
+- **SKIPPED**: the manifests launch this image through an inline shell script, so the container entrypoint is a shell rather than the binary and its 2 flag(s) were not replayed
+- `app serve` runs from an inline shell script: its flags were read from the launch line and the variables the script sets, with a stand-in value where a template or an unset variable decides one
+- note: the scripts also mention `--version` outside a launch, so those were not replayed
+- `app serve`: replayed 7 flag(s) in 3 run(s): 6 ok, 1 rejected
+- **REJECTED** `--max-len` - `app serve` does not know this flag, so the container will not start with the arguments we render
+  - `config/app.yaml:13` (not in this diff)
+EOF
+)" "$out"
+check "check_image: the shell launch replays with stand-in values" \
+    "serve --port 8000 --name 1 --max-len 4096 --kserve-flag-drift-canary" \
+    "$(grep -m1 -oE 'serve --port .*' "$FAKE/calls")"
+
+# The old-image comparison is the one a direct launch gets: a launched command
+# the bump removes blocks. Only the script launches it here.
+fake_reset
+respond example.com/app:v2 "docker: Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: \"app\": executable file not found in \$PATH"
+respond example.com/app:v1 "usage: app serve [options]"
+out=$(
+    cd "$tree" || exit 1
+    blocking=0 advisory=0
+    FAKE_MANIFEST=present check_image example.com/app v1 v2 config/shell-only.yaml
+    echo "blocking=${blocking}"
+)
+check "check_image: a shell-launched command the bump removes blocks" "FAIL blocking=1" \
+    "$(grep -m1 -oE '^- \*\*FAIL' <<<"$out" | sed 's/^- \*\*//') $(tail -n 1 <<<"$out")"
+HEAD_REF=HEAD
 
 echo "$((total - fails))/${total} passed"
 ((fails == 0))
