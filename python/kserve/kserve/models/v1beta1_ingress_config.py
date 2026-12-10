@@ -432,7 +432,7 @@ class V1beta1IngressConfig(object):
     def llm_inference_service_epp_max_request_body_size(self):
         """Gets the llm_inference_service_epp_max_request_body_size of this V1beta1IngressConfig.  # noqa: E501
 
-        LLMInferenceServiceEPPMaxRequestBodySize caps the request body accepted by the llm-d-router EPP. Use a non-negative whole-byte Kubernetes quantity, such as 64MiB or 0; unset renders 0.  # noqa: E501
+        LLMInferenceServiceEPPMaxRequestBodySize caps the size of a single request body the llm-d-router EPP accepts. Use a whole-byte quantity such as 64Mi (a trailing B is accepted); 0 or unset means no per-request cap. The value must not exceed the EPP request-body memory budget (GOMEMLIMIT/16 by default), or the EPP refuses to start. It does not apply to schedulers pinned below llm-d-router v1.1.0.  # noqa: E501
 
         :return: The llm_inference_service_epp_max_request_body_size of this V1beta1IngressConfig.  # noqa: E501
         :rtype: str
@@ -443,7 +443,7 @@ class V1beta1IngressConfig(object):
     def llm_inference_service_epp_max_request_body_size(self, llm_inference_service_epp_max_request_body_size):
         """Sets the llm_inference_service_epp_max_request_body_size of this V1beta1IngressConfig.
 
-        LLMInferenceServiceEPPMaxRequestBodySize caps the request body accepted by the llm-d-router EPP. Use a non-negative whole-byte Kubernetes quantity, such as 64MiB or 0; unset renders 0.  # noqa: E501
+        LLMInferenceServiceEPPMaxRequestBodySize caps the size of a single request body the llm-d-router EPP accepts. Use a whole-byte quantity such as 64Mi (a trailing B is accepted); 0 or unset means no per-request cap. The value must not exceed the EPP request-body memory budget (GOMEMLIMIT/16 by default), or the EPP refuses to start. It does not apply to schedulers pinned below llm-d-router v1.1.0.  # noqa: E501
 
         :param llm_inference_service_epp_max_request_body_size: The llm_inference_service_epp_max_request_body_size of this V1beta1IngressConfig.  # noqa: E501
         :type: str
