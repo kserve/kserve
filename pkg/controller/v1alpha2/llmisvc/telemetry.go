@@ -18,15 +18,27 @@ package llmisvc
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	disaggregatedsetv1 "sigs.k8s.io/lws/api/disaggregatedset/v1"
+	lwsapi "sigs.k8s.io/lws/api/leaderworkerset/v1"
 
+	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/constants"
 	"github.com/kserve/kserve/pkg/utils"
@@ -36,46 +48,71 @@ const (
 	acceleratorCPU     = "cpu"
 	acceleratorGPU     = "gpu"
 	acceleratorUnknown = "unknown"
+
+	observabilityLabelPrefix = "observability.serving.kserve.io/"
+	labelLLMIsvcUID          = "llmisvc_uid"
 )
 
-var infoDesc = prometheus.NewDesc(
-	"kserve_llminferenceservice_info",
-	"Info metric (value=1) for each active LLMInferenceService, labeled by accelerator type and model.",
-	[]string{"namespace", "name", "accelerator", "model_name", "model_uri"},
-	nil,
+var (
+	infoLabels            = []string{labelNamespace, "name", labelLLMIsvcUID, "accelerator", "model_name", "model_uri"}
+	podInfoLabels         = []string{labelNamespace, labelLLMIsvcName, labelLLMIsvcUID, "component", "role", "pod", "pod_uid"}
+	prometheusTargetNames = []string{"job", "instance", "service", "endpoint"}
+	labelSanitizer        = strings.NewReplacer("-", "_", ".", "_")
+
+	podInventoryUpDesc = prometheus.NewDesc(
+		"kserve_llminferenceservice_pod_inventory_up",
+		"Whether LLMInferenceService Pod inventory collection completed without cache read errors (1 for success, 0 for failure).",
+		nil,
+		nil,
+	)
 )
 
 // InfoMetricsCollector implements prometheus.Collector to expose
 // deployment-inventory metrics for LLMInferenceServices.
 // Metrics are pulled on-demand during Prometheus scrape rather than pushed during reconciliation.
 type InfoMetricsCollector struct {
-	client client.Client
-	mu     sync.Mutex
-	last   []prometheus.Metric
+	reader            client.Reader
+	cacheSynced       func() bool
+	unavailableOwners map[schema.GroupVersionKind]struct{}
+	mu                sync.Mutex
+	last              []prometheus.Metric
 }
 
 // NewInfoMetricsCollector creates a new collector for LLMInferenceService info metrics.
-func NewInfoMetricsCollector(c client.Client) *InfoMetricsCollector {
-	return &InfoMetricsCollector{client: c}
+func NewInfoMetricsCollector(reader client.Reader) *InfoMetricsCollector {
+	return newInfoMetricsCollector(reader, nil, nil)
 }
 
-// Describe implements prometheus.Collector.
-func (c *InfoMetricsCollector) Describe(ch chan<- *prometheus.Desc) {
-	ch <- infoDesc
+func newInfoMetricsCollector(reader client.Reader, unavailableOwners map[schema.GroupVersionKind]struct{}, cacheSynced func() bool) *InfoMetricsCollector {
+	return &InfoMetricsCollector{
+		reader:            reader,
+		unavailableOwners: unavailableOwners,
+		cacheSynced:       cacheSynced,
+	}
 }
+
+// Describe leaves the collector unchecked because each service can export a
+// different set of observability labels, which can also change between scrapes.
+func (c *InfoMetricsCollector) Describe(chan<- *prometheus.Desc) {}
 
 // Collect implements prometheus.Collector.
-// Lists LLMInferenceServices from the controller-runtime cache and emits const metrics.
-// A failed list re-emits the last successful scrape so series do not disappear.
+// A failed service list re-emits the last successful service inventory.
+// Pod ownership is only emitted when it can be verified on the current scrape.
 func (c *InfoMetricsCollector) Collect(ch chan<- prometheus.Metric) {
+	if c.cacheSynced != nil && !c.cacheSynced() {
+		ch <- mustGauge(podInventoryUpDesc, 0)
+		return
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	logger := log.FromContext(ctx).WithName("metrics")
 
 	llmisvcs := &v1alpha2.LLMInferenceServiceList{}
-	if err := c.client.List(ctx, llmisvcs); err != nil {
+	if err := c.reader.List(ctx, llmisvcs, client.UnsafeDisableDeepCopy); err != nil {
 		logger.Error(err, "failed to list LLMInferenceServices for info metrics collection")
 		c.emitLast(ch)
+		ch <- mustGauge(podInventoryUpDesc, 0)
 		return
 	}
 
@@ -87,6 +124,11 @@ func (c *InfoMetricsCollector) Collect(ch chan<- prometheus.Metric) {
 	for _, m := range next {
 		ch <- m
 	}
+	up := 0.0
+	if c.collectPodInfo(ctx, llmisvcs.Items, ch) {
+		up = 1
+	}
+	ch <- mustGauge(podInventoryUpDesc, up)
 }
 
 func (c *InfoMetricsCollector) emitLast(ch chan<- prometheus.Metric) {
@@ -109,18 +151,183 @@ func collectInfoMetrics(items []v1alpha2.LLMInferenceService) []prometheus.Metri
 		if accelerator == "" {
 			accelerator = resolveAccelerator(isvc)
 		}
-		out = append(out, prometheus.MustNewConstMetric(
-			infoDesc,
-			prometheus.GaugeValue,
-			1,
+		infoDesc := prometheus.NewDesc(
+			"kserve_llminferenceservice_info",
+			"Info metric (value=1) for each active LLMInferenceService, labeled by identity, accelerator type and model.",
+			infoLabels, observabilityLabels(isvc),
+		)
+		out = append(out, mustGauge(infoDesc, 1,
 			isvc.Namespace,
 			isvc.Name,
+			string(isvc.UID),
 			accelerator,
 			resolveModelName(isvc),
 			isvc.Spec.Model.URI.String(),
 		))
 	}
 	return out
+}
+
+func observabilityLabels(svc *v1alpha2.LLMInferenceService) prometheus.Labels {
+	var exported prometheus.Labels
+	var conflicts map[string]struct{}
+	for key, value := range svc.Labels {
+		suffix, ok := strings.CutPrefix(key, observabilityLabelPrefix)
+		if !ok || suffix == "" {
+			continue
+		}
+		name := labelSanitizer.Replace(suffix)
+		if name[0] >= '0' && name[0] <= '9' {
+			name = "_" + name
+		}
+		if strings.HasPrefix(name, "__") || slices.Contains(infoLabels, name) || slices.Contains(podInfoLabels, name) || slices.Contains(prometheusTargetNames, name) {
+			log.Log.WithName("metrics").V(1).Info("skipping reserved observability label", "service", client.ObjectKeyFromObject(svc), "label", key)
+			continue
+		}
+		if _, conflict := conflicts[name]; conflict {
+			continue
+		}
+		if _, duplicate := exported[name]; duplicate {
+			delete(exported, name)
+			if conflicts == nil {
+				conflicts = make(map[string]struct{})
+			}
+			conflicts[name] = struct{}{}
+			log.Log.WithName("metrics").V(1).Info("skipping colliding observability labels", "service", client.ObjectKeyFromObject(svc), "metricLabel", name)
+			continue
+		}
+		if exported == nil {
+			exported = make(prometheus.Labels)
+		}
+		exported[name] = value
+	}
+	return exported
+}
+
+func (c *InfoMetricsCollector) collectPodInfo(ctx context.Context, services []v1alpha2.LLMInferenceService, ch chan<- prometheus.Metric) bool {
+	if len(services) == 0 {
+		return true
+	}
+	logger := log.FromContext(ctx).WithName("metrics")
+	pods := &corev1.PodList{}
+	if err := c.reader.List(ctx, pods, client.UnsafeDisableDeepCopy, client.MatchingLabels(ChildResourcesLabelSelector.MatchLabels)); err != nil {
+		logger.Error(err, "failed to list Pods for info metrics collection")
+		return false
+	}
+
+	resolver := podOwnerResolver{
+		reader:            c.reader,
+		services:          make(map[client.ObjectKey]*v1alpha2.LLMInferenceService, len(services)),
+		resolved:          make(map[podOwnerKey]*v1alpha2.LLMInferenceService),
+		unavailableOwners: c.unavailableOwners,
+	}
+	for i := range services {
+		svc := &services[i]
+		resolver.services[client.ObjectKeyFromObject(svc)] = svc
+	}
+
+	descs := make(map[*v1alpha2.LLMInferenceService]*prometheus.Desc)
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		svc := resolver.serviceFor(ctx, pod)
+		if svc == nil {
+			continue
+		}
+		desc := descs[svc]
+		if desc == nil {
+			desc = prometheus.NewDesc(
+				"kserve_llminferenceservice_pod_info",
+				"Info metric (value=1) for each Pod owned by an LLMInferenceService.",
+				podInfoLabels, observabilityLabels(svc),
+			)
+			descs[svc] = desc
+		}
+		ch <- mustGauge(desc, 1, pod.Namespace, svc.Name, string(svc.UID),
+			pod.Labels[constants.KubernetesComponentLabelKey], pod.Labels[constants.LLMDRoleLabelKey], pod.Name, string(pod.UID))
+	}
+	return !resolver.readFailed
+}
+
+type podOwnerKey struct {
+	client.ObjectKey
+	schema.GroupVersionKind
+	UID types.UID
+}
+
+type podOwnerResolver struct {
+	reader            client.Reader
+	services          map[client.ObjectKey]*v1alpha2.LLMInferenceService
+	resolved          map[podOwnerKey]*v1alpha2.LLMInferenceService
+	unavailableOwners map[schema.GroupVersionKind]struct{}
+	readFailed        bool
+}
+
+func (r *podOwnerResolver) serviceFor(ctx context.Context, child client.Object) *v1alpha2.LLMInferenceService {
+	ref := metav1.GetControllerOfNoCopy(child)
+	if ref == nil || ref.UID == "" {
+		return nil
+	}
+	gvk := schema.FromAPIVersionAndKind(ref.APIVersion, ref.Kind)
+	key := client.ObjectKey{Namespace: child.GetNamespace(), Name: ref.Name}
+	if gvk == v1alpha2.LLMInferenceServiceGVK || gvk == v1alpha1.LLMInferenceServiceGVK {
+		if svc := r.services[key]; svc != nil && svc.UID == ref.UID {
+			return svc
+		}
+		return nil
+	}
+
+	ownerKey := podOwnerKey{ObjectKey: key, GroupVersionKind: gvk, UID: ref.UID}
+	if svc, found := r.resolved[ownerKey]; found {
+		return svc
+	}
+	// Memoize shared parents for this scrape and mark in-progress lookups to break cycles.
+	r.resolved[ownerKey] = nil
+	var owner client.Object
+	switch gvk {
+	case appsv1.SchemeGroupVersion.WithKind("ReplicaSet"):
+		owner = &appsv1.ReplicaSet{}
+	case appsv1.SchemeGroupVersion.WithKind("Deployment"):
+		owner = &appsv1.Deployment{}
+	case appsv1.SchemeGroupVersion.WithKind("StatefulSet"):
+		owner = &appsv1.StatefulSet{}
+	case corev1.SchemeGroupVersion.WithKind("Pod"):
+		// LWS worker StatefulSets are owned by their leader Pods.
+		owner = &corev1.Pod{}
+	case lwsapi.GroupVersion.WithKind("LeaderWorkerSet"):
+		owner = &lwsapi.LeaderWorkerSet{}
+	case disaggregatedsetv1.GroupVersion.WithKind("DisaggregatedSet"):
+		owner = &disaggregatedsetv1.DisaggregatedSet{}
+	default:
+		return nil
+	}
+	if err := r.reader.Get(ctx, key, owner, client.UnsafeDisableDeepCopy); err != nil {
+		if r.optionalOwnerUnavailable(err) {
+			return nil
+		}
+		if !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
+			r.readFailed = true
+			log.FromContext(ctx).WithName("metrics").Error(err, "failed to resolve Pod owner for info metrics", "owner", key, "kind", ref.Kind)
+		}
+		return nil
+	}
+	if owner.GetUID() != ref.UID {
+		return nil
+	}
+	svc := r.serviceFor(ctx, owner)
+	r.resolved[ownerKey] = svc
+	return svc
+}
+
+func (r *podOwnerResolver) optionalOwnerUnavailable(err error) bool {
+	if meta.IsNoMatchError(err) {
+		return true
+	}
+	var notCached *cache.ErrResourceNotCached
+	if !errors.As(err, &notCached) {
+		return false
+	}
+	_, unavailable := r.unavailableOwners[notCached.GVK]
+	return unavailable
 }
 
 // RecordAcceleratorAnnotation resolves the accelerator type from the effective

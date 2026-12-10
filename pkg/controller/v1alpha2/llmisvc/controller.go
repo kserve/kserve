@@ -180,6 +180,19 @@ func (r *LLMISVCReconciler) finalizationRequeueAfter() time.Duration {
 	return DefaultFinalizationRequeueAfter
 }
 
+// Get falls back to a named API read for filtered LWS resources so the
+// reconciler can still handle an unlabeled workload or detect a name collision.
+func (r *LLMISVCReconciler) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	err := r.Client.Get(ctx, key, obj, opts...)
+	if r.APIReader != nil && apierrors.IsNotFound(err) {
+		switch obj.(type) {
+		case *lwsapi.LeaderWorkerSet, *disaggregatedsetv1.DisaggregatedSet:
+			return r.APIReader.Get(ctx, key, obj, opts...)
+		}
+	}
+	return err
+}
+
 //+kubebuilder:rbac:groups=serving.kserve.io,resources=llminferenceservices,verbs=get;list;watch;create;update;patch;delete
 //+kubebuilder:rbac:groups=serving.kserve.io,resources=llminferenceservices/status,verbs=get;update;patch
 //+kubebuilder:rbac:groups=serving.kserve.io,resources=llminferenceservices/finalizers,verbs=update
@@ -187,6 +200,7 @@ func (r *LLMISVCReconciler) finalizationRequeueAfter() time.Duration {
 //+kubebuilder:rbac:groups=serving.kserve.io,resources=llminferenceserviceconfigs/finalizers,verbs=update
 //+kubebuilder:rbac:groups=serving.kserve.io,resources=servingruntimes;clusterservingruntimes,verbs=get;list;watch
 //+kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
+//+kubebuilder:rbac:groups=apps,resources=replicasets;statefulsets,verbs=list;watch
 //+kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch
 //+kubebuilder:rbac:groups=leaderworkerset.x-k8s.io,resources=leaderworkersets,verbs=get;list;watch;create;update;patch;delete
 //+kubebuilder:rbac:groups=disaggregatedset.x-k8s.io,resources=disaggregatedsets,verbs=get;list;watch;create;update;patch;delete

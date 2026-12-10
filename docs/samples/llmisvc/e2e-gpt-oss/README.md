@@ -270,6 +270,9 @@ To scrape vLLM and EPP metrics, apply the ServiceMonitor in the same namespace (
 kubectl apply -f service_monitor.yaml -n kserve-lab
 ```
 
+For controller metrics and PromQL joins for CPU, memory, and GPU resources,
+see [LLMInferenceService resource attribution](../../metrics-and-monitoring/llmisvc-resource-attribution.md).
+
 ### 10.2 Distributed tracing (optional)
 
 Add `tracing` to the `spec` of the selected `LLMInferenceService` or its

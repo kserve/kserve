@@ -17,16 +17,25 @@ limitations under the License.
 package llmisvc
 
 import (
+	"context"
+	"fmt"
+	"reflect"
+	"slices"
+	"sync/atomic"
+
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	resourcev1 "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
 	igwapi "sigs.k8s.io/gateway-api-inference-extension/api/v1"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 	disaggregatedsetv1 "sigs.k8s.io/lws/api/disaggregatedset/v1"
@@ -37,13 +46,16 @@ import (
 	igwapiv1alpha2 "github.com/kserve/kserve/pkg/apis/gie/v1alpha2pool"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
+	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/constants"
 	"github.com/kserve/kserve/pkg/utils"
 )
 
-func NewCacheOptions() cache.Options {
+// NewCacheOptions uses the discovery results from NewClientOptions to configure
+// filters without requiring optional CRDs to be installed.
+func NewCacheOptions(clientOpts client.Options) cache.Options {
 	selector, _ := metav1.LabelSelectorAsSelector(&ChildResourcesLabelSelector)
-	return cache.Options{
+	opts := cache.Options{
 		ReaderFailOnMissingInformer: true,
 		ByObject: map[client.Object]cache.ByObject{
 			&corev1.Secret{}: {Label: selector},
@@ -53,10 +65,93 @@ func NewCacheOptions() cache.Options {
 				constants.KServeNamespace: {FieldSelector: fields.OneTermEqualSelector("metadata.name", constants.InferenceServiceConfigMapName)},
 			}},
 			&appsv1.Deployment{}:                     {Label: selector},
+			&appsv1.ReplicaSet{}:                     {Label: selector},
+			&appsv1.StatefulSet{}:                    {Label: selector},
 			&corev1.Pod{}:                            {Label: selector},
 			&autoscalingv2.HorizontalPodAutoscaler{}: {Label: selector},
 		},
 	}
+	for _, obj := range cachedMetricsOwnerKinds(clientOpts) {
+		opts.ByObject[obj] = cache.ByObject{Label: selector}
+	}
+	return opts
+}
+
+func cachedMetricsOwnerKinds(clientOpts client.Options) []client.Object {
+	kinds := []client.Object{&lwsapi.LeaderWorkerSet{}, &disaggregatedsetv1.DisaggregatedSet{}}
+	if clientOpts.Cache == nil {
+		return kinds
+	}
+	// controller-runtime resolves every ByObject kind at startup. Omit optional
+	// APIs that discovery in NewClientOptions marked as unavailable.
+	return slices.DeleteFunc(kinds, func(obj client.Object) bool {
+		return slices.ContainsFunc(clientOpts.Cache.DisableFor, func(disabled client.Object) bool {
+			return reflect.TypeOf(obj) == reflect.TypeOf(disabled)
+		})
+	})
+}
+
+func unavailableMetricsOwnerGVKs(clientOpts client.Options) map[schema.GroupVersionKind]struct{} {
+	if clientOpts.Cache == nil {
+		return nil
+	}
+	optionalOwners := []struct {
+		gvk schema.GroupVersionKind
+		obj client.Object
+	}{
+		{lwsapi.GroupVersion.WithKind("LeaderWorkerSet"), &lwsapi.LeaderWorkerSet{}},
+		{disaggregatedsetv1.GroupVersion.WithKind("DisaggregatedSet"), &disaggregatedsetv1.DisaggregatedSet{}},
+	}
+	var unavailable map[schema.GroupVersionKind]struct{}
+	for _, optional := range optionalOwners {
+		disabled := slices.ContainsFunc(clientOpts.Cache.DisableFor, func(disabled client.Object) bool {
+			return reflect.TypeOf(optional.obj) == reflect.TypeOf(disabled)
+		})
+		if !disabled {
+			continue
+		}
+		if unavailable == nil {
+			unavailable = make(map[schema.GroupVersionKind]struct{})
+		}
+		unavailable[optional.gvk] = struct{}{}
+	}
+	return unavailable
+}
+
+// NewManagerInfoMetricsCollector wires the collector to the manager cache and
+// keeps inventory health at zero until that cache has completed its initial sync.
+func NewManagerInfoMetricsCollector(mgr manager.Manager, clientOpts client.Options) (*InfoMetricsCollector, error) {
+	ready := &atomic.Bool{}
+	collector := newInfoMetricsCollector(mgr.GetCache(), unavailableMetricsOwnerGVKs(clientOpts), ready.Load)
+	err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
+		if mgr.GetCache().WaitForCacheSync(ctx) {
+			ready.Store(true)
+		}
+		return nil
+	}))
+	if err != nil {
+		return nil, fmt.Errorf("set up info metrics cache readiness runnable: %w", err)
+	}
+	return collector, nil
+}
+
+// SetupInfoMetricsCache starts the required informers on every manager replica,
+// independently of the reconciler's leader election.
+func SetupInfoMetricsCache(ctx context.Context, mgr manager.Manager, clientOpts client.Options) error {
+	c := mgr.GetCache()
+	for _, obj := range []client.Object{
+		&v1alpha2.LLMInferenceService{}, &corev1.Pod{}, &appsv1.Deployment{}, &appsv1.ReplicaSet{}, &appsv1.StatefulSet{},
+	} {
+		if _, err := c.GetInformer(ctx, obj, cache.BlockUntilSynced(false)); err != nil {
+			return fmt.Errorf("set up info metrics informer for %T: %w", obj, err)
+		}
+	}
+	for _, obj := range cachedMetricsOwnerKinds(clientOpts) {
+		if _, err := c.GetInformer(ctx, obj, cache.BlockUntilSynced(false)); err != nil && !meta.IsNoMatchError(err) {
+			return fmt.Errorf("set up info metrics informer for %T: %w", obj, err)
+		}
+	}
+	return nil
 }
 
 // NewClientOptions makes lookup-only resources explicit. Their reads must not
