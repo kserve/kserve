@@ -224,3 +224,28 @@ async def test_model_server_stop_unloads_models_when_server_stop_fails():
     server.stop(signal.SIGTERM)
     await _wait_until(lambda: "model stopped" in events)
     assert events == ["model stopped"]
+
+
+@pytest.mark.asyncio
+async def test_model_server_stop_unloads_models_after_in_flight_loads(monkeypatch):
+    class SlowRepository(ModelRepository):
+        async def load(self, name):
+            await asyncio.sleep(0.2)
+            model = _RecordingModel(name, events)
+            self.update(model)
+            events.append("load finished")
+            return True
+
+    events = []
+    server = ModelServer(registered_models=SlowRepository())
+    monkeypatch.setattr(server, "grace_period", 5)
+    load = asyncio.create_task(server.model_repository_extension.load("slow-model"))
+    await asyncio.sleep(0.05)
+
+    server.stop(signal.SIGTERM)
+    await _wait_until(lambda: "model stopped" in events)
+    await load
+    # The model registered by the load in progress is stopped after it
+    # registers, not left running.
+    assert events == ["load finished", "model stopped"]
+    assert server.registered_models.get_model("slow-model") is None

@@ -238,3 +238,36 @@ async def test_retries_cancelled_while_waiting_do_not_load_later():
     assert registry.load_calls == 1
     assert registry.get_model("slow-model") is None
     assert model_repo_ext._model_locks == {}
+
+
+def test_get_models_is_a_snapshot_safe_during_registration():
+    # A load finishing in a worker thread registers its model while readers
+    # such as the model listing are iterating the registry.
+    registry = ModelRepository()
+    registry.update(DummyModel("a"))
+    snapshot = registry.get_models()
+    registry.update(DummyModel("b"))
+    assert list(snapshot) == ["a"]
+
+
+@pytest.mark.asyncio
+async def test_drain_loads_waits_for_loads_in_progress():
+    registry = SlowLoadingModelRepository()
+    model_repo_ext = ModelRepositoryExtension(model_registry=registry)
+    load = asyncio.create_task(model_repo_ext.load("slow-model"))
+    await asyncio.sleep(0.1)
+    await model_repo_ext.drain_loads(timeout=5)
+    assert load.done()
+    assert registry.get_model("slow-model").ready
+
+
+@pytest.mark.asyncio
+async def test_drain_loads_gives_up_after_the_timeout():
+    registry = SlowLoadingModelRepository()
+    model_repo_ext = ModelRepositoryExtension(model_registry=registry)
+    load = asyncio.create_task(model_repo_ext.load("slow-model"))
+    await asyncio.sleep(0.1)
+    start = time.monotonic()
+    await model_repo_ext.drain_loads(timeout=0.05)
+    assert time.monotonic() - start < SlowLoadingModelRepository.LOAD_SECONDS / 2
+    await load

@@ -47,7 +47,10 @@ class ModelRepository:
         return self.models.get(name, None)
 
     def get_models(self) -> Dict[str, BaseKServeModel]:
-        return self.models
+        # Return a snapshot: a load finishing in a worker thread can register a
+        # model while the caller is iterating, which would raise
+        # "dictionary changed size during iteration".
+        return dict(self.models)
 
     async def is_model_ready(self, name: str):
         model = self.get_model(name)

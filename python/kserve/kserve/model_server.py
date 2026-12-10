@@ -443,6 +443,11 @@ class ModelServer:
                 # Unload only after the servers have drained, so in-flight
                 # requests don't run against a stopped model or engine. Unload
                 # even if a server failed to stop.
+                # A load still running would register its model after the
+                # unload below, leaving a model that never gets stopped.
+                await self.model_repository_extension.drain_loads(
+                    timeout=self.grace_period
+                )
                 for model_name in list(self.registered_models.get_models().keys()):
                     self.registered_models.unload(model_name)
 

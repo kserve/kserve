@@ -141,6 +141,16 @@ class ModelRepositoryExtension:
             # was never retrieved"; the caller that awaited it already got it.
             load.exception()
 
+    async def drain_loads(self, timeout: Optional[float] = None) -> None:
+        """Wait for the loads in progress to finish, for at most ``timeout``
+        seconds. Used on shutdown so a model that finishes loading after the
+        servers stop is registered, and can then be unloaded, rather than
+        registered after the cleanup has already run.
+        """
+        pending = list(self._loads)
+        if pending:
+            await asyncio.wait(pending, timeout=timeout)
+
     async def _load_and_check(self, model_name: str) -> None:
         await self._load(model_name)
         if not await self._model_registry.is_model_ready(model_name):
