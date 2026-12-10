@@ -49,6 +49,7 @@ const (
 	InvalidWorkerSpecTensorParallelSizeValueError       = "the WorkerSpec.TensorParallelSize cannot be less than 1(%s)"
 	InvalidMultiNodeSpecError                           = "the %s %s is invalid: %s"
 	DisallowedMultipleContainersInWorkerSpecError       = "setting multiple containers in workerSpec is not allowed"
+	DisallowedEmptyContainersInWorkerSpecError          = "workerSpec must define at least one container"
 	DisallowedRemovingWorkerSpecFromServingRuntimeError = "removing workerSpec where it already exists is not allowed"
 	DisallowedWorkerSpecPipelineParallelSizeEnvError    = "setting PIPELINE_PARALLEL_SIZE in environment variables is not allowed"
 	DisallowedWorkerSpecTensorParallelSizeEnvError      = "setting TENSOR_PARALLEL_SIZE in environment variables is not allowed"
@@ -215,6 +216,10 @@ func validateMultiNodeSpec(newSpec *v1alpha1.ServingRuntimeSpec, existingSpec *v
 	}
 
 	if newSpec.WorkerSpec != nil {
+		if len(newSpec.WorkerSpec.Containers) == 0 {
+			return errors.New(DisallowedEmptyContainersInWorkerSpecError)
+		}
+
 		if len(newSpec.WorkerSpec.Containers) > 1 {
 			return errors.New(DisallowedMultipleContainersInWorkerSpecError)
 		}
