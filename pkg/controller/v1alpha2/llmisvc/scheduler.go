@@ -1647,6 +1647,10 @@ var deprecatedModelServerMetricFlagNames = map[string]bool{
 // must be supplied via the metrics-data-source plugin parameters.
 var metricsDataSourceMinVersion = semver.New("0.10.0")
 
+// eppMaxRequestBodySizeMinVersion is the first llm-d-router version that
+// defines --max-request-body-size; older EPPs exit on the unknown flag.
+var eppMaxRequestBodySizeMinVersion = semver.New("1.1.0")
+
 // hasDeprecatedMetricFlags reports whether any container in the pod spec
 // carries one of the 5 deprecated metric CLI flags, without modifying args.
 func hasDeprecatedMetricFlags(d *appsv1.Deployment) bool {
@@ -1668,6 +1672,8 @@ func hasDeprecatedMetricFlags(d *appsv1.Deployment) bool {
 // It reads the app.kubernetes.io/version annotation from the Deployment's pod
 // template; if the version is < 0.7.0 (or absent, which defaults to 0.0.0),
 // all migrations are skipped because the v0.6 binary would reject new names.
+// The preset renders --max-request-body-size for every version, so it is
+// dropped below v1.1.0 before that check.
 //
 // Deprecated metric flag extraction (extractDeprecatedMetricFlags) and
 // core-metrics-extractor injection (withCoreMetricsExtractorPlugin) are only
@@ -1707,6 +1713,9 @@ func schedulerTransform(ctx context.Context, d *appsv1.Deployment, llmSvc *v1alp
 	v, err := semver.NewVersion(version)
 	if err != nil {
 		return fmt.Errorf("failed to parse version %q: %w", version, err)
+	}
+	if v.LessThan(*eppMaxRequestBodySizeMinVersion) {
+		dropEPPMaxRequestBodySizeFlag(d)
 	}
 	if v.Compare(*semver.New("0.7.0")) < 0 {
 		return nil
@@ -2514,6 +2523,22 @@ func extractModelServerMetricsFlags(ctx context.Context, d *appsv1.Deployment) m
 		delete(params, modelServerMetricsPortFlag)
 	}
 	return params
+}
+
+// dropEPPMaxRequestBodySizeFlag removes --max-request-body-size from the
+// scheduler container's Command and Args.
+func dropEPPMaxRequestBodySizeFlag(d *appsv1.Deployment) {
+	c := utils.GetContainerWithName(&d.Spec.Template.Spec, mainContainerName)
+	if c == nil {
+		return
+	}
+	names := map[string]bool{"max-request-body-size": true}
+	if filtered, extracted := filterArgs(c.Command, names); len(extracted) > 0 {
+		c.Command = filtered
+	}
+	if filtered, extracted := filterArgs(c.Args, names); len(extracted) > 0 {
+		c.Args = filtered
+	}
 }
 
 // filterArgs removes matching flags from args and returns their values.

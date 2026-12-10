@@ -1938,6 +1938,70 @@ plugins:
 	}
 }
 
+func TestSchedulerTransformMaxRequestBodySizeFlag(t *testing.T) {
+	sidecar := corev1.Container{Name: "sidecar", Args: []string{"--max-request-body-size=1"}}
+	presetCommand := []string{"/app/epp", "--pool-name", "p", "--max-request-body-size=0"}
+	strippedCommand := []string{"/app/epp", "--pool-name", "p"}
+
+	tests := []struct {
+		name    string
+		version string
+		main    corev1.Container
+		want    corev1.Container
+	}{
+		{
+			name:    "drops the flag below v1.1.0",
+			version: "1.0.0",
+			main:    corev1.Container{Name: "main", Command: presetCommand},
+			want:    corev1.Container{Name: "main", Command: strippedCommand},
+		},
+		{
+			name:    "drops the flag and its value from args",
+			version: "1.0.0",
+			main:    corev1.Container{Name: "main", Command: []string{"/app/epp"}, Args: []string{"--max-request-body-size", "64Mi", "--zap-encoder", "json"}},
+			want:    corev1.Container{Name: "main", Command: []string{"/app/epp"}, Args: []string{"--zap-encoder", "json"}},
+		},
+		{
+			name:    "drops the flag below the versions that get migrations",
+			version: "0.6.0",
+			main:    corev1.Container{Name: "main", Command: presetCommand},
+			want:    corev1.Container{Name: "main", Command: strippedCommand},
+		},
+		{
+			name:    "drops the flag without a version annotation",
+			version: "",
+			main:    corev1.Container{Name: "main", Command: presetCommand},
+			want:    corev1.Container{Name: "main", Command: strippedCommand},
+		},
+		{
+			name:    "keeps the flag from v1.1.0",
+			version: "1.1.0",
+			main:    corev1.Container{Name: "main", Command: presetCommand},
+			want:    corev1.Container{Name: "main", Command: presetCommand},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d := &appsv1.Deployment{
+				Spec: appsv1.DeploymentSpec{
+					Template: corev1.PodTemplateSpec{
+						ObjectMeta: metav1.ObjectMeta{
+							Annotations: map[string]string{"app.kubernetes.io/version": tt.version},
+						},
+						Spec: corev1.PodSpec{
+							Containers: []corev1.Container{*tt.main.DeepCopy(), *sidecar.DeepCopy()},
+						},
+					},
+				},
+			}
+
+			require.NoError(t, schedulerTransform(t.Context(), d, &v1alpha2.LLMInferenceService{}, false))
+			assert.Equal(t, []corev1.Container{tt.want, sidecar}, d.Spec.Template.Spec.Containers)
+		})
+	}
+}
+
 // TestSchedulerTransformMigratesLLMDAPIVersion verifies the version-gated
 // (>=0.9.0) EndpointPickerConfig apiVersion rewrite in isolation:
 //   - 0.9.0: inference.networking.x-k8s.io/v1alpha1 -> llm-d.ai/v1alpha1

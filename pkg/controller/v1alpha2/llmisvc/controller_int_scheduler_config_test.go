@@ -266,6 +266,9 @@ plugins:
 				return envTest.Get(ctx, deploymentKey, deployment)
 			}).WithContext(ctx).Should(Succeed())
 			oldImage := deployment.Spec.Template.Spec.Containers[0].Image
+			oldMain := schedulerMainContainer(deployment)
+			Expect(slices.Concat(oldMain.Command, oldMain.Args)).NotTo(ContainElement(HavePrefix("--max-request-body-size")),
+				"llm-d-router v1.0.0 exits on the unknown flag")
 
 			Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
 				current := &v1alpha2.LLMInferenceService{}
@@ -318,6 +321,8 @@ plugins:
 				current := &appsv1.Deployment{}
 				g.Expect(envTest.Get(ctx, deploymentKey, current)).To(Succeed())
 				g.Expect(current.Spec.Template.Spec.Containers[0].Image).To(Equal("ghcr.io/llm-d/llm-d-router-endpoint-picker:v1.1.0"))
+				main := schedulerMainContainer(current)
+				g.Expect(slices.Concat(main.Command, main.Args)).To(ContainElement("--max-request-body-size=0"))
 			}).WithContext(ctx).Should(Succeed())
 		})
 	})
