@@ -254,7 +254,7 @@ def _pinned_bucket(mock_client, download_side_effect):
 
 
 def _write(content):
-    def _download(path):
+    def _download(path, **kwargs):
         with open(path, "w") as f:
             f.write(content)
 
@@ -275,6 +275,7 @@ def test_gcs_generation_downloads_exact_object(mock_client, tmp_path):
         "nested/model.bin", generation=9007199254740993
     )
     mock_blob.download_to_filename.assert_called_once()
+    assert mock_blob.download_to_filename.call_args.kwargs == {"checksum": "crc32c"}
     # No listing: the exact object is read directly.
     mock_bucket.list_blobs.assert_not_called()
     assert sorted(p.name for p in tmp_path.iterdir()) == ["model.bin"]
@@ -314,7 +315,7 @@ def test_gcs_generation_errors_do_not_fall_back(mock_client, tmp_path, error):
 def test_gcs_generation_failed_download_leaves_no_partial_file(mock_client, tmp_path):
     (tmp_path / "model.bin").write_text("previous local model")
 
-    def _partial_then_fail(path):
+    def _partial_then_fail(path, **kwargs):
         with open(path, "w") as f:
             f.write("partial")
         raise Exception("checksum mismatch")

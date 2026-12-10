@@ -1367,7 +1367,8 @@ class Storage(object):
                 dest_path,
             )
             try:
-                blob.download_to_filename(staging_path)
+                # CRC32C, not the default MD5: composite objects have no MD5.
+                blob.download_to_filename(staging_path, checksum="crc32c")
             except (
                 api_exceptions.Forbidden,
                 api_exceptions.NotFound,

@@ -244,3 +244,22 @@ def test_pinned_zip_download_and_extraction(gcs_transport, tmp_path):
     assert len(gcs_transport.requests) == 1
     assert (tmp_path / "model.bin").read_bytes() == RETAINED
     assert sorted(p.name for p in tmp_path.iterdir()) == ["model.bin"]
+
+
+def test_pinned_composite_object_checksum_failure(gcs_transport, tmp_path):
+    # Composite objects carry only a CRC32C hash, no MD5.
+    def handle(path, query):
+        status, body, headers = pinned_handler(corrupt=True)(path, query)
+        headers["X-Goog-Hash"] = headers["X-Goog-Hash"].split(",")[0]
+        return status, body, headers
+
+    gcs_transport.handler = handle
+    destination = tmp_path / "model.bin"
+    destination.write_bytes(PREVIOUS)
+
+    with pytest.raises(Exception) as exc_info:
+        Storage._download_gcs(URI, str(tmp_path), generation=GENERATION)
+
+    assert type(exc_info.value).__name__ == "DataCorruption"
+    assert destination.read_bytes() == PREVIOUS
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["model.bin"]
