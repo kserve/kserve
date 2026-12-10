@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import asyncio
+import pickle
 import time
 
 import pytest
@@ -271,3 +272,25 @@ async def test_drain_loads_gives_up_after_the_timeout():
     await model_repo_ext.drain_loads(timeout=0.05)
     assert time.monotonic() - start < SlowLoadingModelRepository.LOAD_SECONDS / 2
     await load
+
+
+@pytest.mark.asyncio
+async def test_extension_can_be_pickled_while_a_load_is_in_flight():
+    # A multi-worker REST server pickles the extension when it starts a
+    # replacement worker; a load running at that moment must not break it.
+    registry = SlowLoadingModelRepository()
+    model_repo_ext = ModelRepositoryExtension(model_registry=registry)
+    registry.update(DummyModel("other-model"))
+    load = asyncio.create_task(model_repo_ext.load("slow-model"))
+    await asyncio.sleep(0.1)
+
+    copy = pickle.loads(pickle.dumps(model_repo_ext))
+
+    # The copy keeps the registry but not the tasks and locks of this process.
+    assert copy._model_registry.get_model("other-model") is not None
+    assert copy._loads == set()
+    assert copy._model_locks == {}
+    await load
+    # The original is unaffected.
+    assert model_repo_ext._model_locks == {}
+    await copy.load("slow-model")

@@ -249,3 +249,46 @@ async def test_model_server_stop_unloads_models_after_in_flight_loads(monkeypatc
     # registers, not left running.
     assert events == ["load finished", "model stopped"]
     assert server.registered_models.get_model("slow-model") is None
+
+
+@pytest.mark.asyncio
+async def test_serve_waits_for_the_shutdown_task_to_finish():
+    class SlowRepository(ModelRepository):
+        async def load(self, name):
+            await asyncio.sleep(0.2)
+            self.update(_RecordingModel(name, events))
+            events.append("load finished")
+            return True
+
+    events = []
+    server = ModelServer(registered_models=SlowRepository())
+    load = asyncio.create_task(server.model_repository_extension.load("slow-model"))
+    await asyncio.sleep(0.05)
+
+    async def stopped_server():
+        return None
+
+    # The servers have already stopped when the shutdown task is still waiting
+    # for the load; asyncio.run would cancel it as soon as _serve returned.
+    server.servers = [stopped_server()]
+    server.stop(signal.SIGTERM)
+    await server._serve()
+
+    assert events == ["load finished", "model stopped"]
+    assert load.done()
+    assert server.registered_models.get_model("slow-model") is None
+
+
+@pytest.mark.asyncio
+async def test_model_server_stop_runs_shutdown_once():
+    events = []
+    drain = asyncio.Event()
+    server = ModelServer(registered_models=ModelRepository())
+    server._grpc_server = _DrainingServer(events, drain)
+
+    server.stop(signal.SIGTERM)
+    server.stop(signal.SIGINT)
+    await asyncio.sleep(0.05)
+    drain.set()
+    await asyncio.sleep(0.05)
+    assert events == ["drain started", "drain finished"]

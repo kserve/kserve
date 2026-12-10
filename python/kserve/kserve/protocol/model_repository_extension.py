@@ -67,6 +67,15 @@ class ModelRepositoryExtension:
         if entry.users == 0:
             del self._model_locks[model_name]
 
+    def __getstate__(self):
+        # A multi-worker REST server pickles the extension to start a
+        # replacement worker. The tasks and locks belong to the event loop of
+        # this process and can't be pickled, and a new worker starts with none.
+        state = self.__dict__.copy()
+        state["_loads"] = set()
+        state["_model_locks"] = {}
+        return state
+
     @contextlib.asynccontextmanager
     async def _model_lock(self, model_name: str) -> AsyncIterator[None]:
         entry = await self._acquire_model_lock(model_name)
