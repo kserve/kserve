@@ -37,6 +37,58 @@ func TestCustomPredictorValidation(t *testing.T) {
 		spec    PredictorSpec
 		matcher types.GomegaMatcher
 	}{
+		"InvalidProtocolOnPredictorBehindSidecar": {
+			spec: PredictorSpec{
+				PodSpec: PodSpec{
+					Containers: []corev1.Container{
+						{
+							Name:  "metrics-sidecar",
+							Image: "kserve/metrics-sidecar:1.0",
+						},
+						{
+							Name:  constants.InferenceServiceContainerName,
+							Image: "kserve/testImage:1.0",
+							Env: []corev1.EnvVar{
+								{
+									Name:  constants.CustomSpecProtocolEnvVarKey,
+									Value: "v3",
+								},
+							},
+						},
+					},
+				},
+			},
+			matcher: gomega.MatchError(gomega.ContainSubstring("v3")),
+		},
+		"InvalidProtocolOnSidecarIsIgnored": {
+			spec: PredictorSpec{
+				PodSpec: PodSpec{
+					Containers: []corev1.Container{
+						{
+							Name:  "metrics-sidecar",
+							Image: "kserve/metrics-sidecar:1.0",
+							Env: []corev1.EnvVar{
+								{
+									Name:  constants.CustomSpecProtocolEnvVarKey,
+									Value: "v3",
+								},
+							},
+						},
+						{
+							Name:  constants.InferenceServiceContainerName,
+							Image: "kserve/testImage:1.0",
+							Env: []corev1.EnvVar{
+								{
+									Name:  constants.CustomSpecProtocolEnvVarKey,
+									Value: string(constants.ProtocolV2),
+								},
+							},
+						},
+					},
+				},
+			},
+			matcher: gomega.BeNil(),
+		},
 		"ValidProtocolV1": {
 			spec: PredictorSpec{
 				ComponentExtensionSpec: ComponentExtensionSpec{
@@ -478,6 +530,29 @@ func TestCustomPredictorGetProtocol(t *testing.T) {
 		spec    PredictorSpec
 		matcher types.GomegaMatcher
 	}{
+		"Sidecar before the predictor container": {
+			spec: PredictorSpec{
+				PodSpec: PodSpec{
+					Containers: []corev1.Container{
+						{
+							Name:  "metrics-sidecar",
+							Image: "kserve/metrics-sidecar:1.0",
+						},
+						{
+							Name:  constants.InferenceServiceContainerName,
+							Image: "kserve/testImage:1.0",
+							Env: []corev1.EnvVar{
+								{
+									Name:  constants.CustomSpecProtocolEnvVarKey,
+									Value: string(constants.ProtocolV2),
+								},
+							},
+						},
+					},
+				},
+			},
+			matcher: gomega.Equal(constants.ProtocolV2),
+		},
 		"Default protocol": {
 			spec: PredictorSpec{
 				PodSpec: PodSpec{
