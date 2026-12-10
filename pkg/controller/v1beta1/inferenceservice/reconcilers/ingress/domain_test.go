@@ -141,6 +141,19 @@ func TestGenerateDomainName(t *testing.T) {
 			want: "t-44e43bb2-predictor-this-is-a-long-project-name-with-40-characters.example.com",
 		},
 		{
+			name: "trailing dot is allowed when ingress creation is disabled",
+			args: args{
+				name: "model",
+				obj:  obj,
+				ingressConfig: &v1beta1.IngressConfig{
+					IngressDomain:          "example.com.",
+					DomainTemplate:         v1beta1.DefaultDomainTemplate,
+					DisableIngressCreation: true,
+				},
+			},
+			want: "model-test.example.com.",
+		},
+		{
 			name: "label longer than 63 characters is rejected when ingress creation is enabled",
 			args: args{
 				name: "t-44e43bb2",

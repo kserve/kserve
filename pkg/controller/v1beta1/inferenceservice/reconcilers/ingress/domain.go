@@ -61,7 +61,8 @@ func GenerateDomainName(name string, obj metav1.ObjectMeta, ingressConfig *v1bet
 	if ingressConfig.DisableIngressCreation {
 		// No Ingress or HTTPRoute is created for this host, so the 63-character label limit
 		// does not apply, but it still goes into status.url and has to parse as a URL host.
-		if errs := validation.IsDNS1123Subdomain(domainName); len(errs) > 0 {
+		// One trailing dot is trimmed, as IsFullyQualifiedDomainName does.
+		if errs := validation.IsDNS1123Subdomain(strings.TrimSuffix(domainName, ".")); len(errs) > 0 {
 			return "", fmt.Errorf("invalid domain name %q: %s", domainName, strings.Join(errs, "; "))
 		}
 	} else if urlErrs := validation.IsFullyQualifiedDomainName(field.NewPath("url"), domainName); urlErrs != nil {
