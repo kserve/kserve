@@ -31,7 +31,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"knative.dev/pkg/kmeta"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	igwapi "sigs.k8s.io/gateway-api-inference-extension/api/v1"
+	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 	leaderworkerset "sigs.k8s.io/lws/api/leaderworkerset/v1"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
@@ -209,6 +211,79 @@ var _ = Describe("LLMInferenceService Stop Feature", func() {
 			}).WithContext(ctx).Should(Succeed(), "HTTPRoute should be deleted when service is stopped")
 		})
 
+		It("should clear status.url on stop and restore it on restart", func(ctx SpecContext) {
+			// given - a service whose managed route is reachable through a Gateway address
+			testNs := NewTestNamespace(ctx, envTest)
+			gw := Gateway("stop-url-gw",
+				InNamespace[*gwapiv1.Gateway](testNs.Name),
+				WithListener(gwapiv1.HTTPProtocolType),
+			)
+			Expect(envTest.Client.Create(ctx, gw)).To(Succeed())
+			ensureGatewayReady(ctx, envTest.Client, gw)
+			setGatewayStatusAddresses(ctx, envTest.Client, gw, "203.0.113.90")
+
+			llmSvc := LLMInferenceService("test-llm-stop-url",
+				InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
+				WithModelURI("hf://facebook/opt-125m"),
+				WithManagedRoute(),
+				WithGatewayRefs(LLMGatewayRef(gw.Name, testNs.Name)),
+			)
+			Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
+			defer func() {
+				testNs.DeleteAndWait(ctx, llmSvc)
+			}()
+
+			var urlBeforeStop string
+			Eventually(func(g Gomega, ctx context.Context) {
+				current := &v1alpha2.LLMInferenceService{}
+				g.Expect(envTest.Get(ctx, client.ObjectKeyFromObject(llmSvc), current)).To(Succeed())
+				g.Expect(current.Status.URL).ToNot(BeNil())
+				urlBeforeStop = current.Status.URL.String()
+			}).WithContext(ctx).Should(Succeed())
+
+			setStopped := func(stopped bool) {
+				GinkgoHelper()
+				Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+					_, errUpdate := ctrl.CreateOrUpdate(ctx, envTest.Client, llmSvc, func() error {
+						if !stopped {
+							delete(llmSvc.Annotations, constants.StopAnnotationKey)
+							return nil
+						}
+						if llmSvc.Annotations == nil {
+							llmSvc.Annotations = make(map[string]string)
+						}
+						llmSvc.Annotations[constants.StopAnnotationKey] = "true"
+						return nil
+					})
+					return errUpdate
+				})).To(Succeed())
+			}
+
+			// when
+			setStopped(true)
+
+			// then - the route is gone, so nothing serves the URL any more
+			Eventually(func(g Gomega, ctx context.Context) {
+				routes, errList := managedRoutes(ctx, llmSvc)
+				g.Expect(errList).ToNot(HaveOccurred())
+				g.Expect(routes).To(BeEmpty())
+				current := &v1alpha2.LLMInferenceService{}
+				g.Expect(envTest.Get(ctx, client.ObjectKeyFromObject(llmSvc), current)).To(Succeed())
+				g.Expect(current.Status.URL).To(BeNil(), "a stopped service must not advertise the URL of its deleted HTTPRoute")
+			}).WithContext(ctx).Should(Succeed())
+
+			// when
+			setStopped(false)
+
+			// then - discovery fills it in again, without any saved copy
+			Eventually(func(g Gomega, ctx context.Context) {
+				current := &v1alpha2.LLMInferenceService{}
+				g.Expect(envTest.Get(ctx, client.ObjectKeyFromObject(llmSvc), current)).To(Succeed())
+				g.Expect(current.Status.URL).ToNot(BeNil())
+				g.Expect(current.Status.URL.String()).To(Equal(urlBeforeStop))
+			}).WithContext(ctx).Should(Succeed())
+		})
+
 		It("should delete scheduler resources when stop annotation is set", func(ctx SpecContext) {
 			// given
 			svcName := "test-llm-stop-scheduler"
@@ -242,12 +317,13 @@ var _ = Describe("LLMInferenceService Stop Feature", func() {
 			ensureRouterManagedResourcesAreReady(ctx, envTest.Client, llmSvc)
 
 			// then - verify scheduler deployment is created
+			schedulerDeploymentKey := types.NamespacedName{
+				Name:      kmeta.ChildName(svcName, "-kserve-router-scheduler"),
+				Namespace: nsName,
+			}
 			schedulerDeployment := &appsv1.Deployment{}
 			Eventually(func(g Gomega, ctx context.Context) error {
-				return envTest.Get(ctx, types.NamespacedName{
-					Name:      kmeta.ChildName(svcName, "-kserve-router-scheduler"),
-					Namespace: nsName,
-				}, schedulerDeployment)
+				return envTest.Get(ctx, schedulerDeploymentKey, schedulerDeployment)
 			}).WithContext(ctx).Should(Succeed())
 
 			// verify scheduler service is created
@@ -301,10 +377,7 @@ var _ = Describe("LLMInferenceService Stop Feature", func() {
 
 			// then - verify scheduler deployment is deleted
 			Eventually(func(g Gomega, ctx context.Context) bool {
-				err := envTest.Get(ctx, types.NamespacedName{
-					Name:      svcName + "-epp",
-					Namespace: nsName,
-				}, schedulerDeployment)
+				err := envTest.Get(ctx, schedulerDeploymentKey, schedulerDeployment)
 				return err != nil && errors.IsNotFound(err)
 			}).WithContext(ctx).Should(BeTrue(), "scheduler deployment should be deleted when service is stopped")
 
@@ -1008,12 +1081,13 @@ var _ = Describe("LLMInferenceService Stop Feature", func() {
 			ensureRouterManagedResourcesAreReady(ctx, envTest.Client, llmSvc)
 
 			// then - verify scheduler deployment is created
+			schedulerDeploymentKey := types.NamespacedName{
+				Name:      kmeta.ChildName(svcName, "-kserve-router-scheduler"),
+				Namespace: nsName,
+			}
 			schedulerDeployment := &appsv1.Deployment{}
 			Eventually(func(g Gomega, ctx context.Context) error {
-				return envTest.Get(ctx, types.NamespacedName{
-					Name:      svcName + "-kserve-router-scheduler",
-					Namespace: nsName,
-				}, schedulerDeployment)
+				return envTest.Get(ctx, schedulerDeploymentKey, schedulerDeployment)
 			}).WithContext(ctx).Should(Succeed())
 
 			// verify InferencePool is created
@@ -1028,7 +1102,7 @@ var _ = Describe("LLMInferenceService Stop Feature", func() {
 			// when - Delete the LLMInferenceServiceConfig before stopping
 			Expect(envTest.Client.Delete(ctx, schedulerConfig)).To(Succeed())
 
-			// when - Set stop annotation (config is now missing)
+			// when - Set stop annotation (the config is terminating, its finalizer still holds it)
 			errRetry := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 				_, errUpdate := ctrl.CreateOrUpdate(ctx, envTest.Client, llmSvc, func() error {
 					if llmSvc.Annotations == nil {
@@ -1058,10 +1132,7 @@ var _ = Describe("LLMInferenceService Stop Feature", func() {
 
 			// verify scheduler deployment is deleted
 			Eventually(func(g Gomega, ctx context.Context) bool {
-				err := envTest.Get(ctx, types.NamespacedName{
-					Name:      svcName + "-epp",
-					Namespace: nsName,
-				}, schedulerDeployment)
+				err := envTest.Get(ctx, schedulerDeploymentKey, schedulerDeployment)
 				return err != nil && errors.IsNotFound(err)
 			}).WithContext(ctx).Should(BeTrue(), "scheduler deployment should be deleted when stopped with missing config")
 

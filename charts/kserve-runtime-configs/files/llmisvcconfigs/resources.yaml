@@ -14,7 +14,7 @@ spec:
   template:
     containers:
     - image: ghcr.io/llm-d-incubation/kv-cache-evictor@sha256:3a3d2458d89fc40392b47b6e209c60932311c92933d8682505073dcd29b4e499
-      imagePullPolicy: Always
+      imagePullPolicy: IfNotPresent
       name: pvc-evictor
       resources:
         limits:
@@ -397,7 +397,7 @@ spec:
   template:
     containers:
     - image: ghcr.io/llm-d-incubation/kv-cache-evictor@sha256:3a3d2458d89fc40392b47b6e209c60932311c92933d8682505073dcd29b4e499
-      imagePullPolicy: Always
+      imagePullPolicy: IfNotPresent
       name: pvc-evictor
       resources:
         limits:
@@ -1110,7 +1110,7 @@ spec:
   template:
     containers:
     - image: ghcr.io/llm-d-incubation/kv-cache-evictor@sha256:3a3d2458d89fc40392b47b6e209c60932311c92933d8682505073dcd29b4e499
-      imagePullPolicy: Always
+      imagePullPolicy: IfNotPresent
       name: pvc-evictor
       resources:
         limits:
@@ -4374,7 +4374,7 @@ spec:
   template:
     containers:
     - image: ghcr.io/llm-d-incubation/kv-cache-evictor@sha256:3a3d2458d89fc40392b47b6e209c60932311c92933d8682505073dcd29b4e499
-      imagePullPolicy: Always
+      imagePullPolicy: IfNotPresent
       name: pvc-evictor
       resources:
         limits:
@@ -4706,7 +4706,7 @@ spec:
               value: /tmp/hf
             - name: DO_NOT_TRACK
               value: "1"
-            image: docker.io/vllm/vllm-openai-cpu:v0.23.0@sha256:89e1fbe829038b1a560601990c8ec89625c622a969fcbc8f10ce48b6139795be
+            image: docker.io/vllm/vllm-openai-cpu:v0.31.0
             imagePullPolicy: IfNotPresent
             name: main
             ports:
@@ -4782,7 +4782,7 @@ spec:
   template:
     containers:
     - image: ghcr.io/llm-d-incubation/kv-cache-evictor@sha256:3a3d2458d89fc40392b47b6e209c60932311c92933d8682505073dcd29b4e499
-      imagePullPolicy: Always
+      imagePullPolicy: IfNotPresent
       name: pvc-evictor
       resources:
         limits:

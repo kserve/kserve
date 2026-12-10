@@ -98,7 +98,7 @@ func TestPresetFiles(t *testing.T) {
 								},
 								{
 									Name:         "tls-certs",
-									VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "test-llm-preset-kserve-self-signed-certs"}},
+									VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "test-llm-preset-kserve-self-signed-certs"}}, //nolint:gosec // G101: fake test credential
 								},
 							},
 							InitContainers: []corev1.Container{
@@ -336,7 +336,7 @@ func TestPresetFiles(t *testing.T) {
 								},
 								{
 									Name:         "tls-certs",
-									VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "test-llm-preset-kserve-self-signed-certs"}},
+									VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "test-llm-preset-kserve-self-signed-certs"}}, //nolint:gosec // G101: fake test credential
 								},
 							},
 							TerminationGracePeriodSeconds: ptr.To(int64(60)),
@@ -476,7 +476,7 @@ func TestPresetFiles(t *testing.T) {
 								},
 								{
 									Name:         "tls-certs",
-									VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "test-llm-preset-kserve-self-signed-certs"}},
+									VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "test-llm-preset-kserve-self-signed-certs"}}, //nolint:gosec // G101: fake test credential
 								},
 							},
 							Containers: []corev1.Container{
@@ -1023,7 +1023,7 @@ func addExpectedPVCEvictorContainer(podSpec *corev1.PodSpec) {
 	evictor := corev1.Container{
 		Name:            "pvc-evictor",
 		Image:           "ghcr.io/llm-d-incubation/kv-cache-evictor@sha256:3a3d2458d89fc40392b47b6e209c60932311c92933d8682505073dcd29b4e499",
-		ImagePullPolicy: corev1.PullAlways,
+		ImagePullPolicy: corev1.PullIfNotPresent,
 		Resources: corev1.ResourceRequirements{
 			Requests: corev1.ResourceList{
 				corev1.ResourceCPU:    resource.MustParse("1"),

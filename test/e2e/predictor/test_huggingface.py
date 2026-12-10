@@ -373,6 +373,8 @@ async def test_huggingface_v1_fill_mask(test_namespace, rest_v1_client, network_
             args=[
                 "--model_id",
                 "bert-base-uncased",
+                "--backend",
+                "huggingface",
             ],
             resources=V1ResourceRequirements(
                 requests={"cpu": "1", "memory": "2Gi"},
