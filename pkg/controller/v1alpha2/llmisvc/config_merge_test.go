@@ -35,6 +35,7 @@ import (
 	"github.com/kserve/kserve/pkg/credentials"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -1625,6 +1626,79 @@ func TestMergeSpecsSchedulerEnvValueFromSourceOverride(t *testing.T) {
 				t.Errorf("env diff (-want +got):\n%s", diff)
 			}
 		})
+	}
+}
+
+// TestMergeSpecsEnvSourceOverrideKeepsSlot covers overrides that change an env
+// var's value source: the merged entry stays where the base declared it, so a
+// $(VAR) reference after it still resolves and env order does not change.
+func TestMergeSpecsEnvSourceOverrideKeepsSlot(t *testing.T) {
+	type spec = v1alpha2.LLMInferenceServiceSpec
+	secret := &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "s"}, Key: "k"}}
+	secretKeyOnly := &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{Key: "k2"}}
+	secretK2 := &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "s"}, Key: "k2"}}
+	configMap := &corev1.EnvVarSource{ConfigMapKeyRef: &corev1.ConfigMapKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "c"}, Key: "k"}}
+	b := func(value string, from *corev1.EnvVarSource) corev1.EnvVar {
+		return corev1.EnvVar{Name: "B", Value: value, ValueFrom: from}
+	}
+	a, c := corev1.EnvVar{Name: "A", Value: "a"}, corev1.EnvVar{Name: "C", Value: "$(B)"}
+
+	sources := []struct {
+		name                 string
+		base, override, want corev1.EnvVar
+	}{
+		{"empty to secret", b("", nil), b("", secret), b("", secret)},
+		{"value to secret", b("b", nil), b("", secret), b("", secret)},
+		{"secret to value", b("", secret), b("b", nil), b("b", nil)},
+		{"secret to configMap", b("", secret), b("", configMap), b("", configMap)},
+		{"same source keeps inherited fields", b("", secret), b("", secretKeyOnly), b("", secretK2)},
+		{"override without a source keeps the base", b("", secret), b("", nil), b("", secret)},
+		{"empty valueFrom keeps the base", b("", secret), b("", &corev1.EnvVarSource{}), b("", secret)},
+	}
+	templates := []struct {
+		name string
+		spec func(*corev1.PodSpec) spec
+	}{
+		{"template", func(p *corev1.PodSpec) spec { return spec{Template: p} }},
+		{"worker", func(p *corev1.PodSpec) spec { return spec{Worker: p} }},
+		{"prefill template", func(p *corev1.PodSpec) spec { return spec{Prefill: &v1alpha2.WorkloadSpec{Template: p}} }},
+		{"prefill worker", func(p *corev1.PodSpec) spec { return spec{Prefill: &v1alpha2.WorkloadSpec{Worker: p}} }},
+		{"scheduler", func(p *corev1.PodSpec) spec {
+			return spec{Router: &v1alpha2.RouterSpec{Scheduler: &v1alpha2.SchedulerSpec{Template: p}}}
+		}},
+		{"tokenizer", func(p *corev1.PodSpec) spec {
+			return spec{Router: &v1alpha2.RouterSpec{Scheduler: &v1alpha2.SchedulerSpec{Tokenizer: &v1alpha2.TokenizerSpec{Template: p}}}}
+		}},
+	}
+	pod := func(field string, env ...corev1.EnvVar) *corev1.PodSpec {
+		containers := []corev1.Container{{Name: "main", Env: env}}
+		if field == "initContainers" {
+			return &corev1.PodSpec{InitContainers: containers}
+		}
+		return &corev1.PodSpec{Containers: containers}
+	}
+
+	for _, tmpl := range templates {
+		for _, field := range []string{"containers", "initContainers"} {
+			for _, src := range sources {
+				t.Run(tmpl.name+"/"+field+"/"+src.name, func(t *testing.T) {
+					base := tmpl.spec(pod(field, a, src.base, c))
+					before := base.DeepCopy()
+
+					got, err := llmisvc.MergeSpecs(t.Context(), base, tmpl.spec(pod(field, src.override)))
+					if err != nil {
+						t.Fatalf("MergeSpecs() error = %v", err)
+					}
+
+					if diff := cmp.Diff(tmpl.spec(pod(field, a, src.want, c)), got, cmpopts.EquateEmpty()); diff != "" {
+						t.Errorf("merged spec (-want +got):\n%s", diff)
+					}
+					if diff := cmp.Diff(*before, base); diff != "" {
+						t.Errorf("MergeSpecs() changed its base argument (-before +after):\n%s", diff)
+					}
+				})
+			}
+		}
 	}
 }
 

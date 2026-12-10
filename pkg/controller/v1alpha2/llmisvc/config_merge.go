@@ -1637,9 +1637,10 @@ func mergeSpecs(ctx context.Context, base, override v1alpha2.LLMInferenceService
 	return finalSpec, nil
 }
 
-// replaceEnvOverrides removes a base EnvVar only when an override changes its
-// value source. Kubernetes strategic merge would otherwise combine, for example,
-// a base valueFrom with an override value, which is invalid for EnvVar.
+// replaceEnvOverrides clears the value source of a base EnvVar when an override
+// sets it from another kind of source. Kubernetes strategic merge would otherwise
+// combine, for example, a base valueFrom with an override value, which is invalid
+// for EnvVar.
 func replaceEnvOverrides(base, override *v1alpha2.LLMInferenceServiceSpec) {
 	if base == nil || override == nil {
 		return
@@ -1677,26 +1678,26 @@ func replaceContainerEnvOverrides(base, override []corev1.Container) {
 	for i := range override {
 		for j := range base {
 			if base[j].Name == override[i].Name {
-				names := replaceableEnvNames(base[j].Env, override[i].Env)
-				base[j].Env = removeEnvVarsByName(base[j].Env, names)
+				clearReplacedEnvSources(base[j].Env, override[i].Env)
 			}
 		}
 	}
 }
 
-func replaceableEnvNames(base, override []corev1.EnvVar) sets.Set[string] {
-	names := sets.New[string]()
+// clearReplacedEnvSources empties, in place, the source of each base entry the
+// override sets from another kind of source. The entry keeps its slot: env order
+// is part of the pod template, and a $(VAR) reference only sees earlier entries.
+func clearReplacedEnvSources(base, override []corev1.EnvVar) {
 	for _, value := range override {
-		if value.Value != "" || value.ValueFrom != nil {
-			for _, baseValue := range base {
-				if baseValue.Name == value.Name && !sameEnvValueSource(baseValue, value) {
-					names.Insert(value.Name)
-					break
-				}
+		if value.Value == "" && (value.ValueFrom == nil || *value.ValueFrom == (corev1.EnvVarSource{})) {
+			continue
+		}
+		for i := range base {
+			if base[i].Name == value.Name && !sameEnvValueSource(base[i], value) {
+				base[i].Value, base[i].ValueFrom = "", nil
 			}
 		}
 	}
-	return names
 }
 
 func sameEnvValueSource(a, b corev1.EnvVar) bool {
@@ -1720,19 +1721,6 @@ func envValueSourceName(source *corev1.EnvVarSource) string {
 	default:
 		return "unknown"
 	}
-}
-
-func removeEnvVarsByName(env []corev1.EnvVar, names sets.Set[string]) []corev1.EnvVar {
-	if len(env) == 0 {
-		return env
-	}
-	out := make([]corev1.EnvVar, 0, len(env))
-	for _, value := range env {
-		if !names.Has(value.Name) {
-			out = append(out, value)
-		}
-	}
-	return out
 }
 
 func isDefaultBackendRef(llmSvc *v1alpha2.LLMInferenceService, ref gwapiv1.BackendRef) bool {
