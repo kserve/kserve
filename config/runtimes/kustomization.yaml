@@ -17,6 +17,7 @@ resources:
 - kserve-autogluonserver.yaml
 - kserve-vllmserver.yaml
 - kserve-llm-sglang.yaml
+- kserve-llm-omni.yaml
 
 images:
   # SMS Only Runtimes
@@ -74,4 +75,4 @@ images:
   
 - name: vllmserver
   newName: vllm/vllm-openai
-  newTag: latest
+  newTag: v0.31.0

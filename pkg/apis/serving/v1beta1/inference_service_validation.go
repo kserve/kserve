@@ -95,42 +95,42 @@ func (v *InferenceServiceValidator) ValidateDelete(ctx context.Context, isvc *In
 }
 
 func validateInferenceService(isvc *InferenceService) (admission.Warnings, error) {
-	var allWarnings admission.Warnings
 	annotations := isvc.Annotations
 
 	if err := validateInferenceServiceName(isvc); err != nil {
-		return allWarnings, err
+		return nil, err
 	}
 
 	if err := validateTracing(isvc.Spec.Tracing); err != nil {
-		return allWarnings, err
+		return nil, err
 	}
 
 	if err := validateInferenceServiceAutoscaler(isvc); err != nil {
-		return allWarnings, err
+		return nil, err
 	}
 
 	if err := validateBlockedEnvVars(isvc); err != nil {
-		return allWarnings, err
+		return nil, err
 	}
 
 	if err := validateMultiNodeVariables(isvc); err != nil {
-		return allWarnings, err
+		return nil, err
 	}
 
 	if err := validateCollocationStorageURI(isvc.Spec.Predictor); err != nil {
-		return allWarnings, err
+		return nil, err
 	}
 
 	if err := validatePredictor(isvc); err != nil {
-		return allWarnings, err
+		return nil, err
 	}
 
 	if err := validateMultipleStorageURIs(isvc); err != nil {
-		return allWarnings, err
+		return nil, err
 	}
 
 	confidentialWarnings, err := validateConfidential(isvc)
+	allWarnings := make(admission.Warnings, 0, len(confidentialWarnings))
 	allWarnings = append(allWarnings, confidentialWarnings...)
 	if err != nil {
 		return allWarnings, err
@@ -560,6 +560,16 @@ func validateScaleTarget(target MetricTarget) error {
 	return nil
 }
 
+func validateKedaScaleTarget(target MetricTarget) error {
+	if target.Type == UtilizationMetricType {
+		return errors.New("the target type Utilization is not supported for KEDA external or pod metrics")
+	}
+	if target.Type == "" && target.Value == nil {
+		return errors.New("the target threshold value should not be empty")
+	}
+	return validateScaleTarget(target)
+}
+
 func validateScalingHPACompExtension(compExtSpec *ComponentExtensionSpec) error {
 	metric := MetricCPU
 	if compExtSpec.ScaleMetric != nil {
@@ -636,10 +646,7 @@ func validateScalingKedaCompExtension(compExtSpec *ComponentExtensionSpec) error
 				if metric.External.Metric.Query == "" {
 					return errors.New("the query should not be empty")
 				}
-				if metric.External.Target.Value == nil {
-					return errors.New("the target threshold value should not be empty")
-				}
-				if err := validateScaleTarget(metric.External.Target); err != nil {
+				if err := validateKedaScaleTarget(metric.External.Target); err != nil {
 					return err
 				}
 			case PodMetricSourceType:
@@ -649,10 +656,7 @@ func validateScalingKedaCompExtension(compExtSpec *ComponentExtensionSpec) error
 				if metric.PodMetric.Metric.Query == "" {
 					return errors.New("the query should not be empty")
 				}
-				if metric.PodMetric.Target.Value == nil {
-					return errors.New("the target threshold value should not be empty")
-				}
-				if err := validateScaleTarget(metric.PodMetric.Target); err != nil {
+				if err := validateKedaScaleTarget(metric.PodMetric.Target); err != nil {
 					return err
 				}
 			default:
@@ -765,6 +769,9 @@ func validateStorageURISpec(storageUri *StorageUri) error {
 	if storageUri.Uri == "" {
 		return errors.New("storage URI cannot be empty")
 	}
+	if err := utils.CheckHTTPStorageURI(storageUri.Uri); err != nil {
+		return err
+	}
 
 	if storageUri.MountPath == "/" {
 		return errors.New("storage path cannot be empty")
@@ -848,6 +855,11 @@ func validateMultipleStorageURIs(isvc *InferenceService) error {
 		if storageURI != nil && storageURIs != nil {
 			return errors.New(InvalidStorageUriConfigError)
 		}
+		if storageURI != nil {
+			if err := utils.CheckHTTPStorageURI(*storageURI); err != nil {
+				return err
+			}
+		}
 
 		if err := validateMultipleStorageURIsSpec(storageURIs); err != nil {
 			return err
@@ -862,6 +874,11 @@ func validateMultipleStorageURIs(isvc *InferenceService) error {
 		}
 		if storageURI != nil && storageURIs != nil {
 			return errors.New(InvalidStorageUriConfigError)
+		}
+		if storageURI != nil {
+			if err := utils.CheckHTTPStorageURI(*storageURI); err != nil {
+				return err
+			}
 		}
 
 		if err := validateMultipleStorageURIsSpec(storageURIs); err != nil {
@@ -878,6 +895,11 @@ func validateMultipleStorageURIs(isvc *InferenceService) error {
 	if storageURI != nil && storageURIs != nil {
 		return errors.New(InvalidStorageUriConfigError)
 	}
+	if storageURI != nil {
+		if err := utils.CheckHTTPStorageURI(*storageURI); err != nil {
+			return err
+		}
+	}
 
 	if err := validateMultipleStorageURIsSpec(storageURIs); err != nil {
 		return err
@@ -888,22 +910,20 @@ func validateMultipleStorageURIs(isvc *InferenceService) error {
 
 // validateConfidential validates the confidential spec on the predictor's implementation.
 func validateConfidential(isvc *InferenceService) (admission.Warnings, error) {
-	var warnings admission.Warnings
-
 	// Find the confidential spec from whichever predictor implementation is set
 	confidential := GetConfidentialSpecFromPredictor(&isvc.Spec.Predictor)
 	if confidential == nil || !confidential.Enabled {
-		return warnings, nil
+		return nil, nil
 	}
 
 	// Confidential requires a storageUri to be set
 	implementations := isvc.Spec.Predictor.GetImplementations()
 	if len(implementations) == 0 {
-		return warnings, errors.New("confidential model serving requires storageUri to be set")
+		return nil, errors.New("confidential model serving requires storageUri to be set")
 	}
 	storageUri := implementations[0].GetStorageUri()
 	if storageUri == nil || *storageUri == "" {
-		return warnings, errors.New("confidential model serving requires storageUri to be set")
+		return nil, errors.New("confidential model serving requires storageUri to be set")
 	}
 
 	// Delegate OCI warning and resourceId validation to the shared helper
@@ -913,6 +933,7 @@ func validateConfidential(isvc *InferenceService) (admission.Warnings, error) {
 		*storageUri,
 		field.NewPath("spec", "predictor"),
 	)
+	warnings := make(admission.Warnings, 0, len(w))
 	warnings = append(warnings, w...)
 	if len(errs) > 0 {
 		return warnings, errs.ToAggregate()

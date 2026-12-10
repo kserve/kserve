@@ -149,7 +149,7 @@ type WorkloadSpec struct {
 
 	// Scaling configuration for autoscaling this workload.
 	// When specified, the controller creates and manages autoscaling resources
-	// (ServiceMonitor and the selected actuator — HPA or KEDA ScaledObject, annotated for WVA discovery)
+	// (ServiceMonitor and the selected actuator — HPA or KEDA ScaledObject)
 	// targeting this workload.
 	// Mutually exclusive with the static 'replicas' field.
 	// In a disaggregated setup, each workload (decode and prefill) can have its own independent scaling configuration,
@@ -315,6 +315,26 @@ type LLMModelSpec struct {
 	// Allows for specifying one or more LoRA adapters to be applied to the base model.
 	// +optional
 	LoRA *LoRASpec `json:"lora,omitempty"`
+
+	// Confidential enables confidential model serving with encrypted model artifacts.
+	// When enabled, the storage initializer decrypts model files using keys obtained
+	// from a Key Broker Service (KBS) via TEE attestation.
+	// +optional
+	Confidential *ConfidentialSpec `json:"confidential,omitempty"`
+}
+
+// ConfidentialSpec enables confidential model serving with encrypted model artifacts.
+// When enabled, the storage initializer will decrypt model files using keys obtained
+// from a Key Broker Service (KBS) via TEE attestation.
+type ConfidentialSpec struct {
+	// Enabled controls whether confidential model serving is active.
+	// When true, the confidential storage initializer image is used and
+	// encrypted model artifacts are decrypted after download.
+	Enabled bool `json:"enabled"`
+	// ResourceId is the KBS resource identifier for the decryption key,
+	// in the format kbs:///<repo>/<type>/<tag>.
+	// +optional
+	ResourceId *string `json:"resourceId,omitempty"`
 }
 
 // LoRASpec defines the configuration for LoRA adapters.
@@ -350,7 +370,7 @@ type LoRASpec struct {
 
 // StorageInitializerSpec defines the configuration for the storage initializer.
 // The storage initializer is an initContainer responsible for downloading model artifacts
-// from remote storage (s3://, hf://) before the main container starts.
+// from remote storage (s3://, hf://, modelscope://) before the main container starts.
 //
 // Example - Disable storage initializer:
 //
@@ -363,7 +383,7 @@ type LoRASpec struct {
 //	  enabled: true
 type StorageInitializerSpec struct {
 	// Enabled controls whether the storage-initializer initContainer is created.
-	// When nil or true, storage-initializer is created for applicable URIs (s3://, hf://).
+	// When nil or true, storage-initializer is created for applicable URIs (s3://, hf://, modelscope://).
 	// When explicitly set to false, storage-initializer creation is skipped.
 	// This is useful when models are pre-loaded via alternative mechanisms (e.g., custom init containers, modelcars).
 	// Default: true (nil is treated as true for backward compatibility)
@@ -521,9 +541,8 @@ type InferencePoolSpec struct {
 // ScalingSpec configures autoscaling for the LLM inference deployment.
 // When scaling is configured, the controller creates and manages autoscaling resources
 // (ServiceMonitor and the selected actuator — HPA or KEDA ScaledObject).
-// Use WVA for metric-driven scaling (actuators annotated for WVA discovery), or KEDA for direct
-// scaling with user-defined triggers (no WVA required).
-// +kubebuilder:validation:XValidation:rule="has(self.wva) || has(self.keda)",message="either wva or keda must be specified when scaling is configured"
+// Direct KEDA scaling uses user-defined triggers. The deprecated WVA fields are retained only
+// so existing resources can be decoded during upgrades; new WVA configuration is rejected.
 // +kubebuilder:validation:XValidation:rule="!(has(self.wva) && has(self.keda))",message="wva and keda are mutually exclusive"
 // +kubebuilder:validation:XValidation:rule="!has(self.keda) || size(self.keda.triggers) > 0",message="at least one trigger is required when using direct KEDA scaling"
 // +kubebuilder:validation:XValidation:rule="!has(self.minReplicas) || self.minReplicas <= self.maxReplicas",message="minReplicas cannot exceed maxReplicas"
@@ -545,21 +564,20 @@ type ScalingSpec struct {
 	// +kubebuilder:validation:Minimum=1
 	MaxReplicas int32 `json:"maxReplicas"`
 
-	// WVA configures the Workload Variant Autoscaler (WVA) for scaling.
-	// WVA scales based on a variety of inference metrics (KV cache utilization, queue depth, etc.)
-	// rather than traditional CPU/memory metrics.
+	// WVA is deprecated and retained only for decoding existing resources during upgrades.
+	// Existing WVA configuration is not reconciled and new WVA configuration is rejected.
 	// +optional
 	WVA *WVASpec `json:"wva,omitempty"`
 
 	// KEDA configures direct KEDA scaling without WVA.
 	// Users specify their own triggers (CPU, Prometheus, queue depth, etc.) and the controller
-	// creates a ScaledObject with those triggers. Mutually exclusive with WVA.
+	// creates a ScaledObject with those triggers.
 	// +optional
 	KEDA *DirectKEDAScalingSpec `json:"keda,omitempty"`
 }
 
-// WVASpec configures the Workload Variant Autoscaler.
-// scalingModifiers under wva.keda.advanced are forbidden because WVA owns the metric formula.
+// WVASpec is the deprecated Workload Variant Autoscaler configuration retained for upgrade compatibility.
+// New WVA configuration is rejected and existing WVA configuration is not reconciled.
 // +kubebuilder:validation:XValidation:rule="!has(self.keda) || !has(self.keda.advanced) || (size(self.keda.advanced.scalingModifiers.formula) == 0 && size(self.keda.advanced.scalingModifiers.target) == 0 && size(self.keda.advanced.scalingModifiers.activationTarget) == 0 && size(self.keda.advanced.scalingModifiers.metricType) == 0)",message="scalingModifiers must not be set; WVA controls the scaling metric formula and logic"
 type WVASpec struct {
 	// VariantCost specifies the cost per replica for this variant (used in saturation analysis).
@@ -581,33 +599,22 @@ type WVASpec struct {
 // +kubebuilder:validation:XValidation:rule="has(self.hpa) || has(self.keda)",message="either hpa or keda must be specified as the actuator backend"
 type ActuatorSpec struct {
 	// HPA configures the HorizontalPodAutoscaler as the actuator backend.
-	// When specified, HPA reads the wva_desired_replicas metric via the Kubernetes Metrics API
-	// (requires Prometheus Adapter) and scales the deployment accordingly.
-	// Mutually exclusive with KEDA.
 	// +optional
 	HPA *HPAScalingSpec `json:"hpa,omitempty"`
-
 	// KEDA configures a KEDA ScaledObject as the actuator backend.
-	// When specified, KEDA queries Prometheus directly for the wva_desired_replicas metric
-	// and scales the deployment accordingly. KEDA does not require a Prometheus Adapter.
-	// Mutually exclusive with HPA.
 	// +optional
 	KEDA *KEDAScalingSpec `json:"keda,omitempty"`
 }
 
 // HPAScalingSpec configures the HorizontalPodAutoscaler behavior.
-// The fields are directly from the upstream Kubernetes autoscaling/v2 API.
 type HPAScalingSpec struct {
-	// Behavior configures the scaling behavior of the target in both Up and Down directions
-	// (scaleUp and scaleDown fields respectively).
+	// Behavior configures the scaling behavior of the target in both Up and Down directions.
 	// +optional
 	Behavior *autoscalingv2.HorizontalPodAutoscalerBehavior `json:"behavior,omitempty"`
 }
 
 // KEDAScalingSpec configures the KEDA ScaledObject for autoscaling.
 // The fields are directly from the upstream KEDA ScaledObject API.
-// Note: WVA-only restrictions on scalingModifiers live on WVASpec so direct KEDA
-// (DirectKEDAScalingSpec) can use scalingModifiers when users define their own triggers.
 // +kubebuilder:validation:XValidation:rule="!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig) || size(self.advanced.horizontalPodAutoscalerConfig.name) == 0",message="horizontalPodAutoscalerConfig.name must not be set; the controller manages the HPA name"
 type KEDAScalingSpec struct {
 	// PollingInterval is the interval in seconds to check each trigger on.
@@ -640,7 +647,7 @@ type KEDAScalingSpec struct {
 	IdleReplicaCount *int32 `json:"idleReplicaCount,omitempty"`
 
 	// Fallback defines the replica count to maintain when the scaler is in a fallback state
-	// (e.g., when Prometheus or WVA metrics are unavailable). This allows the deployment to
+	// (e.g., when metrics are unavailable). This allows the deployment to
 	// hold a safe replica count during metric outages rather than scaling to zero.
 	// +optional
 	Fallback *kedav1alpha1.Fallback `json:"fallback,omitempty"`
@@ -651,7 +658,7 @@ type KEDAScalingSpec struct {
 	Advanced *kedav1alpha1.AdvancedConfig `json:"advanced,omitempty"`
 }
 
-// DirectKEDAScalingSpec configures direct KEDA scaling without WVA.
+// DirectKEDAScalingSpec configures direct KEDA scaling.
 // It embeds KEDAScalingSpec for shared ScaledObject settings and adds user-defined triggers.
 type DirectKEDAScalingSpec struct {
 	KEDAScalingSpec `json:",inline"`

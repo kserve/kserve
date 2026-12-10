@@ -18,9 +18,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"os"
 
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 	_ "k8s.io/client-go/plugin/pkg/client/auth/gcp"
@@ -31,8 +33,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/manager/signals"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
-	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
+	"github.com/kserve/kserve/pkg/controller/manageropts"
 	localmodelnodecontroller "github.com/kserve/kserve/pkg/controller/v1alpha1/localmodelnode"
 	kservemetrics "github.com/kserve/kserve/pkg/metrics"
 	"github.com/kserve/kserve/pkg/oteljson"
@@ -48,7 +50,6 @@ const (
 // Options defines the program configurable options that may be passed on the command line.
 type Options struct {
 	metricsAddr          string
-	webhookPort          int
 	enableLeaderElection bool
 	probeAddr            string
 	metricsSecure        bool
@@ -63,7 +64,6 @@ type Options struct {
 func DefaultOptions() Options {
 	return Options{
 		metricsAddr:          ":8080",
-		webhookPort:          9443,
 		enableLeaderElection: false,
 		probeAddr:            ":8081",
 		zapOpts:              zap.Options{},
@@ -118,6 +118,22 @@ func main() {
 
 	// Create a new Cmd to provide shared dependencies and start components
 	setupLog.Info("Setting up manager")
+	currentNode := os.Getenv("NODE_NAME")
+	if currentNode == "" {
+		setupLog.Error(errors.New("NODE_NAME must be set"), "unable to configure node cache")
+		os.Exit(1)
+	}
+	cacheOpts, err := localmodelnodecontroller.NewCacheOptions(currentNode)
+	if err != nil {
+		setupLog.Error(err, "unable to configure node cache")
+		os.Exit(1)
+	}
+	// Cache policies resolve custom resource types while the manager is created.
+	scheme := runtime.NewScheme()
+	if err := kservescheme.AddControllerAPIs(scheme); err != nil {
+		setupLog.Error(err, "unable to add controller APIs to scheme")
+		os.Exit(1)
+	}
 	metricsServerOptions, err := kservemetrics.ConfigureServerOptions(metricsserver.Options{
 		BindAddress:   options.metricsAddr,
 		SecureServing: options.metricsSecure,
@@ -129,16 +145,20 @@ func main() {
 		os.Exit(1)
 	}
 
-	mgr, err := manager.New(cfg, manager.Options{
-		Metrics: metricsServerOptions,
-		WebhookServer: webhook.NewServer(webhook.Options{
-			Port:    options.webhookPort,
-			TLSOpts: tlsOpts,
-		}),
+	mgrOpts := manager.Options{
+		Scheme:                 scheme,
+		Metrics:                metricsServerOptions,
 		LeaderElection:         options.enableLeaderElection,
 		LeaderElectionID:       LeaderLockName,
 		HealthProbeBindAddress: options.probeAddr,
-	})
+		Cache:                  cacheOpts,
+		Client:                 localmodelnodecontroller.NewClientOptions(),
+	}
+	if err := manageropts.Apply(&mgrOpts, localmodelnodecontroller.PlatformOptions(cfg)...); err != nil {
+		setupLog.Error(err, "unable to apply platform manager options")
+		os.Exit(1)
+	}
+	mgr, err := manager.New(cfg, mgrOpts)
 	if err != nil {
 		setupLog.Error(err, "unable to set up overall controller manager")
 		os.Exit(1)
@@ -146,18 +166,13 @@ func main() {
 
 	setupLog.Info("Registering Components.")
 
-	setupLog.Info("Setting up controller schemes")
-	if err := kservescheme.AddControllerAPIs(mgr.GetScheme()); err != nil {
-		setupLog.Error(err, "unable to add controller APIs to scheme")
-		os.Exit(1)
-	}
-
 	// Setup LocalModelNode controller
 	localModelNodeEventBroadcaster := record.NewBroadcaster()
 	setupLog.Info("Setting up v1alpha1 LocalModelNode controller")
 	localModelNodeEventBroadcaster.StartRecordingToSink(&typedcorev1.EventSinkImpl{Interface: clientSet.CoreV1().Events("")})
 	reconciler := &localmodelnodecontroller.LocalModelNodeReconciler{
 		Client:    mgr.GetClient(),
+		APIReader: mgr.GetAPIReader(),
 		Clientset: clientSet,
 		Log:       ctrl.Log.WithName("v1alpha1Controllers").WithName("LocalModelNode"),
 		Scheme:    mgr.GetScheme(),

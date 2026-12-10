@@ -29,6 +29,12 @@ uv install --extra storage
 ```
 
 ## KServe Python Server
+
+Synchronous prediction handlers that perform blocking I/O can opt into worker threads
+with `Model(..., offload_sync_predict=True)`. See the
+[execution-mode guide and runnable comparison](../../docs/samples/sync-predict-offload/README.md)
+for when to enable it, concurrency limits, and a readiness example.
+
 KServe's python server libraries implement a standardized library that is extended by model serving frameworks such as Scikit Learn, XGBoost and PyTorch. It encapsulates data plane API definitions and storage retrieval for models.
 
 It provides many functionalities, including among others:
@@ -82,7 +88,7 @@ KServe's python client interacts with KServe control plane APIs for executing op
 
 ### Documentation for Client API
 
-Please review [KServe Client API](https://github.com/kserve/website/blob/main/docs/sdk_docs/docs/KServeClient.md) docs.
+Please review [KServe Client API](https://github.com/kserve/website/blob/main/docs/reference/python-runtime-sdk/python-runtime-sdk-api.md) docs.
 
 ## Documentation For Models
 

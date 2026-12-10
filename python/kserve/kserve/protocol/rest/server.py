@@ -12,8 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import asyncio
 import logging
+import os
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from socket import socket
 from typing import List, Optional
 
@@ -55,6 +58,11 @@ from .middleware import TraceResponseHeaderMiddleware
 from .ssl_cert_refresher import SSLCertRefresher
 from .v1_endpoints import register_v1_endpoints
 from .v2_endpoints import register_v2_endpoints
+from .tls_profile import (
+    TLS_PROFILE_PROVIDER_ENV,
+    TLSProfileProvider,
+    load_tls_profile_provider,
+)
 
 
 async def metrics_handler(request: Request) -> Response:
@@ -79,31 +87,56 @@ REST_TRACE_EXCLUDED_URLS = (
 class _RefreshingServer(uvicorn.Server):
     """Uvicorn server that refreshes its SSL context when certificates change."""
 
-    def __init__(self, config: uvicorn.Config):
+    def __init__(
+        self, config: uvicorn.Config, max_asyncio_workers: Optional[int] = None
+    ):
         super().__init__(config)
+        self._max_asyncio_workers = max_asyncio_workers
         self._ssl_cert_refresher: Optional[SSLCertRefresher] = None
+        self._tls_profile_provider: Optional[TLSProfileProvider] = None
 
     async def serve(self, sockets: Optional[List[socket]] = None) -> None:
+        if self._max_asyncio_workers is not None:
+            # Uvicorn creates the child loop in run(); configure that loop, not
+            # the parent loop or an executor that would need to be pickled.
+            asyncio.get_running_loop().set_default_executor(
+                ThreadPoolExecutor(max_workers=self._max_asyncio_workers)
+            )
         if not self.config.loaded:
             self.config.load()
 
-        if (
-            self.config.ssl is not None
-            and self.config.ssl_keyfile is not None
-            and self.config.ssl_certfile is not None
-        ):
-            self._ssl_cert_refresher = SSLCertRefresher(
-                ssl_context=self.config.ssl,
-                key_path=str(self.config.ssl_keyfile),
-                cert_path=str(self.config.ssl_certfile),
+        provider_name = os.getenv(TLS_PROFILE_PROVIDER_ENV)
+        if provider_name and self.config.ssl is None:
+            raise ValueError(
+                f"{TLS_PROFILE_PROVIDER_ENV} requires TLS to be configured "
+                "with ssl_certfile and ssl_keyfile"
             )
 
         try:
+            if (
+                self.config.ssl is not None
+                and self.config.ssl_keyfile is not None
+                and self.config.ssl_certfile is not None
+            ):
+                self._ssl_cert_refresher = SSLCertRefresher(
+                    ssl_context=self.config.ssl,
+                    key_path=str(self.config.ssl_keyfile),
+                    cert_path=str(self.config.ssl_certfile),
+                )
+                if provider_name:
+                    self._tls_profile_provider = load_tls_profile_provider(
+                        provider_name, self.config.ssl
+                    )
+                    self._tls_profile_provider.start()
+
             await super().serve(sockets=sockets)
         finally:
             if self._ssl_cert_refresher is not None:
                 self._ssl_cert_refresher.stop()
                 self._ssl_cert_refresher = None
+            if self._tls_profile_provider is not None:
+                self._tls_profile_provider.stop()
+                self._tls_profile_provider = None
 
 
 class RESTServer:
@@ -120,7 +153,10 @@ class RESTServer:
         timeout_keep_alive: int = 65,
         ssl_certfile: Optional[str] = None,
         ssl_keyfile: Optional[str] = None,
+        max_asyncio_workers: Optional[int] = None,
     ):
+        if bool(ssl_certfile) != bool(ssl_keyfile):
+            raise ValueError("ssl_certfile and ssl_keyfile must be configured together")
         self.dataplane = data_plane
         self.model_repository_extension = model_repository_extension
         self.access_log_format = access_log_format
@@ -145,7 +181,7 @@ class RESTServer:
             ssl_certfile=ssl_certfile,
             ssl_keyfile=ssl_keyfile,
         )
-        self._server = _RefreshingServer(self.config)
+        self._server = _RefreshingServer(self.config, max_asyncio_workers)
 
     async def _live(self) -> dict[str, str]:
         if not await self.dataplane.is_live():
@@ -208,7 +244,8 @@ class RESTServer:
             client=PrintTimings(),
             metric_namer=StarletteScopeToName(prefix="kserve.io", starlette_app=app),
         )
-        app.add_middleware(TraceResponseHeaderMiddleware)
+        if get_tracer_provider():
+            app.add_middleware(TraceResponseHeaderMiddleware)
 
         # More context in https://github.com/encode/uvicorn/pull/947
         # At the time of writing the ASGI specs are not clear when it comes
