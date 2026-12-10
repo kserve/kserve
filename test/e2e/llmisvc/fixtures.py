@@ -1774,7 +1774,7 @@ LLMINFERENCESERVICE_CONFIGS = {
             "containers": [
                 {
                     "name": "main",
-                    "image": "ghcr.io/llm-d/llm-d-inference-sim-dev:1d5ad96",
+                    "image": "ghcr.io/llm-d/llm-d-inference-sim:v1.1.0",
                     "command": ["/app/llm-d-inference-sim"],
                     "args": [
                         "--port",
@@ -1783,7 +1783,6 @@ LLMINFERENCESERVICE_CONFIGS = {
                         "{{ .Spec.Model.Name }}",
                         "--mode",
                         "random",
-                        "--force-dummy-tokenizer",
                         "--enable-kvcache",
                         "--block-size",
                         "16",
