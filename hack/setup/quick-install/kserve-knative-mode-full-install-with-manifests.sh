@@ -2554,10 +2554,10 @@ spec:
     - --port=8080
     - --served-model-name={{.Name}}
     - --model=/mnt/models
+    - --api-server-count=1
     command:
-    - python
-    - -m
-    - vllm.entrypoints.openai.api_server
+    - vllm
+    - serve
     env:
     - name: LMCACHE_USE_EXPERIMENTAL
       value: "True"
