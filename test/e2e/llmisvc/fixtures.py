@@ -1630,9 +1630,11 @@ LLMINFERENCESERVICE_CONFIGS = {
         },
     },
     # Annotates the EPP/scheduler pod so Prometheus scrapes its request-rate
-    # counters (port 9090). Disables EPP's default bearer-token auth since
-    # the annotation-based scrape job doesn't send one and would otherwise
-    # get 401s.
+    # counters (port 9090). Neither the annotation-based scrape job nor the API
+    # server pod proxy sends a bearer token, so metrics auth is off. The EPP
+    # refuses metrics TLS without auth: args follow the preset's command and
+    # the last --metrics-cert-dir wins, so the empty one turns off the metrics
+    # TLS the preset enables with enableLLMInferenceServiceTLS.
     "scheduler-prometheus-scrape": {
         "router": {
             "scheduler": {
@@ -1645,7 +1647,10 @@ LLMINFERENCESERVICE_CONFIGS = {
                     "containers": [
                         {
                             "name": "main",
-                            "args": ["--metrics-endpoint-auth=false"],
+                            "args": [
+                                "--metrics-endpoint-auth=false",
+                                "--metrics-cert-dir=",
+                            ],
                         }
                     ],
                 },
@@ -2341,9 +2346,8 @@ _METRIC_LABEL = re.compile(r'(\w+)="((?:[^"\\]|\\.)*)"')
 
 def epp_metrics(core_api: client.CoreV1Api, namespace: str, name: str) -> str:
     """Prometheus text of every running scheduler pod of the service, read
-    through the API server pod proxy. The proxy sends no token, so the
-    scheduler needs --metrics-endpoint-auth=false (scheduler-prometheus-scrape),
-    which the EPP rejects when LLMInferenceService TLS is on.
+    through the API server pod proxy. The proxy speaks plain HTTP and sends no
+    token, so the service needs the scheduler-prometheus-scrape base ref.
     A missing pod raises rather than reading as no metrics."""
     pods = core_api.list_namespaced_pod(
         namespace,
