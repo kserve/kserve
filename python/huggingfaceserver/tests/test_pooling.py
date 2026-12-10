@@ -114,6 +114,16 @@ def test_pooling(token_embeddings, mode, attention_mask, expected):
     assert torch.allclose(pooled, torch.tensor(expected))
 
 
+@pytest.mark.parametrize("mode", ["mean", "cls", "max", "lasttoken"])
+def test_pooling_sequence_without_tokens(token_embeddings, mode):
+    # Empty text tokenized without special tokens is a fully padded row.
+    attention_mask = torch.tensor([[0, 0, 0], [1, 1, 0]])
+    pooled = _pooling(token_embeddings, attention_mask, mode)
+    assert torch.equal(pooled[0], torch.zeros(2))
+    normalized = torch.nn.functional.normalize(pooled, p=2, dim=1)
+    assert torch.isfinite(normalized).all()
+
+
 def test_text_embedding_uses_model_pooling_mode(token_embeddings):
     from types import SimpleNamespace
 

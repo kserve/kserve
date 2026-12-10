@@ -259,23 +259,30 @@ def _pooling(
         return _mean_pooling(outputs, attention_mask)
 
     token_embeddings = _token_embeddings(outputs)
-    if pooling_mode == "cls":
-        return token_embeddings[:, 0]
-
     if attention_mask is None:
         attention_mask = torch.ones(
             token_embeddings.size()[:-1], device=token_embeddings.device
         )
     attention_mask = attention_mask.to(token_embeddings.device)
-    if pooling_mode == "max":
+
+    if pooling_mode == "cls":
+        pooled = token_embeddings[:, 0]
+    elif pooling_mode == "max":
         padding = attention_mask.unsqueeze(-1).expand_as(token_embeddings) == 0
-        return token_embeddings.masked_fill(padding, float("-inf")).max(dim=1).values
-    if pooling_mode == "lasttoken":
+        pooled = token_embeddings.masked_fill(padding, float("-inf")).max(dim=1).values
+    elif pooling_mode == "lasttoken":
         # Index of the last attended token, with padding on either side.
         positions = torch.arange(attention_mask.shape[1], device=attention_mask.device)
         last = (positions * (attention_mask > 0)).argmax(dim=1)
-        return token_embeddings[torch.arange(token_embeddings.shape[0]), last]
-    raise ValueError(f"Unsupported pooling mode: {pooling_mode}")
+        pooled = token_embeddings[torch.arange(token_embeddings.shape[0]), last]
+    else:
+        raise ValueError(f"Unsupported pooling mode: {pooling_mode}")
+
+    # A sequence without attended tokens (empty text tokenized without special
+    # tokens) gets a zero embedding, as with mean pooling, rather than -inf or
+    # the vector of a padding token.
+    has_tokens = (attention_mask > 0).any(dim=1, keepdim=True)
+    return pooled.masked_fill(~has_tokens, 0.0)
 
 
 def _mean_pooling(outputs, attention_mask: "torch.Tensor|None") -> "torch.Tensor":
