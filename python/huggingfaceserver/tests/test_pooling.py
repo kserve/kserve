@@ -124,6 +124,16 @@ def test_pooling_sequence_without_tokens(token_embeddings, mode):
     assert torch.isfinite(normalized).all()
 
 
+@pytest.mark.parametrize("mode", ["mean", "cls", "max", "lasttoken"])
+def test_pooling_accepts_numpy_attention_mask(token_embeddings, mode):
+    # With a remote predictor the tokenizer returns NumPy arrays.
+    import numpy as np
+
+    mask = [[1, 1, 1], [1, 1, 0]]
+    pooled = _pooling(token_embeddings, np.array(mask), mode)
+    assert torch.equal(pooled, _pooling(token_embeddings, torch.tensor(mask), mode))
+
+
 def test_text_embedding_uses_model_pooling_mode(token_embeddings):
     from types import SimpleNamespace
 

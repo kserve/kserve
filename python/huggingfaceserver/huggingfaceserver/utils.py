@@ -263,7 +263,8 @@ def _pooling(
         attention_mask = torch.ones(
             token_embeddings.size()[:-1], device=token_embeddings.device
         )
-    attention_mask = attention_mask.to(token_embeddings.device)
+    # With a remote predictor the tokenizer returns NumPy arrays.
+    attention_mask = torch.as_tensor(attention_mask, device=token_embeddings.device)
 
     if pooling_mode == "cls":
         pooled = token_embeddings[:, 0]
@@ -297,8 +298,10 @@ def _mean_pooling(outputs, attention_mask: "torch.Tensor|None") -> "torch.Tensor
         )
     else:
         # Align device and dtype with embeddings (avoid cuda/cpu mismatch and fp16 issues)
-        attention_mask = attention_mask.to(
-            device=token_embeddings.device, dtype=token_embeddings.dtype
+        attention_mask = torch.as_tensor(
+            attention_mask,
+            device=token_embeddings.device,
+            dtype=token_embeddings.dtype,
         )
 
     # Expand mask dimensions to match token embeddings
