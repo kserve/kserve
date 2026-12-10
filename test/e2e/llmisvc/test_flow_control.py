@@ -278,8 +278,8 @@ def test_flow_control_serves_higher_priority_first(test_case: TestCase):
         returned = [c[1:] for c in completed]
         if all(tag == "blocker" and status == 200 for tag, status, _ in returned):
             pytest.fail(
-                f"could not verify: the blocker returned before the queue "
-                f"filled, queued {queued}"
+                f"inconclusive: the blocker returned before the queue filled "
+                f"(a slow runner can do this), queued {queued}"
             )
         pytest.fail(
             f"returned before the queue was verified: {returned}, queued {queued}"
