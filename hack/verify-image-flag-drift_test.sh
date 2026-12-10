@@ -36,6 +36,45 @@ ENGINE=$work/engine
 cat >"$ENGINE" <<'EOF'
 #!/usr/bin/env bash
 key() { printf '%s' "${1//[\/:@]/_}"; }
+# argparse knowing the flags in FAKE_ARGPARSE, each taking a value. A python
+# entrypoint given an option where its script goes fails like python does.
+argparse() {
+    local entrypoint="" unknown="" a
+    shift # run
+    while [[ $1 == -* ]]; do
+        [[ $1 == --entrypoint ]] && entrypoint=$2
+        [[ $1 =~ ^(--entrypoint|--name|-e|-v)$ ]] && shift
+        shift
+    done
+    shift # the image
+    if [[ $entrypoint == python* && ${1:-} == -* ]]; then
+        echo "unknown option $1"
+        echo "usage: ${entrypoint} [option] ... [-c cmd | -m mod | file | -] [arg] ..."
+        return 2
+    fi
+    for a; do
+        [[ $a == --help* ]] || continue
+        echo "usage: app [options]"
+        printf '  %s VALUE\n' $FAKE_ARGPARSE
+        return 0
+    done
+    while (($#)); do
+        a=$1
+        shift
+        [[ $a == --?* ]] || continue
+        if [[ " $FAKE_ARGPARSE " != *" ${a%%=*} "* ]]; then
+            unknown+=" $a"
+        elif [[ $a != *=* ]]; then
+            [[ $# -gt 0 && $1 != -* ]] || {
+                echo "app: error: argument $a: expected one argument"
+                return 2
+            }
+            shift
+        fi
+    done
+    echo "app: error: unrecognized arguments:$unknown"
+    return 2
+}
 case $1 in
 -D)
     printf '%s\n' "${FAKE_DEBUG:-}"
@@ -53,6 +92,12 @@ pull)
     exit 1
     ;;
 run)
+    printf '%s\037' "$@" >>"$FAKE/runs"
+    echo >>"$FAKE/runs"
+    if [[ -n ${FAKE_ARGPARSE:-} ]]; then
+        argparse "$@"
+        exit
+    fi
     for arg; do
         dir=$FAKE/run/$(key "$arg")
         [[ -d $dir ]] || continue
@@ -66,7 +111,7 @@ run)
     echo "fake engine: nothing queued for: $*"
     exit 125
     ;;
-rm | rmi | ps | volume) exit 0 ;;
+info | rm | rmi | ps | volume) exit 0 ;;
 *)
     echo "fake engine: unexpected call: $*" >&2
     exit 2
@@ -78,6 +123,7 @@ chmod +x "$ENGINE"
 fake_reset() {
     rm -rf "$FAKE"
     mkdir -p "$FAKE/run" "$FAKE/absent" "$FAKE/unpullable"
+    : >"$FAKE/runs"
 }
 
 # Queue the output of the next run of image $1.
@@ -345,6 +391,9 @@ else branch: a value is dropped, flags are kept|exec vllm serve --port {{ if .P 
 eval with escaped quotes|KV="--kv '{\"a\":1}'"; eval "exec vllm serve ${KV} $@"||vllm serve --kv {"a":1}
 an assignment inside an echo is not one|A="--x"; echo "using A=--y"; exec vllm serve ${A}||vllm serve --x
 one command without exec|vllm serve /mnt/models --port 8000 $VLLM_ADDITIONAL_ARGS||vllm serve /mnt/models --port 8000
+the last command of a one-line list|pip install --upgrade x && cd /app; vllm serve /mnt/models --port 8000||vllm serve /mnt/models --port 8000
+a redirection is not a list|vllm serve /mnt/models --port 8000 2>&1||vllm serve /mnt/models --port 8000
+a one-line if is not read|if [ -n "$X" ]; then vllm serve --port 8000; fi||
 nothing launched|echo start; vllm serve --port 8000; echo done||
 EOF
 
@@ -475,6 +524,93 @@ out=$(
 check "check_image: a shell-launched command the bump removes blocks" "FAIL blocking=1" \
     "$(grep -m1 -oE '^- \*\*FAIL' <<<"$out" | sed 's/^- \*\*//') $(tail -n 1 <<<"$out")"
 HEAD_REF=HEAD
+
+# --- main: inline shell launches end to end -------------------------------------
+# A bump of a container running the script, replayed on an argparse binary that
+# knows the flags below. A launch the static read cannot pin down must give the
+# SKIPPED advisory rather than a replay of something else.
+
+# The replay runs the fake logged, as "<entrypoint> <arguments>" without the
+# canary, an empty word or one holding a space quoted, joined by "; ". The
+# control and the bare --help listings are left out.
+replay_runs() {
+    local line w out="" run i nflags
+    local -a argv
+    while IFS= read -r line; do
+        IFS=$'\x1f' read -r -a argv <<<"$line"
+        run=""
+        for ((i = 1; i < ${#argv[@]}; i++)); do
+            [[ ${argv[i]} == -* ]] || break
+            [[ ${argv[i]} == --entrypoint ]] && run=${argv[i + 1]}
+            [[ ${argv[i]} =~ ^(--entrypoint|--name|-e|-v)$ ]] && i=$((i + 1))
+        done
+        nflags=0
+        for w in "${argv[@]:i+1}"; do
+            [[ $w == --help=all ]] && continue 2
+            [[ $w == "$CANARY" ]] && continue
+            [[ $w == --?* && $w != --help ]] && nflags=$((nflags + 1))
+            [[ -z $w || $w == *' '* ]] && w="'$w'"
+            run+=" $w"
+        done
+        [[ ${argv[-1]} == --help ]] && ((nflags == 0)) && continue
+        out+="; ${run# }"
+    done <"$FAKE/runs"
+    printf '%s' "${out#; }"
+}
+
+e2e=$work/e2e
+mkdir -p "$e2e/config"
+git init -q "$e2e"
+e2e_tree() { # tag script positional...
+    local tag=$1 script=$2 p
+    shift 2
+    printf 'containers:\n  - image: example.com/app:%s\n' "$tag" >"$e2e/config/app.yaml"
+    S=$script "$YQ" -i '.containers[0].command = ["/bin/sh", "-c", strenv(S)]' "$e2e/config/app.yaml"
+    for p; do P=$p "$YQ" -i '.containers[0].args += [strenv(P)]' "$e2e/config/app.yaml"; done
+    git -C "$e2e" add -A
+    git -C "$e2e" write-tree
+}
+
+# A "\n" in the script or a positional parameter is a newline.
+# name | verdict | replay runs | positional parameters | script
+while IFS='|' read -r name want_verdict want_runs params script; do
+    fake_reset
+    read -r -a params <<<"$params"
+    params=("${params[@]//\\n/$'\n'}")
+    script=${script//\\n/$'\n'}
+    base=$(e2e_tree v1 "$script" "${params[@]}")
+    head=$(e2e_tree v2 "$script" "${params[@]}")
+    out=$(
+        set -e # as main runs in the script, unlike the rest of this file
+        cd "$e2e"
+        blocking=0 advisory=0
+        BASE_REF=$base HEAD_REF=$head FAKE_MANIFEST=present \
+            FAKE_ARGPARSE="--port --max-model-len --tensor-parallel-size --kv-transfer-config" main
+    )
+    check "main: $name" "$want_verdict / $want_runs" \
+        "$(grep -E '^\*\*(PASS|FAIL)' <<<"$out" | sed -E 's/\*\*//g; s/\.$| finding\(s\), none blocking\.$//') / $(replay_runs)"
+done <<'EOF'
+a flagless launch is not the script's launch|PASS with findings - 1 advisory|||if [ -n "$DEBUG" ]; then exec sleep infinity; fi\nvllm serve /m --port 8000 --max-model-len 4096 --retired-flag
+a flagless launch next to the real one|PASS with findings - 1 advisory|vllm serve /m --port 8000 --retired-flag||if [ -n "$DEBUG" ]; then exec sleep infinity; fi\nexec vllm serve /m --port 8000 --retired-flag
+one line of setup and launch|PASS with findings - 1 advisory|vllm serve /m --port 8000 --retired-flag||mkdir -p /cache && vllm serve /m --port 8000 --retired-flag
+command from a command substitution|PASS with findings - 1 advisory|||PY=$(command -v python3 || command -v python)\nexec "$PY" -m vllm.entrypoints.openai.api_server --port 8000 --retired-flag
+command from an unset variable|PASS with findings - 1 advisory|||exec ${VLLM_BIN} serve --port 8000 --retired-flag
+command from a variable the script sets|PASS with findings - 1 advisory|vllm serve /m --port 8000 --retired-flag||BIN=vllm\nexec $BIN serve /m --port 8000 --retired-flag
+command from a backquote substitution|PASS with findings - 1 advisory|||exec `command -v vllm` serve /m --port 8000 --retired-flag
+command built on an unset variable|PASS with findings - 1 advisory|||exec ${VENV}/bin/vllm serve /m --port 8000 --retired-flag
+command from a template|PASS with findings - 1 advisory|||exec {{ .Bin }} serve /m --port 8000 --retired-flag
+command from the positional parameters|PASS with findings - 1 advisory|vllm serve /m --port 8000 --retired-flag|x0 vllm serve /m --port 8000 --retired-flag|exec "$@"
+positional parameters starting with a flag|PASS with findings - 1 advisory||x0 --port 8000 --retired-flag|exec "$@"
+empty command|PASS with findings - 1 advisory|||exec "" --port 8000 --retired-flag
+both execs of a one-line if/else|PASS with findings - 1 advisory|vllm serve /m --port 8000; vllm serve /m --retired-flag||if [ -f /etc/flag ]; then exec vllm serve /m --retired-flag; else exec vllm serve /m --port 8000; fi
+an empty value next to one with a flag|PASS with findings - 1 advisory|vllm serve /m '' --retired-flag --port 8000||A="''"\nif [ -n "$X" ]; then A="--retired-flag"; fi\nexec vllm serve /m $A --port 8000
+interpreter running a script|PASS with findings - 1 advisory|python3 /app/server.py --port 8000 --retired-flag||exec python3 /app/server.py --port 8000 --retired-flag
+interpreter with an option before its script|PASS with findings - 1 advisory|||exec python3 -u /app/server.py --port 8000 --retired-flag
+a number before a semicolon is a value|PASS - no drift|vllm serve /m --tensor-parallel-size 2||exec vllm serve /m --tensor-parallel-size 2; echo never
+a number before a redirection is its descriptor|PASS - no drift|vllm serve /m --port 8000||exec vllm serve /m --port 8000 2>&1
+trailing comment|PASS - no drift|vllm serve /m --kv-transfer-config k#v --port 8000||exec vllm serve /m --kv-transfer-config k#v --port 8000 # was --old-flag
+multi-line positional parameter|PASS - no drift|vllm serve /m --kv-transfer-config '{ "kv_connector":"X" }'|x0 --kv-transfer-config {\n"kv_connector":"X"\n}|exec vllm serve /m "$@"
+EOF
 
 echo "$((total - fails))/${total} passed"
 ((fails == 0))
