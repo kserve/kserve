@@ -147,8 +147,8 @@ LORA_PVC_DOWNLOAD_JOB_NAME = "e2e-pvc-lora-download"
 LORA_PVC_BASE_SUBPATH = "base"
 LORA_PVC_ADAPTER_SUBPATH = "adapter"
 
-# Vanilla Kubernetes rejects runAsNonRoot-only containers when the image does not declare a USER.
-# Keep the templates OpenShift-safe and use an explicit non-root UID only in upstream CI test overrides.
+# Vanilla Kubernetes rejects runAsNonRoot-only containers when the image does not declare a USER, as upstream
+# vLLM images do. The vLLM presets set runAsUser: 2000 for that; CPU test workloads override it with this context.
 UPSTREAM_K8S_NON_ROOT_SECURITY_CONTEXT = {
     "runAsNonRoot": True,
     "runAsUser": 1000,
