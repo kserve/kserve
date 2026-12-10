@@ -101,7 +101,7 @@ kserve:
     jobNamespace: 'kserve-kernelcache-jobs'
     mcvImage: 'kserve/kserve-mcv'
     mcvTag: ''
-    prefetchImage: 'registry.access.redhat.com/ubi9/ubi-minimal:9.9'
+    prefetchImage: 'registry.access.redhat.com/ubi10/ubi-minimal:10.2'
     prefetchTag: ''
     runtimeImagePrefetch:
       enabled: false

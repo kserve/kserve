@@ -115145,7 +115145,7 @@ data:
          # mcvImage is the MCV container image used by cache capture and preparation flows.
          "mcvImage": "kserve/kserve-mcv:latest-minimal",
          # prefetchImage is the lightweight helper image used by prefetch Jobs.
-         "prefetchImage": "registry.access.redhat.com/ubi9/ubi-minimal:9.9",
+         "prefetchImage": "registry.access.redhat.com/ubi10/ubi-minimal:10.2",
          # runtimeImagePrefetch optionally pulls the captured workload's runtime image on each target node.
          "runtimeImagePrefetch": {
            "enabled": false,
@@ -115272,7 +115272,7 @@ data:
       "defaultNodeGroup": "",
       "jobNamespace": "kserve-kernelcache-jobs",
       "mcvImage": "kserve/kserve-mcv:latest-minimal",
-      "prefetchImage": "registry.access.redhat.com/ubi9/ubi-minimal:9.9",
+      "prefetchImage": "registry.access.redhat.com/ubi10/ubi-minimal:10.2",
       "runtimeImagePrefetch": {
         "enabled": false,
         "jobTTLSecondsAfterFinished": 86400
