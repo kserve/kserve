@@ -1991,42 +1991,48 @@ class Storage(object):
 
         with response:
             check_http_response(uri, response)
+            content_type = response.headers.get("Content-Type", "")
             zip_content_types = (
                 "application/x-zip-compressed",
                 "application/zip",
                 "application/zip-compressed",
             )
-            if mimetype == "application/zip" and not response.headers.get(
-                "Content-Type", ""
-            ).startswith(zip_content_types):
+            if mimetype == "application/zip" and not content_type.startswith(
+                zip_content_types
+            ):
                 raise RuntimeError(
                     "URI: %s did not respond with any of following 'Content-Type': "
                     % uri
                     + ", ".join(zip_content_types)
                 )
+            gzip_content_types = ("application/x-gzip", "application/gzip")
             tar_content_types = (
                 "application/x-tar",
                 "application/x-gtar",
-                "application/x-gzip",
-                "application/gzip",
+                *gzip_content_types,
             )
-            if mimetype == "application/x-tar" and not response.headers.get(
-                "Content-Type", ""
-            ).startswith(tar_content_types):
+            if mimetype == "application/x-tar" and not content_type.startswith(
+                tar_content_types
+            ):
                 raise RuntimeError(
                     "URI: %s did not respond with any of following 'Content-Type': "
                     % uri
                     + ", ".join(tar_content_types)
                 )
-            if (
-                mimetype != "application/zip" and mimetype != "application/x-tar"
-            ) and not response.headers.get("Content-Type", "").startswith(
-                "application/octet-stream"
-            ):
-                raise RuntimeError(
-                    "URI: %s did not respond with 'Content-Type': 'application/octet-stream'"
-                    % uri
-                )
+            if mimetype not in (
+                "application/zip",
+                "application/x-tar",
+            ) and not content_type.startswith("application/octet-stream"):
+                media_type = content_type.partition(";")[0].strip().lower()
+                if encoding != "gzip" or media_type not in gzip_content_types:
+                    expected_types = ("application/octet-stream",)
+                    if encoding == "gzip":
+                        expected_types += gzip_content_types
+                    raise RuntimeError(
+                        "URI: %s did not respond with any of following 'Content-Type': "
+                        % uri
+                        + ", ".join(expected_types)
+                    )
 
             if encoding == "gzip":
                 stream = gzip.GzipFile(fileobj=response.raw)
