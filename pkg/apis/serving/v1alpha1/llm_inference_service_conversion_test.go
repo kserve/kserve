@@ -17,6 +17,7 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"encoding/json"
 	"testing"
 
 	kedav1alpha1 "github.com/kedacore/keda/v2/apis/keda/v1alpha1"
@@ -98,7 +99,7 @@ func TestLLMInferenceServiceConversion_PreservesLoRACriticalities(t *testing.T) 
 				Name:        &modelName,
 				Criticality: &modelCriticality,
 				LoRA: &LoRASpec{
-					Adapters: []LLMModelSpec{
+					Adapters: []LoRAAdapterSpec{
 						{
 							URI:         apis.URL{Scheme: "hf", Host: "adapter-1"},
 							Name:        &adapter1Name,
@@ -633,6 +634,7 @@ func TestLLMInferenceServiceConversion_NilScalingSpec(t *testing.T) {
 func TestLLMInferenceServiceConversion_PreservesLoRASpecFields(t *testing.T) {
 	modelName := "base-model"
 	adapterName := "my-adapter"
+	legacyNestedLoRA := &runtime.RawExtension{Raw: []byte(`{"adapters":[{"name":"nested"}]}`)}
 
 	src := &LLMInferenceService{
 		ObjectMeta: metav1.ObjectMeta{
@@ -644,10 +646,13 @@ func TestLLMInferenceServiceConversion_PreservesLoRASpecFields(t *testing.T) {
 				URI:  apis.URL{Scheme: "hf", Host: "meta-llama/Llama-2-7b"},
 				Name: &modelName,
 				LoRA: &LoRASpec{
-					Adapters: []LLMModelSpec{
+					LifecycleEnabled: ptr.To(true),
+					Adapters: []LoRAAdapterSpec{
 						{
-							URI:  apis.URL{Scheme: "hf", Host: "my-org/my-adapter"},
-							Name: &adapterName,
+							URI:         apis.URL{Scheme: "hf", Host: "my-org/my-adapter"},
+							Name:        &adapterName,
+							MinReplicas: 2,
+							LoRA:        legacyNestedLoRA,
 						},
 					},
 					MaxRank:        ptr.To(int32(128)),
@@ -658,14 +663,30 @@ func TestLLMInferenceServiceConversion_PreservesLoRASpecFields(t *testing.T) {
 		},
 	}
 
+	// Verify the legacy nested adapter configuration keeps its JSON shape.
+	encodedAdapter, err := json.Marshal(LoRAAdapterSpec{
+		URI:  apis.URL{Scheme: "hf", Host: "my-adapter"},
+		LoRA: legacyNestedLoRA,
+	})
+	require.NoError(t, err)
+	decodedAdapter := &LoRAAdapterSpec{}
+	require.NoError(t, json.Unmarshal(encodedAdapter, decodedAdapter))
+	require.NotNil(t, decodedAdapter.LoRA)
+	assert.JSONEq(t, string(legacyNestedLoRA.Raw), string(decodedAdapter.LoRA.Raw))
+
 	// Convert to v1alpha2 (hub)
 	dst := &v1alpha2.LLMInferenceService{}
-	err := src.ConvertTo(dst)
+	err = src.ConvertTo(dst)
 	require.NoError(t, err)
 
 	// Verify LoRA fields in v1alpha2
 	require.NotNil(t, dst.Spec.Model.LoRA)
+	require.NotNil(t, dst.Spec.Model.LoRA.LifecycleEnabled)
+	assert.True(t, *dst.Spec.Model.LoRA.LifecycleEnabled)
 	assert.Len(t, dst.Spec.Model.LoRA.Adapters, 1)
+	assert.Equal(t, int32(2), dst.Spec.Model.LoRA.Adapters[0].MinReplicas)
+	require.NotNil(t, dst.Spec.Model.LoRA.Adapters[0].LoRA)
+	assert.JSONEq(t, string(legacyNestedLoRA.Raw), string(dst.Spec.Model.LoRA.Adapters[0].LoRA.Raw))
 	require.NotNil(t, dst.Spec.Model.LoRA.MaxRank)
 	assert.Equal(t, int32(128), *dst.Spec.Model.LoRA.MaxRank)
 	require.NotNil(t, dst.Spec.Model.LoRA.MaxAdapters)
@@ -680,14 +701,41 @@ func TestLLMInferenceServiceConversion_PreservesLoRASpecFields(t *testing.T) {
 
 	// Verify LoRA fields round-trip correctly
 	require.NotNil(t, restored.Spec.Model.LoRA)
+	require.NotNil(t, restored.Spec.Model.LoRA.LifecycleEnabled)
+	assert.True(t, *restored.Spec.Model.LoRA.LifecycleEnabled)
 	assert.Len(t, restored.Spec.Model.LoRA.Adapters, 1)
 	assert.Equal(t, adapterName, *restored.Spec.Model.LoRA.Adapters[0].Name)
+	assert.Equal(t, int32(2), restored.Spec.Model.LoRA.Adapters[0].MinReplicas)
+	require.NotNil(t, restored.Spec.Model.LoRA.Adapters[0].LoRA)
+	assert.JSONEq(t, string(legacyNestedLoRA.Raw), string(restored.Spec.Model.LoRA.Adapters[0].LoRA.Raw))
 	require.NotNil(t, restored.Spec.Model.LoRA.MaxRank)
 	assert.Equal(t, int32(128), *restored.Spec.Model.LoRA.MaxRank)
 	require.NotNil(t, restored.Spec.Model.LoRA.MaxAdapters)
 	assert.Equal(t, int32(4), *restored.Spec.Model.LoRA.MaxAdapters)
 	require.NotNil(t, restored.Spec.Model.LoRA.MaxCpuAdapters)
 	assert.Equal(t, int32(8), *restored.Spec.Model.LoRA.MaxCpuAdapters)
+}
+
+func TestLLMInferenceServiceConversion_PreservesExplicitLifecycleOptOut(t *testing.T) {
+	src := &LLMInferenceService{
+		Spec: LLMInferenceServiceSpec{
+			Model: LLMModelSpec{
+				LoRA: &LoRASpec{LifecycleEnabled: ptr.To(false)},
+			},
+		},
+	}
+
+	dst := &v1alpha2.LLMInferenceService{}
+	require.NoError(t, src.ConvertTo(dst))
+	require.NotNil(t, dst.Spec.Model.LoRA)
+	require.NotNil(t, dst.Spec.Model.LoRA.LifecycleEnabled)
+	assert.False(t, *dst.Spec.Model.LoRA.LifecycleEnabled)
+
+	restored := &LLMInferenceService{}
+	require.NoError(t, restored.ConvertFrom(dst))
+	require.NotNil(t, restored.Spec.Model.LoRA)
+	require.NotNil(t, restored.Spec.Model.LoRA.LifecycleEnabled)
+	assert.False(t, *restored.Spec.Model.LoRA.LifecycleEnabled)
 }
 
 func TestLLMInferenceServiceConversion_StatusRoundtrip_V1Alpha1ToV1Alpha2(t *testing.T) {
@@ -752,7 +800,7 @@ func TestLLMInferenceServiceConversion_NilLoRASpecFields(t *testing.T) {
 				URI:  apis.URL{Scheme: "hf", Host: "meta-llama/Llama-2-7b"},
 				Name: &modelName,
 				LoRA: &LoRASpec{
-					Adapters: []LLMModelSpec{
+					Adapters: []LoRAAdapterSpec{
 						{
 							URI:  apis.URL{Scheme: "hf", Host: "my-org/my-adapter"},
 							Name: &adapterName,
@@ -1360,7 +1408,7 @@ func TestLLMInferenceServiceConversion_PreservesConfidential(t *testing.T) {
 			ResourceId: ptr.To("kbs:///default/key/model"),
 		},
 		LoRA: &v1alpha2.LoRASpec{
-			Adapters: []v1alpha2.LLMModelSpec{{
+			Adapters: []v1alpha2.LoRAAdapterSpec{{
 				URI:          apis.URL{Scheme: "hf", Host: "my-org/my-adapter"},
 				Name:         &adapterName,
 				Confidential: &v1alpha2.ConfidentialSpec{Enabled: true},

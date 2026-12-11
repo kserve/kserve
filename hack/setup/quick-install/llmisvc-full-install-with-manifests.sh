@@ -9155,7 +9155,41 @@ spec:
                   lora:
                     properties:
                       adapters:
-                        x-kubernetes-preserve-unknown-fields: true
+                        items:
+                          properties:
+                            confidential:
+                              properties:
+                                enabled:
+                                  type: boolean
+                                resourceId:
+                                  type: string
+                              required:
+                              - enabled
+                              type: object
+                            criticality:
+                              enum:
+                              - Critical
+                              - Standard
+                              - Sheddable
+                              type: string
+                            lora:
+                              x-kubernetes-preserve-unknown-fields: true
+                            minReplicas:
+                              default: 0
+                              format: int32
+                              minimum: 0
+                              type: integer
+                            name:
+                              type: string
+                            uri:
+                              type: string
+                          required:
+                          - uri
+                          type: object
+                          x-kubernetes-preserve-unknown-fields: true
+                        type: array
+                      lifecycleEnabled:
+                        type: boolean
                       maxAdapters:
                         format: int32
                         minimum: 1
@@ -34920,7 +34954,35 @@ spec:
                   lora:
                     properties:
                       adapters:
-                        x-kubernetes-preserve-unknown-fields: true
+                        items:
+                          properties:
+                            confidential:
+                              properties:
+                                enabled:
+                                  type: boolean
+                                resourceId:
+                                  type: string
+                              required:
+                              - enabled
+                              type: object
+                            lora:
+                              x-kubernetes-preserve-unknown-fields: true
+                            minReplicas:
+                              default: 0
+                              format: int32
+                              minimum: 0
+                              type: integer
+                            name:
+                              type: string
+                            uri:
+                              type: string
+                          required:
+                          - uri
+                          type: object
+                          x-kubernetes-preserve-unknown-fields: true
+                        type: array
+                      lifecycleEnabled:
+                        type: boolean
                       maxAdapters:
                         format: int32
                         minimum: 1
@@ -60775,7 +60837,41 @@ spec:
                   lora:
                     properties:
                       adapters:
-                        x-kubernetes-preserve-unknown-fields: true
+                        items:
+                          properties:
+                            confidential:
+                              properties:
+                                enabled:
+                                  type: boolean
+                                resourceId:
+                                  type: string
+                              required:
+                              - enabled
+                              type: object
+                            criticality:
+                              enum:
+                              - Critical
+                              - Standard
+                              - Sheddable
+                              type: string
+                            lora:
+                              x-kubernetes-preserve-unknown-fields: true
+                            minReplicas:
+                              default: 0
+                              format: int32
+                              minimum: 0
+                              type: integer
+                            name:
+                              type: string
+                            uri:
+                              type: string
+                          required:
+                          - uri
+                          type: object
+                          x-kubernetes-preserve-unknown-fields: true
+                        type: array
+                      lifecycleEnabled:
+                        type: boolean
                       maxAdapters:
                         format: int32
                         minimum: 1
@@ -87423,7 +87519,35 @@ spec:
                   lora:
                     properties:
                       adapters:
-                        x-kubernetes-preserve-unknown-fields: true
+                        items:
+                          properties:
+                            confidential:
+                              properties:
+                                enabled:
+                                  type: boolean
+                                resourceId:
+                                  type: string
+                              required:
+                              - enabled
+                              type: object
+                            lora:
+                              x-kubernetes-preserve-unknown-fields: true
+                            minReplicas:
+                              default: 0
+                              format: int32
+                              minimum: 0
+                              type: integer
+                            name:
+                              type: string
+                            uri:
+                              type: string
+                          required:
+                          - uri
+                          type: object
+                          x-kubernetes-preserve-unknown-fields: true
+                        type: array
+                      lifecycleEnabled:
+                        type: boolean
                       maxAdapters:
                         format: int32
                         minimum: 1

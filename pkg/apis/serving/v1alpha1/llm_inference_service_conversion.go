@@ -373,18 +373,57 @@ func convertModelSpecFromV1Alpha2(src *v1alpha2.LLMModelSpec) LLMModelSpec {
 	return dst
 }
 
+func convertLoRAAdapterSpecToV1Alpha2(src *LoRAAdapterSpec) v1alpha2.LoRAAdapterSpec {
+	dst := v1alpha2.LoRAAdapterSpec{
+		URI:         src.URI,
+		Name:        src.Name,
+		MinReplicas: src.MinReplicas,
+		// Note: Criticality is preserved via annotations in ConvertTo/ConvertFrom.
+	}
+	if src.LoRA != nil {
+		dst.LoRA = src.LoRA.DeepCopy()
+	}
+	if src.Confidential != nil {
+		dst.Confidential = &v1alpha2.ConfidentialSpec{
+			Enabled:    src.Confidential.Enabled,
+			ResourceId: src.Confidential.ResourceId,
+		}
+	}
+	return dst
+}
+
+func convertLoRAAdapterSpecFromV1Alpha2(src *v1alpha2.LoRAAdapterSpec) LoRAAdapterSpec {
+	dst := LoRAAdapterSpec{
+		URI:         src.URI,
+		Name:        src.Name,
+		MinReplicas: src.MinReplicas,
+		// Note: Criticality is restored from annotations in ConvertTo/ConvertFrom.
+	}
+	if src.LoRA != nil {
+		dst.LoRA = src.LoRA.DeepCopy()
+	}
+	if src.Confidential != nil {
+		dst.Confidential = &ConfidentialSpec{
+			Enabled:    src.Confidential.Enabled,
+			ResourceId: src.Confidential.ResourceId,
+		}
+	}
+	return dst
+}
+
 func convertLoRASpecToV1Alpha2(src *LoRASpec) *v1alpha2.LoRASpec {
 	if src == nil {
 		return nil
 	}
 
 	dst := &v1alpha2.LoRASpec{
-		MaxRank:        src.MaxRank,
-		MaxAdapters:    src.MaxAdapters,
-		MaxCpuAdapters: src.MaxCpuAdapters,
+		LifecycleEnabled: src.LifecycleEnabled,
+		MaxRank:          src.MaxRank,
+		MaxAdapters:      src.MaxAdapters,
+		MaxCpuAdapters:   src.MaxCpuAdapters,
 	}
 	for _, adapter := range src.Adapters {
-		dst.Adapters = append(dst.Adapters, convertModelSpecToV1Alpha2(&adapter))
+		dst.Adapters = append(dst.Adapters, convertLoRAAdapterSpecToV1Alpha2(&adapter))
 	}
 
 	return dst
@@ -396,12 +435,13 @@ func convertLoRASpecFromV1Alpha2(src *v1alpha2.LoRASpec) *LoRASpec {
 	}
 
 	dst := &LoRASpec{
-		MaxRank:        src.MaxRank,
-		MaxAdapters:    src.MaxAdapters,
-		MaxCpuAdapters: src.MaxCpuAdapters,
+		LifecycleEnabled: src.LifecycleEnabled,
+		MaxRank:          src.MaxRank,
+		MaxAdapters:      src.MaxAdapters,
+		MaxCpuAdapters:   src.MaxCpuAdapters,
 	}
 	for _, adapter := range src.Adapters {
-		dst.Adapters = append(dst.Adapters, convertModelSpecFromV1Alpha2(&adapter))
+		dst.Adapters = append(dst.Adapters, convertLoRAAdapterSpecFromV1Alpha2(&adapter))
 	}
 
 	return dst

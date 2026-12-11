@@ -510,7 +510,7 @@ func TestTrafficFieldsChanged(t *testing.T) {
 			new: func() *v1alpha2.LLMInferenceService {
 				s := memberSvc("v1", "g", 9, false, now)
 				s.Spec.Model.LoRA = &v1alpha2.LoRASpec{
-					Adapters: []v1alpha2.LLMModelSpec{{Name: ptr.To("new-adapter")}},
+					Adapters: []v1alpha2.LoRAAdapterSpec{{Name: ptr.To("new-adapter")}},
 				}
 				return &s
 			}(),
@@ -1071,7 +1071,7 @@ func TestResolvedModelNamesAcrossAddressTypes(t *testing.T) {
 				if len(tt.adapters) > 0 {
 					m.Spec.Model.LoRA = &v1alpha2.LoRASpec{}
 					for _, a := range tt.adapters {
-						m.Spec.Model.LoRA.Adapters = append(m.Spec.Model.LoRA.Adapters, v1alpha2.LLMModelSpec{Name: ptr.To(a)})
+						m.Spec.Model.LoRA.Adapters = append(m.Spec.Model.LoRA.Adapters, v1alpha2.LoRAAdapterSpec{Name: ptr.To(a)})
 					}
 				}
 				for _, u := range urls {
@@ -1118,7 +1118,7 @@ func TestResolvedModelNamesGroupPeers(t *testing.T) {
 		if len(mb.adapters) > 0 {
 			m.Spec.Model.LoRA = &v1alpha2.LoRASpec{}
 			for _, a := range mb.adapters {
-				m.Spec.Model.LoRA.Adapters = append(m.Spec.Model.LoRA.Adapters, v1alpha2.LLMModelSpec{Name: ptr.To(a)})
+				m.Spec.Model.LoRA.Adapters = append(m.Spec.Model.LoRA.Adapters, v1alpha2.LoRAAdapterSpec{Name: ptr.To(a)})
 			}
 		}
 		for _, u := range mb.urls {
