@@ -2485,7 +2485,7 @@ spec:
         valueFrom:
           fieldRef:
             fieldPath: status.podIP
-      image: ghcr.io/llm-d/llm-d-cuda:v0.9.0
+      image: docker.io/vllm/vllm-openai:v0.31.0
       imagePullPolicy: IfNotPresent
       lifecycle:
         preStop:
@@ -2519,7 +2519,9 @@ spec:
           drop:
           - ALL
         readOnlyRootFilesystem: false
+        runAsGroup: 0
         runAsNonRoot: true
+        runAsUser: 2000
         seccompProfile:
           type: RuntimeDefault
       startupProbe:
@@ -2896,7 +2898,7 @@ spec:
         valueFrom:
           fieldRef:
             fieldPath: status.podIP
-      image: ghcr.io/llm-d/llm-d-cuda:v0.9.0
+      image: docker.io/vllm/vllm-openai:v0.31.0
       imagePullPolicy: IfNotPresent
       lifecycle:
         preStop:
@@ -2934,7 +2936,9 @@ spec:
           drop:
           - ALL
         readOnlyRootFilesystem: false
+        runAsGroup: 0
         runAsNonRoot: true
+        runAsUser: 2000
         seccompProfile:
           type: RuntimeDefault
       startupProbe:
@@ -3284,7 +3288,7 @@ spec:
             fieldPath: status.podIP
       - name: VLLM_RANDOMIZE_DP_DUMMY_INPUTS
         value: "1"
-      image: ghcr.io/llm-d/llm-d-cuda:v0.9.0
+      image: docker.io/vllm/vllm-openai:v0.31.0
       imagePullPolicy: IfNotPresent
       lifecycle:
         preStop:
@@ -3306,7 +3310,9 @@ spec:
           drop:
           - ALL
         readOnlyRootFilesystem: false
+        runAsGroup: 0
         runAsNonRoot: true
+        runAsUser: 2000
         seccompProfile:
           type: RuntimeDefault
       terminationMessagePath: /dev/termination-log
@@ -3687,7 +3693,9 @@ spec:
           drop:
           - ALL
         readOnlyRootFilesystem: false
+        runAsGroup: 0
         runAsNonRoot: true
+        runAsUser: 2000
         seccompProfile:
           type: RuntimeDefault
       startupProbe:
@@ -4138,7 +4146,9 @@ spec:
           drop:
           - ALL
         readOnlyRootFilesystem: false
+        runAsGroup: 0
         runAsNonRoot: true
+        runAsUser: 2000
         seccompProfile:
           type: RuntimeDefault
       startupProbe:
@@ -4530,7 +4540,7 @@ spec:
           valueFrom:
             fieldRef:
               fieldPath: status.podIP
-        image: ghcr.io/llm-d/llm-d-cuda:v0.9.0
+        image: docker.io/vllm/vllm-openai:v0.31.0
         imagePullPolicy: IfNotPresent
         lifecycle:
           preStop:
@@ -4564,7 +4574,9 @@ spec:
             drop:
             - ALL
           readOnlyRootFilesystem: false
+          runAsGroup: 0
           runAsNonRoot: true
+          runAsUser: 2000
           seccompProfile:
             type: RuntimeDefault
         startupProbe:
@@ -4859,7 +4871,7 @@ spec:
           valueFrom:
             fieldRef:
               fieldPath: status.podIP
-        image: ghcr.io/llm-d/llm-d-cuda:v0.9.0
+        image: docker.io/vllm/vllm-openai:v0.31.0
         imagePullPolicy: IfNotPresent
         lifecycle:
           preStop:
@@ -4897,7 +4909,9 @@ spec:
             drop:
             - ALL
           readOnlyRootFilesystem: false
+          runAsGroup: 0
           runAsNonRoot: true
+          runAsUser: 2000
           seccompProfile:
             type: RuntimeDefault
         startupProbe:
@@ -5178,7 +5192,7 @@ spec:
           valueFrom:
             fieldRef:
               fieldPath: status.podIP
-        image: ghcr.io/llm-d/llm-d-cuda:v0.9.0
+        image: docker.io/vllm/vllm-openai:v0.31.0
         imagePullPolicy: IfNotPresent
         lifecycle:
           preStop:
@@ -5200,7 +5214,9 @@ spec:
             drop:
             - ALL
           readOnlyRootFilesystem: false
+          runAsGroup: 0
           runAsNonRoot: true
+          runAsUser: 2000
           seccompProfile:
             type: RuntimeDefault
         terminationMessagePath: /dev/termination-log
@@ -5568,7 +5584,9 @@ spec:
             drop:
             - ALL
           readOnlyRootFilesystem: false
+          runAsGroup: 0
           runAsNonRoot: true
+          runAsUser: 2000
           seccompProfile:
             type: RuntimeDefault
         startupProbe:
@@ -5930,7 +5948,9 @@ spec:
             drop:
             - ALL
           readOnlyRootFilesystem: false
+          runAsGroup: 0
           runAsNonRoot: true
+          runAsUser: 2000
           seccompProfile:
             type: RuntimeDefault
         startupProbe:
@@ -6848,7 +6868,7 @@ spec:
         value: INFO
       - name: HF_HUB_CACHE
         value: /models
-      image: ghcr.io/llm-d/llm-d-cuda:v0.9.0
+      image: docker.io/vllm/vllm-openai:v0.31.0
       imagePullPolicy: IfNotPresent
       lifecycle:
         preStop:
@@ -6882,7 +6902,9 @@ spec:
           drop:
           - ALL
         readOnlyRootFilesystem: false
+        runAsGroup: 0
         runAsNonRoot: true
+        runAsUser: 2000
         seccompProfile:
           type: RuntimeDefault
       startupProbe:
@@ -7298,7 +7320,7 @@ spec:
         value: INFO
       - name: HF_HUB_CACHE
         value: /models
-      image: ghcr.io/llm-d/llm-d-cuda:v0.9.0
+      image: docker.io/vllm/vllm-openai:v0.31.0
       imagePullPolicy: IfNotPresent
       lifecycle:
         preStop:
@@ -7336,7 +7358,9 @@ spec:
           drop:
           - ALL
         readOnlyRootFilesystem: false
+        runAsGroup: 0
         runAsNonRoot: true
+        runAsUser: 2000
         seccompProfile:
           type: RuntimeDefault
       startupProbe:
@@ -7590,7 +7614,7 @@ spec:
         value: INFO
       - name: HF_HUB_CACHE
         value: /models
-      image: ghcr.io/llm-d/llm-d-cuda:v0.9.0
+      image: docker.io/vllm/vllm-openai:v0.31.0
       imagePullPolicy: IfNotPresent
       lifecycle:
         preStop:
@@ -7612,7 +7636,9 @@ spec:
           drop:
           - ALL
         readOnlyRootFilesystem: false
+        runAsGroup: 0
         runAsNonRoot: true
+        runAsUser: 2000
         seccompProfile:
           type: RuntimeDefault
       terminationMessagePath: /dev/termination-log

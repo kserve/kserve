@@ -34,7 +34,7 @@ spec:
             drop:
               - ALL
           runAsNonRoot: true
-      - image: ghcr.io/llm-d/llm-d-cuda:v0.9.0
+      - image: docker.io/vllm/vllm-openai:v0.31.0
         imagePullPolicy: IfNotPresent
         name: main
         ports:
@@ -243,7 +243,10 @@ spec:
           allowPrivilegeEscalation: false
           # nvidia-cdi-hook requires a writable root filesystem
           readOnlyRootFilesystem: false
+          # vllm-openai defaults to root; run as the image's vllm user (UID 2000, GID 0)
           runAsNonRoot: true
+          runAsUser: 2000
+          runAsGroup: 0
           capabilities:
             drop:
               - ALL
