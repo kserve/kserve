@@ -239,6 +239,45 @@ def parse_existing_versions(env_file):
     return existing
 
 
+def resolve_llmd_version(existing_versions):
+    """Return the unified llm-d release pin.
+
+    LLMD_VERSION is the name written back into kserve-deps.env. LLMD_ROUTER_VERSION
+    is still accepted so a file that has not been renamed yet regenerates.
+    """
+    version = existing_versions.get("LLMD_VERSION") or existing_versions.get(
+        "LLMD_ROUTER_VERSION"
+    )
+    if not version:
+        raise ValueError(
+            "LLMD_VERSION is not set in kserve-deps.env. "
+            "It is manually managed and must be pinned to an explicit version. "
+            "llm-d components that share the unified release follow this pin."
+        )
+    return version
+
+
+def managed_versions_section(versions, llmd_version):
+    """The # START/# END block written into kserve-deps.env."""
+    return [
+        "# START\n",
+        "# Serverless dependencies\n",
+        f"ISTIO_VERSION={versions['ISTIO_VERSION']}\n",
+        "\n",
+        "# KEDA dependencies\n",
+        f"KEDA_VERSION={versions['KEDA_VERSION']}\n",
+        f"OPENTELEMETRY_OPERATOR_VERSION={versions['OPENTELEMETRY_OPERATOR_VERSION']}\n",
+        "\n",
+        "# LLMISvc dependencies\n",
+        "# LLMD_VERSION pins the unified llm-d release; sync-llmd copies it into image tags.\n",
+        f"LWS_VERSION={versions['LWS_VERSION']}\n",
+        f"GATEWAY_API_VERSION={versions['GATEWAY_API_VERSION']}\n",
+        f"GIE_VERSION={versions['GIE_VERSION']}\n",
+        f"LLMD_VERSION={llmd_version}\n",
+        "# END\n",
+    ]
+
+
 def main():
     repo_root = Path(__file__).resolve().parent.parent.parent.parent
     go_mod = repo_root / "go.mod"
@@ -312,40 +351,18 @@ def main():
             else:
                 versions[var_name] = base_version
 
-    llmd_router_version = existing_versions.get("LLMD_ROUTER_VERSION")
-    if not llmd_router_version:
-        raise ValueError(
-            "LLMD_ROUTER_VERSION is not set in kserve-deps.env. "
-            "It is manually managed and must be pinned to an explicit version "
-        )
+    llmd_version = resolve_llmd_version(existing_versions)
 
     lines = output_file.read_text().splitlines(keepends=True)
     start = next(i for i, line in enumerate(lines) if "# START" in line)
     end = next(i for i, line in enumerate(lines) if "# END" in line)
 
-    new_section = [
-        "# START\n",
-        "# Serverless dependencies\n",
-        f"ISTIO_VERSION={versions['ISTIO_VERSION']}\n",
-        "\n",
-        "# KEDA dependencies\n",
-        f"KEDA_VERSION={versions['KEDA_VERSION']}\n",
-        f"OPENTELEMETRY_OPERATOR_VERSION={versions['OPENTELEMETRY_OPERATOR_VERSION']}\n",
-        "\n",
-        "# LLMISvc dependencies\n",
-        f"LWS_VERSION={versions['LWS_VERSION']}\n",
-        f"GATEWAY_API_VERSION={versions['GATEWAY_API_VERSION']}\n",
-        f"GIE_VERSION={versions['GIE_VERSION']}\n",
-        f"LLMD_ROUTER_VERSION={llmd_router_version}\n",
-        "# END\n",
-    ]
+    new_section = managed_versions_section(versions, llmd_version)
 
     output_file.write_text("".join(lines[:start] + new_section + lines[end + 1 :]))
 
     print(f"\n✅ Updated {output_file.name}\n")
-    print(
-        f"  LLMD_ROUTER_VERSION={llmd_router_version} (manually managed in kserve-deps.env)"
-    )
+    print(f"  LLMD_VERSION={llmd_version} (manually managed in kserve-deps.env)")
     for var in [
         "ISTIO_VERSION",
         "KEDA_VERSION",

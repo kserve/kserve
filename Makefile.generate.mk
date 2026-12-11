@@ -7,8 +7,13 @@
 CURL ?= curl --fail --silent --show-error --location --retry 3 --retry-delay 2
 
 .PHONY: sync-deps
-sync-deps:
-	@@python3 hack/setup/scripts/generate-versions-from-gomod.py --no-cache
+sync-deps: ## Refresh kserve-deps.env from go.mod, then stamp LLMD_VERSION onto llm-d images.
+	@python3 hack/setup/scripts/generate-versions-from-gomod.py --no-cache
+	@$(MAKE) sync-llmd
+
+.PHONY: sync-llmd
+sync-llmd: ## Stamp LLMD_VERSION onto llm-d image tags in templates and samples.
+	@python3 hack/setup/scripts/sync-llmd-versions.py
 
 .PHONY: sync-img-env
 sync-img-env:
@@ -48,10 +53,10 @@ manifests: controller-gen kustomize yq ## After API type or RBAC marker changes:
 	@set -e; tmp=$$(mktemp); trap 'rm -f "$$tmp"' EXIT; \
 		$(CURL) https://github.com/kubernetes-sigs/gateway-api-inference-extension/releases/download/$(GIE_VERSION)/v1-manifests.yaml > "$$tmp"; \
 		echo "---" >> "$$tmp"; \
-		$(CURL) https://github.com/llm-d/llm-d-router/releases/download/$(LLMD_ROUTER_VERSION)/manifests.yaml >> "$$tmp"; \
+		$(CURL) https://github.com/llm-d/llm-d-router/releases/download/$(LLMD_VERSION)/manifests.yaml >> "$$tmp"; \
 		install -m 0644 "$$tmp" config/llmisvc/gateway-inference-extension.yaml
 	# Workaround to update main-dev version from llm-d-router release as annotation
-	sed -i 's|llm-d.ai/bundle-version: main-dev|llm-d.ai/bundle-version: $(LLMD_ROUTER_VERSION)|' config/llmisvc/gateway-inference-extension.yaml
+	sed -i 's|llm-d.ai/bundle-version: main-dev|llm-d.ai/bundle-version: $(LLMD_VERSION)|' config/llmisvc/gateway-inference-extension.yaml
 	cp config/llmisvc/gateway-inference-extension.yaml test/crds/gateway-inference-extension.yaml
 	cat test/crds/gateway-inference-extension-v1alpha2pool.yaml >> config/llmisvc/gateway-inference-extension.yaml
 	cat test/crds/gateway-inference-extension-v1alpha2pool.yaml >> test/crds/gateway-inference-extension.yaml
