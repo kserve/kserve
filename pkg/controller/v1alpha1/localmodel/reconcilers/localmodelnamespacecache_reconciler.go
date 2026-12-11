@@ -24,7 +24,6 @@ import (
 	"github.com/go-logr/logr"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
@@ -136,36 +135,15 @@ func (c *LocalModelNamespaceCacheReconciler) Reconcile(ctx context.Context, req 
 		c.Log.Error(localModelNodeErr, "failed to reconcile LocalModelNode for namespace cache")
 	}
 
-	// Step 3 - Creates PV & PVC for model download (in jobNamespace, same as cluster-scoped)
-	for _, nodeGroup := range nodeGroups {
-		pvSpec := nodeGroup.Spec.PersistentVolumeSpec
-		pv := corev1.PersistentVolume{Spec: pvSpec, ObjectMeta: metav1.ObjectMeta{
-			Name: localModel.Name + "-" + nodeGroup.Name + "-" + localModel.Namespace + "-download",
-		}}
-		if err := CreatePV(ctx, c.Clientset, c.Scheme, c.Log, pv, nil, localModel); err != nil {
-			c.Log.Error(err, "Create PV err", "name", pv.Name)
-		}
+	// Step 3 - Provision the download volumes for each node group.
+	downloadErr := reconcileDownloadVolumes(ctx, c.Clientset, c.Scheme, c.Log, nil, localModel, nodeGroups, localModelConfig.JobNamespace)
 
-		pvc := corev1.PersistentVolumeClaim{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: localModel.Name + "-" + nodeGroup.Name + "-" + localModel.Namespace + "-download",
-			},
-			Spec: nodeGroup.Spec.PersistentVolumeClaimSpec,
-		}
-		pvc.Spec.VolumeName = pv.Name
-
-		if err := CreatePVC(ctx, c.Clientset, c.Scheme, c.Log, pvc, localModelConfig.JobNamespace, nil, localModel); err != nil {
-			c.Log.Error(err, "Create PVC err", "name", pvc.Name)
-		}
+	// Step 4 - Provision serving volumes independently of earlier errors.
+	var servingErr error
+	if !localModelConfig.DisableVolumeManagement {
+		servingErr = ReconcileForIsvcs(ctx, c.Client, c.Clientset, c.Scheme, c.Log, nil, localModel, nodeGroups, defaultNodeGroup, consumers, previousNamespaces)
 	}
-
-	if localModelConfig.DisableVolumeManagement {
-		return ctrl.Result{}, localModelNodeErr
-	}
-
-	// Step 4 - Creates PV & PVCs for ISVCs in the same namespace using this model
-	err = ReconcileForIsvcs(ctx, c.Client, c.Clientset, c.Scheme, c.Log, nil, localModel, nodeGroups, defaultNodeGroup, consumers, previousNamespaces)
-	return ctrl.Result{}, errors.Join(err, localModelNodeErr)
+	return ctrl.Result{}, errors.Join(servingErr, localModelNodeErr, downloadErr)
 }
 
 // Reconciles corresponding namespace model cache CR when we found an update on an isvc
