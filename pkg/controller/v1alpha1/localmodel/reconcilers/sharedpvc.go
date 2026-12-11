@@ -546,6 +546,9 @@ func (c *LocalModelNamespaceCacheReconciler) buildImportJob(ctx context.Context,
 		c.Log.Error(err, "Failed to get storage initializer config, using defaults")
 	}
 
+	if err := utils.ValidateLocalModelSourceUri(localModel.Spec.SourceModelUri); err != nil {
+		return nil, err
+	}
 	container, err := jobs.ResolveDownloadContainer(ctx, c.Client, storageInitializerConfig, localModel.Spec.SourceModelUri)
 	if err != nil {
 		return nil, err

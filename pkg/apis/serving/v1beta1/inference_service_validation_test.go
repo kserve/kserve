@@ -1417,6 +1417,7 @@ func TestValidateMultiNodeVariables(t *testing.T) {
 	s3StorageUri := "s3://test"
 	pvcStorageUri := "pvc://test"
 	ociStorageUri := "oci://test"
+	ociCsiStorageUri := "oci+csi://test"
 	scenarios := map[string]struct {
 		isvc     *InferenceService
 		expected gomega.OmegaMatcher
@@ -1731,6 +1732,31 @@ func TestValidateMultiNodeVariables(t *testing.T) {
 							},
 							PredictorExtensionSpec: PredictorExtensionSpec{
 								StorageURI: &ociStorageUri,
+							},
+						},
+						WorkerSpec: &WorkerSpec{},
+					},
+				},
+			},
+			expected: gomega.BeNil(),
+		},
+		"When using oci+csi storageURI set, validation should succeed": {
+			isvc: &InferenceService{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "foo-4-4",
+					Namespace: "default",
+					Annotations: map[string]string{
+						constants.AutoscalerClass: string(constants.AutoscalerClassNone),
+					},
+				},
+				Spec: InferenceServiceSpec{
+					Predictor: PredictorSpec{
+						Model: &ModelSpec{
+							ModelFormat: ModelFormat{
+								Name: "huggingface",
+							},
+							PredictorExtensionSpec: PredictorExtensionSpec{
+								StorageURI: &ociCsiStorageUri,
 							},
 						},
 						WorkerSpec: &WorkerSpec{},

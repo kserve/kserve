@@ -114689,13 +114689,18 @@ data:
            # using a source URL with an "oci://" schema.
            "enableModelcar": false,
 
-           # enableOciModelSupport enables any OCI-backed model storage path (modelcar, native ImageVolume, or fetch).
+           # enableOciModelSupport enables any OCI-backed model storage path (modelcar, native ImageVolume, fetch, or csi).
            # This is the newer master switch; enableModelcar is kept as a backcompat alias for the "modelcar" mode.
            "enableOciModelSupport": false,
 
            # ociModelMode selects the materialization strategy when a storageUri uses oci:// without an explicit
-           # suffix. Valid values: "modelcar" (default sidecar), "native" (K8s ImageVolume), "fetch" (init-container).
+           # suffix. Valid values: "modelcar" (default sidecar), "native" (K8s ImageVolume), "fetch" (init-container),
+           # "csi" (ModelPack model CSI driver volume).
            "ociModelMode": "modelcar",
+
+           # ociCsiDriverName is the name of the CSI driver that serves oci+csi:// and ociModelMode csi volumes.
+           # Empty means model.csi.modelpack.org.
+           # "ociCsiDriverName": "",
 
            # cpuModelcar is the cpu request and limit that is used for the passive modelcar container. It can be
            # set very low, but should be allowed by any Kubernetes LimitRange that might apply.

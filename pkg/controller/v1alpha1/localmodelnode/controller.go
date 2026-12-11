@@ -147,6 +147,9 @@ func (c *LocalModelNodeReconciler) launchJob(ctx context.Context, localModelNode
 
 	// Resolve the download container from ClusterStorageContainer (backward compatibility) or
 	// the StorageInitializerConfig fallback.
+	if err := kserveutils.ValidateLocalModelSourceUri(modelInfo.SourceModelUri); err != nil {
+		return nil, err
+	}
 	container, err := jobs.ResolveDownloadContainer(ctx, c.Client, storageInitializerConfig, modelInfo.SourceModelUri)
 	if err != nil {
 		return nil, err

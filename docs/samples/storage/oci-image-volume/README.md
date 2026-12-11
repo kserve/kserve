@@ -80,6 +80,7 @@ configuration change.
 |---|---|---|---|
 | `native` | `oci+native://` or `oci://` (if default) | Kubernetes ImageVolume — no sidecar | K8s ≥ 1.33, model image already in OCI format |
 | `modelcar` | `oci://` (default) | Sidecar container sharing `/mnt/models` | Any K8s version, existing modelcar images |
+| `csi` | `oci+csi://` or `oci://` (if default) | Inline CSI volume from a node-level model CSI driver, no sidecar, one pull per node | Driver installed on nodes, see [oci-csi](../oci-csi/README.md) |
 | *(planned)* `fetch` | `oci+fetch://` | Storage initializer pulls image layers | Air-gapped clusters, legacy runtimes |
 
 The `oci+native://` approach avoids the modelcar sidecar overhead and leverages

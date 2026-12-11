@@ -119,6 +119,9 @@ data:
         {{- if .Values.kserve.storage.ociModelMode }},
         "ociModelMode": "{{ .Values.kserve.storage.ociModelMode }}"
         {{- end }}
+        {{- if .Values.kserve.storage.ociCsiDriverName }},
+        "ociCsiDriverName": "{{ .Values.kserve.storage.ociCsiDriverName }}"
+        {{- end }}
     }
   metricsAggregator: |-
     {

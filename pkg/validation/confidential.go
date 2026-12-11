@@ -47,6 +47,11 @@ func ValidateConfidentialSpec(enabled bool, resourceId *string, uri string, base
 			"confidential has no effect with OCI URIs; OCI image decryption is handled by the container runtime via runtimeClassName")
 	}
 
+	if strings.HasPrefix(uri, "oci+csi://") {
+		warnings = append(warnings,
+			"confidential has no effect with oci+csi:// URIs; the model is pulled by the CSI driver on the node, not decrypted by KServe")
+	}
+
 	// Warn if PVC URI is used with confidential
 	if strings.HasPrefix(uri, "pvc://") {
 		warnings = append(warnings,

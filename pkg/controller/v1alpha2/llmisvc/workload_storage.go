@@ -156,6 +156,18 @@ func (r *LLMISVCReconciler) attachModelArtifacts(ctx context.Context, serviceAcc
 			}
 		}
 
+	case constants.OciCsiURIPrefix:
+		// No storage initializer or sidecar: the node's CSI driver pulls and mounts the model.
+		_, normalizedURI, _ := utils.ParseOciScheme(modelUri)
+		if err := r.attachOciCsiModelArtifact(normalizedURI, podSpec, config.StorageConfig, containerName, modelPath); err != nil {
+			return err
+		}
+		if len(loraPairs) > 0 {
+			if err := r.attachMultiStorageDownloads(ctx, serviceAccount, llmSvc, curr, podSpec, config.StorageConfig, config.CredentialConfig, containerName, loraPairs); err != nil {
+				return err
+			}
+		}
+
 	case constants.OciURIPrefix:
 		effectiveMode := kserveTypes.ResolveOciModelMode(config.StorageConfig)
 		if effectiveMode == "" {
@@ -164,6 +176,10 @@ func (r *LLMISVCReconciler) attachModelArtifacts(ctx context.Context, serviceAcc
 		switch effectiveMode {
 		case kserveTypes.OciModelModeNative:
 			if err := r.attachOciNativeModelArtifact(modelUri, podSpec, config.StorageConfig, containerName, modelPath); err != nil {
+				return err
+			}
+		case kserveTypes.OciModelModeCsi:
+			if err := r.attachOciCsiModelArtifact(modelUri, podSpec, config.StorageConfig, containerName, modelPath); err != nil {
 				return err
 			}
 		default: // "modelcar" (and "fetch" handled in a future commit)
@@ -252,6 +268,10 @@ func (r *LLMISVCReconciler) attachOciModelArtifact(modelUri string, podSpec *cor
 
 func (r *LLMISVCReconciler) attachOciNativeModelArtifact(modelUri string, podSpec *corev1.PodSpec, storageConfig *kserveTypes.StorageInitializerConfig, containerName string, modelPath string) error {
 	return utils.ConfigureOciNativeToContainer(modelUri, podSpec, containerName, modelPath, storageConfig)
+}
+
+func (r *LLMISVCReconciler) attachOciCsiModelArtifact(modelUri string, podSpec *corev1.PodSpec, storageConfig *kserveTypes.StorageInitializerConfig, containerName string, modelPath string) error {
+	return utils.ConfigureOciCsiToContainer(modelUri, podSpec, containerName, modelPath, storageConfig)
 }
 
 // attachPVCModelArtifact mounts a model artifact from a PersistentVolumeClaim (PVC) to the specified PodSpec.
