@@ -262,6 +262,59 @@ func TestExpandLoRAAdapterMatches(t *testing.T) {
 				assert.Equal(t, "publishers/ns/models/zebra", rules[0].Matches[2].Headers[0].Value)
 			},
 		},
+		{
+			// Regression for the per-rule match cap (64): an omni service keeps
+			// its ten modality matches, and duplicating them per adapter pushed
+			// a three-adapter rule to 72 matches. Adapters are text adapters,
+			// so only text matches expand: 18 base + 8 x 3 adapters = 42.
+			name: "three adapters keep modality matches out of the expansion",
+			rules: []gwapiv1.HTTPRouteRule{
+				ruleWithMatches(
+					exactPathWithHeaderMatch("/v1/completions", "publishers/ns/models/base-model"),
+					exactPathWithHeaderMatch("/v1/completions/", "publishers/ns/models/base-model"),
+					exactPathWithHeaderMatch("/v1/chat/completions", "publishers/ns/models/base-model"),
+					exactPathWithHeaderMatch("/v1/chat/completions/", "publishers/ns/models/base-model"),
+					exactPathWithHeaderMatch("/v1/responses", "publishers/ns/models/base-model"),
+					exactPathWithHeaderMatch("/v1/responses/", "publishers/ns/models/base-model"),
+					exactPathWithHeaderMatch("/v1/messages", "publishers/ns/models/base-model"),
+					exactPathWithHeaderMatch("/v1/messages/", "publishers/ns/models/base-model"),
+					exactPathWithHeaderMatch("/v1/audio/speech", "publishers/ns/models/base-model"),
+					exactPathWithHeaderMatch("/v1/audio/speech/", "publishers/ns/models/base-model"),
+					exactPathWithHeaderMatch("/v1/audio/transcriptions", "publishers/ns/models/base-model"),
+					exactPathWithHeaderMatch("/v1/audio/transcriptions/", "publishers/ns/models/base-model"),
+					exactPathWithHeaderMatch("/v1/audio/translations", "publishers/ns/models/base-model"),
+					exactPathWithHeaderMatch("/v1/audio/translations/", "publishers/ns/models/base-model"),
+					exactPathWithHeaderMatch("/v1/images/generations", "publishers/ns/models/base-model"),
+					exactPathWithHeaderMatch("/v1/images/generations/", "publishers/ns/models/base-model"),
+					exactPathWithHeaderMatch("/v1/images/edits", "publishers/ns/models/base-model"),
+					exactPathWithHeaderMatch("/v1/images/edits/", "publishers/ns/models/base-model"),
+				),
+			},
+			namespace: "ns",
+			adapters: []v1alpha2.LLMModelSpec{
+				{Name: ptr.To("adapter-1")},
+				{Name: ptr.To("adapter-2")},
+				{Name: ptr.To("adapter-3")},
+			},
+			headerName: headerName,
+			wantFn: func(t *testing.T, rules []gwapiv1.HTTPRouteRule) {
+				assert.Len(t, rules[0].Matches, 42,
+					"18 base + 8 text matches x 3 adapters; modality must not expand")
+				baseModality, adapterModality := 0, 0
+				for _, m := range rules[0].Matches {
+					if !isModalityEndpointPath(*m.Path.Value) {
+						continue
+					}
+					if m.Headers[0].Value == "publishers/ns/models/base-model" {
+						baseModality++
+					} else {
+						adapterModality++
+					}
+				}
+				assert.Equal(t, 10, baseModality, "base modality matches stay")
+				assert.Zero(t, adapterModality, "modality must stay base-model only")
+			},
+		},
 	}
 
 	for _, tt := range tests {

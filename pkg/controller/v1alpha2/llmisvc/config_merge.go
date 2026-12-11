@@ -1177,7 +1177,9 @@ func stripModalityRouteRules(rules []gwapiv1.HTTPRouteRule) []gwapiv1.HTTPRouteR
 // "base model OR adapter-1 OR adapter-2 …" — all targeting the same InferencePool.
 //
 // Only matches naming headerName are duplicated; path-only rules and rules with
-// unrelated headers are left untouched.
+// unrelated headers are left untouched. Modality endpoints (/v1/audio, /v1/images)
+// are skipped: adapters are text adapters that can never serve them, and the
+// omni services that keep those matches spend the per-rule match budget on them.
 func expandLoRAAdapterMatches(rules []gwapiv1.HTTPRouteRule, namespace string, adapters []v1alpha2.LLMModelSpec, headerName string) {
 	if headerName == "" || len(adapters) == 0 {
 		return
@@ -1192,6 +1194,9 @@ func expandLoRAAdapterMatches(rules []gwapiv1.HTTPRouteRule, namespace string, a
 	for i := range rules {
 		var adapterMatches []gwapiv1.HTTPRouteMatch
 		for _, match := range rules[i].Matches {
+			if match.Path != nil && isModalityEndpointPath(ptr.Deref(match.Path.Value, "")) {
+				continue
+			}
 			if !isModelBasedRoutingMatch(match, headerName) {
 				continue
 			}
