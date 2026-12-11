@@ -68,6 +68,8 @@ except ImportError:
 MODEL_MOUNT_DIRS = "/mnt/models"
 
 _GCS_PREFIX = "gs://"
+# GCS object generations are int64 values (the Go agent parses them as int64).
+_GCS_MAX_GENERATION = 2**63 - 1
 _S3_PREFIX = "s3://"
 _HDFS_PREFIX = "hdfs://"
 _WEBHDFS_PREFIX = "webhdfs://"
@@ -1211,15 +1213,46 @@ class Storage(object):
         temp_dir: str,
         allow_patterns: Optional[List[str]] = None,
         ignore_patterns: Optional[List[str]] = None,
+        generation: Optional[str] = None,
     ) -> str:
+        """Download a GCS object or prefix into temp_dir.
+
+        When ``generation`` is set, exactly that generation of a single object
+        is downloaded. Prefixes, bucket roots and file pattern filters are
+        rejected, and a missing or unreadable generation fails without falling
+        back to the live object. The public selector that sets ``generation``
+        is tracked in kserve/kserve#6738.
+        """
         from google.auth import exceptions as auth_exceptions
         from google.cloud import storage
         from google.api_core import exceptions as api_exceptions
+
+        # Validate a pinned request before creating a client, so bad input
+        # never reaches GCS. The generation is checked first, as in the Go agent.
+        pinned_generation = None
+        if generation is not None:
+            pinned_generation = Storage._parse_gcs_generation(generation)
+            bucket_name, object_name = Storage._parse_gcs_object_uri(uri)
+            if allow_patterns or ignore_patterns:
+                raise ValueError(
+                    "GCS generation selects a single object; allow_patterns and "
+                    "ignore_patterns are not supported: %r" % uri
+                )
 
         try:
             storage_client = storage.Client()
         except auth_exceptions.DefaultCredentialsError:
             storage_client = storage.Client.create_anonymous_client()
+
+        if pinned_generation is not None:
+            return Storage._download_gcs_generation(
+                storage_client,
+                uri,
+                bucket_name,
+                object_name,
+                pinned_generation,
+                temp_dir,
+            )
 
         bucket_args = uri.replace(_GCS_PREFIX, "", 1).split("/", 1)
         bucket_name = bucket_args[0]
@@ -1284,6 +1317,92 @@ class Storage(object):
             mimetype, _ = mimetypes.guess_type(blob.name)
             if mimetype in ["application/x-tar", "application/zip"]:
                 temp_dir = Storage._unpack_archive_file(dest_path, mimetype, temp_dir)
+        return temp_dir
+
+    @staticmethod
+    def _parse_gcs_generation(generation: str) -> int:
+        """Parse a GCS object generation as a positive int64.
+
+        Mirrors the Go agent: ASCII decimal digits only (no sign, spaces or
+        exponent), greater than zero and within int64 range. The value is kept
+        as a string until here so large generations are never rounded.
+        """
+        if (
+            not isinstance(generation, str)
+            or re.fullmatch(r"[0-9]+", generation) is None
+        ):
+            raise ValueError(
+                "GCS generation must be a positive decimal int64: %r" % (generation,)
+            )
+        value = int(generation)
+        if value <= 0 or value > _GCS_MAX_GENERATION:
+            raise ValueError(
+                "GCS generation must be a positive decimal int64: %r" % (generation,)
+            )
+        return value
+
+    @staticmethod
+    def _parse_gcs_object_uri(uri: str) -> Tuple[str, str]:
+        """Split gs://bucket/object, rejecting bucket roots and directory forms."""
+        source = uri[len(_GCS_PREFIX) :] if uri.startswith(_GCS_PREFIX) else None
+        bucket_name, _, object_name = (source or "").partition("/")
+        if (
+            source is None
+            or not bucket_name
+            or not object_name
+            or object_name.endswith("/")
+        ):
+            raise ValueError("GCS generation requires an exact object URI: %r" % uri)
+        return bucket_name, object_name
+
+    @staticmethod
+    def _download_gcs_generation(
+        storage_client,
+        uri: str,
+        bucket_name: str,
+        object_name: str,
+        generation: int,
+        temp_dir: str,
+    ) -> str:
+        """Download one exact object generation without listing or fallback.
+
+        The object is written to a staging directory and moved into place only
+        after the download (including the SDK checksum check) succeeds, so a
+        failed download leaves no partial file and keeps any existing file.
+        """
+        from google.auth import exceptions as auth_exceptions
+        from google.api_core import exceptions as api_exceptions
+
+        blob = storage_client.bucket(bucket_name).blob(
+            object_name, generation=generation
+        )
+        dest_path = os.path.join(temp_dir, os.path.basename(object_name))
+        staging_dir = tempfile.mkdtemp(prefix=".gcs-download-", dir=temp_dir)
+        try:
+            staging_path = os.path.join(staging_dir, "model")
+            logger.info(
+                "Downloading GCS object %s at generation %d to: %s",
+                uri,
+                generation,
+                dest_path,
+            )
+            try:
+                # CRC32C, not the default MD5: composite objects have no MD5.
+                blob.download_to_filename(staging_path, checksum="crc32c")
+            except (
+                api_exceptions.Forbidden,
+                api_exceptions.NotFound,
+                auth_exceptions.GoogleAuthError,
+            ) as e:
+                raise_storage_error("GCS", uri, e, bucket_name)
+            os.replace(staging_path, dest_path)
+        finally:
+            shutil.rmtree(staging_dir, ignore_errors=True)
+
+        # Unpack archives the same way as an unpinned single-file download.
+        mimetype, _ = mimetypes.guess_type(object_name)
+        if mimetype in ["application/x-tar", "application/zip"]:
+            return Storage._unpack_archive_file(dest_path, mimetype, temp_dir)
         return temp_dir
 
     @staticmethod
