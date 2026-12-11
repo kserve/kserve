@@ -685,7 +685,7 @@ func TestCheckHPAExist(t *testing.T) {
 					MaxReplicas: 3,
 				},
 			},
-			expectedResult: constants.CheckResultUpdate,
+			expectedResult: constants.CheckResultSkipped,
 		},
 	}
 
@@ -1143,7 +1143,7 @@ func TestReconcile(t *testing.T) {
 			expectedAction: "delete",
 		},
 		{
-			name: "do not delete hpa with external autoscaler and not owned by kserve",
+			name: "leave externally owned hpa unchanged with external autoscaler",
 			existingHPA: &autoscalingv2.HorizontalPodAutoscaler{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "test-hpa",
@@ -1179,7 +1179,7 @@ func TestReconcile(t *testing.T) {
 				MaxReplicas: 3,
 			},
 			expectedResult: nil,
-			expectedAction: "update",
+			expectedAction: "skip",
 		},
 		{
 			name: "skip when hpa exists and is equivalent",

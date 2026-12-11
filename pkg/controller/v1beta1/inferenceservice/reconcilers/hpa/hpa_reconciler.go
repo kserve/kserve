@@ -179,10 +179,6 @@ func createHPA(componentMeta metav1.ObjectMeta,
 	if maxReplicas < minReplicas {
 		maxReplicas = minReplicas
 	}
-	metrics, err := getHPAMetrics(componentExt)
-	if err != nil {
-		return nil, err
-	}
 	hpa := &autoscalingv2.HorizontalPodAutoscaler{
 		ObjectMeta: componentMeta,
 		Spec: autoscalingv2.HorizontalPodAutoscalerSpec{
@@ -193,9 +189,15 @@ func createHPA(componentMeta metav1.ObjectMeta,
 			},
 			MinReplicas: &minReplicas,
 			MaxReplicas: maxReplicas,
-			Metrics:     metrics,
 			Behavior:    &autoscalingv2.HorizontalPodAutoscalerBehavior{},
 		},
+	}
+	if isHPAEnabled(hpa) {
+		metrics, err := getHPAMetrics(componentExt)
+		if err != nil {
+			return nil, err
+		}
+		hpa.Spec.Metrics = metrics
 	}
 	return hpa, nil
 }
@@ -222,6 +224,9 @@ func (r *HPAReconciler) checkHPAExist(ctx context.Context, client client.Client)
 	// existed, check equivalent
 	if shouldDeleteHPA(existingHPA, r.HPA) {
 		return constants.CheckResultDelete, existingHPA, nil
+	}
+	if !isHPAEnabled(r.HPA) {
+		return constants.CheckResultSkipped, existingHPA, nil
 	}
 	if semanticHPAEquals(r.HPA, existingHPA) {
 		return constants.CheckResultExisted, existingHPA, nil
@@ -274,8 +279,12 @@ func shouldCreateHPA(desired *autoscalingv2.HorizontalPodAutoscaler) bool {
 		return false
 	}
 
-	desiredAutoscalerClass, hasDesiredAutoscalerClass := desired.Annotations[constants.AutoscalerClass]
-	return !hasDesiredAutoscalerClass || (constants.AutoscalerClassType(desiredAutoscalerClass) == constants.AutoscalerClassHPA)
+	return isHPAEnabled(desired)
+}
+
+func isHPAEnabled(desired *autoscalingv2.HorizontalPodAutoscaler) bool {
+	autoscalerClass, exists := desired.Annotations[constants.AutoscalerClass]
+	return !exists || constants.AutoscalerClassType(autoscalerClass) == constants.AutoscalerClassHPA
 }
 
 // Reconcile Kubernetes HPA resource
