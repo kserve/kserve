@@ -175,9 +175,9 @@ var _ = Describe("Watcher", func() {
 				puller.waitGroup.wg.Add(len(watcher.ModelEvents))
 				go puller.processCommands(watcher.ModelEvents)
 
-				Eventually(func() int { return len(puller.channelMap) }).Should(Equal(0))
-				Eventually(func() int { return puller.opStats["model1"][Add] }).Should(Equal(1))
-				Eventually(func() int { return puller.opStats["model2"][Add] }).Should(Equal(1))
+				Eventually(func() int { return puller.channelCount() }).Should(Equal(0))
+				Eventually(func() int { return puller.opCount("model1", Add) }).Should(Equal(1))
+				Eventually(func() int { return puller.opCount("model2", Add) }).Should(Equal(1))
 				modelSpecMap, _ := SyncModelDir(modelDir+"/test1", watcher.logger)
 				Expect(watcher.ModelTracker).Should(Equal(modelSpecMap))
 
@@ -229,9 +229,9 @@ var _ = Describe("Watcher", func() {
 					},
 				}
 				watcher.parseConfig(modelConfigs, false)
-				Eventually(func() int { return len(puller.channelMap) }).Should(Equal(0))
-				Eventually(func() int { return puller.opStats["model1"][Add] }).Should(Equal(1))
-				Eventually(func() int { return puller.opStats["model2"][Add] }).Should(Equal(1))
+				Eventually(func() int { return puller.channelCount() }).Should(Equal(0))
+				Eventually(func() int { return puller.opCount("model1", Add) }).Should(Equal(1))
+				Eventually(func() int { return puller.opCount("model2", Add) }).Should(Equal(1))
 			})
 		})
 
@@ -285,10 +285,10 @@ var _ = Describe("Watcher", func() {
 					},
 				}
 				watcher.parseConfig(modelConfigs, false)
-				Eventually(func() int { return len(puller.channelMap) }).Should(Equal(0))
-				Eventually(func() int { return puller.opStats["model1"][Add] }).Should(Equal(1))
-				Eventually(func() int { return puller.opStats["model2"][Add] }).Should(Equal(1))
-				Eventually(func() int { return puller.opStats["model2"][Remove] }).Should(Equal(1))
+				Eventually(func() int { return puller.channelCount() }).Should(Equal(0))
+				Eventually(func() int { return puller.opCount("model1", Add) }).Should(Equal(1))
+				Eventually(func() int { return puller.opCount("model2", Add) }).Should(Equal(1))
+				Eventually(func() int { return puller.opCount("model2", Remove) }).Should(Equal(1))
 			})
 		})
 
@@ -351,10 +351,10 @@ var _ = Describe("Watcher", func() {
 					},
 				}
 				watcher.parseConfig(modelConfigs, false)
-				Eventually(func() int { return len(puller.channelMap) }).Should(Equal(0))
-				Eventually(func() int { return puller.opStats["model1"][Add] }).Should(Equal(1))
-				Eventually(func() int { return puller.opStats["model2"][Add] }).Should(Equal(2))
-				Eventually(func() int { return puller.opStats["model2"][Remove] }).Should(Equal(1))
+				Eventually(func() int { return puller.channelCount() }).Should(Equal(0))
+				Eventually(func() int { return puller.opCount("model1", Add) }).Should(Equal(1))
+				Eventually(func() int { return puller.opCount("model2", Add) }).Should(Equal(2))
+				Eventually(func() int { return puller.opCount("model2", Remove) }).Should(Equal(1))
 			})
 		})
 
@@ -390,8 +390,8 @@ var _ = Describe("Watcher", func() {
 					},
 				}
 				watcher.parseConfig(modelConfigs, false)
-				Eventually(func() int { return len(puller.channelMap) }).Should(Equal(0))
-				Eventually(func() int { return puller.opStats["model1"][Add] }).Should(Equal(1))
+				Eventually(func() int { return puller.channelCount() }).Should(Equal(0))
+				Eventually(func() int { return puller.opCount("model1", Add) }).Should(Equal(1))
 			})
 		})
 	})
@@ -542,9 +542,9 @@ var _ = Describe("Watcher", func() {
 					logger: sugar,
 				}
 				go puller.processCommands(watcher.ModelEvents)
-				Eventually(func() int { return len(puller.channelMap) }).Should(Equal(0))
-				Eventually(func() int { return puller.opStats["model1"][Add] }).Should(Equal(1))
-				Eventually(func() int { return puller.opStats["model2"][Add] }).Should(Equal(1))
+				Eventually(func() int { return puller.channelCount() }).Should(Equal(0))
+				Eventually(func() int { return puller.opCount("model1", Add) }).Should(Equal(1))
+				Eventually(func() int { return puller.opCount("model2", Add) }).Should(Equal(1))
 			})
 		})
 
@@ -589,9 +589,9 @@ var _ = Describe("Watcher", func() {
 				watcher.parseConfig(modelConfigs, true)
 				go puller.processCommands(watcher.ModelEvents)
 				puller.waitGroup.wg.Wait()
-				Expect(puller.channelMap).To(BeEmpty())
-				Expect(puller.opStats["model1"][Add]).Should(Equal(1))
-				Expect(puller.opStats["model2"][Add]).Should(Equal(1))
+				Expect(puller.channelCount()).To(Equal(0))
+				Expect(puller.opCount("model1", Add)).Should(Equal(1))
+				Expect(puller.opCount("model2", Add)).Should(Equal(1))
 			})
 		})
 	})
@@ -737,9 +737,9 @@ var _ = Describe("Watcher", func() {
 						logger: sugar,
 					}
 					go puller.processCommands(watcher.ModelEvents)
-					Eventually(func() int { return len(puller.channelMap) }).Should(Equal(0))
-					Eventually(func() int { return puller.opStats["model1"][Add] }).Should(Equal(1))
-					Eventually(func() int { return puller.opStats["model2"][Add] }).Should(Equal(1))
+					Eventually(func() int { return puller.channelCount() }).Should(Equal(0))
+					Eventually(func() int { return puller.opCount("model1", Add) }).Should(Equal(1))
+					Eventually(func() int { return puller.opCount("model2", Add) }).Should(Equal(1))
 				}
 			})
 		})
