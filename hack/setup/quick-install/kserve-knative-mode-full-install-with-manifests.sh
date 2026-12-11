@@ -7048,7 +7048,9 @@ spec:
           apiVersion: llm-d.ai/v1
           kind: EndpointPickerConfig
           plugins:
-          - type: inflight-load-producer
+          - parameters:
+              addEstimatedOutputTokens: true
+            type: inflight-load-producer
           - type: token-load-scorer
           - type: max-score-picker
           schedulingProfiles:

@@ -143,6 +143,8 @@ var _ = Describe("Omni Modality (TTS/TTI)", func() {
 					"token-load-scorer",
 					"max-score-picker",
 				))
+				g.Expect(configText).To(ContainSubstring("addEstimatedOutputTokens: true"),
+					"output work is the only load signal when inputs read zero")
 				g.Expect(pluginTypes).NotTo(ContainElement("active-request-scorer"),
 					"request count is redundant once the estimator models multimodal work")
 				g.Expect(pluginTypes).NotTo(ContainElement("prefix-cache-affinity-filter"),

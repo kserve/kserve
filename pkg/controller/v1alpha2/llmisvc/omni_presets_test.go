@@ -45,7 +45,7 @@ func TestOmniPresetsExist(t *testing.T) {
 		},
 		{
 			file: "config-llm-scheduler-eppconfig-modality.yaml",
-			want: []string{"inflight-load-producer", "token-load-scorer", "max-score-picker"},
+			want: []string{"inflight-load-producer", "addEstimatedOutputTokens: true", "token-load-scorer", "max-score-picker"},
 		},
 	} {
 		path := filepath.Join(kservetesting.ProjectRoot(), "config", "llmisvcconfig", tc.file)

@@ -8,16 +8,19 @@ spec:
     scheduler:
       config:
         # Work-based scheduling for the vLLM-Omni TTS/TTI endpoints:
-        # token-load-scorer ranks endpoints by projected work, on the
-        # llm-d-router >= v1.1.0 estimator that models TTS, image and
-        # audio work. No prefix-cache or token-producer plugins: omni
-        # inputs expose no prefix/KV-cache signal and the tokenizer
-        # stays undeployed.
+        # token-load-scorer ranks endpoints by projected work on the
+        # llm-d-router >= v1.1.0 estimator (TTS codec frames, image
+        # diffusion work). addEstimatedOutputTokens gates that output
+        # estimate; the input side reads zero without a tokenizer. No
+        # prefix-cache or token-producer plugins: omni inputs expose no
+        # prefix/KV-cache signal and the tokenizer stays undeployed.
         inline:
           apiVersion: llm-d.ai/v1
           kind: EndpointPickerConfig
           plugins:
             - type: inflight-load-producer
+              parameters:
+                addEstimatedOutputTokens: true
             - type: token-load-scorer
             - type: max-score-picker
           schedulingProfiles:
