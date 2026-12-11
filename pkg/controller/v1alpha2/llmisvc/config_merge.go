@@ -1120,8 +1120,8 @@ func stripModelBasedRoutingRules(rules []gwapiv1.HTTPRouteRule, headerName strin
 	return filtered
 }
 
-// modalityEndpointPathPrefixes are the URL path prefixes of the omni TTS/TTI
-// endpoints exposed by the route preset.
+// modalityEndpointPathPrefixes are the URL path prefixes of the omni audio and
+// image endpoints exposed by the route preset.
 var modalityEndpointPathPrefixes = []string{"/v1/audio", "/v1/images"}
 
 // isModalityEndpointPath reports whether a route match path targets an omni
@@ -1138,11 +1138,11 @@ func isModalityEndpointPath(path string) bool {
 	return false
 }
 
-// stripModalityRouteRules drops the omni TTS/TTI endpoint rules and matches
+// stripModalityRouteRules drops the omni audio/image endpoint rules and matches
 // from a rendered route. The route preset ships them so one preset can serve
 // every runtime, but they consume the Gateway API rule and match caps that
 // LoRA adapter expansion also needs: every model-routing match is duplicated
-// once per adapter, so the six modality matches measurably shrink the adapter
+// once per adapter, so the ten modality matches measurably shrink the adapter
 // budget of text services. Services not running the omni runtime can never
 // serve those endpoints, so the rules are dead weight for them. Removing them
 // here restores the pre-omni routing footprint until the route preset is

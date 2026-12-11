@@ -36,7 +36,9 @@ import (
 // vLLM-Omni (TTS + image generation) through the InferencePool, mirroring the
 // llm-d diffusion-serving multi-endpoint HTTPRoute paths with a 600s timeout.
 // Without these rules audio/image requests fall through to the catch-all
-// Service rule and bypass EPP scheduling entirely.
+// Service rule and bypass EPP scheduling entirely. The exact model-routing
+// matches also cover the OpenAI sibling endpoints (audio/translations,
+// images/edits) so shared-gateway header routing cannot bypass the pool.
 func TestRouterRoutePresetExposesModalityEndpoints(t *testing.T) {
 	path := filepath.Join(kservetesting.ProjectRoot(), "config", "llmisvcconfig", "config-llm-router-route.yaml")
 	data, err := os.ReadFile(filepath.Clean(path))
@@ -46,7 +48,9 @@ func TestRouterRoutePresetExposesModalityEndpoints(t *testing.T) {
 	for _, want := range []string{
 		"v1/audio/speech",
 		"v1/audio/transcriptions",
+		"v1/audio/translations",
 		"v1/images/generations",
+		"v1/images/edits",
 	} {
 		require.Contains(t, content, want, "router route preset must route %s to the InferencePool", want)
 	}
@@ -124,7 +128,9 @@ func TestStripModalityRouteRules(t *testing.T) {
 					exact("/v1/audio/speech"),
 					exact("/v1/audio/speech/"),
 					exact("/v1/audio/transcriptions"),
+					exact("/v1/audio/translations"),
 					exact("/v1/images/generations"),
+					exact("/v1/images/edits"),
 					exact("/v1/chat/completions"),
 				),
 			},
