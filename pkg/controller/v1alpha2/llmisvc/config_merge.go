@@ -1120,8 +1120,8 @@ func stripModelBasedRoutingRules(rules []gwapiv1.HTTPRouteRule, headerName strin
 	return filtered
 }
 
-// modalityEndpointPathPrefixes are the URL path prefixes of the omni TTS/TTI
-// endpoints exposed by the route preset.
+// modalityEndpointPathPrefixes are the URL path prefixes of the omni audio and
+// image endpoints exposed by the route preset.
 var modalityEndpointPathPrefixes = []string{"/v1/audio", "/v1/images"}
 
 // isModalityEndpointPath reports whether a route match path targets an omni
@@ -1138,11 +1138,11 @@ func isModalityEndpointPath(path string) bool {
 	return false
 }
 
-// stripModalityRouteRules drops the omni TTS/TTI endpoint rules and matches
+// stripModalityRouteRules drops the omni audio/image endpoint rules and matches
 // from a rendered route. The route preset ships them so one preset can serve
 // every runtime, but they consume the Gateway API rule and match caps that
 // LoRA adapter expansion also needs: every model-routing match is duplicated
-// once per adapter, so the six modality matches measurably shrink the adapter
+// once per adapter, so the ten modality matches measurably shrink the adapter
 // budget of text services. Services not running the omni runtime can never
 // serve those endpoints, so the rules are dead weight for them. Removing them
 // here restores the pre-omni routing footprint until the route preset is
@@ -1177,7 +1177,10 @@ func stripModalityRouteRules(rules []gwapiv1.HTTPRouteRule) []gwapiv1.HTTPRouteR
 // "base model OR adapter-1 OR adapter-2 …" — all targeting the same InferencePool.
 //
 // Only matches naming headerName are duplicated; path-only rules and rules with
-// unrelated headers are left untouched.
+// unrelated headers are left untouched. Modality endpoints (/v1/audio, /v1/images)
+// are skipped: their runtime APIs never resolve an adapter by model name (the omni
+// endpoints reject any other model value), so per-adapter copies are dead matches
+// that only spend the per-rule budget the omni path can least afford.
 func expandLoRAAdapterMatches(rules []gwapiv1.HTTPRouteRule, namespace string, adapters []v1alpha2.LLMModelSpec, headerName string) {
 	if headerName == "" || len(adapters) == 0 {
 		return
@@ -1192,6 +1195,9 @@ func expandLoRAAdapterMatches(rules []gwapiv1.HTTPRouteRule, namespace string, a
 	for i := range rules {
 		var adapterMatches []gwapiv1.HTTPRouteMatch
 		for _, match := range rules[i].Matches {
+			if match.Path != nil && isModalityEndpointPath(ptr.Deref(match.Path.Value, "")) {
+				continue
+			}
 			if !isModelBasedRoutingMatch(match, headerName) {
 				continue
 			}
