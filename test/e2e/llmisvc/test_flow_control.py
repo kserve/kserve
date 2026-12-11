@@ -27,7 +27,9 @@ from .fixtures import (
     create_inference_objectives,
     delete_inference_objectives,
     epp_metric_by_priority,
+    epp_metrics,
     inject_k8s_proxy,
+    metric_samples,
 )
 from .logging import log_execution, logger
 from .test_llm_inference_service import (
@@ -66,6 +68,7 @@ BLOCKER_TOKENS = 60
             TestCase(
                 base_refs=[
                     "router-managed",
+                    "scheduler-prometheus-scrape",
                     "scheduler-flow-control-round-robin",
                     "workload-llmd-simulator",
                 ],
@@ -80,17 +83,18 @@ BLOCKER_TOKENS = 60
                 pytest.mark.llmd_simulator,
                 pytest.mark.flow_control,
             ],
-            id="flow-control-utilization-detector",
+            id="flow-control-round-robin",
         ),
         pytest.param(
             TestCase(
                 base_refs=[
                     "router-managed",
-                    "scheduler-flow-control-concurrency-detector",
+                    "scheduler-prometheus-scrape",
+                    "scheduler-flow-control-legacy-saturation-detector",
                     "workload-llmd-simulator",
                 ],
                 prompt="KServe is a",
-                service_name="fc-concurrency-test",
+                service_name="fc-legacy-test",
                 payload_formatter=completions_payload,
                 response_assertion=create_response_assertion(with_field="choices"),
             ),
@@ -100,16 +104,15 @@ BLOCKER_TOKENS = 60
                 pytest.mark.llmd_simulator,
                 pytest.mark.flow_control,
             ],
-            id="flow-control-concurrency-detector",
+            id="flow-control-legacy-saturation-detector",
         ),
     ],
     indirect=True,
 )
 def test_flow_control_smoke(test_case: TestCase, flow_control_auth):
-    """Verify that the EPP boots and serves traffic with flow control enabled.
-
-    Sends requests with different fairness IDs, InferenceObjective headers, and
-    default headers. When a downstream auth provider is available (via the
+    """Verify that the EPP boots and serves traffic with flow control enabled,
+    and counts requests under the fairness ID and objective priority their
+    headers name. When a downstream auth provider is available (via the
     flow_control_auth fixture), also verifies the auth -> flow control pipeline.
     """
     inject_k8s_proxy()
@@ -143,37 +146,52 @@ def test_flow_control_smoke(test_case: TestCase, flow_control_auth):
         url = get_llm_service_url(kserve_client, test_case.llm_service)
         payload = test_case.payload_formatter(test_case)
 
-        for tenant in ["tenant-a", "tenant-b"]:
-            print(f"{prefix} Sending request with fairness_id={tenant}")
+        core_api = client.CoreV1Api()
+
+        def assert_counted(headers, label, value):
             resp = requests.post(
                 f"{url}/v1/completions",
                 json=payload,
-                headers={"x-gateway-inference-fairness-id": tenant},
+                headers=headers,
                 timeout=test_case.response_timeout,
             )
-            assert resp.status_code == 200, (
-                f"fairness_id={tenant} failed: {resp.status_code} {resp.text}"
+            # Not an AssertionError, so wait_for does not retry a failed request.
+            if resp.status_code != 200:
+                raise RuntimeError(f"{headers} failed: {resp.status_code} {resp.text}")
+            metrics = epp_metrics(core_api, test_case.namespace, service_name)
+            counted = {
+                labels.get(label, "")
+                for labels, _ in metric_samples(metrics, "llm_d_epp_request_total")
+            }
+            assert value in counted, (
+                f"{headers}: EPP counted {label} {sorted(counted)}, want {value}"
+            )
+
+        for tenant in ["tenant-a", "tenant-b"]:
+            print(f"{prefix} Sending request with fairness_id={tenant}")
+            assert_counted(
+                {"x-llm-d-inference-fairness-id": tenant}, "fairness_id", tenant
             )
 
         pool_name = f"{service_name}-inference-pool"
         create_inference_objectives(
             pool_name, FC_OBJECTIVES, namespace=test_case.namespace
         )
-        time.sleep(5)
 
         for obj in FC_OBJECTIVES:
             print(
                 f"{prefix} Sending request with objective={obj['name']} "
                 f"(priority={obj['priority']})"
             )
-            resp = requests.post(
-                f"{url}/v1/completions",
-                json=payload,
-                headers={"x-gateway-inference-objective": obj["name"]},
-                timeout=test_case.response_timeout,
-            )
-            assert resp.status_code == 200, (
-                f"objective={obj['name']} failed: {resp.status_code} {resp.text}"
+            # The EPP counts a request at priority 0 until it has the objective.
+            wait_for(
+                lambda o=obj: assert_counted(
+                    {"x-llm-d-inference-objective": o["name"]},
+                    "priority",
+                    str(o["priority"]),
+                ),
+                timeout=60,
+                interval=2,
             )
 
         if flow_control_auth:
