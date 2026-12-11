@@ -130,12 +130,12 @@ spec:
                 backendRequest: 0s
                 request: 0s
             # Modality endpoints served by vLLM-Omni (TTS + image generation).
-            # Mirrors the llm-d diffusion-serving multi-endpoint HTTPRoute paths
-            # with a 600s request timeout for long generations. Rules are grouped
-            # by rewrite target (/v1/audio, /v1/images) instead of per-endpoint:
-            # a rule carries a single ReplacePrefixMatch, and the preset must stay
-            # within the Gateway API caps (16 rules, 8 matches per rule). Grouping
-            # also forward-covers sibling paths (e.g. /v1/audio/speech/batch).
+            # Mirrors the llm-d diffusion-serving multi-endpoint HTTPRoute paths.
+            # Rules are grouped by rewrite target (/v1/audio, /v1/images)
+            # instead of per-endpoint: a rule carries a single
+            # ReplacePrefixMatch, and the preset must stay within the Gateway
+            # API caps (16 rules, 8 matches per rule). Grouping also
+            # forward-covers sibling paths (e.g. /v1/audio/speech/batch).
             # Publisher-qualified modality paths get their own grouped rules
             # below for the same reason.
             - name: v1-audio-path
@@ -159,7 +159,7 @@ spec:
                       replacePrefixMatch: /v1/audio
               timeouts:
                 backendRequest: 0s
-                request: 600s
+                request: 0s
             - name: v1-images-path
               backendRefs:
                 - group: inference.networking.k8s.io
@@ -181,7 +181,7 @@ spec:
                       replacePrefixMatch: /v1/images
               timeouts:
                 backendRequest: 0s
-                request: 600s
+                request: 0s
             - name: v1-model-routing
               backendRefs:
                 - group: inference.networking.k8s.io
@@ -436,7 +436,7 @@ spec:
                       replacePrefixMatch: /v1/audio
               timeouts:
                 backendRequest: 0s
-                request: 600s
+                request: 0s
             - name: v1-images-publisher-path
               backendRefs:
                 - group: inference.networking.k8s.io
@@ -458,7 +458,7 @@ spec:
                       replacePrefixMatch: /v1/images
               timeouts:
                 backendRequest: 0s
-                request: 600s
+                request: 0s
             # Catch-all rules route to the workload Service directly (bypassing
             # InferencePool) for endpoints not handled by the scheduler, such as
             # /v1/models, /health, or custom paths exposed by the runtime. They

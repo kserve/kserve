@@ -34,7 +34,7 @@ import (
 
 // The default router route preset must expose the modality endpoints served by
 // vLLM-Omni (TTS + image generation) through the InferencePool, mirroring the
-// llm-d diffusion-serving multi-endpoint HTTPRoute paths with a 600s timeout.
+// llm-d diffusion-serving multi-endpoint HTTPRoute paths.
 // Without these rules audio/image requests fall through to the catch-all
 // Service rule and bypass EPP scheduling entirely. The exact model-routing
 // matches also cover the OpenAI sibling endpoints (audio/translations,
