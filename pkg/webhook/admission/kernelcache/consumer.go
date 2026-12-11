@@ -26,18 +26,22 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/util/uuid"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
 	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
 	"github.com/kserve/kserve/pkg/constants"
 	kernelcacheutil "github.com/kserve/kserve/pkg/kernelcache"
+	"github.com/kserve/kserve/pkg/kernelcache/podconfig"
+	"github.com/kserve/kserve/pkg/kernelcache/registryauth"
 )
 
 const (
 	kernelCacheSourceVolumeName = "kernel-cache-source"
 	kernelCacheSourceMountPath  = "/var/run/gkm/kernel-cache"
 	kernelCacheLinkerName       = "kernel-cache-linker"
+	kernelCacheExtractorName    = "kernel-cache-extractor"
 
 	kernelCacheLinkerScript = `set -eu
 echo "kernel-cache-linker: starting cache materialization"
@@ -109,7 +113,14 @@ func (m *PodMutator) findKernelCacheSelectionWithConfig(
 	if err := reader.List(ctx, nodes); err != nil {
 		return nil, false, err
 	}
-	candidates := readyKernelCacheCandidates(nodes, pod.Namespace)
+	caches := &v1alpha1.KernelCacheList{}
+	if err := reader.List(ctx, caches, client.InNamespace(pod.Namespace)); err != nil {
+		return nil, false, err
+	}
+	candidates := mergeKernelCacheCandidates(
+		readyKernelCacheCandidates(nodes, pod.Namespace),
+		extractKernelCacheCandidates(caches, cfg),
+	)
 	if len(candidates) == 0 {
 		return nil, false, nil
 	}
@@ -176,7 +187,7 @@ func loadKernelCacheCandidate(
 		}
 		return nil, false, err
 	}
-	if !candidateMatchesKernelCache(candidate, cache) || !cacheCanMountToPod(cache, pod) || !kernelCacheVerificationAllowsUse(cache, cfg) {
+	if !candidateMatchesKernelCache(candidate, cache) || !cacheCanMountToPod(cache, pod) || !cacheMountTypeAllowsUse(cache, cfg) || !kernelCacheVerificationAllowsUse(cache, cfg) {
 		return nil, false, nil
 	}
 	return cache, true, nil
@@ -219,14 +230,12 @@ func injectKernelCacheMount(pod *corev1.Pod, kernelCache *v1alpha1.KernelCache, 
 		containerIndexes[cachePath.ContainerName] = containerIndex
 	}
 
-	mountType := kernelCache.Spec.MountType
-	if mountType == "" {
-		mountType = v1alpha1.KernelCacheMountType(cfg.DefaultMountType)
+	defaultMountType := ""
+	if cfg != nil {
+		defaultMountType = cfg.DefaultMountType
 	}
-	if mountType == "" {
-		mountType = v1alpha1.KernelCacheMountTypeOCI
-	}
-	if mountType != v1alpha1.KernelCacheMountTypeOCI {
+	mountType := v1alpha1.ResolveKernelCacheMountType(kernelCache.Spec.MountType, defaultMountType)
+	if !v1alpha1.IsSupportedKernelCacheMountType(mountType) {
 		return fmt.Errorf("unsupported KernelCache mount type %q", mountType)
 	}
 
@@ -277,6 +286,11 @@ func injectKernelCacheMount(pod *corev1.Pod, kernelCache *v1alpha1.KernelCache, 
 	if findContainerIndex(pod.Spec.InitContainers, kernelCacheLinkerName) < 0 {
 		pod.Spec.InitContainers = append([]corev1.Container{linker}, pod.Spec.InitContainers...)
 	}
+	if mountType == v1alpha1.KernelCacheMountTypeExtract {
+		if err := addKernelCacheExtractor(pod, kernelCache, cfg, resolvedCachePaths); err != nil {
+			return err
+		}
+	}
 	if err := recordKernelCacheUsage(pod, kernelCache); err != nil {
 		return err
 	}
@@ -297,14 +311,87 @@ func recordKernelCacheUsage(pod *corev1.Pod, kernelCache *v1alpha1.KernelCache) 
 
 func kernelCacheSourceVolume(kernelCache *v1alpha1.KernelCache, mountType v1alpha1.KernelCacheMountType) (corev1.Volume, error) {
 	volume := corev1.Volume{Name: kernelCacheSourceVolumeName}
-	if mountType == v1alpha1.KernelCacheMountTypeOCI {
+	switch mountType {
+	case v1alpha1.KernelCacheMountTypeOCI:
 		volume.Image = &corev1.ImageVolumeSource{
 			Reference:  kernelCache.Spec.Artifact.ImageReference,
 			PullPolicy: corev1.PullIfNotPresent,
 		}
 		return volume, nil
+	case v1alpha1.KernelCacheMountTypeExtract:
+		volume.EmptyDir = &corev1.EmptyDirVolumeSource{}
+		return volume, nil
+	default:
+		return corev1.Volume{}, fmt.Errorf("unsupported KernelCache mount type %q", mountType)
 	}
-	return corev1.Volume{}, fmt.Errorf("unsupported KernelCache mount type %q", mountType)
+}
+
+func addKernelCacheExtractor(pod *corev1.Pod, kernelCache *v1alpha1.KernelCache, cfg *v1beta1.KernelCacheConfig, cachePaths []v1alpha1.KernelCachePath) error {
+	if findContainerIndex(pod.Spec.InitContainers, kernelCacheExtractorName) >= 0 {
+		return nil
+	}
+	extractDir, err := kernelCacheExtractorDir(cachePaths)
+	if err != nil {
+		return err
+	}
+	extractor := corev1.Container{
+		Name:            kernelCacheExtractorName,
+		Image:           kernelCacheMCVImage(cfg),
+		ImagePullPolicy: corev1.PullIfNotPresent,
+		Command:         []string{"/mcv"},
+		Args: []string{
+			"--extract",
+			"--image", kernelCache.Spec.Artifact.ImageReference,
+			"--dir", extractDir,
+			"--no-gpu",
+		},
+		VolumeMounts: []corev1.VolumeMount{{
+			Name:      kernelCacheSourceVolumeName,
+			MountPath: kernelCacheSourceMountPath,
+		}},
+	}
+	if cfg != nil {
+		accessSecretName := ""
+		if cfg.Registry.Auth.Type == v1beta1.KernelCacheRegistryAuthTypeServiceAccountToken {
+			// The Pod has no UID yet at admission, so the Pod-scoped pull access
+			// Secret gets a random name that the controller creates once the Pod
+			// exists. The Secret is owned by the Pod for garbage collection.
+			accessSecretName = pod.Annotations[registryauth.AccessSecretAnnotation]
+			if accessSecretName == "" {
+				accessSecretName = registryauth.AccessNamePrefix + string(uuid.NewUUID())
+			}
+		}
+		if err := podconfig.ApplyPullRegistry(&pod.Spec, &extractor, cfg.Registry, accessSecretName); err != nil {
+			return err
+		}
+		if accessSecretName != "" {
+			if pod.Annotations == nil {
+				pod.Annotations = map[string]string{}
+			}
+			pod.Annotations[registryauth.AccessSecretAnnotation] = accessSecretName
+		}
+	}
+	pod.Spec.InitContainers = append([]corev1.Container{extractor}, pod.Spec.InitContainers...)
+	return nil
+}
+
+func kernelCacheExtractorDir(cachePaths []v1alpha1.KernelCachePath) (string, error) {
+	ociPaths := make([]string, 0, len(cachePaths))
+	for _, cachePath := range cachePaths {
+		ociPaths = append(ociPaths, cachePath.OCIPath)
+	}
+	ociPath, err := kernelcacheutil.ResolveExtractOCIPath(ociPaths)
+	if err != nil {
+		return "", err
+	}
+	return path.Join(kernelCacheSourceMountPath, path.Clean(ociPath)), nil
+}
+
+func kernelCacheMCVImage(cfg *v1beta1.KernelCacheConfig) string {
+	if cfg != nil && cfg.MCVImage != "" {
+		return cfg.MCVImage
+	}
+	return v1beta1.DefaultKernelCacheMCVImage
 }
 
 func kernelCacheLinkerImage(cfg *v1beta1.KernelCacheConfig) string {

@@ -241,6 +241,19 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Setup Pod-scoped pull access for extract consumer Pods.
+	setupLog.Info("Setting up v1alpha1 KernelCache extract pull access controller")
+	if err = (&kernelcachecontroller.KernelCacheExtractPullAccessReconciler{
+		Client:                 mgr.GetClient(),
+		Clientset:              clientSet,
+		Reader:                 mgr.GetAPIReader(),
+		OperatorNamespace:      constants.KServeNamespace,
+		OperatorServiceAccount: "kserve-localmodel-controller-manager",
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "v1alpha1Controllers", "KernelCacheExtractPullAccess")
+		os.Exit(1)
+	}
+
 	// Setup webhook
 	setupLog.Info("setting up webhook server")
 	// Validation checks status references even after a consumer loses its cache

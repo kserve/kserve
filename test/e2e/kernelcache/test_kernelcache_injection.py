@@ -17,6 +17,8 @@ from kserve import KServeClient
 
 from .conftest import _STORAGE_URI
 from .utils import (
+    KC_MOUNT_TYPE,
+    _KERNEL_CACHE_EXTRACTOR_CONTAINER,
     _KERNEL_CACHE_LINKER_CONTAINER,
     _KERNEL_CACHE_SOURCE_VOLUME,
     _KERNEL_CACHE_USAGE_ANNOTATION,
@@ -26,6 +28,7 @@ from .utils import (
     verify_cache_files_accessible,
     wait_for_cache_injected,
     wait_for_isvc_pod_ready,
+    wait_for_kernelcache_ready,
     wait_for_kernelcachenode_cache_ready,
 )
 
@@ -59,6 +62,11 @@ def test_kernelcache_injection(kc_session):
     /root/.cache/vllm, these files are written where MCV can detect them.
     The consumer pod runs the same operation with cache already mounted,
     so logs should show cache hits rather than compilation.
+
+    With KERNELCACHE_MOUNT_TYPE=extract the KC is Ready without node
+    preparation, and the consumer pod gets an emptyDir source filled by the
+    kernel-cache-extractor init container instead of an ImageVolume. Phases 2
+    and 3 assert that shape; phase 4 is the same for both mount types.
     """
     kc = kc_session["kc"]
     kc_name = kc_session["kc_name"]
@@ -69,7 +77,12 @@ def test_kernelcache_injection(kc_session):
     # The injection webhook reads KernelCacheNode.status.cacheStatus; if the
     # entry is absent or not yet Ready, no cache is mounted and MCV is injected
     # instead — defeating the purpose of this test.
-    wait_for_kernelcachenode_cache_ready(kc_namespace, kc_name, timeout=300)
+    if KC_MOUNT_TYPE == "extract":
+        # extract caches skip node preparation; the webhook selects them from
+        # the KernelCache status once it is Ready.
+        wait_for_kernelcache_ready(kc_namespace, kc_name, "extract", timeout=300)
+    else:
+        wait_for_kernelcachenode_cache_ready(kc_namespace, kc_name, timeout=300)
 
     # ── Phase 3: consumer ISVC — cache injection ──────────────────────────────
     # The consumer must be in the same namespace as the KC: the webhook filters
@@ -82,7 +95,6 @@ def test_kernelcache_injection(kc_session):
     # visible the injection decision is already made.
     pod = wait_for_cache_injected(namespace, consumer_name, timeout=120)
 
-    # Verify the OCI volume is present and references the captured artifact.
     source_volumes = [
         v for v in (pod.spec.volumes or []) if v.name == _KERNEL_CACHE_SOURCE_VOLUME
     ]
@@ -90,15 +102,18 @@ def test_kernelcache_injection(kc_session):
         f"Expected one '{_KERNEL_CACHE_SOURCE_VOLUME}' volume, "
         f"got {[v.name for v in (pod.spec.volumes or [])]}"
     )
-    assert source_volumes[0].image is not None, (
-        f"Volume '{_KERNEL_CACHE_SOURCE_VOLUME}' has no image source"
-    )
-    assert (
-        source_volumes[0].image.reference == kc["spec"]["artifact"]["imageReference"]
-    ), (
-        f"Volume image reference {source_volumes[0].image.reference!r} does not match "
-        f"KC artifact {kc['spec']['artifact']['imageReference']!r}"
-    )
+    image_ref = kc["spec"]["artifact"]["imageReference"]
+    if KC_MOUNT_TYPE == "extract":
+        _assert_extract_source(pod, source_volumes[0], image_ref)
+    else:
+        # Verify the OCI volume references the captured artifact.
+        assert source_volumes[0].image is not None, (
+            f"Volume '{_KERNEL_CACHE_SOURCE_VOLUME}' has no image source"
+        )
+        assert source_volumes[0].image.reference == image_ref, (
+            f"Volume image reference {source_volumes[0].image.reference!r} does not match "
+            f"KC artifact {image_ref!r}"
+        )
 
     # Verify the linker init container is present.
     linker_containers = [
@@ -150,3 +165,43 @@ def test_kernelcache_injection(kc_session):
         f"Cache was injected (symlinks verified) but torch.compile did not reuse it. "
         f"cache_miss_found={log_check['cache_miss_found']}"
     )
+
+
+def _assert_extract_source(pod, source_volume, image_ref: str) -> None:
+    """extract mode: the source is an emptyDir that the extractor init container
+    fills from the artifact before the linker runs, and the pod carries no
+    ImageVolume at all."""
+    assert source_volume.empty_dir is not None and source_volume.image is None, (
+        f"Volume '{_KERNEL_CACHE_SOURCE_VOLUME}' should be an emptyDir in extract "
+        f"mode, got {source_volume}"
+    )
+    image_volumes = [v.name for v in (pod.spec.volumes or []) if v.image is not None]
+    assert not image_volumes, (
+        f"extract mode pod should not use ImageVolumes, found {image_volumes}"
+    )
+
+    init_names = [c.name for c in (pod.spec.init_containers or [])]
+    assert init_names.count(_KERNEL_CACHE_EXTRACTOR_CONTAINER) == 1, (
+        f"Expected one '{_KERNEL_CACHE_EXTRACTOR_CONTAINER}' init container, "
+        f"got {init_names}"
+    )
+    assert init_names.index(_KERNEL_CACHE_EXTRACTOR_CONTAINER) < init_names.index(
+        _KERNEL_CACHE_LINKER_CONTAINER
+    ), f"Extractor must run before the linker, got init containers {init_names}"
+
+    extractor = next(
+        c
+        for c in pod.spec.init_containers
+        if c.name == _KERNEL_CACHE_EXTRACTOR_CONTAINER
+    )
+    args = extractor.args or []
+    assert "--extract" in args and "--image" in args, (
+        f"Extractor args {args} do not run an extraction"
+    )
+    assert args[args.index("--image") + 1] == image_ref, (
+        f"Extractor pulls {args[args.index('--image') + 1]!r}, expected KC artifact "
+        f"{image_ref!r}"
+    )
+    assert any(
+        m.name == _KERNEL_CACHE_SOURCE_VOLUME for m in (extractor.volume_mounts or [])
+    ), f"Extractor does not mount '{_KERNEL_CACHE_SOURCE_VOLUME}'"

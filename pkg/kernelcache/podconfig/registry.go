@@ -49,7 +49,7 @@ func ApplyCaptureRegistry(pod *corev1.PodSpec, container *corev1.Container, cfg 
 			return errors.New("registry.endpoint must be a registry host with optional port")
 		}
 		if secretName == "" {
-			return errors.New("capture registry access Secret name is required")
+			return errors.New("registry access Secret name is required")
 		}
 		sources = append(sources, corev1.VolumeProjection{Secret: &corev1.SecretProjection{
 			LocalObjectReference: corev1.LocalObjectReference{Name: secretName}, Optional: ptr.To(true),
@@ -111,6 +111,19 @@ func ApplyCaptureRegistry(pod *corev1.PodSpec, container *corev1.Container, cfg 
 	}
 	container.Env = append(container.Env, envToAdd...)
 	return nil
+}
+
+// ApplyPullRegistry configures an in-pod MCV pull, such as the extractor init
+// container. Besides the registry CA bundle and insecure setting, a registry
+// that uses serviceAccountToken authentication gets the Pod-scoped pull access
+// Secret named by secretName, which the controller fills with a short-lived
+// pull token. An empty secretName leaves pull credentials to the default
+// keychain.
+func ApplyPullRegistry(pod *corev1.PodSpec, container *corev1.Container, cfg v1beta1.KernelCacheRegistryConfig, secretName string) error {
+	if secretName == "" {
+		cfg.Auth = v1beta1.KernelCacheRegistryAuth{}
+	}
+	return ApplyCaptureRegistry(pod, container, cfg, secretName)
 }
 
 func registryEnvToAdd(container *corev1.Container, env []corev1.EnvVar) ([]corev1.EnvVar, error) {
