@@ -1528,3 +1528,25 @@ func TestReconcileSharedPVCConcurrentReconcilesCreateOneJob(t *testing.T) {
 		t.Fatalf("expected exactly one import Job across concurrent reconciles, got %d", len(jobs))
 	}
 }
+
+func TestBuildImportJobRejectsOciCsiSource(t *testing.T) {
+	cache := &v1alpha1.LocalModelNamespaceCache{
+		ObjectMeta: metav1.ObjectMeta{Name: "cache", Namespace: "ns"},
+		Spec: v1alpha1.LocalModelNamespaceCacheSpec{
+			SourceModelUri: "oci+csi://registry.local/models/llm:v1",
+			ModelSize:      resource.MustParse("1Gi"),
+			PVCRef:         ptrTo("pvc"),
+		},
+	}
+	scheme := runtime.NewScheme()
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatalf("add KServe scheme: %v", err)
+	}
+	reconciler := &LocalModelNamespaceCacheReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).Build(), Scheme: scheme}
+	pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "pvc", Namespace: "ns"}}
+
+	_, err := reconciler.buildImportJob(context.Background(), cache, "job", pvc, "key", &corev1.ConfigMap{}, &v1beta1.LocalModelConfig{})
+	if err == nil || !strings.Contains(err.Error(), "oci+csi:// is not supported for local model caches") {
+		t.Fatalf("buildImportJob() error = %v, want oci+csi:// rejection", err)
+	}
+}

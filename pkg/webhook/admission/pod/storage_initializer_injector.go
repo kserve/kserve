@@ -226,6 +226,8 @@ func (mi *StorageInitializerInjector) InjectModelcar(pod *corev1.Pod) error {
 		switch effectiveMode {
 		case types.OciModelModeNative:
 			return utils.ConfigureOciNativeToContainer(normalizedURI, &pod.Spec, containerName, constants.DefaultModelLocalMountPath, mi.config)
+		case types.OciModelModeCsi:
+			return utils.ConfigureOciCsiToContainer(normalizedURI, &pod.Spec, containerName, constants.DefaultModelLocalMountPath, mi.config)
 		case types.OciModelModeFetch:
 			return ConfigureOciFetchToContainer(normalizedURI, &pod.Spec, containerName, constants.DefaultModelLocalMountPath, mi.config, pod.Namespace)
 		default:
@@ -300,7 +302,7 @@ func CommonStorageInitialization(ctx context.Context, params *StorageInitializer
 	}
 
 	// Handle OCI URIs via OCI-mode injection instead of init-containers.
-	// Covers both oci+native:// (explicit native mode) and oci:// (mode from config).
+	// Covers both oci+native:// / oci+csi:// (explicit mode) and oci:// (mode from config).
 	if len(params.StorageURIs) > 0 {
 		hasOciUri := false
 		for _, storageUri := range params.StorageURIs {
@@ -332,20 +334,32 @@ func CommonStorageInitialization(ctx context.Context, params *StorageInitializer
 
 			ociIndex := 0
 			// Collect OCI mount paths for collision check and count validation
-			var ociMountPaths []string
+			// Paths are grouped by each source's effective mode, since the collision rules differ per mode.
+			ociMountPathsByMode := map[string][]string{}
+			var allOciMountPaths []string
+			ociSourceCount := 0
 			for _, storageUri := range params.StorageURIs {
-				// Match any OCI variant (bare oci://, oci+native://, oci+fetch://) so the
+				// Match any OCI variant (bare oci://, oci+native://, oci+fetch://, oci+csi://) so the
 				// collision/count checks below cover fetch sources too, not just bare oci://.
-				if _, _, isOci := utils.ParseOciScheme(storageUri.Uri); isOci {
-					ociMountPaths = append(ociMountPaths, storageUri.MountPath)
+				if mode, _, isOci := utils.ParseOciScheme(storageUri.Uri); isOci {
+					if mode == "" {
+						mode = types.ResolveOciModelMode(params.Config)
+					}
+					ociMountPathsByMode[mode] = append(ociMountPathsByMode[mode], storageUri.MountPath)
+					allOciMountPaths = append(allOciMountPaths, storageUri.MountPath)
+					ociSourceCount++
 				}
 			}
-			if len(ociMountPaths) > utils.MaxOCISourcesPerPod {
-				return fmt.Errorf("too many OCI sources (%d); maximum is %d per pod", len(ociMountPaths), utils.MaxOCISourcesPerPod)
+			if ociSourceCount > utils.MaxOCISourcesPerPod {
+				return fmt.Errorf("too many OCI sources (%d); maximum is %d per pod", ociSourceCount, utils.MaxOCISourcesPerPod)
 			}
-			configMode := types.ResolveOciModelMode(params.Config)
-			if err := utils.ValidateOCIMountPaths(ociMountPaths, configMode); err != nil {
+			if err := utils.ValidateUniqueOCIMountPaths(allOciMountPaths); err != nil {
 				return err
+			}
+			for mode, paths := range ociMountPathsByMode {
+				if err := utils.ValidateOCIMountPaths(paths, mode); err != nil {
+					return err
+				}
 			}
 
 			for _, storageUri := range params.StorageURIs {
@@ -373,6 +387,17 @@ func CommonStorageInitialization(ctx context.Context, params *StorageInitializer
 					}
 					if utils.GetContainerWithName(params.PodSpec, constants.TransformerContainerName) != nil {
 						if err := utils.ConfigureOciNativeToContainer(normalizedURI, params.PodSpec, constants.TransformerContainerName, storageUri.MountPath, params.Config); err != nil {
+							return err
+						}
+					}
+				case types.OciModelModeCsi:
+					// The node's CSI driver pulls and mounts the model, so no storage initializer
+					// or modelcar sidecar is added; the OCI skip further down keeps it that way.
+					if err := utils.ConfigureOciCsiToContainer(normalizedURI, params.PodSpec, targetContainerName, storageUri.MountPath, params.Config); err != nil {
+						return err
+					}
+					if utils.GetContainerWithName(params.PodSpec, constants.TransformerContainerName) != nil {
+						if err := utils.ConfigureOciCsiToContainer(normalizedURI, params.PodSpec, constants.TransformerContainerName, storageUri.MountPath, params.Config); err != nil {
 							return err
 						}
 					}
@@ -450,7 +475,7 @@ func CommonStorageInitialization(ctx context.Context, params *StorageInitializer
 		// - Other URIs require init container to download artifacts first
 		for _, storageUri := range params.StorageURIs {
 			if _, _, isOci := utils.ParseOciScheme(storageUri.Uri); isOci {
-				// All OCI-scheme URIs (oci://, oci+native://, oci+fetch://, …) are
+				// All OCI-scheme URIs (oci://, oci+native://, oci+fetch://, oci+csi://, …) are
 				// already handled by the dispatch block above; skip here.
 				continue
 			}

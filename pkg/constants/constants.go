@@ -227,8 +227,14 @@ const (
 	OciURIPrefix       = "oci://"
 	OciNativeURIPrefix = "oci+native://"
 	OciFetchURIPrefix  = "oci+fetch://"
+	OciCsiURIPrefix    = "oci+csi://"
 	PvcURIPrefix       = "pvc://"
 	S3URIPrefix        = "s3://"
+
+	// OciCsiDriverName and OciCsiReferenceAttribute follow the ModelPack model CSI contract, so any
+	// CSI driver that implements it works with oci+csi://.
+	OciCsiDriverName         = "model.csi.modelpack.org"
+	OciCsiReferenceAttribute = "model.csi.modelpack.org/reference"
 
 	PvcSourceMountName           = "kserve-pvc-source"
 	StorageInitializerVolumeName = "kserve-provision-location"

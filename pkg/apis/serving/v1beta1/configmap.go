@@ -860,12 +860,12 @@ func GetStorageInitializerConfigs(configMap *corev1.ConfigMap) (*types.StorageIn
 
 	if storageInitializerConfig.OciModelMode != "" {
 		switch storageInitializerConfig.OciModelMode {
-		case types.OciModelModeModelcar, types.OciModelModeNative, types.OciModelModeFetch:
+		case types.OciModelModeModelcar, types.OciModelModeNative, types.OciModelModeFetch, types.OciModelModeCsi:
 		default:
-			return nil, fmt.Errorf("invalid %q.ociModelMode %q: must be one of %q, %q, %q",
+			return nil, fmt.Errorf("invalid %q.ociModelMode %q: must be one of %q, %q, %q, %q",
 				StorageInitializerConfigMapKeyName,
 				storageInitializerConfig.OciModelMode,
-				types.OciModelModeModelcar, types.OciModelModeNative, types.OciModelModeFetch)
+				types.OciModelModeModelcar, types.OciModelModeNative, types.OciModelModeFetch, types.OciModelModeCsi)
 		}
 	}
 

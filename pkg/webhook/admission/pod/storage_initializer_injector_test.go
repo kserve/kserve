@@ -6686,6 +6686,182 @@ func TestCommonStorageInitializationSkipsOciNativeURI(t *testing.T) {
 	require.NotNil(t, imgVol, "oci+native:// must produce an ImageVolume on the pod spec")
 }
 
+func requireOciCsiModel(t *testing.T, spec *corev1.PodSpec, containerNames ...string) {
+	t.Helper()
+	require.Len(t, spec.Volumes, 1, "only the CSI volume is expected")
+	vol := spec.Volumes[0]
+	require.NotNil(t, vol.CSI, "model volume must be an inline CSI volume")
+	assert.Equal(t, constants.OciCsiDriverName, vol.CSI.Driver)
+	require.NotNil(t, vol.CSI.ReadOnly)
+	assert.True(t, *vol.CSI.ReadOnly)
+	assert.Equal(t, map[string]string{constants.OciCsiReferenceAttribute: "registry.io/org/mymodel:v1"}, vol.CSI.VolumeAttributes)
+	assert.Empty(t, spec.InitContainers, "csi mode must not add init containers")
+	assert.Nil(t, spec.ShareProcessNamespace, "csi mode must not share the process namespace")
+	for _, name := range containerNames {
+		c := utils.GetContainerWithName(spec, name)
+		require.NotNil(t, c, name)
+		assert.Equal(t, []corev1.VolumeMount{{Name: vol.Name, MountPath: constants.DefaultModelLocalMountPath, ReadOnly: true}}, c.VolumeMounts, name)
+	}
+	assert.Len(t, spec.Containers, len(containerNames), "csi mode must not add sidecars")
+}
+
+func TestInjectModelcarOciCsi(t *testing.T) {
+	tests := []struct {
+		name   string
+		uri    string
+		config *kserveTypes.StorageInitializerConfig
+	}{
+		{
+			name:   "oci+csi:// annotation",
+			uri:    constants.OciCsiURIPrefix + "registry.io/org/mymodel:v1",
+			config: &kserveTypes.StorageInitializerConfig{},
+		},
+		{
+			name:   "bare oci:// with OciModelMode=csi",
+			uri:    constants.OciURIPrefix + "registry.io/org/mymodel:v1",
+			config: &kserveTypes.StorageInitializerConfig{OciModelMode: kserveTypes.OciModelModeCsi},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Annotations: map[string]string{constants.StorageInitializerSourceUriInternalAnnotationKey: tc.uri},
+				},
+				Spec: corev1.PodSpec{Containers: []corev1.Container{
+					{Name: constants.InferenceServiceContainerName},
+					{Name: constants.TransformerContainerName},
+				}},
+			}
+			mi := &StorageInitializerInjector{config: tc.config}
+			require.NoError(t, mi.InjectModelcar(pod))
+			requireOciCsiModel(t, &pod.Spec, constants.InferenceServiceContainerName, constants.TransformerContainerName)
+
+			require.NoError(t, mi.InjectModelcar(pod), "re-invocation must be idempotent")
+			requireOciCsiModel(t, &pod.Spec, constants.InferenceServiceContainerName, constants.TransformerContainerName)
+		})
+	}
+}
+
+func TestInjectModelcarOciCsiCustomDriverName(t *testing.T) {
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Annotations: map[string]string{constants.StorageInitializerSourceUriInternalAnnotationKey: constants.OciCsiURIPrefix + "registry.io/org/mymodel:v1"},
+		},
+		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: constants.InferenceServiceContainerName}}},
+	}
+	mi := &StorageInitializerInjector{config: &kserveTypes.StorageInitializerConfig{OciCsiDriverName: "model.csi.example.org"}}
+	require.NoError(t, mi.InjectModelcar(pod))
+
+	require.Len(t, pod.Spec.Volumes, 1)
+	require.NotNil(t, pod.Spec.Volumes[0].CSI)
+	assert.Equal(t, "model.csi.example.org", pod.Spec.Volumes[0].CSI.Driver)
+	assert.Equal(t, map[string]string{constants.OciCsiReferenceAttribute: "registry.io/org/mymodel:v1"}, pod.Spec.Volumes[0].CSI.VolumeAttributes)
+	assert.Empty(t, pod.Spec.InitContainers)
+}
+
+func TestCommonStorageInitializationOciCsi(t *testing.T) {
+	cfg := &kserveTypes.StorageInitializerConfig{
+		Image:         "kserve/storage-initializer:latest",
+		CpuRequest:    "100m",
+		CpuLimit:      "1",
+		MemoryRequest: "200Mi",
+		MemoryLimit:   "1Gi",
+	}
+	csiCfg := *cfg
+	csiCfg.OciModelMode = kserveTypes.OciModelModeCsi
+
+	tests := []struct {
+		name   string
+		uri    string
+		config *kserveTypes.StorageInitializerConfig
+	}{
+		{name: "oci+csi:// storageUri", uri: constants.OciCsiURIPrefix + "registry.io/org/mymodel:v1", config: cfg},
+		{name: "bare oci:// with OciModelMode=csi", uri: constants.OciURIPrefix + "registry.io/org/mymodel:v1", config: &csiCfg},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			podSpec := corev1.PodSpec{Containers: []corev1.Container{
+				{Name: constants.InferenceServiceContainerName},
+				{Name: constants.TransformerContainerName},
+			}}
+			params := &StorageInitializerParams{
+				Namespace:       "default",
+				StorageURIs:     []v1beta1.StorageUri{{Uri: tc.uri, MountPath: constants.DefaultModelLocalMountPath}},
+				PodSpec:         &podSpec,
+				Config:          tc.config,
+				IsvcAnnotations: map[string]string{},
+			}
+			require.NoError(t, CommonStorageInitialization(t.Context(), params))
+			requireOciCsiModel(t, &podSpec, constants.InferenceServiceContainerName, constants.TransformerContainerName)
+		})
+	}
+
+	t.Run("legacy path leaves the pod to InjectModelcar", func(t *testing.T) {
+		podSpec := corev1.PodSpec{Containers: []corev1.Container{{Name: constants.InferenceServiceContainerName}}}
+		params := &StorageInitializerParams{
+			Namespace:       "default",
+			StorageURIs:     []v1beta1.StorageUri{{Uri: constants.OciCsiURIPrefix + "registry.io/org/mymodel:v1", MountPath: constants.DefaultModelLocalMountPath}},
+			PodSpec:         &podSpec,
+			Config:          cfg,
+			IsvcAnnotations: map[string]string{},
+			IsLegacyURI:     true,
+		}
+		require.NoError(t, CommonStorageInitialization(t.Context(), params))
+		assert.Empty(t, podSpec.Volumes)
+		assert.Empty(t, podSpec.InitContainers)
+	})
+
+	t.Run("two oci+csi:// sources under one parent are allowed without OciModelMode=csi", func(t *testing.T) {
+		podSpec := corev1.PodSpec{Containers: []corev1.Container{{Name: constants.InferenceServiceContainerName}}}
+		params := &StorageInitializerParams{
+			Namespace: "default",
+			StorageURIs: []v1beta1.StorageUri{
+				{Uri: constants.OciCsiURIPrefix + "registry.io/org/a:v1", MountPath: "/mnt/models/a"},
+				{Uri: constants.OciCsiURIPrefix + "registry.io/org/b:v1", MountPath: "/mnt/models/b"},
+			},
+			PodSpec:         &podSpec,
+			Config:          cfg,
+			IsvcAnnotations: map[string]string{},
+		}
+		require.NoError(t, CommonStorageInitialization(t.Context(), params))
+		assert.Len(t, podSpec.Volumes, 2)
+		assert.Empty(t, podSpec.InitContainers)
+	})
+
+	t.Run("same mount path across mixed modes is rejected", func(t *testing.T) {
+		podSpec := corev1.PodSpec{Containers: []corev1.Container{{Name: constants.InferenceServiceContainerName}}}
+		params := &StorageInitializerParams{
+			Namespace: "default",
+			StorageURIs: []v1beta1.StorageUri{
+				{Uri: constants.OciCsiURIPrefix + "registry.io/org/a:v1", MountPath: "/mnt/models/base"},
+				{Uri: constants.OciNativeURIPrefix + "registry.io/org/b:v1", MountPath: "/mnt/models/base"},
+			},
+			PodSpec:         &podSpec,
+			Config:          cfg,
+			IsvcAnnotations: map[string]string{},
+		}
+		err := CommonStorageInitialization(t.Context(), params)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "more than once")
+	})
+
+	t.Run("two oci+fetch:// sources under one parent are allowed with modelcar default", func(t *testing.T) {
+		podSpec := corev1.PodSpec{Containers: []corev1.Container{{Name: constants.InferenceServiceContainerName}}}
+		params := &StorageInitializerParams{
+			Namespace: "default",
+			StorageURIs: []v1beta1.StorageUri{
+				{Uri: constants.OciFetchURIPrefix + "registry.io/org/a:v1", MountPath: "/mnt/models/a"},
+				{Uri: constants.OciFetchURIPrefix + "registry.io/org/b:v1", MountPath: "/mnt/models/b"},
+			},
+			PodSpec:         &podSpec,
+			Config:          cfg,
+			IsvcAnnotations: map[string]string{},
+		}
+		require.NoError(t, CommonStorageInitialization(t.Context(), params))
+	})
+}
+
 func TestModelVolumeSource(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
 	ctx := context.Background()

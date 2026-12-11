@@ -1212,6 +1212,29 @@ func TestGetStorageInitializerConfigs(t *testing.T) {
 		g.Expect(err).ShouldNot(gomega.HaveOccurred())
 		g.Expect(cfg.OciModelMode).To(gomega.Equal("fetch"))
 	})
+
+	t.Run("ociModelMode csi is valid", func(t *testing.T) {
+		cm := &corev1.ConfigMap{
+			Data: map[string]string{
+				StorageInitializerConfigMapKeyName: baseJSON(`,"ociModelMode":"csi"`),
+			},
+		}
+		cfg, err := GetStorageInitializerConfigs(cm)
+		g.Expect(err).ShouldNot(gomega.HaveOccurred())
+		g.Expect(cfg.OciModelMode).To(gomega.Equal("csi"))
+		g.Expect(cfg.OciCsiDriverName).To(gomega.BeEmpty())
+	})
+
+	t.Run("ociCsiDriverName is parsed", func(t *testing.T) {
+		cm := &corev1.ConfigMap{
+			Data: map[string]string{
+				StorageInitializerConfigMapKeyName: baseJSON(`,"ociModelMode":"csi","ociCsiDriverName":"model.csi.example.org"`),
+			},
+		}
+		cfg, err := GetStorageInitializerConfigs(cm)
+		g.Expect(err).ShouldNot(gomega.HaveOccurred())
+		g.Expect(cfg.OciCsiDriverName).To(gomega.Equal("model.csi.example.org"))
+	})
 }
 
 func TestNewIngressConfigLoRAModelRoutingStrategy(t *testing.T) {
