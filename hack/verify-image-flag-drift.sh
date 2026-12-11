@@ -35,9 +35,10 @@
 # nothing about the tag either way.
 #
 # Check 3 is advisory: it reads what the manifests declare rather than what the
-# controller finally renders, so a flag stripped by a version-gated migration
-# would report as a false failure. That is the one prerequisite for promoting
-# it with REPLAY_BLOCKING=1. The exception is a command the old image had and
+# controller finally renders, so a flag stripped by a version-gated migration,
+# or set in a branch of a shell script that the new version skips, would report
+# as a false failure. That is the one prerequisite for promoting it with
+# REPLAY_BLOCKING=1. The exception is a command the old image had and
 # the new one does not: no container on it starts, whatever the flags, so that
 # blocks.
 #
@@ -47,17 +48,20 @@
 # help before it looks for unknown flags, so for it the whole argv runs once and
 # the "unrecognized arguments" line names every flag it does not know.
 #
-# Out of scope: images pinned across split image/tag chart values, and flags
-# passed through an inline shell script, where the entrypoint is a shell.
+# A shell entrypoint is replayed through the command its script launches, read
+# statically: the exec line, with the variables the script sets expanded and a
+# stand-in value where a template or an unset variable decides one.
+#
+# Out of scope: images pinned across split image/tag chart values.
 #
 # Usage: BASE_REF=origin/master ENGINE=docker hack/verify-image-flag-drift.sh
 #        BASE_REF=<sha>^ HEAD_REF=<sha> ... to replay a past bump
 
 set -euo pipefail
 
-# declare -A and mapfile need bash 4; macOS ships 3.2 as /bin/bash.
-if ((BASH_VERSINFO[0] < 4)); then
-    echo "verify-image-flag-drift: needs bash 4 or newer, this is ${BASH_VERSION}" >&2
+# Namerefs need bash 4.3; macOS ships 3.2 as /bin/bash.
+if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 3))); then
+    echo "verify-image-flag-drift: needs bash 4.3 or newer, this is ${BASH_VERSION}" >&2
     exit 1
 fi
 
@@ -199,9 +203,11 @@ strip_template() {
 #
 # The yq groups are concatenated into one array before streaming: as separate
 # comma branches yq drops the later ones when an earlier is empty, silently
-# losing every flag from a container with args but no command.
+# losing every flag from a container with args but no command. A multi-line
+# element travels base64-encoded, in place, since a shell script needs the
+# arguments around it; for any other entrypoint it is a config blob, dropped.
 contexts_for() {
-    local repo=$1 file line kind value blob=""
+    local repo=$1 file line kind value
     shift
     for file in "$@"; do
         local -a cmd=() args=()
@@ -211,29 +217,51 @@ contexts_for() {
             case $kind in
             C) cmd+=("$value") ;;
             A) args+=("$value") ;;
-            S) blob="$value" ;;
+            c | a)
+                # The x keeps the trailing newline that marks a block scalar.
+                value=$(base64 -d <<<"$value" && echo x)
+                if [[ $kind == c ]]; then
+                    cmd+=("${value%x}")
+                else
+                    args+=("${value%x}")
+                fi
+                ;;
             E)
-                SCRIPT_BODY="$blob" \
-                    emit_context "${#cmd[@]}" "${cmd[@]+"${cmd[@]}"}" -- "${args[@]+"${args[@]}"}"
+                is_shell "${cmd[0]:-}" || {
+                    drop_multiline cmd
+                    drop_multiline args
+                }
+                emit_context "${#cmd[@]}" "${cmd[@]+"${cmd[@]}"}" -- "${args[@]+"${args[@]}"}"
                 cmd=()
                 args=()
-                blob=""
                 ;;
             esac
         done < <(git show "${HEAD_REF}:${file}" 2>/dev/null | "$YQ" -N -r '
             .. | select(has("image")) | select(.image == "'"$repo"':*") as $c
-            | ( ($c.command // [] | map(select(test("\n") | not) | "C" + .))
-              + ($c.args    // [] | map(select(test("\n") | not) | "A" + .))
-              + (($c.command // []) + ($c.args // []) | map(select(test("\n")) | "S" + sub("\n"; " ")))
+            | ( ($c.command // [] | map((select(test("\n")) | "c" + @base64) // "C" + .))
+              + ($c.args    // [] | map((select(test("\n")) | "a" + @base64) // "A" + .))
               + ["E"] )[]
         ' - 2>/dev/null || true)
     done | sort -u
 }
 
-# Split one container's argv into prefix and flags. A shell entrypoint cannot be
-# replayed, so it yields "!SHELL\t<what it launches>\t<flags behind it>" - both
-# derived from the script rather than declared in YAML, since a marker could
-# drift from the code and produce a confident wrong answer.
+is_shell() {
+    [[ ${1##*/} =~ ^(sh|bash|ash|dash|zsh)$ ]]
+}
+
+# Remove the elements holding a newline from the named array.
+drop_multiline() {
+    local -n list=$1
+    local -a kept=()
+    local item
+    for item in "${list[@]+"${list[@]}"}"; do
+        [[ $item == *$'\n'* ]] || kept+=("$item")
+    done
+    list=("${kept[@]+"${kept[@]}"}")
+}
+
+# Split one container's argv into prefix and flags. A shell entrypoint is read
+# through what its script launches, see emit_shell.
 emit_context() {
     local ncmd=$1 i token bare flag
     shift
@@ -251,12 +279,8 @@ emit_context() {
         lead+=("${argv[i]}")
     done
 
-    if [[ ${#lead[@]} -gt 0 && ${lead[0]##*/} =~ ^(sh|bash|ash|dash|zsh)$ ]]; then
-        local launched count
-        launched=$(grep -oE '\bexec [A-Za-z0-9_./-]+( [a-z][a-z0-9-]+)*' <<<"$SCRIPT_BODY" |
-            head -1 | sed 's/^exec //')
-        count=$(grep -oE -- '--[A-Za-z][A-Za-z0-9._-]*' <<<"$SCRIPT_BODY" | sort -u | wc -l)
-        printf '!SHELL\t%s\t%s\n' "${launched:-}" "${count:-0}"
+    if [[ ${#lead[@]} -gt 0 ]] && is_shell "${lead[0]}"; then
+        emit_shell "$ncmd" "${argv[@]}"
         return 0
     fi
 
@@ -285,6 +309,341 @@ emit_context() {
     done
     local IFS=$'\x1f'
     printf '!ARGV\t%s\t%s\n' "$joined" "${rest[*]-}"
+}
+
+# --------------------------------------------------------------------------
+# Inline shell launches
+# --------------------------------------------------------------------------
+
+# A template value while the script is split into words, since its text holds
+# spaces. stand_in_word turns it into a value afterwards.
+TPL=$'\x01'
+# What sh_resolve prints for a variable nothing in the manifest sets.
+UNSET=$'\x02'
+# A word that is one variable reference, with an optional default.
+RE_VAR='^\$\{?([A-Za-z_][A-Za-z0-9_]*|[@*])(:?-([^}]*))?\}?$'
+
+# A shell entrypoint replays the command its script launches: an exec line, or
+# a script that is a single command. Yields "!LAUNCH\t<prefix>\t<flags the
+# script mentions elsewhere>" next to the usual rows for each launch, and
+# "!SHELL\t<what it launches>\t<flags in the script>" when none can be read.
+emit_shell() {
+    local ncmd=$1 i script="" row rows other="" launched count n=0
+    shift
+    local -a argv=("$@") full=() positional=() words=() lcmd=()
+    for ((i = 0; i < ${#argv[@]}; i++)); do
+        ((i == ncmd)) || full+=("${argv[i]}")
+    done
+    # bash -c <script> <$0> <$1>...
+    for ((i = 1; i + 1 < ${#full[@]}; i++)); do
+        [[ ${full[i]} =~ ^-[A-Za-z]*c[A-Za-z]*$ ]] || continue
+        script=${full[i + 1]}
+        positional=("${full[@]:i+3}")
+        break
+    done
+
+    while IFS= read -r row; do
+        if [[ $row == O* ]]; then
+            other=${row:1}
+            continue
+        fi
+        IFS=$'\x1f' read -r -a words <<<"${row:1}"$'\x1f'
+        is_shell "${words[0]}" && continue
+        lcmd=("${words[0]}")
+        i=1
+        if [[ ${words[0]##*/} =~ ^python[0-9.]*$ && ${words[1]:-} == -m && -n ${words[2]:-} ]]; then
+            lcmd+=(-m "${words[2]}")
+            i=3
+        elif [[ ${words[0]##*/} =~ ^(python[0-9.]*|node|perl|ruby)$ ]]; then
+            # The script is the command the flags go to, as in a direct
+            # `command`. Interpreter options before it are not read, so such
+            # a launch is skipped.
+            [[ -n ${words[1]:-} && ${words[1]} != -* ]] || continue
+            lcmd+=("${words[1]}")
+            i=2
+        fi
+        while ((i < ${#words[@]})) && [[ ${words[i]} =~ ^[a-z][a-z0-9-]*$ ]]; do
+            lcmd+=("${words[i]}")
+            i=$((i + 1))
+        done
+        rows=$(emit_context "${#lcmd[@]}" "${lcmd[@]}" -- "${words[@]:i}")
+        # A launch passing no flags, such as a debug `exec sleep infinity`, is
+        # not the one the script's flags go to.
+        [[ -n $rows ]] || continue
+        printf '%s\n!LAUNCH\t%s\t%s\n' "$rows" "${lcmd[*]}" "$other"
+        n=$((n + 1))
+    done < <(shell_launches "$script" "${positional[@]+"${positional[@]}"}")
+    ((n)) && return 0
+
+    # Under `set -e` a grep matching nothing would lose the row.
+    launched=$(grep -oE '\bexec [A-Za-z0-9_./-]+( [a-z][a-z0-9-]+)*' <<<"$script" |
+        head -1 | sed 's/^exec //' || true)
+    count=$(grep -oE -- '--[A-Za-z][A-Za-z0-9._-]*' <<<"$script" | sort -u | wc -l || true)
+    printf '!SHELL\t%s\t%s\n' "${launched:-}" "${count:-0}"
+}
+
+# Template actions reduced to what a render could leave. Control actions go and
+# every branch is kept, so the flags of each reach the replay, except an "else"
+# branch without flags: that is another value for the same slot.
+# A value action becomes TPL.
+mark_templates() {
+    awk -v tpl="$TPL" '
+        function emit(s,   k) {
+            for (k = d; k > 0; k--) if (inelse[k]) { buf[k] = buf[k] s; return }
+            out = out s
+        }
+        { text = text sep $0; sep = "\n" }
+        END {
+            while ((i = index(text, "{{")) > 0 && (j = index(substr(text, i + 2), "}}")) > 0) {
+                emit(substr(text, 1, i - 1))
+                act = substr(text, i + 2, j - 1)
+                text = substr(text, i + j + 3)
+                sub(/^-/, "", act); sub(/-$/, "", act)
+                gsub(/^[ \t]+|[ \t]+$/, "", act)
+                if (act ~ /^(if|with|range)([ \t(]|$)/) {
+                    emit(" "); d++; inelse[d] = 0; buf[d] = ""
+                } else if (act ~ /^else([ \t]|$)/ && d > 0) {
+                    inelse[d] = 1; emit(" ")
+                } else if (act == "end" && d > 0) {
+                    b = buf[d]; e = inelse[d]; inelse[d] = 0; buf[d] = ""; d--
+                    if (e && index(b, "--")) emit(b)
+                    emit(" ")
+                } else {
+                    emit(tpl)
+                }
+            }
+            emit(text)
+            print out
+        }' <<<"$1"
+}
+
+# "O<flags the script mentions off its launch lines>", then "L<argv>" per launch,
+# words joined by \x1f, with variables and templates replaced. Arguments after
+# the script are its positional parameters.
+shell_launches() {
+    local nl=$'\n' script line rest value text flags used found=""
+    # An assignment in command position: a quoted "X=${X}" in an echo is not one.
+    local re_assign='(^|[;&|(){}]|then|do|else)[[:space:]]*((export|local|readonly)[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=("([^"\\]|\\.)*"|'"'"'[^'"'"']*'"'"'|[^[:space:];&|]*)'
+    local re_exec='^((.*[;&|])?[[:space:]]*((then|else|do)[[:space:]]+)?(eval[[:space:]]+["'"'"']?)?exec[[:space:]]+)([^-<>&[:space:]0-9].*)$'
+    local re_list='^(.*[;&])[[:space:]]*[^;&<>[:space:]]'
+    local -A sh_assigned=()
+    local -a sh_positional=() lines=() launches=() hits=() words=() expanded=() all=()
+    script=$(mark_templates "${1//"\\${nl}"/ }" | grep -vE '^[[:space:]]*#' || true)
+    shift
+    # Words travel one per line, so a multi-line value such as a JSON config
+    # is folded onto one.
+    for value; do
+        value=$(mark_templates "$value")
+        sh_positional+=("$(stand_in_word "${value//$'\n'/ }")")
+    done
+    mapfile -t lines <<<"$script"
+
+    for line in "${lines[@]}"; do
+        rest=$line
+        while [[ $rest =~ $re_assign ]]; do
+            value=${BASH_REMATCH[5]}
+            rest=${rest#*"${BASH_REMATCH[0]}"}
+            if [[ $value == \'*\' ]]; then
+                value=${value:1:${#value}-2}
+            elif [[ $value == \"*\" ]]; then
+                value=$(sed -E 's/\\([\\"$`])/\1/g' <<<"${value:1:${#value}-2}")
+            fi
+            sh_assigned[${BASH_REMATCH[4]}]+=$value$'\x1e'
+        done
+        # The match is the last exec on the line, and the text before it can
+        # hold more, as a one-line if/else does.
+        hits=()
+        while [[ $line =~ $re_exec ]]; do
+            hits=("${BASH_REMATCH[6]}" "${hits[@]+"${hits[@]}"}")
+            line=${BASH_REMATCH[2]}
+        done
+        launches+=("${hits[@]+"${hits[@]}"}")
+    done
+    # No exec: a script that is one command still launches it, and so does a
+    # one-line list such as `pip install x && vllm serve ...`: its last command.
+    if ((${#launches[@]} == 0)); then
+        mapfile -t words < <(grep -vE '^[[:space:]]*$' <<<"$script")
+        text=${words[0]:-}
+        # >& and <& are redirections, not list operators.
+        value=${text//">&"/">_"}
+        value=${value//"<&"/"<_"}
+        [[ $value =~ $re_list ]] && text=${text:${#BASH_REMATCH[1]}}
+        if ((${#words[@]} == 1)) &&
+            ! [[ ${words[0]} =~ ^[[:space:]]*(if|for|while|until|case)([[:space:]]|$) ]] &&
+            [[ $text =~ ^[[:space:]]*[A-Za-z0-9_./-]+([[:space:]]|$) ]] &&
+            ! [[ $text =~ ^[[:space:]]*(set|export|echo|cd|source|eval|test|true|false)([[:space:]]|$) ]]; then
+            launches+=("$text")
+        fi
+    fi
+
+    for text in "${launches[@]+"${launches[@]}"}"; do
+        mapfile -t words < <(shell_words "$text")
+        sh_command "${words[0]:-}" || continue
+        mapfile -t expanded < <(sh_expand 0 "${words[@]+"${words[@]}"}")
+        ((${#expanded[@]})) || continue
+        all+=("${expanded[@]}")
+        found+="L$(
+            IFS=$'\x1f'
+            echo "${expanded[*]}"
+        )"$'\n'
+    done
+    flags=$(grep -oE -- '--[A-Za-z][A-Za-z0-9._-]*' <<<"$script" | sort -u || true)
+    used=$(printf '%s\n' "${all[@]+"${all[@]}"}" | grep -oE -- '^--[A-Za-z][A-Za-z0-9._-]*' | sort -u || true)
+    printf 'O%s\n' "$(not_in "$flags" "$used" | tr '\n' ' ' | sed 's/ $//')"
+    printf '%s' "$found"
+}
+
+# The words of one line of shell, quotes and escapes removed and nothing
+# expanded, up to the first operator, redirection or comment.
+shell_words() {
+    local LC_ALL=C s=$1 c word="" quote="" have=0 i
+    for ((i = 0; i < ${#s}; i++)); do
+        c=${s:i:1}
+        if [[ -n $quote ]]; then
+            if [[ $c == "$quote" ]]; then
+                quote=""
+            elif [[ $c == "\\" && $quote == '"' ]]; then
+                i=$((i + 1))
+                word+=${s:i:1}
+            else
+                word+=$c
+            fi
+            continue
+        fi
+        case $c in
+        \" | \')
+            quote=$c
+            have=1
+            ;;
+        \\)
+            i=$((i + 1))
+            word+=${s:i:1}
+            have=1
+            ;;
+        ' ' | $'\t')
+            ((have)) && printf '%s\n' "$word"
+            word=""
+            have=0
+            ;;
+        ';' | '|' | '&')
+            break
+            ;;
+        '<' | '>')
+            # Digits right before a redirection name a file descriptor.
+            [[ $word =~ ^[0-9]*$ ]] && have=0
+            break
+            ;;
+        '#')
+            ((have)) || break
+            word+=$c
+            ;;
+        *)
+            word+=$c
+            have=1
+            ;;
+        esac
+    done
+    ((have)) && printf '%s\n' "$word"
+    return 0
+}
+
+# A word with its templates replaced: 1 for a whole value, which most typed
+# flags accept, and x inside a longer one.
+stand_in_word() {
+    local word=$1 re="^(--[A-Za-z][A-Za-z0-9._-]*=)${TPL}\$"
+    if [[ $word == "$TPL" ]]; then
+        word=1
+    elif [[ $word =~ $re ]]; then
+        word=${BASH_REMATCH[1]}1
+    fi
+    printf '%s\n' "${word//$TPL/x}"
+}
+
+# The words with variables expanded through sh_resolve. A variable nothing sets
+# disappears, unless it is the value of the flag before it, which gets 1.
+sh_expand() {
+    local depth=$1 word prev="" name
+    local re_valued='^(--[A-Za-z][A-Za-z0-9._-]*=)\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$'
+    local re_inner='\$\{[^}]*\}|\$[A-Za-z_@*][A-Za-z0-9_]*'
+    local -a vals=()
+    shift
+    for word; do
+        if [[ $word =~ $RE_VAR ]]; then
+            mapfile -t vals < <(sh_resolve "$depth" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}")
+            if [[ ${vals[0]:-} == "$UNSET" ]]; then
+                [[ $prev =~ ^--[A-Za-z][A-Za-z0-9._-]*$ ]] || continue
+                vals=(1)
+            fi
+        elif [[ $word =~ $re_valued ]]; then
+            name=${BASH_REMATCH[1]}
+            mapfile -t vals < <(sh_resolve "$depth" "${BASH_REMATCH[2]}" "" "")
+            [[ -z ${vals[0]:-} || ${vals[0]} == "$UNSET" ]] && vals=(1)
+            vals=("${name}${vals[0]}")
+        else
+            while [[ $word =~ $re_inner ]]; do
+                word=${word/"${BASH_REMATCH[0]}"/x}
+            done
+            mapfile -t vals < <(stand_in_word "$word")
+        fi
+        ((${#vals[@]})) || continue
+        printf '%s\n' "${vals[@]}"
+        prev=${vals[-1]}
+    done
+    return 0
+}
+
+# True when the command word of a launch names a command the static read can
+# tell: a literal, or a variable the script sets to one. An empty word, an
+# option, a command substitution or an unset variable would replay the flags
+# on some other binary.
+sh_command() {
+    local word=$1
+    local -a vals=()
+    [[ $word == *'`'* || $word == *"$TPL"* ]] && return 1
+    [[ $word != *'$'* || $word =~ $RE_VAR ]] || return 1
+    mapfile -t vals < <(sh_expand 0 "$word")
+    [[ -n ${vals[0]:-} && ${vals[0]} != -* ]]
+}
+
+# The words variable $2 expands to, or UNSET. A script sets a variable in
+# branches the static read cannot pick between, so values carrying flags are
+# all replayed, and for a plain value the first one stands in.
+sh_resolve() {
+    local depth=$1 name=$2 hasdef=$3 def=$4 value joined flagged=0
+    local -a words=() vals=() alts=()
+    local -A seen=()
+    if [[ $name == [@*] ]]; then
+        ((${#sh_positional[@]} == 0)) || printf '%s\n' "${sh_positional[@]}"
+        return 0
+    fi
+    if ((depth < 4)) && [[ -n ${sh_assigned[$name]+set} ]]; then
+        while IFS= read -r -d $'\x1e' value; do
+            [[ $value == *\$\(* || $value == *\`* ]] && continue
+            mapfile -t words < <(shell_words "$value")
+            mapfile -t vals < <(sh_expand $((depth + 1)) "${words[@]+"${words[@]}"}")
+            ((${#vals[@]})) || continue
+            joined=$(printf '%s\n' "${vals[@]}")
+            # Prefixed, since an empty key is a bad subscript.
+            [[ -n ${seen[k$joined]+set} ]] && continue
+            seen[k$joined]=1
+            alts+=("$joined")
+            [[ $'\n'$joined == *$'\n--'* ]] && flagged=1
+        done <<<"${sh_assigned[$name]}"
+    fi
+    if ((${#alts[@]} == 0)); then
+        if [[ -n $hasdef ]]; then
+            mapfile -t words < <(shell_words "$def")
+            sh_expand $((depth + 1)) "${words[@]+"${words[@]}"}"
+        else
+            printf '%s\n' "$UNSET"
+        fi
+        return 0
+    fi
+    if ((flagged)); then
+        printf '%s\n' "${alts[@]}"
+    else
+        printf '%s\n' "${alts[0]}"
+    fi
 }
 
 # "<declared version>\t<file>" for annotations governing the image at that exact
@@ -638,13 +997,17 @@ check_image() {
     # shellcheck disable=SC2086 # files is a deliberately word-split list
     mapfile -t all < <(contexts_for "$repo" $files)
 
-    local shell_wrapped=0 launched="" unchecked=0 row rest
+    local shell_wrapped=0 launched="" unchecked=0 row rest via_shell="" mentioned=""
     for row in "${all[@]+"${all[@]}"}"; do
         if [[ $row == '!SHELL'* ]]; then
             shell_wrapped=1
             rest=${row#*$'\t'}
             [[ -z $launched ]] && launched=${rest%%$'\t'*}
             ((${rest##*$'\t'} > unchecked)) && unchecked=${rest##*$'\t'}
+        elif [[ $row == '!LAUNCH'* ]]; then
+            rest=${row#*$'\t'}
+            via_shell+=${rest%%$'\t'*}$'\n'
+            mentioned+=${rest#*$'\t'}' '
         elif [[ $row == '!ARGV'* ]]; then
             argvs+=("${row#*$'\t'}")
         else
@@ -660,6 +1023,20 @@ check_image() {
             "is a shell rather than the binary and its" \
             "${unchecked:+${unchecked} }flag(s) were not replayed"
         advisory=$((advisory + 1))
+    fi
+    if [[ -n $via_shell ]]; then
+        local p
+        while IFS= read -r p; do
+            [[ -n $p ]] && echo "- \`${p}\` runs from an inline shell script: its flags were read from the" \
+                "launch line and the variables the script sets, with a stand-in value where a template or an unset variable decides one"
+        done < <(sort -u <<<"$via_shell")
+        # Flags a script names off its launch line, say in a version probe or a
+        # guard, and that no launch passes.
+        # shellcheck disable=SC2016 # backticks for the summary's Markdown
+        mentioned=$(not_in "$(tr ' ' '\n' <<<"$mentioned" | sed '/^$/d' | sort -u)" \
+            "$(printf '%s\n' "${contexts[@]+"${contexts[@]}"}" | cut -f2 | sort -u)" |
+            sed '/^$/d; s/.*/`&`/' | paste -sd, - | sed 's/,/, /g')
+        [[ -n $mentioned ]] && echo "- note: the scripts also mention ${mentioned} outside a launch, so those were not replayed"
     fi
 
     if [[ ${#contexts[@]} -eq 0 ]]; then

@@ -34,7 +34,12 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Install yq
+        run: make yq
+
       - name: Test the check
+        env:
+          YQ: ./bin/yq
         run: ./hack/verify-image-flag-drift_test.sh
 
       # A pull_request run checks out the merge commit, whose first parent is the
@@ -57,9 +62,6 @@ jobs:
             base=${MERGE_GROUP_BASE:-origin/master}
           fi
           echo "BASE_REF=${base}" >> "$GITHUB_ENV"
-
-      - name: Install yq
-        run: make yq
 
       # The replay pulls the bumped images, and a vLLM one alone is several GB:
       # #6732 ran the runner out of disk. Freeing space takes one to three minutes, so

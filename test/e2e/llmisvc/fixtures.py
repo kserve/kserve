@@ -148,8 +148,8 @@ LORA_PVC_DOWNLOAD_JOB_NAME = "e2e-pvc-lora-download"
 LORA_PVC_BASE_SUBPATH = "base"
 LORA_PVC_ADAPTER_SUBPATH = "adapter"
 
-# Vanilla Kubernetes rejects runAsNonRoot-only containers when the image does not declare a USER.
-# Keep the templates OpenShift-safe and use an explicit non-root UID only in upstream CI test overrides.
+# Vanilla Kubernetes rejects runAsNonRoot-only containers when the image does not declare a USER, as upstream
+# vLLM images do. The vLLM presets set runAsUser: 2000 for that; CPU test workloads override it with this context.
 UPSTREAM_K8S_NON_ROOT_SECURITY_CONTEXT = {
     "runAsNonRoot": True,
     "runAsUser": 1000,
@@ -1014,7 +1014,8 @@ LLMINFERENCESERVICE_CONFIGS = {
                                         "hashSeed": "42",
                                     },
                                     "kvEventsConfig": {
-                                        "zmqEndpoint": "tcp://*:5557",
+                                        "discoverPods": True,
+                                        "podDiscoveryConfig": {"socketPort": 5557},
                                     },
                                     "indexerConfig": {
                                         "tokenizersPoolConfig": {
@@ -1077,7 +1078,9 @@ LLMINFERENCESERVICE_CONFIGS = {
                                     "      blockSize: 16\n"
                                     '      hashSeed: "42"\n'
                                     "    kvEventsConfig:\n"
-                                    "      zmqEndpoint: tcp://*:5557\n"
+                                    "      discoverPods: true\n"
+                                    "      podDiscoveryConfig:\n"
+                                    "        socketPort: 5557\n"
                                     "    indexerConfig:\n"
                                     "      tokenizersPoolConfig:\n"
                                     "        modelName: facebook/opt-125m\n"
@@ -1098,6 +1101,13 @@ LLMINFERENCESERVICE_CONFIGS = {
                                     "    weight: 3\n"
                                     "  - pluginRef: max-score-picker\n"
                                 ),
+                                # These replace the args scheduler-prometheus-scrape
+                                # sets, so metrics auth goes off here for epp_metrics.
+                                # With LLMInferenceService TLS on, the EPP accepts
+                                # that only once the preset's --metrics-cert-dir is
+                                # emptied.
+                                "--metrics-endpoint-auth=false",
+                                "--metrics-cert-dir=",
                             ],
                         }
                     ],
@@ -1349,8 +1359,6 @@ LLMINFERENCESERVICE_CONFIGS = {
                                 "--grpc-health-port",
                                 "9003",
                                 "--secure-serving",
-                                "--model-server-metrics-scheme",
-                                "https",
                                 "--kv-cache-usage-percentage-metric",
                                 "vllm:kv_cache_usage_perc",
                                 "--config-text",
@@ -1779,7 +1787,7 @@ LLMINFERENCESERVICE_CONFIGS = {
             "containers": [
                 {
                     "name": "main",
-                    "image": "ghcr.io/llm-d/llm-d-inference-sim-dev:1d5ad96",
+                    "image": "ghcr.io/llm-d/llm-d-inference-sim:v1.1.0",
                     "command": ["/app/llm-d-inference-sim"],
                     "args": [
                         "--port",
@@ -1788,12 +1796,11 @@ LLMINFERENCESERVICE_CONFIGS = {
                         "{{ .Spec.Model.Name }}",
                         "--mode",
                         "random",
-                        "--force-dummy-tokenizer",
                         "--enable-kvcache",
                         "--block-size",
                         "16",
                         "--zmq-endpoint",
-                        "tcp://{{ ChildName .ObjectMeta.Name `-epp-service` }}:5557",
+                        "tcp://*:5557",
                         "--hash-seed",
                         "42",
                         "--event-batch-size",

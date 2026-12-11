@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"net"
 	"path"
 	"slices"
 	"sort"
@@ -56,6 +57,8 @@ import (
 
 const (
 	tokenizerContainerName = "tokenizer"
+	// Go does not track all process memory, so leave 10% below the container limit.
+	schedulerGOMEMLIMITHeadroomDivisor = 10
 
 	precisePrefixCacheScorerPlugin    = "precise-prefix-cache-scorer"
 	prefixCacheScorerPlugin           = "prefix-cache-scorer"
@@ -609,6 +612,26 @@ func (r *LLMISVCReconciler) expectedSchedulerDeployment(ctx context.Context, llm
 	log.FromContext(ctx).V(2).Info("Expected router scheduler deployment", "deployment", d)
 
 	return d, nil
+}
+
+func eppGOMEMLIMIT(router *v1alpha2.RouterSpec) string {
+	if router == nil || router.Scheduler == nil || router.Scheduler.Template == nil {
+		return ""
+	}
+
+	podSpec := router.Scheduler.Template
+	container := utils.GetContainerWithName(podSpec, mainContainerName)
+	if container == nil {
+		return ""
+	}
+
+	memoryLimit, ok := container.Resources.Limits[corev1.ResourceMemory]
+	if !ok || memoryLimit.Sign() <= 0 {
+		return ""
+	}
+
+	limitBytes := memoryLimit.Value()
+	return strconv.FormatInt(limitBytes-limitBytes/schedulerGOMEMLIMITHeadroomDivisor, 10)
 }
 
 func (r *LLMISVCReconciler) propagateSchedulerMetadata(llmSvc *v1alpha2.LLMInferenceService, expected *appsv1.Deployment) {
@@ -1553,6 +1576,8 @@ func schedulerConfigDeclaresPlugin(d *appsv1.Deployment, pluginType string) bool
 
 type unsupportedSchedulerPluginError struct{ error }
 
+type unsafeKVEventsZMQEndpointError struct{ error }
+
 // checkRoleFiltersOnLegacyBothWorkload emits a Warning event and returns an
 // error, which stops the scheduler rollout, when EPPConfig uses
 // decode-filter or prefill-filter while pods are labelled llm-d.ai/role=both
@@ -1633,6 +1658,10 @@ var deprecatedModelServerMetricFlagNames = map[string]bool{
 // must be supplied via the metrics-data-source plugin parameters.
 var metricsDataSourceMinVersion = semver.New("0.10.0")
 
+// eppMaxRequestBodySizeMinVersion is the first llm-d-router version that
+// defines --max-request-body-size; older EPPs exit on the unknown flag.
+var eppMaxRequestBodySizeMinVersion = semver.New("1.1.0")
+
 // hasDeprecatedMetricFlags reports whether any container in the pod spec
 // carries one of the 5 deprecated metric CLI flags, without modifying args.
 func hasDeprecatedMetricFlags(d *appsv1.Deployment) bool {
@@ -1654,6 +1683,8 @@ func hasDeprecatedMetricFlags(d *appsv1.Deployment) bool {
 // It reads the app.kubernetes.io/version annotation from the Deployment's pod
 // template; if the version is < 0.7.0 (or absent, which defaults to 0.0.0),
 // all migrations are skipped because the v0.6 binary would reject new names.
+// The preset renders --max-request-body-size for every version, so it is
+// dropped below v1.1.0 before that check.
 //
 // Deprecated metric flag extraction (extractDeprecatedMetricFlags) and
 // core-metrics-extractor injection (withCoreMetricsExtractorPlugin) are only
@@ -1683,6 +1714,8 @@ func hasDeprecatedMetricFlags(d *appsv1.Deployment) bool {
 //     removed) to the fields that replaced them
 //  10. withRemoveKVBlockScorerConfig - drop indexerConfig.kvBlockScorerConfig from
 //     precise-prefix-cache-producer (v1.0.0 rejects the field)
+//  11. withRejectKVEventsZMQEndpointV11 - reject an unsafe global ZMQ bind that
+//     would also require a matching workload publisher change (v1.1.0)
 func schedulerTransform(ctx context.Context, d *appsv1.Deployment, llmSvc *v1alpha2.LLMInferenceService, enableTLS bool) error {
 	version, ok := d.Spec.Template.Annotations["app.kubernetes.io/version"]
 	if !ok || version == "" {
@@ -1691,6 +1724,9 @@ func schedulerTransform(ctx context.Context, d *appsv1.Deployment, llmSvc *v1alp
 	v, err := semver.NewVersion(version)
 	if err != nil {
 		return fmt.Errorf("failed to parse version %q: %w", version, err)
+	}
+	if v.LessThan(*eppMaxRequestBodySizeMinVersion) {
+		dropEPPMaxRequestBodySizeFlag(d)
 	}
 	if v.Compare(*semver.New("0.7.0")) < 0 {
 		return nil
@@ -1812,6 +1848,9 @@ func schedulerTransform(ctx context.Context, d *appsv1.Deployment, llmSvc *v1alp
 
 	if v.Compare(*semver.New("1.0.0")) >= 0 {
 		opts = append(opts, withRemoveKVBlockScorerConfig)
+	}
+	if v.Compare(*semver.New("1.1.0")) >= 0 {
+		opts = append(opts, withRejectKVEventsZMQEndpointV11)
 	}
 
 	if err := mutateSchedulerConfig(ctx, d, opts...); err != nil {
@@ -2031,6 +2070,69 @@ func withRemoveKVBlockScorerConfig(_ context.Context, u *unstructured.Unstructur
 	}
 
 	return nil
+}
+
+// withRejectKVEventsZMQEndpointV11 rejects the deprecated global ZMQ socket.
+// The workload publisher must change with the EPP, so KServe does not rewrite
+// only the scheduler side and silently stop KV events.
+func withRejectKVEventsZMQEndpointV11(_ context.Context, u *unstructured.Unstructured) error {
+	val, found, err := unstructured.NestedFieldNoCopy(u.Object, "plugins")
+	if err != nil || !found {
+		return err
+	}
+	plugins, ok := val.([]interface{})
+	if !ok {
+		return nil
+	}
+
+	for _, plugin := range plugins {
+		pluginMap, ok := plugin.(map[string]interface{})
+		if !ok || pluginMap["type"] != precisePrefixCacheProducerPlugin {
+			continue
+		}
+		parameters, ok := pluginMap["parameters"].(map[string]interface{})
+		if !ok {
+			continue
+		}
+		kvEventsConfig, ok := parameters["kvEventsConfig"].(map[string]interface{})
+		if !ok {
+			continue
+		}
+
+		endpoint, ok := kvEventsConfig["zmqEndpoint"].(string)
+		if !ok || endpoint == "" || isLocalZMQEndpoint(endpoint) {
+			continue
+		}
+		if allowUntrusted, ok := kvEventsConfig["allowUntrustedPublishers"].(bool); ok && allowUntrusted {
+			continue
+		}
+
+		return &unsafeKVEventsZMQEndpointError{fmt.Errorf(
+			"llm-d-router v1.1.0 rejects non-loopback kvEventsConfig.zmqEndpoint %q unless allowUntrustedPublishers is true; "+
+				"that option lets any peer that can reach the socket publish KV events under another pod identity, so use it only with a network policy that restricts access. "+
+				"KServe does not rewrite only the scheduler because the workload publisher must change with it. "+
+				"Keep the old mode by setting allowUntrustedPublishers: true and leaving the workload publisher pointed at the EPP Service, "+
+				"or update both sides: remove zmqEndpoint, set discoverPods: true, and make each workload bind its own ZMQ socket",
+			endpoint,
+		)}
+	}
+	return nil
+}
+
+func isLocalZMQEndpoint(endpoint string) bool {
+	if strings.HasPrefix(endpoint, "ipc://") || strings.HasPrefix(endpoint, "inproc://") {
+		return true
+	}
+
+	host, _, err := net.SplitHostPort(strings.TrimPrefix(endpoint, "tcp://"))
+	if err != nil {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // withMigrateLLMDAPIVersion rewrites the deprecated EndpointPickerConfig
@@ -2432,6 +2534,22 @@ func extractModelServerMetricsFlags(ctx context.Context, d *appsv1.Deployment) m
 		delete(params, modelServerMetricsPortFlag)
 	}
 	return params
+}
+
+// dropEPPMaxRequestBodySizeFlag removes --max-request-body-size from the
+// scheduler container's Command and Args.
+func dropEPPMaxRequestBodySizeFlag(d *appsv1.Deployment) {
+	c := utils.GetContainerWithName(&d.Spec.Template.Spec, mainContainerName)
+	if c == nil {
+		return
+	}
+	names := map[string]bool{"max-request-body-size": true}
+	if filtered, extracted := filterArgs(c.Command, names); len(extracted) > 0 {
+		c.Command = filtered
+	}
+	if filtered, extracted := filterArgs(c.Args, names); len(extracted) > 0 {
+		c.Args = filtered
+	}
 }
 
 // filterArgs removes matching flags from args and returns their values.

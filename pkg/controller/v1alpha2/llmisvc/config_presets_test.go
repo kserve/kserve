@@ -105,7 +105,7 @@ func TestPresetFiles(t *testing.T) {
 							InitContainers: []corev1.Container{
 								{
 									Name:  "llm-d-routing-sidecar",
-									Image: "ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.0.0",
+									Image: "ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.1.0",
 									Command: []string{
 										"/app/pd-sidecar",
 										"--port=8000",
@@ -193,7 +193,7 @@ func TestPresetFiles(t *testing.T) {
 							Containers: []corev1.Container{
 								{
 									Name:  "main",
-									Image: "ghcr.io/llm-d/llm-d-cuda:v0.9.0",
+									Image: "vllm/vllm-openai:v0.34.0",
 									Ports: []corev1.ContainerPort{
 										{
 											ContainerPort: 8001,
@@ -345,7 +345,7 @@ func TestPresetFiles(t *testing.T) {
 							Containers: []corev1.Container{
 								{
 									Name:  "main",
-									Image: "ghcr.io/llm-d/llm-d-cuda:v0.9.0",
+									Image: "vllm/vllm-openai:v0.34.0",
 									Ports: []corev1.ContainerPort{
 										{
 											ContainerPort: 8001,
@@ -485,7 +485,7 @@ func TestPresetFiles(t *testing.T) {
 							Containers: []corev1.Container{
 								{
 									Name:  "main",
-									Image: "ghcr.io/llm-d/llm-d-cuda:v0.9.0",
+									Image: "vllm/vllm-openai:v0.34.0",
 									Ports: []corev1.ContainerPort{
 										{
 											ContainerPort: 8000,
@@ -933,7 +933,7 @@ func TestVLLMPresetsRenderRootPath(t *testing.T) {
 	}
 
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".yaml") {
+		if entry.IsDir() || entry.Name() == "kustomization.yaml" || !strings.HasSuffix(entry.Name(), ".yaml") {
 			continue
 		}
 
@@ -1369,6 +1369,15 @@ func TestPresetRenderingInvariants(t *testing.T) {
 						if version, _ := utils.GetEnvVarValue(container.Env, "KSERVE_TRACING_CONFIG_VERSION"); version != "1" {
 							t.Errorf("%s routing sidecar must opt in to tracing injection", path)
 						}
+						// Sidecars below llm-d-router v1.0.0 only accept --secure-proxy; later ones keep it as an alias.
+						argv := strings.Join(slices.Concat(container.Command, container.Args), " ")
+						if !strings.Contains(argv, "--secure-proxy=") || strings.Contains(argv, "--secure-serving") {
+							t.Errorf("%s routing sidecar must set --secure-proxy, not --secure-serving", path)
+						}
+						// The sidecar image runs as 65532; the 2000 pinned on vLLM containers is not its UID.
+						if sc := container.SecurityContext; sc != nil && sc.RunAsUser != nil {
+							t.Errorf("%s routing sidecar sets runAsUser %d", path, *sc.RunAsUser)
+						}
 					}
 				}
 				if pod.TerminationGracePeriodSeconds == nil {
@@ -1383,6 +1392,110 @@ func TestPresetRenderingInvariants(t *testing.T) {
 
 	if checked == 0 {
 		t.Fatal("no presets checked")
+	}
+}
+
+func TestSchedulerPresetRendersGOMEMLIMITFromMemoryLimit(t *testing.T) {
+	filePath := filepath.Join(
+		kservetesting.ProjectRoot(),
+		"config", "llmisvcconfig", "config-llm-scheduler.yaml",
+	)
+	data, err := os.ReadFile(filepath.Clean(filePath))
+	if err != nil {
+		t.Fatalf("Failed to read config-llm-scheduler.yaml: %v", err)
+	}
+	config := loadConfig(t, data, filePath)
+
+	var main *corev1.Container
+	for i := range config.Spec.Router.Scheduler.Template.Containers {
+		if config.Spec.Router.Scheduler.Template.Containers[i].Name == "main" {
+			main = &config.Spec.Router.Scheduler.Template.Containers[i]
+			break
+		}
+	}
+	if main == nil {
+		t.Fatal("Expected a main container in the scheduler preset")
+	}
+
+	var env *corev1.EnvVar
+	for i := range main.Env {
+		if main.Env[i].Name == "GOMEMLIMIT" {
+			env = &main.Env[i]
+			break
+		}
+	}
+	if env == nil {
+		t.Fatal("Expected the scheduler main container to set GOMEMLIMIT")
+	}
+	if env.ValueFrom != nil {
+		t.Fatalf("Expected GOMEMLIMIT to be controller-rendered, got %#v", env)
+	}
+	if got := env.Value; got != "{{ eppGOMEMLIMIT .Spec.Router }}" {
+		t.Errorf("GOMEMLIMIT template = %q, want the scheduler memory-limit helper", got)
+	}
+}
+
+func TestSchedulerPresetKeepsTLSMetricsScheme(t *testing.T) {
+	filePath := filepath.Join(
+		kservetesting.ProjectRoot(),
+		"config", "llmisvcconfig", "config-llm-scheduler.yaml",
+	)
+	data, err := os.ReadFile(filepath.Clean(filePath))
+	if err != nil {
+		t.Fatalf("Failed to read config-llm-scheduler.yaml: %v", err)
+	}
+	config := loadConfig(t, data, filePath)
+
+	out, err := llmisvc.ReplaceVariables(
+		llmisvc.LLMInferenceServiceSample(),
+		config,
+		&llmisvc.Config{EnableTLS: true},
+	)
+	if err != nil {
+		t.Fatalf("ReplaceVariables() returned unexpected error: %v", err)
+	}
+
+	container := findMainContainerForPresetTest(t, out.Spec.Router.Scheduler.Template.Containers)
+	if !strings.Contains(strings.Join(container.Command, "\n"), "--model-server-metrics-scheme=https") {
+		t.Fatalf("Expected TLS scheduler command to include the HTTPS metrics scheme, got: %q", container.Command)
+	}
+}
+
+func TestPresetUpstreamVLLMMainContainersSetNonRootUID(t *testing.T) {
+	presetsDir := filepath.Join(kservetesting.ProjectRoot(), "config", "llmisvcconfig")
+	entries, err := os.ReadDir(presetsDir)
+	if err != nil {
+		t.Fatalf("Failed to read preset directory: %v", err)
+	}
+
+	checked := 0
+	for _, entry := range entries {
+		if entry.IsDir() || entry.Name() == "kustomization.yaml" || !strings.HasSuffix(entry.Name(), ".yaml") {
+			continue
+		}
+
+		filePath := filepath.Join(presetsDir, entry.Name())
+		data, err := os.ReadFile(filepath.Clean(filePath))
+		if err != nil {
+			t.Fatalf("Failed to read %s: %v", filePath, err)
+		}
+		config := loadConfig(t, data, filePath)
+
+		for podName, pod := range podSpecs(config) {
+			for _, container := range pod.Containers {
+				if container.Name != "main" || !strings.Contains(container.Image, "vllm-openai:v0.34.0") {
+					continue
+				}
+				checked++
+				if container.SecurityContext == nil || container.SecurityContext.RunAsUser == nil || *container.SecurityContext.RunAsUser != 2000 {
+					t.Errorf("%s %s main container uses upstream vLLM v0.34.0 without runAsUser 2000", entry.Name(), podName)
+				}
+			}
+		}
+	}
+
+	if checked == 0 {
+		t.Fatal("no upstream vLLM v0.34.0 main containers checked")
 	}
 }
 

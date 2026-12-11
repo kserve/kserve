@@ -20,7 +20,7 @@ spec:
       llm-d.ai/active-ports: '{{ activeDataParallelPortsV1 (and .Spec.Prefill .Spec.Prefill.Parallelism) }}'
     template:
       containers:
-      - image: docker.io/vllm/vllm-openai:v0.31.0
+      - image: vllm/vllm-openai:v0.34.0
         imagePullPolicy: IfNotPresent
         name: main
         ports:
@@ -306,6 +306,7 @@ spec:
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: false
           runAsNonRoot: true
+          runAsUser: 2000
           capabilities:
             add:
             - IPC_LOCK
@@ -379,7 +380,7 @@ spec:
           secretName: '{{ ChildName .ObjectMeta.Name `-kserve-self-signed-certs` }}'
     worker:
       containers:
-      - image: docker.io/vllm/vllm-openai:v0.31.0
+      - image: vllm/vllm-openai:v0.34.0
         imagePullPolicy: IfNotPresent
         name: main
         ports:
@@ -665,6 +666,7 @@ spec:
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: false
           runAsNonRoot: true
+          runAsUser: 2000
           capabilities:
             add:
             - IPC_LOCK
