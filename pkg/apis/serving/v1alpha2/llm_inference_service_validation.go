@@ -98,6 +98,7 @@ func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMIn
 		l.validateModelExpress(llmSvc),
 		l.validateLoRAModelRoutingStrategyAnnotation(llmSvc),
 		l.validateRouteRuleNamingAnnotation(llmSvc),
+		kservevalidation.ValidateLocalModelCachePolicyAnnotation(llmSvc.Annotations, field.NewPath("metadata", "annotations")),
 		l.validateDisaggregatedSetAnnotation(llmSvc),
 		l.validateImmutable(prev, llmSvc),
 		confidentialErrs,

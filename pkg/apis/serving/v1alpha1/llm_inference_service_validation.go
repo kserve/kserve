@@ -73,7 +73,6 @@ func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMIn
 	confidentialWarnings, confidentialErrs := l.validateConfidential(llmSvc)
 	warnings := make(admission.Warnings, 0, len(confidentialWarnings))
 	warnings = append(warnings, confidentialWarnings...)
-
 	allErrs := slices.Concat(
 		l.validateRouterCrossFieldConstraints(llmSvc),
 		l.validateTrafficFields(llmSvc),
@@ -90,6 +89,7 @@ func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMIn
 		v1alpha2.ValidateLoRAModelRoutingStrategyAnnotation(llmSvc.Spec.Annotations, field.NewPath("spec", "annotations")),
 		v1alpha2.ValidateRouteRuleNamingAnnotation(llmSvc.Spec.Annotations, field.NewPath("spec", "annotations")),
 		kservevalidation.ValidateDisaggregatedSetAnnotation(llmSvc.Spec.Annotations, field.NewPath("spec", "annotations")),
+		kservevalidation.ValidateLocalModelCachePolicyAnnotation(llmSvc.Annotations, field.NewPath("metadata", "annotations")),
 		l.validateImmutable(prev, llmSvc),
 	)
 

@@ -125,6 +125,10 @@ func validateInferenceService(isvc *InferenceService) (admission.Warnings, error
 		return nil, err
 	}
 
+	if errs := validation.ValidateLocalModelCachePolicyAnnotation(isvc.Annotations, field.NewPath("metadata", "annotations")); len(errs) > 0 {
+		return nil, errors.New(errs.ToAggregate().Error())
+	}
+
 	if err := validateMultipleStorageURIs(isvc); err != nil {
 		return nil, err
 	}
