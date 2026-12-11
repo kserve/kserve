@@ -24,7 +24,7 @@ import (
 	"github.com/kserve/kserve/pkg/controller/manageropts"
 )
 
-// PlatformOptions returns the manager options a distribution adds to the
-// LocalModel manager. cmd/localmodel and the envtest suite apply them after
-// NewCacheOptions and NewClientOptions.
+// PlatformOptions returns the manager options a distribution build adds.
+// Callers must apply them after setting their cache and client options, so an
+// option can change those.
 func PlatformOptions(_ *rest.Config) []manageropts.Option { return nil }

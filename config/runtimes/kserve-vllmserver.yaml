@@ -21,13 +21,18 @@ spec:
       # vllm/vllm-openai -> vllm/vllm-openai-cpu) via isvcutils.UpdateImageTag.
       image: vllmserver:replace
       command:
-        - python
-        - -m
-        - vllm.entrypoints.openai.api_server
+        - vllm
+        - serve
+      # The model is passed as --model, not as the first positional: an InferenceService
+      # that sets --model replaces this flag when args are merged, while a positional
+      # would stay and vLLM would reject the second model argument.
       args:
         - "--port=8080"
         - "--served-model-name={{.Name}}"
         - "--model=/mnt/models"
+        # vllm serve starts one API server per data-parallel rank by default, and
+        # refuses to start with more than one when runtime LoRA updates are on.
+        - "--api-server-count=1"
       env:
         - name: LMCACHE_USE_EXPERIMENTAL
           value: "True"

@@ -23,7 +23,6 @@ a bypassed EPP: the service's own EPP then counts nothing.
 """
 
 import os
-import re
 from collections import Counter
 
 import pytest
@@ -34,8 +33,10 @@ from ..common.http_retry import post_with_retry
 from .diagnostic import collect_diagnostics
 from .fixtures import (
     apply_epp_tls_workaround,
+    epp_metrics,
     has_istio,
     inject_k8s_proxy,
+    metric_samples,
 )
 from .logging import log_execution, logger
 from .test_llm_inference_service import (
@@ -59,11 +60,6 @@ pytestmark = [
 ]
 
 REQUESTS_PER_SERVICE = 10
-EPP_METRICS_PORT = 9090
-
-_REQUEST_TOTAL_SAMPLE = re.compile(
-    r"^llm_d_epp_request_total(?:\{[^}]*\})?\s+(\S+)", re.MULTILINE
-)
 
 
 def epp_request_total(core_api: client.CoreV1Api, namespace: str, name: str) -> float:
@@ -75,32 +71,8 @@ def epp_request_total(core_api: client.CoreV1Api, namespace: str, name: str) -> 
     loses its traffic to another service never gets one. The test catches a
     renamed counter through the own-EPP check instead.
     """
-    pods = core_api.list_namespaced_pod(
-        namespace,
-        label_selector=(
-            "app.kubernetes.io/component=llminferenceservice-router-scheduler,"
-            f"app.kubernetes.io/name={name}"
-        ),
-    ).items
-    running = [p.metadata.name for p in pods if p.status.phase == "Running"]
-    if not running:
-        raise AssertionError(
-            f"no running scheduler pod for {namespace}/{name} "
-            f"(pods: {[p.metadata.name for p in pods]})"
-        )
-
-    total = 0.0
-    for pod in running:
-        resp = core_api.connect_get_namespaced_pod_proxy_with_path(
-            f"{pod}:{EPP_METRICS_PORT}",
-            namespace,
-            "metrics",
-            _preload_content=False,
-        )
-        total += sum(
-            float(v) for v in _REQUEST_TOTAL_SAMPLE.findall(resp.data.decode())
-        )
-    return total
+    metrics = epp_metrics(core_api, namespace, name)
+    return sum(v for _, v in metric_samples(metrics, "llm_d_epp_request_total"))
 
 
 def _two_services(*extra_refs: str) -> TestCase:

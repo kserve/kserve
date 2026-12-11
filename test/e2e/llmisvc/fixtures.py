@@ -1638,9 +1638,11 @@ LLMINFERENCESERVICE_CONFIGS = {
         },
     },
     # Annotates the EPP/scheduler pod so Prometheus scrapes its request-rate
-    # counters (port 9090). Disables EPP's default bearer-token auth since
-    # the annotation-based scrape job doesn't send one and would otherwise
-    # get 401s.
+    # counters (port 9090). Neither the annotation-based scrape job nor the API
+    # server pod proxy sends a bearer token, so metrics auth is off. The EPP
+    # refuses metrics TLS without auth: args follow the preset's command and
+    # the last --metrics-cert-dir wins, so the empty one turns off the metrics
+    # TLS the preset enables with enableLLMInferenceServiceTLS.
     "scheduler-prometheus-scrape": {
         "router": {
             "scheduler": {
@@ -1653,7 +1655,10 @@ LLMINFERENCESERVICE_CONFIGS = {
                     "containers": [
                         {
                             "name": "main",
-                            "args": ["--metrics-endpoint-auth=false"],
+                            "args": [
+                                "--metrics-endpoint-auth=false",
+                                "--metrics-cert-dir=",
+                            ],
                         }
                     ],
                 },
@@ -1918,6 +1923,39 @@ LLMINFERENCESERVICE_CONFIGS = {
             },
         },
     },
+    # Saturated by one in-flight request per endpoint, so with one simulator
+    # replica every further request waits in the flow control queue.
+    "scheduler-flow-control-one-slot": {
+        "router": {
+            "scheduler": {
+                "config": {
+                    "inline": {
+                        "apiVersion": "llm-d.ai/v1",
+                        "kind": "EndpointPickerConfig",
+                        "featureGates": ["flowControl"],
+                        "plugins": [
+                            {"type": "queue-scorer"},
+                            {
+                                "type": "concurrency-detector",
+                                "parameters": {"maxConcurrency": 1},
+                            },
+                        ],
+                        "flowControl": {
+                            "saturationDetector": {
+                                "pluginRef": "concurrency-detector",
+                            },
+                        },
+                        "schedulingProfiles": [
+                            {
+                                "name": "default",
+                                "plugins": [{"pluginRef": "queue-scorer"}],
+                            },
+                        ],
+                    },
+                },
+            },
+        },
+    },
     "tracing-enabled": {
         "tracing": {
             "exporterEndpoint": "http://jaeger.observability.svc.cluster.local:4317",
@@ -1927,6 +1965,15 @@ LLMINFERENCESERVICE_CONFIGS = {
         }
     },
 }
+
+# Fixed latency: 400 ms to the first token, then 100 ms per token, so a request's
+# duration follows from its max_tokens (with ignore_eos).
+LLMINFERENCESERVICE_CONFIGS["workload-llmd-simulator-latency"] = copy.deepcopy(
+    LLMINFERENCESERVICE_CONFIGS["workload-llmd-simulator"]
+)
+LLMINFERENCESERVICE_CONFIGS["workload-llmd-simulator-latency"]["template"][
+    "containers"
+][0]["args"] += ["--time-to-first-token", "400ms", "--inter-token-latency", "100ms"]
 
 
 def _setup_test_case_service(
@@ -2306,9 +2353,8 @@ _METRIC_LABEL = re.compile(r'(\w+)="((?:[^"\\]|\\.)*)"')
 
 def epp_metrics(core_api: client.CoreV1Api, namespace: str, name: str) -> str:
     """Prometheus text of every running scheduler pod of the service, read
-    through the API server pod proxy. The proxy sends no token, so the
-    scheduler needs --metrics-endpoint-auth=false (scheduler-prometheus-scrape),
-    which the EPP rejects when LLMInferenceService TLS is on.
+    through the API server pod proxy. The proxy speaks plain HTTP and sends no
+    token, so the service needs the scheduler-prometheus-scrape base ref.
     A missing pod raises rather than reading as no metrics."""
     pods = core_api.list_namespaced_pod(
         namespace,
