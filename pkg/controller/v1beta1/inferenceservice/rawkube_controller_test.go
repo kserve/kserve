@@ -4513,9 +4513,8 @@ var _ = Describe("v1beta1 inference service controller", func() {
 							Severity: apis.ConditionSeverityInfo,
 						},
 						{
-							Type:     v1beta1.TransformerReady,
-							Status:   "True",
-							Severity: "Info",
+							Type:   v1beta1.TransformerReady,
+							Status: "True",
 						},
 					},
 				},
@@ -4560,6 +4559,34 @@ var _ = Describe("v1beta1 inference service controller", func() {
 				}
 				return cmp.Diff(&expectedIsvcStatus, &isvc.Status, cmpopts.IgnoreTypes(apis.VolatileTime{}))
 			}, timeout, interval).Should(BeEmpty())
+
+			By("reflecting transformer failure and recovery on the parent")
+			setTransformerAvailability := func(status corev1.ConditionStatus) {
+				Eventually(func() error {
+					deployment := &appsv1.Deployment{}
+					if err := k8sClient.Get(context.TODO(), transformerDeploymentKey, deployment); err != nil {
+						return err
+					}
+					deployment.Status.Conditions = []appsv1.DeploymentCondition{{
+						Type:   appsv1.DeploymentAvailable,
+						Status: status,
+					}}
+					return k8sClient.Status().Update(context.TODO(), deployment)
+				}, timeout, interval).Should(Succeed())
+			}
+			expectAvailability := func(status corev1.ConditionStatus) {
+				Eventually(func(g Gomega) {
+					isvc := &v1beta1.InferenceService{}
+					g.Expect(k8sClient.Get(context.TODO(), serviceKey, isvc)).To(Succeed())
+					g.Expect(isvc.Status.IsConditionReady(v1beta1.PredictorReady)).To(BeTrue())
+					g.Expect(isvc.Status.GetCondition(v1beta1.TransformerReady)).To(HaveField("Status", status))
+					g.Expect(isvc.Status.GetCondition(apis.ConditionReady)).To(HaveField("Status", status))
+				}, timeout, interval).Should(Succeed())
+			}
+			setTransformerAvailability(corev1.ConditionFalse)
+			expectAvailability(corev1.ConditionFalse)
+			setTransformerAvailability(corev1.ConditionTrue)
+			expectAvailability(corev1.ConditionTrue)
 
 			// check predictor HPA
 			var cpuUtilization int32 = 75
