@@ -3542,7 +3542,7 @@ spec:
         containers:
           - name: main
             args:
-              - '{{ eppMaxRequestBodySizeArg .GlobalConfig.EPPMaxRequestBodySize }}'
+              - '{{ if .GlobalConfig.EPPMaxRequestBodySize }}--max-request-body-size={{ .GlobalConfig.EPPMaxRequestBodySize }}{{ else }}--max-request-body-size=0{{ end }}'
 `
 
 const tlsProfileVLLMFixture = `apiVersion: serving.kserve.io/v1alpha1

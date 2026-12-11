@@ -1296,14 +1296,6 @@ var templateFuncs = map[string]any{
 		return strings.Join(ports, ",")
 	},
 	"eppGOMEMLIMIT": eppGOMEMLIMIT,
-	// eppMaxRequestBodySizeArg renders the EPP body-size flag. An unset
-	// cluster-wide setting becomes 0, which disables the per-request cap.
-	"eppMaxRequestBodySizeArg": func(value string) string {
-		if value == "" {
-			value = "0"
-		}
-		return "--max-request-body-size=" + value
-	},
 	// shutdownTimeout computes the vLLM --shutdown-timeout value from a *corev1.PodSpec
 	// (or nil): max(0, tgps - preStop - min(5, tgps)), defaulting tgps to 60 when unset.
 	// The 5-second buffer reserves time for signal propagation and final process cleanup

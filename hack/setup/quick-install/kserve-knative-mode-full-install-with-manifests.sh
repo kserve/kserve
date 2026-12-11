@@ -6894,7 +6894,9 @@ spec:
             }}{{ else }}__KSERVE_OMIT_ARG__{{ end }}'
           - '{{ if .GlobalConfig.TLSCipherSuites }}--tls-cipher-suites={{ .GlobalConfig.TLSCipherSuites
             }}{{ else }}__KSERVE_OMIT_ARG__{{ end }}'
-          - '{{ eppMaxRequestBodySizeArg .GlobalConfig.EPPMaxRequestBodySize }}'
+          - '{{ if .GlobalConfig.EPPMaxRequestBodySize }}--max-request-body-size={{
+            .GlobalConfig.EPPMaxRequestBodySize }}{{ else }}--max-request-body-size=0{{
+            end }}'
           env:
           - name: SSL_CERT_DIR
             value: /var/run/kserve/tls:/var/run/secrets/kubernetes.io/serviceaccount:/etc/pki/tls/certs

@@ -46,6 +46,8 @@ The value must be a non-negative whole-byte Kubernetes quantity, optionally with
 
 This setting affects schedulers rendered from this release's default scheduler preset. Services pinned to an older preset, using a custom `spec.router.scheduler.template.command`, or using `pool.ref` do not inherit it.
 
+An invalid value fails ConfigMap loading, so KServe stops reconciling every `LLMInferenceService`.
+
 llm-d-router v1.1.0 rejects a body limit above `request-body-memory-limit`, which defaults to `GOMEMLIMIT/16`. With the default 16Gi scheduler memory limit, that bound is about 921MiB. Choose a body limit that is valid for the smallest scheduler memory limit in the cluster.
 
 ---
