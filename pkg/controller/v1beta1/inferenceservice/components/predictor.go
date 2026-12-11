@@ -18,6 +18,7 @@ package components
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"strconv"
@@ -104,20 +105,11 @@ func (p *Predictor) buildPredictorResources(ctx context.Context, isvc *v1beta1.I
 
 	addLoggerAnnotations(isvc.Spec.Predictor.Logger, annotations)
 	addBatcherAnnotations(isvc.Spec.Predictor.Batcher, annotations)
-	// Add ModelStorageSpec annotations so mutator will mount storage credentials to InferenceService's predictor
-	addStorageSpecAnnotations(isvc.Spec.Predictor.GetImplementation().GetStorageSpec(), annotations)
-	// Add agent annotations so mutator will mount model agent to multi-model InferenceService's predictor
 	addAgentAnnotations(isvc, annotations)
 
 	predictor := isvc.Spec.Predictor.GetImplementation()
-
-	// Knative does not support INIT containers or mounting, so we add annotations that trigger the
-	// StorageInitializer injector to mutate the underlying deployment to provision model data
-	// Only add annotations for single storage URI case. Multiple storage URIs are handled directly by reconcilers.
-	if sourceURI := predictor.GetStorageUri(); sourceURI != nil {
-		if err := p.addStorageInitializerAnnotations(ctx, predictor, annotations, isvc.Spec.Predictor.StorageContainerName); err != nil {
-			return nil, err
-		}
+	if err := p.addPredictorStorageAnnotations(ctx, isvc, predictor, annotations, multiNodeEnabled); err != nil {
+		return nil, err
 	}
 	// Add confidential annotations if enabled on the predictor
 	addConfidentialAnnotations(&isvc.Spec.Predictor, annotations)
@@ -187,12 +179,14 @@ func (p *Predictor) buildPredictorResources(ctx context.Context, isvc *v1beta1.I
 	// Label filter will be handled in ksvc_reconciler
 	predictorLabels := isvc.Spec.Predictor.Labels
 	predictorAnnotations := utils.Filter(isvc.Spec.Predictor.Annotations, func(key string) bool {
-		return !utils.Includes(p.inferenceServiceConfig.ServiceAnnotationDisallowedList, key)
+		return key != constants.StorageInitializerVersionedSourceAnnotationKey &&
+			!utils.Includes(p.inferenceServiceConfig.ServiceAnnotationDisallowedList, key)
 	})
 	// Label filter will be handled in ksvc_reconciler
 	sRuntimeLabels := sRuntime.Labels
 	sRuntimeAnnotations := utils.Filter(sRuntime.Annotations, func(key string) bool {
-		return !utils.Includes(p.inferenceServiceConfig.ServiceAnnotationDisallowedList, key)
+		return key != constants.StorageInitializerVersionedSourceAnnotationKey &&
+			!utils.Includes(p.inferenceServiceConfig.ServiceAnnotationDisallowedList, key)
 	})
 	objectMeta := p.buildObjectMeta(isvc, predictorName, sRuntimeLabels, predictorLabels, sRuntimeAnnotations, annotations, predictorAnnotations)
 
@@ -334,6 +328,43 @@ func (p *Predictor) Reconcile(ctx context.Context, isvc *v1beta1.InferenceServic
 func (p *Predictor) reconcileModelConfig(ctx context.Context, isvc *v1beta1.InferenceService) error {
 	configMapReconciler := modelconfig.NewModelConfigReconciler(p.client, p.clientset, p.scheme)
 	return configMapReconciler.Reconcile(ctx, isvc)
+}
+
+// addPredictorStorageAnnotations keeps version metadata separate from credentials.
+func (p *Predictor) addPredictorStorageAnnotations(ctx context.Context, isvc *v1beta1.InferenceService, predictor v1beta1.ComponentImplementation, annotations map[string]string, multiNodeEnabled bool) error {
+	delete(annotations, constants.StorageInitializerVersionedSourceAnnotationKey)
+	storage := predictor.GetStorageSpec()
+	if storage == nil || storage.Version == nil {
+		addStorageSpecAnnotations(storage, annotations)
+		if predictor.GetStorageUri() == nil {
+			return nil
+		}
+		return p.addStorageInitializerAnnotations(ctx, predictor, annotations, isvc.Spec.Predictor.StorageContainerName)
+	}
+
+	// The public API guard still rejects this path. This code is exercised with
+	// typed objects in transport tests without opening admission.
+	uri := predictor.GetStorageUri()
+	_, usesAgent := annotations[constants.AgentShouldInjectAnnotationKey]
+	if isvc.Spec.Predictor.Model == nil || uri == nil || multiNodeEnabled || usesAgent ||
+		len(isvc.Spec.Predictor.StorageUris) > 0 || len(isvc.Spec.Canary) > 0 ||
+		isvc.Spec.Predictor.StorageContainerName != nil || isvc.Spec.Predictor.Model.Confidential != nil ||
+		storage.Path != nil || storage.StorageKey != nil || storage.Parameters != nil || storage.SchemaPath != nil {
+		return errors.New("version transport prototype only supports one direct model storage URI with the built-in initializer")
+	}
+	source := utils.VersionedStorageSource{URI: *uri, Version: *storage.Version}
+	if err := source.Validate(); err != nil {
+		return err
+	}
+	if err := p.addStorageInitializerAnnotations(ctx, predictor, annotations, nil); err != nil {
+		return err
+	}
+	encoded, err := json.Marshal(source)
+	if err != nil {
+		return err
+	}
+	annotations[constants.StorageInitializerVersionedSourceAnnotationKey] = string(encoded)
+	return nil
 }
 
 func (p *Predictor) addStorageInitializerAnnotations(ctx context.Context, predictor v1beta1.ComponentImplementation, annotations map[string]string, storageContainerName *string) error {
