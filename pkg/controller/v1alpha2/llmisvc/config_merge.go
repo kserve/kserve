@@ -76,7 +76,7 @@ const (
 	configRouterSchedulerNameSuffix                   = "config-llm-scheduler"
 	configRouterSchedulerDefaultEPPConfigNameSuffix   = "config-llm-scheduler-eppconfig-default"    // default EPPConfig
 	configRouterSchedulerDefaultPDEPPConfigNameSuffix = "config-llm-scheduler-eppconfig-default-pd" // default EPPConfig for P/D
-	configRouterSchedulerModalityEPPConfigNameSuffix  = "config-llm-scheduler-eppconfig-modality"   // load-only EPPConfig for omni TTS/TTI
+	configRouterSchedulerModalityEPPConfigNameSuffix  = "config-llm-scheduler-eppconfig-modality"   // work-based (token-load) EPPConfig for omni TTS/TTI
 	configRouterRouteNameSuffix                       = "config-llm-router-route"
 	configTokenizerNameSuffix                         = "config-llm-tokenizer" // #nosec G101
 	// Tracing configurations
