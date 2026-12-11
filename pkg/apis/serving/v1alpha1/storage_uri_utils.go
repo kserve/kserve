@@ -21,6 +21,11 @@ import "strings"
 // MatchStorageURI checks if storageUri matches or is a subdirectory of cachedUri.
 // Returns true if storageUri equals cachedUri or is a subdirectory of it.
 func MatchStorageURI(cachedUri, storageUri string) bool {
+	// A query string (e.g. ?strictPrefix=true) can change what is downloaded and
+	// cannot be part of a PVC subpath, so only reuse a cache for the identical URI.
+	if strings.Contains(cachedUri, "?") || strings.Contains(storageUri, "?") {
+		return cachedUri == storageUri
+	}
 	cachedUri = strings.TrimSuffix(cachedUri, "/")
 	storageUri = strings.TrimSuffix(storageUri, "/")
 	if strings.HasPrefix(storageUri, cachedUri) {

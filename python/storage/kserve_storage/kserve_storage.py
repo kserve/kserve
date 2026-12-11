@@ -37,7 +37,7 @@ import zipfile
 from pathlib import Path
 from typing import Tuple
 from urllib.error import HTTPError
-from urllib.parse import urljoin, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 from urllib.request import Request, urlopen
 import certifi
 import requests
@@ -362,6 +362,15 @@ _worker_s3_resource = None
 # Azure async download configuration
 _AZURE_MAX_FILE_CONCURRENCY = int(os.getenv("AZURE_MAX_FILE_CONCURRENCY", "4"))
 _AZURE_MAX_CHUNK_CONCURRENCY = int(os.getenv("AZURE_MAX_CHUNK_CONCURRENCY", "4"))
+
+
+def _is_under_prefix(key: str, prefix: str) -> bool:
+    """Match the prefix on a path boundary, so "models/bert" skips "models/bert-v2/"."""
+    return (
+        not prefix
+        or key == prefix
+        or key.startswith(prefix if prefix.endswith("/") else prefix + "/")
+    )
 
 
 def _should_download(
@@ -972,6 +981,13 @@ class Storage(object):
         parsed = urlparse(uri, scheme="s3")
         bucket_name = parsed.netloc
         bucket_path = parsed.path.lstrip("/")
+        strict_prefix = parse_qs(parsed.query).get("strictPrefix") == ["true"]
+        if not strict_prefix:
+            logger.warning(
+                "Legacy S3 prefix matching is deprecated. Strict prefix matching "
+                "will become the default in a future release. Set strictPrefix=true "
+                "on the S3 URI and use an exact object key or directory prefix."
+            )
 
         try:
             s3 = boto3.resource("s3", **kwargs)
@@ -990,6 +1006,10 @@ class Storage(object):
             for obj in bucket.objects.filter(Prefix=bucket_path):
                 if obj.key.endswith("/") or obj.size == 0:
                     logger.debug("Skipping: %s", obj.key)
+                    continue
+
+                if strict_prefix and not _is_under_prefix(obj.key, bucket_path):
+                    logger.debug("Skipping %s outside of %s", obj.key, bucket_path)
                     continue
 
                 logger.info("Found S3 object: %s (%d bytes)", obj.key, obj.size)
@@ -1410,6 +1430,14 @@ class Storage(object):
             HttpResponseError,
         )
 
+        strict_prefix = parse_qs(urlparse(uri).query).get("strictPrefix") == ["true"]
+        if not strict_prefix:
+            logger.warning(
+                "Legacy Azure Blob prefix matching is deprecated. Strict prefix matching "
+                "will become the default in a future release. Set strictPrefix=true "
+                "on the Blob URI and use an exact blob key or directory prefix."
+            )
+
         account_name, account_url, container_name, prefix = Storage._parse_azure_uri(
             uri
         )
@@ -1444,6 +1472,9 @@ class Storage(object):
                 blobs = []
                 logger.info("Listing blobs with prefix: %s", prefix)
                 async for blob in container_client.list_blobs(name_starts_with=prefix):
+                    if strict_prefix and not _is_under_prefix(blob.name, prefix):
+                        logger.debug("Skipping %s outside of %s", blob.name, prefix)
+                        continue
                     logger.info("Found blob: %s (%d bytes)", blob.name, blob.size)
                     if blob.size > 0:
                         relative_path = blob.name.replace(prefix, "", 1).lstrip("/")
