@@ -279,7 +279,7 @@ func TestBatcherResponseIsLogged(t *testing.T) {
 	logUrl, err := url.Parse("http://logger.example.com")
 	g.Expect(err).ToNot(gomega.HaveOccurred())
 	handler := kfslogger.New(logUrl, logUrl, v1beta1.LogResponse, "isvc", "default", "default", "predictor",
-		New(1, 5000, predictor, logger), nil, "", nil, false)
+		New(1, 5000, predictor, logger), nil, "", nil, false, false)
 
 	r := httptest.NewRequest(http.MethodPost, "/v1/models/test:predict", bytes.NewReader([]byte(`{"instances": [[1]]}`)))
 	w := httptest.NewRecorder()
