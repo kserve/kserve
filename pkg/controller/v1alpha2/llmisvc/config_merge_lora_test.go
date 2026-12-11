@@ -265,8 +265,9 @@ func TestExpandLoRAAdapterMatches(t *testing.T) {
 		{
 			// Regression for the per-rule match cap (64): an omni service keeps
 			// its ten modality matches, and duplicating them per adapter pushed
-			// a three-adapter rule to 72 matches. Adapters are text adapters,
-			// so only text matches expand: 18 base + 8 x 3 adapters = 42.
+			// a three-adapter rule to 72 matches. The modality APIs never
+			// resolve an adapter by model name, so only text matches expand:
+			// 18 base + 8 x 3 adapters = 42.
 			name: "three adapters keep modality matches out of the expansion",
 			rules: []gwapiv1.HTTPRouteRule{
 				ruleWithMatches(

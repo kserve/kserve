@@ -1178,8 +1178,9 @@ func stripModalityRouteRules(rules []gwapiv1.HTTPRouteRule) []gwapiv1.HTTPRouteR
 //
 // Only matches naming headerName are duplicated; path-only rules and rules with
 // unrelated headers are left untouched. Modality endpoints (/v1/audio, /v1/images)
-// are skipped: adapters are text adapters that can never serve them, and the
-// omni services that keep those matches spend the per-rule match budget on them.
+// are skipped: their runtime APIs never resolve an adapter by model name (the omni
+// endpoints reject any other model value), so per-adapter copies are dead matches
+// that only spend the per-rule budget the omni path can least afford.
 func expandLoRAAdapterMatches(rules []gwapiv1.HTTPRouteRule, namespace string, adapters []v1alpha2.LLMModelSpec, headerName string) {
 	if headerName == "" || len(adapters) == 0 {
 		return
