@@ -7024,12 +7024,13 @@ spec:
           apiVersion: llm-d.ai/v1
           kind: EndpointPickerConfig
           plugins:
-          - type: active-request-scorer
+          - type: inflight-load-producer
+          - type: token-load-scorer
           - type: max-score-picker
           schedulingProfiles:
           - name: default
             plugins:
-            - pluginRef: active-request-scorer
+            - pluginRef: token-load-scorer
             - pluginRef: max-score-picker
 ---
 apiVersion: serving.kserve.io/v1alpha2

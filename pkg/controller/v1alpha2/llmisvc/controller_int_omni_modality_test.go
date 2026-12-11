@@ -139,9 +139,12 @@ var _ = Describe("Omni Modality (TTS/TTI)", func() {
 				pluginTypes, err := pluginTypesFromConfig(configText)
 				g.Expect(err).NotTo(HaveOccurred())
 				g.Expect(pluginTypes).To(ContainElements(
-					"active-request-scorer",
+					"inflight-load-producer",
+					"token-load-scorer",
 					"max-score-picker",
 				))
+				g.Expect(pluginTypes).NotTo(ContainElement("active-request-scorer"),
+					"request count is redundant once the estimator models multimodal work")
 				g.Expect(pluginTypes).NotTo(ContainElement("prefix-cache-affinity-filter"),
 					"text prefix chain has no TokenizedRequest for audio/image inputs")
 				g.Expect(schedulerProfileNames(configText)).To(ConsistOf("default"))
