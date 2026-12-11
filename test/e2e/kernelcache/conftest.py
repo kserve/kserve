@@ -35,6 +35,7 @@ from ..common.namespace import (
     skip_resource_deletion,
 )
 from .utils import (
+    KC_MOUNT_TYPE,
     _load_k8s_config,
     make_producer_isvc,
     wait_for_capture_complete,
@@ -105,7 +106,7 @@ def kc_config(kernelcache_registry_url):
     config_data = {
         "enabled": True,
         "defaultSidecarInjection": True,
-        "defaultMountType": "oci",
+        "defaultMountType": KC_MOUNT_TYPE,
         "defaultNodeGroup": _KC_NODE_GROUP_NAME,
         "jobNamespace": _KC_JOBS_NS,
         "mcvImage": mcv_image,

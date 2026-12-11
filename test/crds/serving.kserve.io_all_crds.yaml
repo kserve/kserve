@@ -158527,6 +158527,7 @@ spec:
                 default: oci
                 enum:
                 - oci
+                - extract
                 type: string
               nodeGroupRef:
                 properties:
@@ -158607,6 +158608,7 @@ spec:
               mountType:
                 enum:
                 - oci
+                - extract
                 type: string
               state:
                 enum:

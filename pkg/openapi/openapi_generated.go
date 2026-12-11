@@ -2021,7 +2021,7 @@ func schema_pkg_apis_serving_v1alpha1_KernelCacheSpec(ref common.ReferenceCallba
 					},
 					"mountType": {
 						SchemaProps: spec.SchemaProps{
-							Description: "MountType selects the cache delivery mode. OCI is the only supported mode.",
+							Description: "MountType selects the cache delivery mode. oci mounts the artifact with ImageVolume. extract unpacks it into an emptyDir inside the pod, for clusters without ImageVolume. The default is oci.",
 							Type:        []string{"string"},
 							Format:      "",
 						},

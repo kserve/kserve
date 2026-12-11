@@ -113,6 +113,26 @@ func ApplyCaptureRegistry(pod *corev1.PodSpec, container *corev1.Container, cfg 
 	return nil
 }
 
+// ValidatePullRegistry reports whether an in-pod MCV pull can authenticate to
+// the configured registry. The extractor runs under the workload Pod's
+// ServiceAccount and no pull access Secret is minted for it, so a registry that
+// requires serviceAccountToken credentials would leave the Pod failing its init
+// container instead of starting without the cache.
+func ValidatePullRegistry(cfg v1beta1.KernelCacheRegistryConfig) error {
+	if cfg.Auth.Type == v1beta1.KernelCacheRegistryAuthTypeServiceAccountToken {
+		return fmt.Errorf("extract mount type does not support registry.auth.type %s yet; use mountType oci for this registry", v1beta1.KernelCacheRegistryAuthTypeServiceAccountToken)
+	}
+	return nil
+}
+
+// ApplyPullRegistry mounts the registry CA bundle and insecure setting for an
+// MCV pull. Deferred registry access Secrets are minted per capture, so pulls
+// keep using the default keychain for credentials.
+func ApplyPullRegistry(pod *corev1.PodSpec, container *corev1.Container, cfg v1beta1.KernelCacheRegistryConfig) error {
+	cfg.Auth = v1beta1.KernelCacheRegistryAuth{}
+	return ApplyCaptureRegistry(pod, container, cfg, "")
+}
+
 func registryEnvToAdd(container *corev1.Container, env []corev1.EnvVar) ([]corev1.EnvVar, error) {
 	envToAdd := make([]corev1.EnvVar, 0, len(env))
 	for _, desired := range env {
