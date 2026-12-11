@@ -156,7 +156,7 @@ class V1beta1LoggerSpec(object):
     def log_all_responses(self):
         """Gets the log_all_responses of this V1beta1LoggerSpec.  # noqa: E501
 
-        Log responses regardless of their status code, and add a statuscode extension attribute to the response cloud event. Only 200 responses are logged when this is unset. Defaults to false.  # noqa: E501
+        Log responses regardless of their status code, and add a statuscode extension attribute to the response cloud event. Only 200 responses are logged when this is unset. Defaults to false. Applies only to the \"all\" and \"response\" modes. The \"request\" mode ignores it.  # noqa: E501
 
         :return: The log_all_responses of this V1beta1LoggerSpec.  # noqa: E501
         :rtype: bool
@@ -167,7 +167,7 @@ class V1beta1LoggerSpec(object):
     def log_all_responses(self, log_all_responses):
         """Sets the log_all_responses of this V1beta1LoggerSpec.
 
-        Log responses regardless of their status code, and add a statuscode extension attribute to the response cloud event. Only 200 responses are logged when this is unset. Defaults to false.  # noqa: E501
+        Log responses regardless of their status code, and add a statuscode extension attribute to the response cloud event. Only 200 responses are logged when this is unset. Defaults to false. Applies only to the \"all\" and \"response\" modes. The \"request\" mode ignores it.  # noqa: E501
 
         :param log_all_responses: The log_all_responses of this V1beta1LoggerSpec.  # noqa: E501
         :type: bool

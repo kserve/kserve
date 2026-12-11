@@ -129,7 +129,8 @@ type LoggerSpec struct {
 	BatchInterval *string `json:"batchInterval,omitempty"`
 	// Log responses regardless of their status code, and add a statuscode extension
 	// attribute to the response cloud event. Only 200 responses are logged when this
-	// is unset. Defaults to false.
+	// is unset. Defaults to false. Applies only to the "all" and "response" modes.
+	// The "request" mode ignores it.
 	// +optional
 	LogAllResponses *bool `json:"logAllResponses,omitempty"`
 }
