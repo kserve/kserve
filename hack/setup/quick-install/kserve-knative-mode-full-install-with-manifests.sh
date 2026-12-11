@@ -3287,7 +3287,6 @@ spec:
           --data-parallel-size-local {{ or (and .Spec.Parallelism .Spec.Parallelism.DataLocal) 1 }} \
           --data-parallel-address ${DP_ADDRESS} \
           --data-parallel-rpc-port {{ if and .Spec.Parallelism .Spec.Parallelism.DataRPCPort }}{{ .Spec.Parallelism.DataRPCPort }}{{ else }}5555{{- end }} \
-          --data-parallel-start-rank $START_RANK \
           ${ACCESS_LOG_ARGS} \
           ${SHUTDOWN_TIMEOUT_ARGS} \
           ${KV_TRANSFER_ARGS} \
@@ -3995,7 +3994,7 @@ spec:
           --data-parallel-size-local {{ or (and .Spec.Parallelism .Spec.Parallelism.DataLocal) 1 }} \
           --data-parallel-address ${DP_ADDRESS} \
           --data-parallel-rpc-port {{ if and .Spec.Parallelism .Spec.Parallelism.DataRPCPort }}{{ .Spec.Parallelism.DataRPCPort }}{{ else }}5555{{- end }} \
-          {{ if gt (localDataParallelRanksV1 (and .Spec.Parallelism)) 1 }}--data-parallel-multi-port-external-lb --data-parallel-supervisor-port=8208 --data-parallel-start-rank $START_RANK{{ else }}--data-parallel-rank $START_RANK{{ end }} \
+          {{ if gt (localDataParallelRanksV1 (and .Spec.Parallelism)) 1 }}--data-parallel-multi-port-external-lb --data-parallel-supervisor-port=8208{{ else }}--data-parallel-rank $START_RANK{{ end }} \
           ${ACCESS_LOG_ARGS} \
           ${SHUTDOWN_TIMEOUT_ARGS} \
           ${KV_TRANSFER_ARGS} \
@@ -5255,7 +5254,6 @@ spec:
             --data-parallel-size-local {{ or (and .Spec.Prefill .Spec.Prefill.Parallelism .Spec.Prefill.Parallelism.DataLocal) 1 }} \
             --data-parallel-address ${DP_ADDRESS} \
             --data-parallel-rpc-port {{ if and .Spec.Prefill .Spec.Prefill.Parallelism .Spec.Prefill.Parallelism.DataRPCPort }}{{ .Spec.Prefill.Parallelism.DataRPCPort }}{{ else }}5555{{- end }} \
-            --data-parallel-start-rank $START_RANK \
             ${ACCESS_LOG_ARGS} \
             ${SHUTDOWN_TIMEOUT_ARGS} \
             ${KV_TRANSFER_ARGS} \
@@ -5879,7 +5877,7 @@ spec:
             --data-parallel-size-local {{ or (and .Spec.Prefill .Spec.Prefill.Parallelism .Spec.Prefill.Parallelism.DataLocal) 1 }} \
             --data-parallel-address ${DP_ADDRESS} \
             --data-parallel-rpc-port {{ if and .Spec.Prefill .Spec.Prefill.Parallelism .Spec.Prefill.Parallelism.DataRPCPort }}{{ .Spec.Prefill.Parallelism.DataRPCPort }}{{ else }}5555{{- end }} \
-            {{ if gt (localDataParallelRanksV1 (and .Spec.Prefill .Spec.Prefill.Parallelism)) 1 }}--data-parallel-multi-port-external-lb --data-parallel-supervisor-port=8008 --data-parallel-start-rank $START_RANK{{ else }}--data-parallel-rank $START_RANK{{ end }} \
+            {{ if gt (localDataParallelRanksV1 (and .Spec.Prefill .Spec.Prefill.Parallelism)) 1 }}--data-parallel-multi-port-external-lb --data-parallel-supervisor-port=8008{{ else }}--data-parallel-rank $START_RANK{{ end }} \
             ${ACCESS_LOG_ARGS} \
             ${SHUTDOWN_TIMEOUT_ARGS} \
             ${KV_TRANSFER_ARGS} \
@@ -7708,7 +7706,6 @@ spec:
           --data-parallel-size-local {{ or (and .Spec.Parallelism .Spec.Parallelism.DataLocal) 1 }} \
           --data-parallel-address ${DP_ADDRESS} \
           --data-parallel-rpc-port {{ if and .Spec.Parallelism .Spec.Parallelism.DataRPCPort }}{{ .Spec.Parallelism.DataRPCPort }}{{ else }}5555{{- end }} \
-          --data-parallel-start-rank $START_RANK \
           ${ACCESS_LOG_ARGS} \
           ${SHUTDOWN_TIMEOUT_ARGS} \
           ${KV_TRANSFER_ARGS} \
