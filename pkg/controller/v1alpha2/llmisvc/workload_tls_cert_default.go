@@ -23,7 +23,7 @@ import "context"
 // createWorkloadCertificate returns a createCertFunc that generates a self-signed TLS certificate.
 // Because the certificate signs itself (issuer = subject, same key pair), it is its own CA -
 // ca.crt is therefore identical to tls.crt. existingKey, when it holds a usable PKCS8 key, is
-// re-signed instead of generating a fresh RSA-4096 key; a distro build may use it for a CSR.
+// re-signed instead of generating a fresh RSA-4096 key.
 func (r *LLMISVCReconciler) createWorkloadCertificate(_ context.Context, dnsNames []string, ips []string, existingKey []byte) createCertFunc {
 	return func() (*certBundle, error) {
 		keyBytes, certBytes, err := createSelfSignedTLSCertificate(dnsNames, ips, r.generateCertificateKey, existingKey)
