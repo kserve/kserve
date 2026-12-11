@@ -92,7 +92,7 @@ func (spec *LocalModelNamespaceCacheSpec) SharedPVCMode() bool {
 // +genclient
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
-// +kubebuilder:resource:scope="Namespaced"
+// +kubebuilder:resource:scope="Namespaced",shortName=lmnc
 type LocalModelNamespaceCache struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

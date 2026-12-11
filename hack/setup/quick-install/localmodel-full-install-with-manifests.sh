@@ -7757,6 +7757,8 @@ spec:
     kind: LocalModelCache
     listKind: LocalModelCacheList
     plural: localmodelcaches
+    shortNames:
+    - lmc
     singular: localmodelcache
   scope: Cluster
   versions:
@@ -7928,6 +7930,8 @@ spec:
     kind: LocalModelNamespaceCache
     listKind: LocalModelNamespaceCacheList
     plural: localmodelnamespacecaches
+    shortNames:
+    - lmnc
     singular: localmodelnamespacecache
   scope: Namespaced
   versions:
