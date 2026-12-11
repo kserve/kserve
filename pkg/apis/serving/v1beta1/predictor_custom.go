@@ -68,9 +68,11 @@ func (c *CustomPredictor) Default(config *InferenceServicesConfig) {
 	}
 	// GetContainer finds the predictor by name. A leading transformer-container keeps
 	// its name, so it never becomes the predictor and its validation still applies.
-	if len(c.Containers) == 1 || len(c.Containers[0].Name) == 0 ||
-		(c.Containers[0].Name != constants.TransformerContainerName &&
-			utils.GetContainerWithName(&c.PodSpec, constants.InferenceServiceContainerName) == nil) {
+	// Only rename when no container already carries the name; renaming
+	// unconditionally would produce two containers with the same name.
+	if utils.GetContainerWithName(&c.PodSpec, constants.InferenceServiceContainerName) == nil &&
+		(len(c.Containers) == 1 || len(c.Containers[0].Name) == 0 ||
+			c.Containers[0].Name != constants.TransformerContainerName) {
 		c.Containers[0].Name = constants.InferenceServiceContainerName
 	}
 	setResourceRequirementDefaults(config, &c.Containers[0].Resources)
