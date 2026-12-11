@@ -1072,7 +1072,7 @@ func TestReconcile(t *testing.T) {
 			expectedAction: "delete",
 		},
 		{
-			name: "do not delete hpa with external autoscaler and not owned by kserve",
+			name: "do not update or delete hpa with external autoscaler and not owned by kserve",
 			existingHPA: &autoscalingv2.HorizontalPodAutoscaler{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "test-hpa",
@@ -1108,7 +1108,37 @@ func TestReconcile(t *testing.T) {
 				MaxReplicas: 3,
 			},
 			expectedResult: nil,
-			expectedAction: "update",
+			expectedAction: "skip",
+		},
+		{
+			name: "do not update hpa with none autoscaler and no owner",
+			existingHPA: &autoscalingv2.HorizontalPodAutoscaler{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-hpa",
+					Namespace: "default",
+				},
+				Spec: autoscalingv2.HorizontalPodAutoscalerSpec{
+					MinReplicas: ptr.To(int32(2)),
+					MaxReplicas: 5,
+				},
+			},
+			desiredHPA: &autoscalingv2.HorizontalPodAutoscaler{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:        "test-hpa",
+					Namespace:   "default",
+					Annotations: map[string]string{constants.AutoscalerClass: string(constants.AutoscalerClassNone)},
+				},
+				Spec: autoscalingv2.HorizontalPodAutoscalerSpec{
+					MinReplicas: ptr.To(int32(1)),
+					MaxReplicas: 3,
+				},
+			},
+			componentExt: &v1beta1.ComponentExtensionSpec{
+				MinReplicas: ptr.To(int32(1)),
+				MaxReplicas: 3,
+			},
+			expectedResult: nil,
+			expectedAction: "skip",
 		},
 		{
 			name: "skip when hpa exists and is equivalent",
@@ -1209,6 +1239,13 @@ func TestReconcile(t *testing.T) {
 				assert.Equal(t, tc.desiredHPA.Spec.MaxReplicas, resultHPA.Spec.MaxReplicas)
 			case "delete":
 				assert.True(t, apierr.IsNotFound(err), "Expected HPA to be deleted")
+			case "skip":
+				if tc.existingHPA != nil {
+					require.NoError(t, err, "Expected skipped HPA to still exist")
+					assert.Equal(t, tc.existingHPA.OwnerReferences, resultHPA.OwnerReferences)
+					assert.Equal(t, tc.existingHPA.Spec.MinReplicas, resultHPA.Spec.MinReplicas)
+					assert.Equal(t, tc.existingHPA.Spec.MaxReplicas, resultHPA.Spec.MaxReplicas)
+				}
 			}
 		})
 	}
