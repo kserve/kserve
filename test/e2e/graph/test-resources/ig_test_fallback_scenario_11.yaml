@@ -1,0 +1,15 @@
+# The preferred step fails, so the node returns the next step's response without waiting for the deadline
+apiVersion: serving.kserve.io/v1alpha1
+kind: InferenceGraph
+metadata:
+  name: {{ graph_name }}
+spec:
+  nodes:
+    root:
+      routerType: Fallback
+      deadlineMillis: 30000
+      steps:
+      - name: "preferred"
+        serviceName: {{ error_404_isvc_id }}
+      - name: "fallback"
+        serviceName: {{ success_200_isvc_id }}
