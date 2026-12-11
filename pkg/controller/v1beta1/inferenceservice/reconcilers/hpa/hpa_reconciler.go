@@ -15,6 +15,7 @@ package hpa
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
@@ -49,7 +50,10 @@ func NewHPAReconciler(client client.Client,
 	componentMeta metav1.ObjectMeta,
 	componentExt *v1beta1.ComponentExtensionSpec,
 ) (*HPAReconciler, error) {
-	hpa := createHPA(componentMeta, componentExt)
+	hpa, err := createHPA(componentMeta, componentExt)
+	if err != nil {
+		return nil, err
+	}
 	return &HPAReconciler{
 		client:       client,
 		scheme:       scheme,
@@ -58,7 +62,7 @@ func NewHPAReconciler(client client.Client,
 	}, nil
 }
 
-func getHPAMetrics(componentExt *v1beta1.ComponentExtensionSpec) []autoscalingv2.MetricSpec {
+func getHPAMetrics(componentExt *v1beta1.ComponentExtensionSpec) ([]autoscalingv2.MetricSpec, error) {
 	var metrics []autoscalingv2.MetricSpec
 	if componentExt != nil && componentExt.AutoScaling != nil {
 		for _, metric := range componentExt.AutoScaling.Metrics {
@@ -82,12 +86,13 @@ func getHPAMetrics(componentExt *v1beta1.ComponentExtensionSpec) []autoscalingv2
 					},
 				}
 				if metric.Resource.Target.Type == v1beta1.AverageValueMetricType {
-					ms.Resource.Target = autoscalingv2.MetricTarget{
-						Type: autoscalingv2.AverageValueMetricType,
+					if metric.Resource.Target.AverageValue == nil {
+						return nil, fmt.Errorf("averageValue must be set for %s metric with AverageValue target", metric.Resource.Name)
 					}
-					if metric.Resource.Target.AverageValue != nil {
-						quantity := metric.Resource.Target.AverageValue.GetQuantity()
-						ms.Resource.Target.AverageValue = &quantity
+					quantity := metric.Resource.Target.AverageValue.GetQuantity()
+					ms.Resource.Target = autoscalingv2.MetricTarget{
+						Type:         autoscalingv2.AverageValueMetricType,
+						AverageValue: &quantity,
 					}
 				}
 				metrics = append(metrics, ms)
@@ -154,12 +159,12 @@ func getHPAMetrics(componentExt *v1beta1.ComponentExtensionSpec) []autoscalingv2
 			metrics = append(metrics, ms)
 		}
 	}
-	return metrics
+	return metrics, nil
 }
 
 func createHPA(componentMeta metav1.ObjectMeta,
 	componentExt *v1beta1.ComponentExtensionSpec,
-) *autoscalingv2.HorizontalPodAutoscaler {
+) (*autoscalingv2.HorizontalPodAutoscaler, error) {
 	var minReplicas int32
 	if componentExt == nil || componentExt.MinReplicas == nil || (*componentExt.MinReplicas) < constants.DefaultMinReplicas {
 		minReplicas = constants.DefaultMinReplicas
@@ -174,7 +179,10 @@ func createHPA(componentMeta metav1.ObjectMeta,
 	if maxReplicas < minReplicas {
 		maxReplicas = minReplicas
 	}
-	metrics := getHPAMetrics(componentExt)
+	metrics, err := getHPAMetrics(componentExt)
+	if err != nil {
+		return nil, err
+	}
 	hpa := &autoscalingv2.HorizontalPodAutoscaler{
 		ObjectMeta: componentMeta,
 		Spec: autoscalingv2.HorizontalPodAutoscalerSpec{
@@ -189,7 +197,7 @@ func createHPA(componentMeta metav1.ObjectMeta,
 			Behavior:    &autoscalingv2.HorizontalPodAutoscalerBehavior{},
 		},
 	}
-	return hpa
+	return hpa, nil
 }
 
 // checkHPAExist checks if the hpa exists?
