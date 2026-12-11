@@ -142,7 +142,8 @@ func (r *LLMISVCReconciler) reconcileRouter(ctx context.Context, llmSvc *v1alpha
 	}
 
 	// Reconcile the scheduler component that manages inference pools
-	if err := r.reconcileScheduler(ctx, llmSvc); err != nil {
+	schedulerFeatures, err := r.reconcileScheduler(ctx, llmSvc)
+	if err != nil {
 		return r.schedulerReconcileError(llmSvc, err)
 	}
 
@@ -180,7 +181,7 @@ func (r *LLMISVCReconciler) reconcileRouter(ctx context.Context, llmSvc *v1alpha
 	}
 
 	// Evaluate the subconditions to determine overall router health
-	if err := r.EvaluateInferencePoolConditions(ctx, llmSvc, resolvedGWs); err != nil {
+	if err := r.EvaluateInferencePoolConditions(ctx, llmSvc, resolvedGWs, schedulerFeatures); err != nil {
 		return fmt.Errorf("failed to evaluate Inference Pool conditions: %w", err)
 	}
 
@@ -824,8 +825,9 @@ func (r *LLMISVCReconciler) EvaluateHTTPRouteConditions(ctx context.Context, llm
 // EvaluateInferencePoolConditions evaluates the readiness of all Inference Pools in the LLMInferenceService
 // and updates the InferencePoolReady condition accordingly.
 // During the v1alpha2 to v1 migration, it checks both pool versions for managed pools
-// and considers the pool ready if at least one is ready.
-func (r *LLMISVCReconciler) EvaluateInferencePoolConditions(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, resolvedGWs []ResolvedGateway) error {
+// and considers the pool ready if at least one is ready. schedulerFeatures, read from the
+// scheduler Deployment reconcileScheduler applied, are reported for a managed pool only.
+func (r *LLMISVCReconciler) EvaluateInferencePoolConditions(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, resolvedGWs []ResolvedGateway, schedulerFeatures *v1alpha2.SchedulerFeatures) error {
 	logger := log.FromContext(ctx).WithName("EvaluateInferencePoolConditions")
 
 	if utils.GetForceStopRuntime(llmSvc) {
@@ -878,6 +880,7 @@ func (r *LLMISVCReconciler) EvaluateInferencePoolConditions(ctx context.Context,
 				Name:  gwapiv1.ObjectName(poolRef.Name),
 			},
 			picker,
+			nil,
 		)
 		if routeless {
 			evaluateRoutelessPool(ctx, llmSvc, curr.Namespace, curr.Name, v1PoolParents(curr, inScope))
@@ -914,6 +917,7 @@ func (r *LLMISVCReconciler) EvaluateInferencePoolConditions(ctx context.Context,
 		setRoutingPoolStatus(llmSvc,
 			gwapiv1.ObjectReference{Group: gwapiv1.Group(constants.InferencePoolV1APIGroupName), Kind: "InferencePool", Name: gwapiv1.ObjectName(poolName)},
 			&gwapiv1.ObjectReference{Group: "", Kind: "Service", Name: gwapiv1.ObjectName(llmSvc.Spec.Router.EPPServiceName(llmSvc))},
+			schedulerFeatures,
 		)
 		if v1Err != nil {
 			llmSvc.MarkInferencePoolNotReady("InferencePoolFetchError", "Failed to fetch v1 Inference Pool %s/%s: %v", poolNamespace, poolName, v1Err)
@@ -966,6 +970,7 @@ func (r *LLMISVCReconciler) EvaluateInferencePoolConditions(ctx context.Context,
 			Kind:  "Service",
 			Name:  gwapiv1.ObjectName(llmSvc.Spec.Router.EPPServiceName(llmSvc)),
 		},
+		schedulerFeatures,
 	)
 
 	logger.V(2).Info("Checking InferencePool readiness",

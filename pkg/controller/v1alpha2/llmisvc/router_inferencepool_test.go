@@ -65,7 +65,7 @@ func TestManagedInferencePoolAPIBeforeGatewayAcceptance(t *testing.T) {
 					if exists {
 						require.NoError(t, r.Create(t.Context(), &igwapi.InferencePool{ObjectMeta: metav1.ObjectMeta{Name: "test-llm-inference-pool", Namespace: svc.Namespace}}))
 					}
-					require.NoError(t, r.EvaluateInferencePoolConditions(t.Context(), svc, nil))
+					require.NoError(t, r.EvaluateInferencePoolConditions(t.Context(), svc, nil, nil))
 					require.Equal(t, gwapiv1.Group(constants.InferencePoolV1APIGroupName), svc.Status.Router.Scheduler.InferencePool.Group)
 				}
 			}
@@ -101,7 +101,8 @@ func TestMultiPortPoolCannotUseLegacyReadiness(t *testing.T) {
 			}}
 			r := &LLMISVCReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(current, legacy).Build()}
 			gateways := []ResolvedGateway{{Gateway: &gwapiv1.Gateway{ObjectMeta: metav1.ObjectMeta{Name: "gateway", Namespace: svc.Namespace}}, ParentRef: gwapiv1.ParentReference{Name: "gateway"}}}
-			require.NoError(t, r.EvaluateInferencePoolConditions(t.Context(), svc, gateways))
+			features := &v1alpha2.SchedulerFeatures{FlowControl: v1alpha2.FlowControlEnabled}
+			require.NoError(t, r.EvaluateInferencePoolConditions(t.Context(), svc, gateways, features))
 			condition := svc.Status.GetCondition(v1alpha2.InferencePoolReady)
 			require.NotNil(t, condition)
 			require.Equal(t, !multiPort, condition.IsTrue(), "a legacy gateway can only make the single-port service ready")
@@ -110,6 +111,7 @@ func TestMultiPortPoolCannotUseLegacyReadiness(t *testing.T) {
 				group = constants.InferencePoolV1APIGroupName
 			}
 			require.Equal(t, gwapiv1.Group(group), svc.Status.Router.Scheduler.InferencePool.Group)
+			require.Equal(t, features, svc.Status.Router.Scheduler.Features)
 		})
 	}
 }
@@ -269,7 +271,7 @@ func TestInferencePoolReadinessWithoutRoute(t *testing.T) {
 				}
 				resolved := addGatewayRefs(svc, ns, tt.refs...)
 
-				require.NoError(t, r.EvaluateInferencePoolConditions(t.Context(), svc, resolved))
+				require.NoError(t, r.EvaluateInferencePoolConditions(t.Context(), svc, resolved, nil))
 				if pool.sched.Pool.Ref != nil {
 					// The referenced pool has no endpointPickerRef, so no picker is reported.
 					require.Nil(t, svc.Status.Router.Scheduler.Service)
@@ -393,7 +395,7 @@ func TestInferencePoolReadinessWithoutRouteAcrossPoolVersions(t *testing.T) {
 			svc.Spec.Router.Route = nil
 			resolved := addGatewayRefs(svc, ns, "a", "b")
 
-			require.NoError(t, r.EvaluateInferencePoolConditions(t.Context(), svc, resolved))
+			require.NoError(t, r.EvaluateInferencePoolConditions(t.Context(), svc, resolved, nil))
 
 			cond := svc.Status.GetCondition(v1alpha2.InferencePoolReady)
 			require.NotNil(t, cond)
@@ -437,7 +439,7 @@ func TestInferencePoolGroupWithoutRoute(t *testing.T) {
 			svc.Spec.Router.Route = nil
 			resolved := addGatewayRefs(svc, ns, tt.refs...)
 
-			require.NoError(t, r.EvaluateInferencePoolConditions(t.Context(), svc, resolved))
+			require.NoError(t, r.EvaluateInferencePoolConditions(t.Context(), svc, resolved, nil))
 			require.Equal(t, gwapiv1.Group(tt.wantGroup), svc.Status.Router.Scheduler.InferencePool.Group)
 		})
 	}
@@ -474,7 +476,7 @@ func TestInferencePoolFetchErrorWithoutRouteOrRefs(t *testing.T) {
 		svc.Spec.Router.Scheduler = managedPoolScheduler(ports...)
 		r := &LLMISVCReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).Build()}
 
-		require.NoError(t, r.EvaluateInferencePoolConditions(t.Context(), svc, nil))
+		require.NoError(t, r.EvaluateInferencePoolConditions(t.Context(), svc, nil, nil))
 		cond := svc.Status.GetCondition(v1alpha2.InferencePoolReady)
 		require.NotNil(t, cond)
 		require.True(t, cond.IsFalse())

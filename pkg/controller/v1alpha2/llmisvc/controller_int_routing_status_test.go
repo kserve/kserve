@@ -447,6 +447,7 @@ var _ = Describe("Routing Status", func() {
 					Kind:  "Picker",
 					Name:  "custom-endpoint-picker",
 				}))
+				g.Expect(current.Status.Router.Scheduler.Features).To(BeNil(), "the controller does not deploy the picker of a referenced pool")
 			}).WithContext(ctx).Should(Succeed())
 		})
 	})

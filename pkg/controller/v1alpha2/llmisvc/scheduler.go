@@ -74,11 +74,13 @@ const (
 
 // reconcileScheduler manages the scheduler component and its related resources
 // The scheduler handles load balancing for inference pods
-func (r *LLMISVCReconciler) reconcileScheduler(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService) error {
+// reconcileScheduler returns the features of the scheduler Deployment it
+// applied, nil when the controller does not manage one.
+func (r *LLMISVCReconciler) reconcileScheduler(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService) (*v1alpha2.SchedulerFeatures, error) {
 	log.FromContext(ctx).Info("Reconciling Scheduler")
 
 	if err := r.reconcileSchedulerServiceAccount(ctx, llmSvc); err != nil {
-		return err
+		return nil, err
 	}
 
 	// Emit a deprecation warning when the legacy monolithic precise-prefix-cache-scorer
@@ -102,27 +104,28 @@ func (r *LLMISVCReconciler) reconcileScheduler(ctx context.Context, llmSvc *v1al
 	// Service DNS is resolvable by the time EPP's token-producer plugin
 	// attempts its first connection.
 	if err := r.reconcileTokenizerDeployment(ctx, llmSvc); err != nil {
-		return err
+		return nil, err
 	}
 	if err := r.reconcileTokenizerService(ctx, llmSvc); err != nil {
-		return err
+		return nil, err
 	}
 
-	if err := r.reconcileSchedulerDeployment(ctx, llmSvc); err != nil {
-		return err
+	features, err := r.reconcileSchedulerDeployment(ctx, llmSvc)
+	if err != nil {
+		return nil, err
 	}
 	if err := r.reconcileSchedulerService(ctx, llmSvc); err != nil {
-		return err
+		return nil, err
 	}
 	if err := r.reconcileSchedulerInferencePool(ctx, llmSvc); err != nil {
-		return err
+		return nil, err
 	}
 
 	if utils.GetForceStopRuntime(llmSvc) {
 		llmSvc.MarkInferencePoolNotReady("Stopped", "Service is stopped")
 	}
 
-	return nil
+	return features, nil
 }
 
 // reconcileSchedulerAuthDelegatorBinding manages RBAC for authentication delegation
@@ -202,10 +205,12 @@ func (r *LLMISVCReconciler) reconcileSchedulerServiceAccount(ctx context.Context
 	return r.reconcileSchedulerRoleBinding(ctx, llmSvc, serviceAccount)
 }
 
-func (r *LLMISVCReconciler) reconcileSchedulerDeployment(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService) error {
+// reconcileSchedulerDeployment returns the features read from the Deployment
+// it applied, not from a cache that may still hold the previous revision.
+func (r *LLMISVCReconciler) reconcileSchedulerDeployment(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService) (*v1alpha2.SchedulerFeatures, error) {
 	scheduler, err := r.expectedSchedulerDeployment(ctx, llmSvc)
 	if err != nil {
-		return fmt.Errorf("failed to build expected scheduler deployment: %w", err)
+		return nil, fmt.Errorf("failed to build expected scheduler deployment: %w", err)
 	}
 	if isStopped := utils.GetForceStopRuntime(llmSvc); isStopped || llmSvc.Spec.Router == nil || llmSvc.Spec.Router.Scheduler == nil || llmSvc.Spec.Router.Scheduler.Template == nil || llmSvc.Spec.Router.Scheduler.Pool.HasRef() {
 		if isStopped {
@@ -213,12 +218,18 @@ func (r *LLMISVCReconciler) reconcileSchedulerDeployment(ctx context.Context, ll
 		} else {
 			llmSvc.MarkSchedulerWorkloadUnset()
 		}
-		return Delete(ctx, r, llmSvc, scheduler)
+		return nil, Delete(ctx, r, llmSvc, scheduler)
 	}
 	if err := Reconcile(ctx, r, llmSvc, &appsv1.Deployment{}, scheduler, semanticDeploymentIsEqual, PreserveDeploymentReplicas(), PreserveDeploymentSelector()); err != nil {
-		return fmt.Errorf("failed to reconcile scheduler deployment %s/%s: %w", scheduler.GetNamespace(), scheduler.GetName(), err)
+		return nil, fmt.Errorf("failed to reconcile scheduler deployment %s/%s: %w", scheduler.GetNamespace(), scheduler.GetName(), err)
 	}
-	return r.propagateComponentDeploymentStatus(ctx, scheduler, llmSvc.MarkSchedulerWorkloadReady, llmSvc.MarkSchedulerWorkloadNotReady)
+	features := &v1alpha2.SchedulerFeatures{
+		FlowControl: schedulerFlowControlState(scheduler.Spec.Template.Spec.Containers),
+	}
+	if err := r.propagateComponentDeploymentStatus(ctx, scheduler, llmSvc.MarkSchedulerWorkloadReady, llmSvc.MarkSchedulerWorkloadNotReady); err != nil {
+		return nil, err
+	}
+	return features, nil
 }
 
 func (r *LLMISVCReconciler) reconcileSchedulerInferencePool(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService) error {
@@ -2629,13 +2640,15 @@ func SchedulerLabels(llmSvc *v1alpha2.LLMInferenceService) map[string]string {
 }
 
 // setRoutingPoolStatus writes the InferencePool and endpoint picker refs into status.router.
-// Initializes router status when needed. A nil svc leaves the picker unset.
-func setRoutingPoolStatus(llmSvc *v1alpha2.LLMInferenceService, pool gwapiv1.ObjectReference, svc *gwapiv1.ObjectReference) {
+// Initializes router status when needed. A nil svc leaves the picker unset, nil features
+// leave them unreported.
+func setRoutingPoolStatus(llmSvc *v1alpha2.LLMInferenceService, pool gwapiv1.ObjectReference, svc *gwapiv1.ObjectReference, features *v1alpha2.SchedulerFeatures) {
 	if llmSvc.Status.Router == nil {
 		llmSvc.Status.Router = &v1alpha2.RouterStatus{}
 	}
 	llmSvc.Status.Router.Scheduler = &v1alpha2.ObservedSchedulerStatus{
 		InferencePool: &pool,
 		Service:       svc,
+		Features:      features,
 	}
 }
