@@ -7,17 +7,12 @@ spec:
   router:
     scheduler:
       config:
-        # Work-based EndpointPickerConfig for vLLM-Omni TTS/TTI modality
-        # endpoints. llm-d-router >= v1.1.0 models TTS output as codec frames
-        # from the spoken text, image generations/edits as diffusion work
-        # (steps x pixels x count x layers) and transcriptions/translations
-        # from the uploaded audio duration, so token-load-scorer ranks
-        # endpoints by projected work instead of by request count. Diffusion
-        # and speech synthesis still expose no prefix/KV-cache signal, so
-        # there are no prefix-cache plugins, and no token-producer or
-        # precise-prefix plugins either: no standalone tokenizer is
-        # auto-deployed, the input side of the estimate reads zero, and the
-        # output estimates come from raw request fields.
+        # Work-based scheduling for the vLLM-Omni TTS/TTI endpoints:
+        # token-load-scorer ranks endpoints by projected work, on the
+        # llm-d-router >= v1.1.0 estimator that models TTS, image and
+        # audio work. No prefix-cache or token-producer plugins: omni
+        # inputs expose no prefix/KV-cache signal and the tokenizer
+        # stays undeployed.
         inline:
           apiVersion: llm-d.ai/v1
           kind: EndpointPickerConfig
