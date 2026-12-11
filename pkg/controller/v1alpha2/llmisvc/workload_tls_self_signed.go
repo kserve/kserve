@@ -242,7 +242,7 @@ func createSelfSignedTLSCertificate(dnsNames []string, ipStrings []string, gener
 }
 
 func parseServingCertificateKey(existingKey []byte) *rsa.PrivateKey {
-	if keyBlock, _ := pem.Decode(existingKey); keyBlock != nil {
+	if keyBlock, _ := pem.Decode(existingKey); keyBlock != nil && keyBlock.Type == "PRIVATE KEY" {
 		if parsed, err := x509.ParsePKCS8PrivateKey(keyBlock.Bytes); err == nil {
 			if key, ok := parsed.(*rsa.PrivateKey); ok && key.N.BitLen() >= 2048 {
 				return key

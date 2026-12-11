@@ -81,6 +81,14 @@ func TestCreateWorkloadCertificateKey(t *testing.T) {
 			},
 		},
 		{
+			name:     "replaces a PKCS8 key mislabeled as a certificate",
+			generate: func() (*rsa.PrivateKey, error) { return rsa.GenerateKey(rand.Reader, 2048) },
+			reuseKey: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+			verify: func(g Gomega, key *rsa.PrivateKey) {
+				g.Expect(key.Equal(injected)).To(BeFalse())
+			},
+		},
+		{
 			name:     "replaces a parseable 1024-bit RSA key",
 			generate: func() (*rsa.PrivateKey, error) { return injected, nil },
 			reuseKey: shortPEM,
@@ -106,6 +114,8 @@ func TestCreateWorkloadCertificateKey(t *testing.T) {
 			bundle, err := r.createWorkloadCertificate(t.Context(), []string{"svc.ns.svc.cluster.local"}, []string{"10.0.0.1"}, tt.reuseKey)()
 			g.Expect(err).ToNot(HaveOccurred())
 
+			_, err = tls.X509KeyPair(bundle.Cert, bundle.Key)
+			g.Expect(err).ToNot(HaveOccurred(), "TLS must be able to load the issued pair")
 			keyBlock, _ := pem.Decode(bundle.Key)
 			g.Expect(keyBlock).ToNot(BeNil())
 			parsed, err := x509.ParsePKCS8PrivateKey(keyBlock.Bytes)
@@ -113,12 +123,6 @@ func TestCreateWorkloadCertificateKey(t *testing.T) {
 			key, ok := parsed.(*rsa.PrivateKey)
 			g.Expect(ok).To(BeTrue())
 			tt.verify(g, key)
-
-			certBlock, _ := pem.Decode(bundle.Cert)
-			g.Expect(certBlock).ToNot(BeNil())
-			cert, err := x509.ParseCertificate(certBlock.Bytes)
-			g.Expect(err).ToNot(HaveOccurred())
-			g.Expect(key.PublicKey.Equal(cert.PublicKey)).To(BeTrue(), "certificate must carry the generated key")
 
 			// A re-sign must keep the key bytes exactly as they were in the Secret.
 			if tt.wantReuse {
