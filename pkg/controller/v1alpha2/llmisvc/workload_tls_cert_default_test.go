@@ -20,10 +20,14 @@ package llmisvc
 
 import (
 	"bytes"
+	"crypto/fips140"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
+	"os"
 	"testing"
 
 	. "github.com/onsi/gomega"
@@ -34,12 +38,16 @@ func TestCreateWorkloadCertificateKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to generate key: %v", err)
 	}
-	// The PEM form of the injected key, as it is stored in the Secret's tls.key.
-	injectedDER, err := x509.MarshalPKCS8PrivateKey(injected)
+	der, err := x509.MarshalPKCS8PrivateKey(injected)
 	if err != nil {
 		t.Fatalf("failed to marshal key: %v", err)
 	}
-	injectedPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: injectedDER})
+	injectedPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+	// Strict FIPS mode forbids generating weak keys, but a Secret may already contain one.
+	shortPEM, err := os.ReadFile("testdata/test-only-rsa-1024.pem")
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	tests := []struct {
 		name      string
@@ -64,11 +72,18 @@ func TestCreateWorkloadCertificateKey(t *testing.T) {
 		{
 			name: "re-signs the existing key without generating",
 			generate: func() (*rsa.PrivateKey, error) {
-				t.Fatal("reissue must not generate a fresh key while the existing one is usable")
-				return nil, nil
+				return nil, errors.New("reissue must not generate a fresh key while the existing one is usable")
 			},
 			reuseKey:  injectedPEM,
 			wantReuse: true,
+			verify: func(g Gomega, key *rsa.PrivateKey) {
+				g.Expect(key.Equal(injected)).To(BeTrue())
+			},
+		},
+		{
+			name:     "replaces a parseable 1024-bit RSA key",
+			generate: func() (*rsa.PrivateKey, error) { return injected, nil },
+			reuseKey: shortPEM,
 			verify: func(g Gomega, key *rsa.PrivateKey) {
 				g.Expect(key.Equal(injected)).To(BeTrue())
 			},
@@ -111,4 +126,46 @@ func TestCreateWorkloadCertificateKey(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCreateWorkloadCertificateSigningFallback(t *testing.T) {
+	oddPEM, err := os.ReadFile("testdata/test-only-rsa-2049.pem")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// This key parses in both modes, but only the default policy permits signing with it.
+	g := NewGomegaWithT(t)
+	calls := 0
+	r := &LLMISVCReconciler{GenerateCertificateKey: func() (*rsa.PrivateKey, error) {
+		calls++
+		return rsa.GenerateKey(rand.Reader, 2048)
+	}}
+	issue := r.createWorkloadCertificate(t.Context(), []string{"localhost"}, nil, oddPEM)
+	bundle, err := issue()
+	g.Expect(err).NotTo(HaveOccurred())
+	if !fips140.Enforced() {
+		g.Expect(calls).To(Equal(0))
+		g.Expect(bundle.Key).To(Equal(oddPEM))
+		return
+	}
+	g.Expect(calls).To(Equal(1))
+	g.Expect(bundle.Key).NotTo(Equal(oddPEM))
+	_, err = tls.X509KeyPair(bundle.Cert, bundle.Key)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	// A replacement that also cannot sign must surface the error without another retry.
+	block, _ := pem.Decode(oddPEM)
+	g.Expect(block).NotTo(BeNil())
+	key, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	g.Expect(err).NotTo(HaveOccurred())
+	rsaKey, ok := key.(*rsa.PrivateKey)
+	g.Expect(ok).To(BeTrue())
+	calls = 0
+	r.GenerateCertificateKey = func() (*rsa.PrivateKey, error) {
+		calls++
+		return rsaKey, nil
+	}
+	_, err = issue()
+	g.Expect(err).To(HaveOccurred())
+	g.Expect(calls).To(Equal(1))
 }

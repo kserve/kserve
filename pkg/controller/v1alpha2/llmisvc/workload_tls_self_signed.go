@@ -17,6 +17,7 @@ limitations under the License.
 package llmisvc
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -58,10 +59,15 @@ const (
 // reconcileSelfSignedCertsSecret reconciles the secret containing self-signed certs used by the server to serve TLS.
 // These self-signed certs are used for cluster internal communication encryption by the workload and the scheduler.
 // The certificates are automatically renewed before expiration to ensure continuous secure communication.
-// A certificate that must be reissued but still holds a usable private key is re-signed with that
-// key, so reissues do not pay a fresh RSA-4096 key generation.
+// Renewal rotates the private key. Address changes alone reuse a usable key from the Secret.
 func (r *LLMISVCReconciler) reconcileSelfSignedCertsSecret(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, schedulerConfig *SchedulerConfig) error {
 	log.FromContext(ctx).Info("Reconciling self-signed certificates secret")
+
+	if utils.GetForceStopRuntime(llmSvc) {
+		return Delete(ctx, r, llmSvc, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+			Name: selfSignedCertsSecretName(llmSvc), Namespace: llmSvc.Namespace,
+		}})
+	}
 
 	ips, err := r.collectIPAddresses(ctx, llmSvc)
 	if err != nil {
@@ -69,16 +75,15 @@ func (r *LLMISVCReconciler) reconcileSelfSignedCertsSecret(ctx context.Context, 
 	}
 	dnsNames := r.collectDNSNames(ctx, llmSvc)
 
-	// Generating a new certificate is quite slow and expensive as it generates a new certificate, check if the current
-	// self-signed certificate (if any) is expired before creating a new one.
 	curr := r.getExistingSelfSignedCertificate(ctx, llmSvc)
-	// A reissue keeps the private key that is already in the Secret when that key is usable.
-	var existingKey []byte
-	if curr != nil {
-		existingKey = curr.Data["tls.key"]
-	}
-	certFunc := r.createWorkloadCertificate(ctx, dnsNames, ips, existingKey)
-	if curr != nil && !ShouldRecreateCertificate(curr, dnsNames, ips, schedulerConfig.ExpirationAnnotations) {
+	var certFunc createCertFunc
+	action, renewAt := certificateActionFor(curr, dnsNames, ips, schedulerConfig.ExpirationAnnotations)
+	switch action {
+	case issueWithNewKey:
+		certFunc = r.createWorkloadCertificate(ctx, dnsNames, ips, nil)
+	case reissueForAddresses:
+		certFunc = r.createWorkloadCertificate(ctx, dnsNames, ips, curr.Data["tls.key"])
+	case keepCertificate:
 		certFunc = func() (*certBundle, error) {
 			return &certBundle{Key: curr.Data["tls.key"], Cert: curr.Data["tls.crt"], CACert: curr.Data["ca.crt"]}, nil
 		}
@@ -88,9 +93,10 @@ func (r *LLMISVCReconciler) reconcileSelfSignedCertsSecret(ctx context.Context, 
 	if err != nil {
 		return fmt.Errorf("failed to get expected self-signed certificate secret: %w", err)
 	}
-
-	if utils.GetForceStopRuntime(llmSvc) {
-		return Delete(ctx, r, llmSvc, expected)
+	// Keep the original rotation deadline only if the issued bundle actually kept the key.
+	// A signing fallback replaces the key and starts a new renewal period.
+	if !renewAt.IsZero() && bytes.Equal(curr.Data["tls.key"], expected.Data["tls.key"]) {
+		expected.Annotations[schedulerConfig.ExpirationAnnotations[0]] = renewAt.UTC().Format(time.RFC3339)
 	}
 
 	if err := Reconcile(ctx, r, llmSvc, &corev1.Secret{}, expected, NewSemanticCertificateSecretIsEqual(schedulerConfig.ExpirationAnnotations)); err != nil {
@@ -120,6 +126,10 @@ func (b *certBundle) Validate() error {
 
 type createCertFunc func() (*certBundle, error)
 
+func selfSignedCertsSecretName(llmSvc *v1alpha2.LLMInferenceService) string {
+	return kmeta.ChildName(llmSvc.GetName(), "-kserve-self-signed-certs")
+}
+
 func (r *LLMISVCReconciler) expectedSelfSignedCertsSecret(llmSvc *v1alpha2.LLMInferenceService, certFunc createCertFunc, schedulerConfig *SchedulerConfig) (*corev1.Secret, error) {
 	bundle, err := certFunc()
 	if err != nil {
@@ -139,7 +149,7 @@ func (r *LLMISVCReconciler) expectedSelfSignedCertsSecret(llmSvc *v1alpha2.LLMIn
 
 	expected := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      kmeta.ChildName(llmSvc.GetName(), "-kserve-self-signed-certs"),
+			Name:      selfSignedCertsSecretName(llmSvc),
 			Namespace: llmSvc.GetNamespace(),
 			Labels: map[string]string{
 				constants.KubernetesComponentLabelKey: constants.LLMComponentWorkload,
@@ -170,10 +180,7 @@ func (r *LLMISVCReconciler) generateCertificateKey() (*rsa.PrivateKey, error) {
 }
 
 // createSelfSignedTLSCertificate creates a self-signed cert the server can use to serve TLS.
-// It re-signs existingKey when that key parses: a reissue then costs a signature, not the
-// RSA-4096 key generation, which is the expensive part of issuing a certificate and holds a
-// reconcile worker the whole time. An absent or corrupt existingKey falls back to a freshly
-// generated key, so the key still rotates whenever the Secret does not hold a usable one.
+// An address change costs only a signature when the caller supplies a usable key.
 func createSelfSignedTLSCertificate(dnsNames []string, ipStrings []string, generateKey func() (*rsa.PrivateKey, error), existingKey []byte) ([]byte, []byte, error) {
 	serialNumberLimit := new(big.Int).Lsh(big.NewInt(1), 128)
 	serialNumber, err := rand.Int(rand.Reader, serialNumberLimit)
@@ -203,16 +210,27 @@ func createSelfSignedTLSCertificate(dnsNames []string, ipStrings []string, gener
 		IPAddresses:           ipAddresses,
 	}
 
-	priv, err := servingCertificateKey(existingKey, generateKey)
+	sign := func(priv *rsa.PrivateKey) ([]byte, error) {
+		der, err := x509.CreateCertificate(rand.Reader, &template, &template, &priv.PublicKey, priv)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create TLS certificate: %w", err)
+		}
+		return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), nil
+	}
+	if stored := parseServingCertificateKey(existingKey); stored != nil {
+		if cert, err := sign(stored); err == nil {
+			return existingKey, cert, nil
+		}
+		// A parsed key can still be unusable under the active signing policy (e.g. FIPS).
+	}
+	priv, err := generateKey()
+	if err != nil {
+		return nil, nil, fmt.Errorf("error generating key: %w", err)
+	}
+	certBytes, err := sign(priv)
 	if err != nil {
 		return nil, nil, err
 	}
-
-	derBytes, err := x509.CreateCertificate(rand.Reader, &template, &template, &priv.PublicKey, priv)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to create TLS certificate: %w", err)
-	}
-	certBytes := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: derBytes})
 
 	privBytes, err := x509.MarshalPKCS8PrivateKey(priv)
 	if err != nil {
@@ -223,28 +241,20 @@ func createSelfSignedTLSCertificate(dnsNames []string, ipStrings []string, gener
 	return keyBytes, certBytes, nil
 }
 
-// servingCertificateKey picks the private key for a serving certificate: the one from the
-// certificate Secret when it parses back as the RSA key this controller writes, a freshly
-// generated one otherwise. ShouldRecreateCertificate already flags corrupt key material, so
-// the fallback runs only for a first issue or an unusable key.
-func servingCertificateKey(existingKey []byte, generateKey func() (*rsa.PrivateKey, error)) (*rsa.PrivateKey, error) {
+func parseServingCertificateKey(existingKey []byte) *rsa.PrivateKey {
 	if keyBlock, _ := pem.Decode(existingKey); keyBlock != nil {
 		if parsed, err := x509.ParsePKCS8PrivateKey(keyBlock.Bytes); err == nil {
-			if key, ok := parsed.(*rsa.PrivateKey); ok {
-				return key, nil
+			if key, ok := parsed.(*rsa.PrivateKey); ok && key.N.BitLen() >= 2048 {
+				return key
 			}
 		}
 	}
-	key, err := generateKey()
-	if err != nil {
-		return nil, fmt.Errorf("error generating key: %w", err)
-	}
-	return key, nil
+	return nil
 }
 
 func (r *LLMISVCReconciler) getExistingSelfSignedCertificate(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService) *corev1.Secret {
 	curr := &corev1.Secret{}
-	key := client.ObjectKey{Namespace: llmSvc.GetNamespace(), Name: kmeta.ChildName(llmSvc.GetName(), "-kserve-self-signed-certs")}
+	key := client.ObjectKey{Namespace: llmSvc.GetNamespace(), Name: selfSignedCertsSecretName(llmSvc)}
 	err := r.Get(ctx, key, curr)
 	if err != nil {
 		return nil
@@ -252,46 +262,67 @@ func (r *LLMISVCReconciler) getExistingSelfSignedCertificate(ctx context.Context
 	return curr
 }
 
-// isCertificateExpired checks all configured expiration annotation keys (first match wins).
-// Returns false when no annotation is found (the x509 NotAfter fallback is handled by
-// ShouldRecreateCertificate).
-func isCertificateExpired(curr *corev1.Secret, expirationAnnotations []string) bool {
+// annotatedRenewalTime reads the first configured annotation present, including legacy keys.
+func annotatedRenewalTime(curr *corev1.Secret, expirationAnnotations []string) (time.Time, bool) {
 	for _, key := range expirationAnnotations {
 		if expires, ok := curr.Annotations[key]; ok {
 			t, err := time.Parse(time.RFC3339, expires)
-			return err == nil && time.Now().UTC().After(t.UTC())
+			return t, err == nil
 		}
 	}
-	return false
+	return time.Time{}, false
 }
 
 func ShouldRecreateCertificate(curr *corev1.Secret, expectedDNSNames []string, expectedIPs []string, expirationAnnotations []string) bool {
-	if curr == nil || isCertificateExpired(curr, expirationAnnotations) || len(curr.Data["tls.key"]) == 0 || len(curr.Data["tls.crt"]) == 0 {
-		return true
+	action, _ := certificateActionFor(curr, expectedDNSNames, expectedIPs, expirationAnnotations)
+	return action != keepCertificate
+}
+
+type certificateAction int
+
+const (
+	keepCertificate certificateAction = iota
+	reissueForAddresses
+	issueWithNewKey
+)
+
+// certificateActionFor also returns the deadline to carry forward if the key stays the same.
+func certificateActionFor(curr *corev1.Secret, expectedDNSNames []string, expectedIPs []string, expirationAnnotations []string) (certificateAction, time.Time) {
+	if curr == nil || len(curr.Data["tls.key"]) == 0 || len(curr.Data["tls.crt"]) == 0 {
+		return issueWithNewKey, time.Time{}
 	}
 
 	// Decode PEM-encoded certificate
 	certBlock, _ := pem.Decode(curr.Data["tls.crt"])
 	if certBlock == nil {
-		return true
+		return issueWithNewKey, time.Time{}
 	}
-	cert, certErr := x509.ParseCertificate(certBlock.Bytes)
+	cert, err := x509.ParseCertificate(certBlock.Bytes)
+	if err != nil {
+		return issueWithNewKey, time.Time{}
+	}
+	renewAt := cert.NotAfter
+	if annotated, ok := annotatedRenewalTime(curr, expirationAnnotations); ok && annotated.Before(renewAt) {
+		renewAt = annotated
+	}
+	// Renewal takes precedence even if the certificate is also missing an address.
+	if time.Now().After(renewAt) {
+		return issueWithNewKey, time.Time{}
+	}
 
 	// Decode PEM-encoded private key
 	keyBlock, _ := pem.Decode(curr.Data["tls.key"])
 	if keyBlock == nil {
-		return true
+		return issueWithNewKey, time.Time{}
 	}
-	_, keyErr := x509.ParsePKCS8PrivateKey(keyBlock.Bytes) // Must match createSelfSignedTLSCertificate form.
-
-	if certErr != nil || keyErr != nil {
-		return true
+	if _, err := x509.ParsePKCS8PrivateKey(keyBlock.Bytes); err != nil {
+		return issueWithNewKey, time.Time{}
 	}
 
 	expectedDnsNamesSet := sets.NewString(expectedDNSNames...)
 	currDnsNames := sets.NewString(cert.DNSNames...)
 	if !currDnsNames.IsSuperset(expectedDnsNamesSet) {
-		return true
+		return reissueForAddresses, renewAt
 	}
 
 	// Only recreate certificates when the current IPs are not covering all possible IPs to account for temporary
@@ -306,10 +337,10 @@ func ShouldRecreateCertificate(curr *corev1.Secret, expectedDNSNames []string, e
 	}
 
 	if !currIps.IsSuperset(expectedIpSet) {
-		return true
+		return reissueForAddresses, renewAt
 	}
 
-	return time.Now().UTC().After(cert.NotAfter.UTC())
+	return keepCertificate, renewAt
 }
 
 func (r *LLMISVCReconciler) collectDNSNames(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService) []string {
@@ -420,7 +451,7 @@ func (r *LLMISVCReconciler) collectIPAddresses(ctx context.Context, llmSvc *v1al
 // hot reconcile loop when the expected secret always carries a fresh timestamp.
 func NewSemanticCertificateSecretIsEqual(expirationAnnotations []string) SemanticEqual[*corev1.Secret] {
 	return func(expected *corev1.Secret, curr *corev1.Secret) bool {
-		if isCertificateExpired(curr, expirationAnnotations) {
+		if deadline, ok := annotatedRenewalTime(curr, expirationAnnotations); ok && time.Now().After(deadline) {
 			return false
 		}
 
