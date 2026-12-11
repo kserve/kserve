@@ -15,6 +15,7 @@ package hpa
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
@@ -49,7 +50,10 @@ func NewHPAReconciler(client client.Client,
 	componentMeta metav1.ObjectMeta,
 	componentExt *v1beta1.ComponentExtensionSpec,
 ) (*HPAReconciler, error) {
-	hpa := createHPA(componentMeta, componentExt)
+	hpa, err := createHPA(componentMeta, componentExt)
+	if err != nil {
+		return nil, err
+	}
 	return &HPAReconciler{
 		client:       client,
 		scheme:       scheme,
@@ -58,7 +62,7 @@ func NewHPAReconciler(client client.Client,
 	}, nil
 }
 
-func getHPAMetrics(componentExt *v1beta1.ComponentExtensionSpec) []autoscalingv2.MetricSpec {
+func getHPAMetrics(componentExt *v1beta1.ComponentExtensionSpec) ([]autoscalingv2.MetricSpec, error) {
 	var metrics []autoscalingv2.MetricSpec
 	if componentExt != nil && componentExt.AutoScaling != nil {
 		for _, metric := range componentExt.AutoScaling.Metrics {
@@ -80,6 +84,16 @@ func getHPAMetrics(componentExt *v1beta1.ComponentExtensionSpec) []autoscalingv2
 							AverageUtilization: averageUtilization,
 						},
 					},
+				}
+				if metric.Resource.Target.Type == v1beta1.AverageValueMetricType {
+					if metric.Resource.Target.AverageValue == nil {
+						return nil, fmt.Errorf("averageValue must be set for %s metric with AverageValue target", metric.Resource.Name)
+					}
+					quantity := metric.Resource.Target.AverageValue.GetQuantity()
+					ms.Resource.Target = autoscalingv2.MetricTarget{
+						Type:         autoscalingv2.AverageValueMetricType,
+						AverageValue: &quantity,
+					}
 				}
 				metrics = append(metrics, ms)
 			case v1beta1.ResourceMetricMemory:
@@ -145,12 +159,12 @@ func getHPAMetrics(componentExt *v1beta1.ComponentExtensionSpec) []autoscalingv2
 			metrics = append(metrics, ms)
 		}
 	}
-	return metrics
+	return metrics, nil
 }
 
 func createHPA(componentMeta metav1.ObjectMeta,
 	componentExt *v1beta1.ComponentExtensionSpec,
-) *autoscalingv2.HorizontalPodAutoscaler {
+) (*autoscalingv2.HorizontalPodAutoscaler, error) {
 	var minReplicas int32
 	if componentExt == nil || componentExt.MinReplicas == nil || (*componentExt.MinReplicas) < constants.DefaultMinReplicas {
 		minReplicas = constants.DefaultMinReplicas
@@ -165,7 +179,6 @@ func createHPA(componentMeta metav1.ObjectMeta,
 	if maxReplicas < minReplicas {
 		maxReplicas = minReplicas
 	}
-	metrics := getHPAMetrics(componentExt)
 	hpa := &autoscalingv2.HorizontalPodAutoscaler{
 		ObjectMeta: componentMeta,
 		Spec: autoscalingv2.HorizontalPodAutoscalerSpec{
@@ -176,11 +189,17 @@ func createHPA(componentMeta metav1.ObjectMeta,
 			},
 			MinReplicas: &minReplicas,
 			MaxReplicas: maxReplicas,
-			Metrics:     metrics,
 			Behavior:    &autoscalingv2.HorizontalPodAutoscalerBehavior{},
 		},
 	}
-	return hpa
+	if isHPAEnabled(hpa) {
+		metrics, err := getHPAMetrics(componentExt)
+		if err != nil {
+			return nil, err
+		}
+		hpa.Spec.Metrics = metrics
+	}
+	return hpa, nil
 }
 
 // checkHPAExist checks if the hpa exists?
@@ -205,6 +224,9 @@ func (r *HPAReconciler) checkHPAExist(ctx context.Context, client client.Client)
 	// existed, check equivalent
 	if shouldDeleteHPA(existingHPA, r.HPA) {
 		return constants.CheckResultDelete, existingHPA, nil
+	}
+	if !isHPAEnabled(r.HPA) {
+		return constants.CheckResultSkipped, existingHPA, nil
 	}
 	if semanticHPAEquals(r.HPA, existingHPA) {
 		return constants.CheckResultExisted, existingHPA, nil
@@ -257,8 +279,12 @@ func shouldCreateHPA(desired *autoscalingv2.HorizontalPodAutoscaler) bool {
 		return false
 	}
 
-	desiredAutoscalerClass, hasDesiredAutoscalerClass := desired.Annotations[constants.AutoscalerClass]
-	return !hasDesiredAutoscalerClass || (constants.AutoscalerClassType(desiredAutoscalerClass) == constants.AutoscalerClassHPA)
+	return isHPAEnabled(desired)
+}
+
+func isHPAEnabled(desired *autoscalingv2.HorizontalPodAutoscaler) bool {
+	autoscalerClass, exists := desired.Annotations[constants.AutoscalerClass]
+	return !exists || constants.AutoscalerClassType(autoscalerClass) == constants.AutoscalerClassHPA
 }
 
 // Reconcile Kubernetes HPA resource
