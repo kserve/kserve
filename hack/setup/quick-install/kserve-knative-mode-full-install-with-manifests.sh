@@ -2871,15 +2871,39 @@ spec:
           fi
         fi
 
+
+        # The vLLM Rust frontend (enabled with VLLM_USE_RUST_FRONTEND) exits at
+        # startup when it receives an argument on its unsupported list, instead of
+        # ignoring the argument. --enable-ssl-refresh (TLS certificate hot-reload)
+        # is not implemented by the Rust frontend yet, and --root-path only landed
+        # in vLLM 0.34.0. Skip the arguments the selected frontend cannot accept,
+        # with a warning, so the server can still start. Python-frontend launches
+        # keep the full argument set.
+        ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
+        SSL_REFRESH_ARGS="--enable-ssl-refresh"
+        case "$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-}" | tr '[:upper:]' '[:lower:]')" in
+          y|yes|t|true|on|1)
+            SSL_REFRESH_ARGS=""
+            VLLM_VERSION=$(vllm --version 2>/dev/null | tail -1 | awk '{print $NF}')
+            if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.34.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.34.0" ]; then
+              :
+            else
+              ROOT_PATH_ARGS=""
+              echo "[rust-frontend] vLLM ${VLLM_VERSION:-unknown} does not support --root-path (added in 0.34.0); skipping it" >&2
+            fi
+            echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend does not implement certificate hot-reload yet" >&2
+            ;;
+        esac
+
         eval "exec vllm serve ${KSERVE_MODEL_ARGS:-/mnt/models} \
           --served-model-name "{{ .Spec.Model.Name }}" "publishers/{{ .ObjectMeta.Namespace }}/models/{{ .Spec.Model.Name }}" \
           --port 8001 \
-          --root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }} \
+          ${ROOT_PATH_ARGS} \
           ${ACCESS_LOG_ARGS} \
           ${SHUTDOWN_TIMEOUT_ARGS} \
           ${KV_TRANSFER_ARGS} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Tensor }} --tensor-parallel-size {{ .Spec.Parallelism.Tensor }}{{- end }} \
-          {{ if .GlobalConfig.EnableTLS }}--enable-ssl-refresh{{- end }} \
+          {{ if .GlobalConfig.EnableTLS }}${SSL_REFRESH_ARGS}{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
           {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}${TLS_CIPHER_ARGS}{{- end }} \
@@ -3265,6 +3289,30 @@ spec:
           fi
         fi
 
+
+        # The vLLM Rust frontend (enabled with VLLM_USE_RUST_FRONTEND) exits at
+        # startup when it receives an argument on its unsupported list, instead of
+        # ignoring the argument. --enable-ssl-refresh (TLS certificate hot-reload)
+        # is not implemented by the Rust frontend yet, and --root-path only landed
+        # in vLLM 0.34.0. Skip the arguments the selected frontend cannot accept,
+        # with a warning, so the server can still start. Python-frontend launches
+        # keep the full argument set.
+        ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
+        SSL_REFRESH_ARGS="--enable-ssl-refresh"
+        case "$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-}" | tr '[:upper:]' '[:lower:]')" in
+          y|yes|t|true|on|1)
+            SSL_REFRESH_ARGS=""
+            VLLM_VERSION=$(vllm --version 2>/dev/null | tail -1 | awk '{print $NF}')
+            if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.34.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.34.0" ]; then
+              :
+            else
+              ROOT_PATH_ARGS=""
+              echo "[rust-frontend] vLLM ${VLLM_VERSION:-unknown} does not support --root-path (added in 0.34.0); skipping it" >&2
+            fi
+            echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend does not implement certificate hot-reload yet" >&2
+            ;;
+        esac
+
         {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}TLS_CIPHER_ARGS=""
         if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.15.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.15.0" ]; then
           TLS_CIPHER_HELP="$(vllm serve --help=all 2>&1 || true)"
@@ -3279,7 +3327,7 @@ spec:
           ${KSERVE_MODEL_ARGS:-/mnt/models} \
           --served-model-name "{{ .Spec.Model.Name }}" "publishers/{{ .ObjectMeta.Namespace }}/models/{{ .Spec.Model.Name }}" \
           --port 8001 \
-          --root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }} \
+          ${ROOT_PATH_ARGS} \
           --api-server-count ${VLLM_API_SERVER_COUNT:-8} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Expert -}}--enable-expert-parallel{{- end }} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Tensor -}}--tensor-parallel-size {{ .Spec.Parallelism.Tensor }}{{- end }} \
@@ -3291,7 +3339,7 @@ spec:
           ${ACCESS_LOG_ARGS} \
           ${SHUTDOWN_TIMEOUT_ARGS} \
           ${KV_TRANSFER_ARGS} \
-          {{ if .GlobalConfig.EnableTLS }}--enable-ssl-refresh{{- end }} \
+          {{ if .GlobalConfig.EnableTLS }}${SSL_REFRESH_ARGS}{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
           {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}${TLS_CIPHER_ARGS}{{- end }} \
@@ -3652,6 +3700,30 @@ spec:
           fi
         fi
 
+
+        # The vLLM Rust frontend (enabled with VLLM_USE_RUST_FRONTEND) exits at
+        # startup when it receives an argument on its unsupported list, instead of
+        # ignoring the argument. --enable-ssl-refresh (TLS certificate hot-reload)
+        # is not implemented by the Rust frontend yet, and --root-path only landed
+        # in vLLM 0.34.0. Skip the arguments the selected frontend cannot accept,
+        # with a warning, so the server can still start. Python-frontend launches
+        # keep the full argument set.
+        ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
+        SSL_REFRESH_ARGS="--enable-ssl-refresh"
+        case "$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-}" | tr '[:upper:]' '[:lower:]')" in
+          y|yes|t|true|on|1)
+            SSL_REFRESH_ARGS=""
+            VLLM_VERSION=$(vllm --version 2>/dev/null | tail -1 | awk '{print $NF}')
+            if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.34.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.34.0" ]; then
+              :
+            else
+              ROOT_PATH_ARGS=""
+              echo "[rust-frontend] vLLM ${VLLM_VERSION:-unknown} does not support --root-path (added in 0.34.0); skipping it" >&2
+            fi
+            echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend does not implement certificate hot-reload yet" >&2
+            ;;
+        esac
+
         {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}TLS_CIPHER_ARGS=""
         if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.15.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.15.0" ]; then
           TLS_CIPHER_HELP="$(vllm serve --help=all 2>&1 || true)"
@@ -3666,7 +3738,7 @@ spec:
           ${KSERVE_MODEL_ARGS:-/mnt/models} \
           --served-model-name "{{ .Spec.Model.Name }}" "publishers/{{ .ObjectMeta.Namespace }}/models/{{ .Spec.Model.Name }}" \
           --port 8001 \
-          --root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }} \
+          ${ROOT_PATH_ARGS} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Expert }}--enable-expert-parallel{{- end }} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Tensor }}--tensor-parallel-size {{ .Spec.Parallelism.Tensor }}{{- end }} \
           --data-parallel-size {{ or (and .Spec.Parallelism .Spec.Parallelism.Data) 1 }} \
@@ -3678,7 +3750,7 @@ spec:
           ${ACCESS_LOG_ARGS} \
           ${SHUTDOWN_TIMEOUT_ARGS} \
           ${KV_TRANSFER_ARGS} \
-          {{ if .GlobalConfig.EnableTLS }}--enable-ssl-refresh{{- end }} \
+          {{ if .GlobalConfig.EnableTLS }}${SSL_REFRESH_ARGS}{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
           {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}${TLS_CIPHER_ARGS}{{- end }} \
@@ -3984,11 +4056,35 @@ spec:
           fi
         fi
 
+
+        # The vLLM Rust frontend (enabled with VLLM_USE_RUST_FRONTEND) exits at
+        # startup when it receives an argument on its unsupported list, instead of
+        # ignoring the argument. --enable-ssl-refresh (TLS certificate hot-reload)
+        # is not implemented by the Rust frontend yet, and --root-path only landed
+        # in vLLM 0.34.0. Skip the arguments the selected frontend cannot accept,
+        # with a warning, so the server can still start. Python-frontend launches
+        # keep the full argument set.
+        ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
+        SSL_REFRESH_ARGS="--enable-ssl-refresh"
+        case "$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-}" | tr '[:upper:]' '[:lower:]')" in
+          y|yes|t|true|on|1)
+            SSL_REFRESH_ARGS=""
+            VLLM_VERSION=$(vllm --version 2>/dev/null | tail -1 | awk '{print $NF}')
+            if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.34.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.34.0" ]; then
+              :
+            else
+              ROOT_PATH_ARGS=""
+              echo "[rust-frontend] vLLM ${VLLM_VERSION:-unknown} does not support --root-path (added in 0.34.0); skipping it" >&2
+            fi
+            echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend does not implement certificate hot-reload yet" >&2
+            ;;
+        esac
+
         eval "exec vllm serve \
           ${KSERVE_MODEL_ARGS:-/mnt/models} \
           --served-model-name "{{ .Spec.Model.Name }}" "publishers/{{ .ObjectMeta.Namespace }}/models/{{ .Spec.Model.Name }}" \
           --port 8200 \
-          --root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }} \
+          ${ROOT_PATH_ARGS} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Expert -}}--enable-expert-parallel{{- end }} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Tensor -}}--tensor-parallel-size {{ .Spec.Parallelism.Tensor }}{{- end }} \
           --data-parallel-size {{ or (and .Spec.Parallelism .Spec.Parallelism.Data) 1 }} \
@@ -3999,7 +4095,7 @@ spec:
           ${ACCESS_LOG_ARGS} \
           ${SHUTDOWN_TIMEOUT_ARGS} \
           ${KV_TRANSFER_ARGS} \
-          {{ if .GlobalConfig.EnableTLS }}--enable-ssl-refresh{{- end }} \
+          {{ if .GlobalConfig.EnableTLS }}${SSL_REFRESH_ARGS}{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
           ${VLLM_ADDITIONAL_ARGS} \
@@ -4436,11 +4532,35 @@ spec:
           fi
         fi
 
+
+        # The vLLM Rust frontend (enabled with VLLM_USE_RUST_FRONTEND) exits at
+        # startup when it receives an argument on its unsupported list, instead of
+        # ignoring the argument. --enable-ssl-refresh (TLS certificate hot-reload)
+        # is not implemented by the Rust frontend yet, and --root-path only landed
+        # in vLLM 0.34.0. Skip the arguments the selected frontend cannot accept,
+        # with a warning, so the server can still start. Python-frontend launches
+        # keep the full argument set.
+        ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
+        SSL_REFRESH_ARGS="--enable-ssl-refresh"
+        case "$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-}" | tr '[:upper:]' '[:lower:]')" in
+          y|yes|t|true|on|1)
+            SSL_REFRESH_ARGS=""
+            VLLM_VERSION=$(vllm --version 2>/dev/null | tail -1 | awk '{print $NF}')
+            if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.34.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.34.0" ]; then
+              :
+            else
+              ROOT_PATH_ARGS=""
+              echo "[rust-frontend] vLLM ${VLLM_VERSION:-unknown} does not support --root-path (added in 0.34.0); skipping it" >&2
+            fi
+            echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend does not implement certificate hot-reload yet" >&2
+            ;;
+        esac
+
         eval "exec vllm serve \
           ${KSERVE_MODEL_ARGS:-/mnt/models} \
           --served-model-name "{{ .Spec.Model.Name }}" "publishers/{{ .ObjectMeta.Namespace }}/models/{{ .Spec.Model.Name }}" \
           --port 8200 \
-          --root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }} \
+          ${ROOT_PATH_ARGS} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Expert }}--enable-expert-parallel{{- end }} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Tensor }}--tensor-parallel-size {{ .Spec.Parallelism.Tensor }}{{- end }} \
           --data-parallel-size {{ or (and .Spec.Parallelism .Spec.Parallelism.Data) 1 }} \
@@ -4451,7 +4571,7 @@ spec:
           ${ACCESS_LOG_ARGS} \
           ${SHUTDOWN_TIMEOUT_ARGS} \
           ${KV_TRANSFER_ARGS} \
-          {{ if .GlobalConfig.EnableTLS }}--enable-ssl-refresh{{- end }} \
+          {{ if .GlobalConfig.EnableTLS }}${SSL_REFRESH_ARGS}{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
           ${VLLM_ADDITIONAL_ARGS} \
@@ -4921,15 +5041,39 @@ spec:
             fi
           fi
 
+
+          # The vLLM Rust frontend (enabled with VLLM_USE_RUST_FRONTEND) exits at
+          # startup when it receives an argument on its unsupported list, instead of
+          # ignoring the argument. --enable-ssl-refresh (TLS certificate hot-reload)
+          # is not implemented by the Rust frontend yet, and --root-path only landed
+          # in vLLM 0.34.0. Skip the arguments the selected frontend cannot accept,
+          # with a warning, so the server can still start. Python-frontend launches
+          # keep the full argument set.
+          ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
+          SSL_REFRESH_ARGS="--enable-ssl-refresh"
+          case "$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-}" | tr '[:upper:]' '[:lower:]')" in
+            y|yes|t|true|on|1)
+              SSL_REFRESH_ARGS=""
+              VLLM_VERSION=$(vllm --version 2>/dev/null | tail -1 | awk '{print $NF}')
+              if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.34.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.34.0" ]; then
+                :
+              else
+                ROOT_PATH_ARGS=""
+                echo "[rust-frontend] vLLM ${VLLM_VERSION:-unknown} does not support --root-path (added in 0.34.0); skipping it" >&2
+              fi
+              echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend does not implement certificate hot-reload yet" >&2
+              ;;
+          esac
+
           eval "exec vllm serve ${KSERVE_MODEL_ARGS:-/mnt/models} \
             --served-model-name "{{ .Spec.Model.Name }}" \
             --port 8000 \
-            --root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }} \
+            ${ROOT_PATH_ARGS} \
             ${ACCESS_LOG_ARGS} \
             ${SHUTDOWN_TIMEOUT_ARGS} \
             ${KV_TRANSFER_ARGS} \
             {{- if and .Spec.Prefill .Spec.Prefill.Parallelism .Spec.Prefill.Parallelism.Tensor }} --tensor-parallel-size {{ .Spec.Prefill.Parallelism.Tensor }}{{- end }} \
-            {{ if .GlobalConfig.EnableTLS }}--enable-ssl-refresh{{- end }} \
+            {{ if .GlobalConfig.EnableTLS }}${SSL_REFRESH_ARGS}{{- end }} \
             {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
             {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
             {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}${TLS_CIPHER_ARGS}{{- end }} \
@@ -5233,6 +5377,30 @@ spec:
             fi
           fi
 
+
+          # The vLLM Rust frontend (enabled with VLLM_USE_RUST_FRONTEND) exits at
+          # startup when it receives an argument on its unsupported list, instead of
+          # ignoring the argument. --enable-ssl-refresh (TLS certificate hot-reload)
+          # is not implemented by the Rust frontend yet, and --root-path only landed
+          # in vLLM 0.34.0. Skip the arguments the selected frontend cannot accept,
+          # with a warning, so the server can still start. Python-frontend launches
+          # keep the full argument set.
+          ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
+          SSL_REFRESH_ARGS="--enable-ssl-refresh"
+          case "$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-}" | tr '[:upper:]' '[:lower:]')" in
+            y|yes|t|true|on|1)
+              SSL_REFRESH_ARGS=""
+              VLLM_VERSION=$(vllm --version 2>/dev/null | tail -1 | awk '{print $NF}')
+              if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.34.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.34.0" ]; then
+                :
+              else
+                ROOT_PATH_ARGS=""
+                echo "[rust-frontend] vLLM ${VLLM_VERSION:-unknown} does not support --root-path (added in 0.34.0); skipping it" >&2
+              fi
+              echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend does not implement certificate hot-reload yet" >&2
+              ;;
+          esac
+
           {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}TLS_CIPHER_ARGS=""
           if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.15.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.15.0" ]; then
             TLS_CIPHER_HELP="$(vllm serve --help=all 2>&1 || true)"
@@ -5247,7 +5415,7 @@ spec:
             ${KSERVE_MODEL_ARGS:-/mnt/models} \
             --served-model-name "{{ .Spec.Model.Name }}" "publishers/{{ .ObjectMeta.Namespace }}/models/{{ .Spec.Model.Name }}" \
             --port 8000 \
-            --root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }} \
+            ${ROOT_PATH_ARGS} \
             --api-server-count ${VLLM_API_SERVER_COUNT:-8} \
             {{- if and .Spec.Prefill .Spec.Prefill.Parallelism .Spec.Prefill.Parallelism.Expert -}}--enable-expert-parallel{{- end }} \
             {{- if and .Spec.Prefill .Spec.Prefill.Parallelism .Spec.Prefill.Parallelism.Tensor -}}--tensor-parallel-size {{ .Spec.Prefill.Parallelism.Tensor }}{{- end }} \
@@ -5259,7 +5427,7 @@ spec:
             ${ACCESS_LOG_ARGS} \
             ${SHUTDOWN_TIMEOUT_ARGS} \
             ${KV_TRANSFER_ARGS} \
-            {{ if .GlobalConfig.EnableTLS }}--enable-ssl-refresh{{- end }} \
+            {{ if .GlobalConfig.EnableTLS }}${SSL_REFRESH_ARGS}{{- end }} \
             {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
             {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
             {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}${TLS_CIPHER_ARGS}{{- end }} \
@@ -5553,6 +5721,30 @@ spec:
             fi
           fi
 
+
+          # The vLLM Rust frontend (enabled with VLLM_USE_RUST_FRONTEND) exits at
+          # startup when it receives an argument on its unsupported list, instead of
+          # ignoring the argument. --enable-ssl-refresh (TLS certificate hot-reload)
+          # is not implemented by the Rust frontend yet, and --root-path only landed
+          # in vLLM 0.34.0. Skip the arguments the selected frontend cannot accept,
+          # with a warning, so the server can still start. Python-frontend launches
+          # keep the full argument set.
+          ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
+          SSL_REFRESH_ARGS="--enable-ssl-refresh"
+          case "$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-}" | tr '[:upper:]' '[:lower:]')" in
+            y|yes|t|true|on|1)
+              SSL_REFRESH_ARGS=""
+              VLLM_VERSION=$(vllm --version 2>/dev/null | tail -1 | awk '{print $NF}')
+              if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.34.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.34.0" ]; then
+                :
+              else
+                ROOT_PATH_ARGS=""
+                echo "[rust-frontend] vLLM ${VLLM_VERSION:-unknown} does not support --root-path (added in 0.34.0); skipping it" >&2
+              fi
+              echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend does not implement certificate hot-reload yet" >&2
+              ;;
+          esac
+
           {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}TLS_CIPHER_ARGS=""
           if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.15.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.15.0" ]; then
             TLS_CIPHER_HELP="$(vllm serve --help=all 2>&1 || true)"
@@ -5567,7 +5759,7 @@ spec:
             ${KSERVE_MODEL_ARGS:-/mnt/models} \
             --served-model-name "{{ .Spec.Model.Name }}" "publishers/{{ .ObjectMeta.Namespace }}/models/{{ .Spec.Model.Name }}" \
             --port 8000 \
-            --root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }} \
+            ${ROOT_PATH_ARGS} \
             {{- if and .Spec.Prefill .Spec.Prefill.Parallelism .Spec.Prefill.Parallelism.Expert }}--enable-expert-parallel{{- end }} \
             {{- if and .Spec.Prefill .Spec.Prefill.Parallelism .Spec.Prefill.Parallelism.Tensor }}--tensor-parallel-size {{ .Spec.Prefill.Parallelism.Tensor }}{{- end }} \
             --data-parallel-size {{ or (and .Spec.Prefill .Spec.Prefill.Parallelism .Spec.Prefill.Parallelism.Data) 1 }} \
@@ -5579,7 +5771,7 @@ spec:
             ${ACCESS_LOG_ARGS} \
             ${SHUTDOWN_TIMEOUT_ARGS} \
             ${KV_TRANSFER_ARGS} \
-            {{ if .GlobalConfig.EnableTLS }}--enable-ssl-refresh{{- end }} \
+            {{ if .GlobalConfig.EnableTLS }}${SSL_REFRESH_ARGS}{{- end }} \
             {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
             {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
             {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}${TLS_CIPHER_ARGS}{{- end }} \
@@ -5868,11 +6060,35 @@ spec:
             fi
           fi
 
+
+          # The vLLM Rust frontend (enabled with VLLM_USE_RUST_FRONTEND) exits at
+          # startup when it receives an argument on its unsupported list, instead of
+          # ignoring the argument. --enable-ssl-refresh (TLS certificate hot-reload)
+          # is not implemented by the Rust frontend yet, and --root-path only landed
+          # in vLLM 0.34.0. Skip the arguments the selected frontend cannot accept,
+          # with a warning, so the server can still start. Python-frontend launches
+          # keep the full argument set.
+          ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
+          SSL_REFRESH_ARGS="--enable-ssl-refresh"
+          case "$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-}" | tr '[:upper:]' '[:lower:]')" in
+            y|yes|t|true|on|1)
+              SSL_REFRESH_ARGS=""
+              VLLM_VERSION=$(vllm --version 2>/dev/null | tail -1 | awk '{print $NF}')
+              if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.34.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.34.0" ]; then
+                :
+              else
+                ROOT_PATH_ARGS=""
+                echo "[rust-frontend] vLLM ${VLLM_VERSION:-unknown} does not support --root-path (added in 0.34.0); skipping it" >&2
+              fi
+              echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend does not implement certificate hot-reload yet" >&2
+              ;;
+          esac
+
           eval "exec vllm serve \
             ${KSERVE_MODEL_ARGS:-/mnt/models} \
             --served-model-name "{{ .Spec.Model.Name }}" "publishers/{{ .ObjectMeta.Namespace }}/models/{{ .Spec.Model.Name }}" \
             --port 8000 \
-            --root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }} \
+            ${ROOT_PATH_ARGS} \
             {{- if and .Spec.Prefill .Spec.Prefill.Parallelism .Spec.Prefill.Parallelism.Expert -}}--enable-expert-parallel{{- end }} \
             {{- if and .Spec.Prefill .Spec.Prefill.Parallelism .Spec.Prefill.Parallelism.Tensor -}}--tensor-parallel-size {{ .Spec.Prefill.Parallelism.Tensor }}{{- end }} \
             --data-parallel-size {{ or (and .Spec.Prefill .Spec.Prefill.Parallelism .Spec.Prefill.Parallelism.Data) 1 }} \
@@ -5883,7 +6099,7 @@ spec:
             ${ACCESS_LOG_ARGS} \
             ${SHUTDOWN_TIMEOUT_ARGS} \
             ${KV_TRANSFER_ARGS} \
-            {{ if .GlobalConfig.EnableTLS }}--enable-ssl-refresh{{- end }} \
+            {{ if .GlobalConfig.EnableTLS }}${SSL_REFRESH_ARGS}{{- end }} \
             {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
             {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
             ${VLLM_ADDITIONAL_ARGS} \
@@ -6231,11 +6447,35 @@ spec:
             fi
           fi
 
+
+          # The vLLM Rust frontend (enabled with VLLM_USE_RUST_FRONTEND) exits at
+          # startup when it receives an argument on its unsupported list, instead of
+          # ignoring the argument. --enable-ssl-refresh (TLS certificate hot-reload)
+          # is not implemented by the Rust frontend yet, and --root-path only landed
+          # in vLLM 0.34.0. Skip the arguments the selected frontend cannot accept,
+          # with a warning, so the server can still start. Python-frontend launches
+          # keep the full argument set.
+          ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
+          SSL_REFRESH_ARGS="--enable-ssl-refresh"
+          case "$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-}" | tr '[:upper:]' '[:lower:]')" in
+            y|yes|t|true|on|1)
+              SSL_REFRESH_ARGS=""
+              VLLM_VERSION=$(vllm --version 2>/dev/null | tail -1 | awk '{print $NF}')
+              if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.34.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.34.0" ]; then
+                :
+              else
+                ROOT_PATH_ARGS=""
+                echo "[rust-frontend] vLLM ${VLLM_VERSION:-unknown} does not support --root-path (added in 0.34.0); skipping it" >&2
+              fi
+              echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend does not implement certificate hot-reload yet" >&2
+              ;;
+          esac
+
           eval "exec vllm serve \
             ${KSERVE_MODEL_ARGS:-/mnt/models} \
             --served-model-name "{{ .Spec.Model.Name }}" "publishers/{{ .ObjectMeta.Namespace }}/models/{{ .Spec.Model.Name }}" \
             --port 8000 \
-            --root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }} \
+            ${ROOT_PATH_ARGS} \
             {{- if and .Spec.Prefill .Spec.Prefill.Parallelism .Spec.Prefill.Parallelism.Expert }}--enable-expert-parallel{{- end }} \
             {{- if and .Spec.Prefill .Spec.Prefill.Parallelism .Spec.Prefill.Parallelism.Tensor }}--tensor-parallel-size {{ .Spec.Prefill.Parallelism.Tensor }}{{- end }} \
             --data-parallel-size {{ or (and .Spec.Prefill .Spec.Prefill.Parallelism .Spec.Prefill.Parallelism.Data) 1 }} \
@@ -6246,7 +6486,7 @@ spec:
             ${ACCESS_LOG_ARGS} \
             ${SHUTDOWN_TIMEOUT_ARGS} \
             ${KV_TRANSFER_ARGS} \
-            {{ if .GlobalConfig.EnableTLS }}--enable-ssl-refresh{{- end }} \
+            {{ if .GlobalConfig.EnableTLS }}${SSL_REFRESH_ARGS}{{- end }} \
             {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
             {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
             ${VLLM_ADDITIONAL_ARGS} \
@@ -7220,6 +7460,30 @@ spec:
         fi
         echo "[access-log-detect] selected ACCESS_LOG_ARGS='${ACCESS_LOG_ARGS}'"
 
+
+        # The vLLM Rust frontend (enabled with VLLM_USE_RUST_FRONTEND) exits at
+        # startup when it receives an argument on its unsupported list, instead of
+        # ignoring the argument. --enable-ssl-refresh (TLS certificate hot-reload)
+        # is not implemented by the Rust frontend yet, and --root-path only landed
+        # in vLLM 0.34.0. Skip the arguments the selected frontend cannot accept,
+        # with a warning, so the server can still start. Python-frontend launches
+        # keep the full argument set.
+        ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
+        SSL_REFRESH_ARGS="--enable-ssl-refresh"
+        case "$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-}" | tr '[:upper:]' '[:lower:]')" in
+          y|yes|t|true|on|1)
+            SSL_REFRESH_ARGS=""
+            VLLM_VERSION=$(vllm --version 2>/dev/null | tail -1 | awk '{print $NF}')
+            if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.34.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.34.0" ]; then
+              :
+            else
+              ROOT_PATH_ARGS=""
+              echo "[rust-frontend] vLLM ${VLLM_VERSION:-unknown} does not support --root-path (added in 0.34.0); skipping it" >&2
+            fi
+            echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend does not implement certificate hot-reload yet" >&2
+            ;;
+        esac
+
         {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}# Probe the flag itself because product images may report a product version.
         TLS_CIPHER_ARGS=""
         # --ssl-ciphers was added in vLLM 0.15.0; keep the probe for product builds with differing flags.
@@ -7256,12 +7520,12 @@ spec:
         eval "exec vllm serve ${KSERVE_MODEL_ARGS:-/mnt/models} \
           --served-model-name "{{ .Spec.Model.Name }}" "publishers/{{ .ObjectMeta.Namespace }}/models/{{ .Spec.Model.Name }}" \
           --port 8000 \
-          --root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }} \
+          ${ROOT_PATH_ARGS} \
           ${ACCESS_LOG_ARGS} \
           ${SHUTDOWN_TIMEOUT_ARGS} \
           ${KV_TRANSFER_ARGS} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Tensor }} --tensor-parallel-size {{ .Spec.Parallelism.Tensor }}{{- end }} \
-          {{ if .GlobalConfig.EnableTLS }}--enable-ssl-refresh{{- end }} \
+          {{ if .GlobalConfig.EnableTLS }}${SSL_REFRESH_ARGS}{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
           {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}${TLS_CIPHER_ARGS}{{- end }} \
@@ -7686,6 +7950,30 @@ spec:
           fi
         fi
 
+
+        # The vLLM Rust frontend (enabled with VLLM_USE_RUST_FRONTEND) exits at
+        # startup when it receives an argument on its unsupported list, instead of
+        # ignoring the argument. --enable-ssl-refresh (TLS certificate hot-reload)
+        # is not implemented by the Rust frontend yet, and --root-path only landed
+        # in vLLM 0.34.0. Skip the arguments the selected frontend cannot accept,
+        # with a warning, so the server can still start. Python-frontend launches
+        # keep the full argument set.
+        ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
+        SSL_REFRESH_ARGS="--enable-ssl-refresh"
+        case "$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-}" | tr '[:upper:]' '[:lower:]')" in
+          y|yes|t|true|on|1)
+            SSL_REFRESH_ARGS=""
+            VLLM_VERSION=$(vllm --version 2>/dev/null | tail -1 | awk '{print $NF}')
+            if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.34.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.34.0" ]; then
+              :
+            else
+              ROOT_PATH_ARGS=""
+              echo "[rust-frontend] vLLM ${VLLM_VERSION:-unknown} does not support --root-path (added in 0.34.0); skipping it" >&2
+            fi
+            echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend does not implement certificate hot-reload yet" >&2
+            ;;
+        esac
+
         {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}TLS_CIPHER_ARGS=""
         if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.15.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.15.0" ]; then
           TLS_CIPHER_HELP="$(vllm serve --help=all 2>&1 || true)"
@@ -7700,7 +7988,7 @@ spec:
           ${KSERVE_MODEL_ARGS:-/mnt/models} \
           --served-model-name "{{ .Spec.Model.Name }}" "publishers/{{ .ObjectMeta.Namespace }}/models/{{ .Spec.Model.Name }}" \
           --port 8000 \
-          --root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }} \
+          ${ROOT_PATH_ARGS} \
           --api-server-count ${VLLM_API_SERVER_COUNT:-8} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Expert -}}--enable-expert-parallel{{- end }} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Tensor -}}--tensor-parallel-size {{ .Spec.Parallelism.Tensor }}{{- end }} \
@@ -7712,7 +8000,7 @@ spec:
           ${ACCESS_LOG_ARGS} \
           ${SHUTDOWN_TIMEOUT_ARGS} \
           ${KV_TRANSFER_ARGS} \
-          {{ if .GlobalConfig.EnableTLS }}--enable-ssl-refresh{{- end }} \
+          {{ if .GlobalConfig.EnableTLS }}${SSL_REFRESH_ARGS}{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
           {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}${TLS_CIPHER_ARGS}{{- end }} \
@@ -7989,11 +8277,35 @@ spec:
           fi
         fi
 
+
+        # The vLLM Rust frontend (enabled with VLLM_USE_RUST_FRONTEND) exits at
+        # startup when it receives an argument on its unsupported list, instead of
+        # ignoring the argument. --enable-ssl-refresh (TLS certificate hot-reload)
+        # is not implemented by the Rust frontend yet, and --root-path only landed
+        # in vLLM 0.34.0. Skip the arguments the selected frontend cannot accept,
+        # with a warning, so the server can still start. Python-frontend launches
+        # keep the full argument set.
+        ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
+        SSL_REFRESH_ARGS="--enable-ssl-refresh"
+        case "$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-}" | tr '[:upper:]' '[:lower:]')" in
+          y|yes|t|true|on|1)
+            SSL_REFRESH_ARGS=""
+            VLLM_VERSION=$(vllm --version 2>/dev/null | tail -1 | awk '{print $NF}')
+            if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.34.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.34.0" ]; then
+              :
+            else
+              ROOT_PATH_ARGS=""
+              echo "[rust-frontend] vLLM ${VLLM_VERSION:-unknown} does not support --root-path (added in 0.34.0); skipping it" >&2
+            fi
+            echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend does not implement certificate hot-reload yet" >&2
+            ;;
+        esac
+
         eval "exec vllm serve \
           ${KSERVE_MODEL_ARGS:-/mnt/models} \
           --served-model-name "{{ .Spec.Model.Name }}" "publishers/{{ .ObjectMeta.Namespace }}/models/{{ .Spec.Model.Name }}" \
           --port 8000 \
-          --root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }} \
+          ${ROOT_PATH_ARGS} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Expert }}--enable-expert-parallel{{- end }} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Tensor }}--tensor-parallel-size {{ .Spec.Parallelism.Tensor }}{{- end }} \
           --data-parallel-size {{ or (and .Spec.Parallelism .Spec.Parallelism.Data) 1 }} \
@@ -8005,7 +8317,7 @@ spec:
           ${ACCESS_LOG_ARGS} \
           ${SHUTDOWN_TIMEOUT_ARGS} \
           ${KV_TRANSFER_ARGS} \
-          {{ if .GlobalConfig.EnableTLS }}--enable-ssl-refresh{{- end }} \
+          {{ if .GlobalConfig.EnableTLS }}${SSL_REFRESH_ARGS}{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
           {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}${TLS_CIPHER_ARGS}{{- end }} \

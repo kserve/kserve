@@ -29,3 +29,6 @@ repos:
     hooks:
       - id: codespell
         additional_dependencies: [tomli]
+        # Mirror the skip list in setup.cfg [codespell]: pre-commit passes
+        # changed files explicitly, which bypasses configparser skip paths.
+        exclude: '^(install|hack/setup/quick-install)/'

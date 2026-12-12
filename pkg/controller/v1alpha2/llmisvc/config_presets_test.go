@@ -17,6 +17,7 @@ limitations under the License.
 package llmisvc_test
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1793,5 +1794,131 @@ func TestVLLMPresetsDeclareModelArgsSlot(t *testing.T) {
 	}
 	if engines != 13 {
 		t.Errorf("Found %d vLLM engine containers across presets, want 13; update this count when adding a preset", engines)
+	}
+}
+
+// rustFrontendGateMarker is the first line of the Rust-frontend gating block
+// that every vLLM serve preset renders immediately before its TLS probe
+// section and launch command.
+const rustFrontendGateMarker = "# The vLLM Rust frontend"
+
+// TestVLLMPresetsSkipUnsupportedRustFrontendArgs executes every built-in vLLM
+// preset from its Rust-frontend gate onward with a stub vllm and verifies the
+// selected frontend decides which arguments reach vLLM: the Python frontend
+// keeps --root-path and --enable-ssl-refresh, while the Rust frontend never
+// receives --enable-ssl-refresh (certificate hot-reload is not implemented in
+// the Rust frontend yet) and only receives --root-path from vLLM 0.34.0 on.
+func TestVLLMPresetsSkipUnsupportedRustFrontendArgs(t *testing.T) {
+	bashPath, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not available")
+	}
+
+	// Stand-in for vllm: reports the version under test and prints every
+	// argument it receives on its own line.
+	stubDir := t.TempDir()
+	stub := "#!/bin/sh\n" +
+		"if [ \"$1\" = \"--version\" ]; then echo \"vllm ${TEST_VLLM_VERSION:-0.33.0}\"; exit 0; fi\n" +
+		"for arg in \"$@\"; do printf 'arg<%s>\\n' \"$arg\"; done\n"
+	if err := os.WriteFile(filepath.Join(stubDir, "vllm"), []byte(stub), 0o755); err != nil { //nolint:gosec // G306: stub must be executable
+		t.Fatalf("write vllm stub: %v", err)
+	}
+
+	scenarios := []struct {
+		name           string
+		env            map[string]string
+		wantRootPath   bool
+		wantSslRefresh bool
+	}{
+		{
+			name:           "Python frontend keeps both arguments",
+			wantRootPath:   true,
+			wantSslRefresh: true,
+		},
+		{
+			name:           "Rust frontend on vLLM 0.31.0 drops both",
+			env:            map[string]string{"VLLM_USE_RUST_FRONTEND": "1", "TEST_VLLM_VERSION": "0.31.0"},
+			wantRootPath:   false,
+			wantSslRefresh: false,
+		},
+		{
+			name:           "Rust frontend on vLLM 0.34.0 keeps --root-path",
+			env:            map[string]string{"VLLM_USE_RUST_FRONTEND": "1", "TEST_VLLM_VERSION": "0.34.0"},
+			wantRootPath:   true,
+			wantSslRefresh: false,
+		},
+	}
+
+	presetsDir := filepath.Join(kservetesting.ProjectRoot(), "config", "llmisvcconfig")
+	llmSvc := llmisvc.LLMInferenceServiceSample()
+
+	entries, err := os.ReadDir(presetsDir)
+	if err != nil {
+		t.Fatalf("read presets directory: %v", err)
+	}
+
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".yaml") {
+			continue
+		}
+
+		filename := entry.Name()
+		filePath := filepath.Join(presetsDir, filename)
+		data, err := os.ReadFile(filepath.Clean(filePath))
+		if err != nil {
+			t.Fatalf("read %s: %v", filename, err)
+		}
+		if !strings.Contains(string(data), vllmLaunch) {
+			continue
+		}
+
+		for _, tc := range scenarios {
+			t.Run(filename+"/"+tc.name, func(t *testing.T) {
+				rendered, err := llmisvc.ReplaceVariables(llmSvc, loadConfig(t, data, filePath), &llmisvc.Config{EnableTLS: true})
+				if err != nil {
+					t.Fatalf("render %s: %v", filename, err)
+				}
+
+				for role, container := range vllmLaunchContainers(rendered) {
+					t.Run(role, func(t *testing.T) {
+						start := strings.Index(container.Command[2], rustFrontendGateMarker)
+						if start < 0 {
+							t.Fatalf("Rust-frontend gate marker missing from launch command:\n%s", container.Command[2])
+						}
+						// Execute the gate and the launch: everything before the
+						// gate probes the image and is covered by other tests.
+						argv := append([]string{"-c", container.Command[2][start:]}, container.Command[3:]...)
+						cmd := exec.CommandContext(t.Context(), bashPath, argv...) // #nosec G204 -- repository preset and fixed test input, not user data
+						cmd.Env = []string{"PATH=" + stubDir + ":/usr/bin:/bin", "VLLM_API_SERVER_COUNT=8", "DP_ADDRESS=127.0.0.1", "START_RANK=0"}
+						for k, v := range tc.env {
+							cmd.Env = append(cmd.Env, k+"="+v)
+						}
+						var stdout, stderr bytes.Buffer
+						cmd.Stdout = &stdout
+						cmd.Stderr = &stderr
+						if err := cmd.Run(); err != nil {
+							t.Fatalf("launch command failed: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
+						}
+
+						lines := strings.Split(strings.TrimSuffix(stdout.String(), "\n"), "\n")
+						args := make([]string, 0, len(lines))
+						for _, line := range lines {
+							arg, ok := strings.CutPrefix(line, "arg<")
+							if !ok {
+								t.Fatalf("unexpected output line %q in:\n%s", line, stdout.String())
+							}
+							args = append(args, strings.TrimSuffix(arg, ">"))
+						}
+
+						if got := slices.Contains(args, "--root-path"); got != tc.wantRootPath {
+							t.Errorf("%s/%s: --root-path presence = %v, want %v (args: %q)\nstderr:\n%s", filename, role, got, tc.wantRootPath, args, stderr.String())
+						}
+						if got := slices.Contains(args, "--enable-ssl-refresh"); got != tc.wantSslRefresh {
+							t.Errorf("%s/%s: --enable-ssl-refresh presence = %v, want %v (args: %q)\nstderr:\n%s", filename, role, got, tc.wantSslRefresh, args, stderr.String())
+						}
+					})
+				}
+			})
+		}
 	}
 }
