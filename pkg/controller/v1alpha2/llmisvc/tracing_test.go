@@ -172,6 +172,53 @@ func TestInjectServerTracing_WithEndpoint_Prefill(t *testing.T) {
 	g.Expect(envMap).To(HaveKeyWithValue("OTEL_SERVICE_NAME", defaultServerServiceName+"-prefill"))
 }
 
+func TestInjectServerTracing_RustFrontendSkipsCLIArgs(t *testing.T) {
+	spec := &v1alpha2.TracingSpec{ExporterEndpoint: ptr.To("http://collector:4317")}
+
+	rustEnv := func(value string) []corev1.EnvVar {
+		return []corev1.EnvVar{{Name: vllmRustFrontendEnv, Value: value}}
+	}
+
+	t.Run("Rust frontend forced on: no CLI args, OTEL env vars kept", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		container := &corev1.Container{Name: "main", Env: rustEnv("1")}
+		mutated := injectServerTracing(spec, "test-ns", "my-llm", "-decode", container)
+		g.Expect(mutated).To(BeTrue())
+
+		g.Expect(container.Args).ToNot(ContainElement("--otlp-traces-endpoint"))
+		g.Expect(container.Args).ToNot(ContainElement("--collect-detailed-traces"))
+		envMap := envToMap(container.Env)
+		g.Expect(envMap).To(HaveKeyWithValue("OTEL_SERVICE_NAME", defaultServerServiceName+"-decode"))
+		g.Expect(rustFrontendSelected(container)).To(BeTrue())
+	})
+
+	t.Run("any non-zero integer forces the Rust frontend", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		container := &corev1.Container{Name: "main", Env: rustEnv("2")}
+		g.Expect(injectServerTracing(spec, "test-ns", "my-llm", "-decode", container)).To(BeTrue())
+		g.Expect(container.Args).ToNot(ContainElement("--otlp-traces-endpoint"))
+		g.Expect(container.Args).ToNot(ContainElement("--collect-detailed-traces"))
+	})
+
+	t.Run("explicit 0 keeps the CLI args", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		container := &corev1.Container{Name: "main", Env: rustEnv("0")}
+		g.Expect(injectServerTracing(spec, "test-ns", "my-llm", "-decode", container)).To(BeTrue())
+		g.Expect(container.Args).To(ContainElements("--otlp-traces-endpoint", "http://collector:4317"))
+		g.Expect(container.Args).To(ContainElements("--collect-detailed-traces", "all"))
+	})
+
+	t.Run("values vLLM rejects keep the CLI args", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		for _, value := range []string{"true", "auto"} {
+			container := &corev1.Container{Name: "main", Env: rustEnv(value)}
+			g.Expect(injectServerTracing(spec, "test-ns", "my-llm", "-decode", container)).To(BeTrue())
+			g.Expect(container.Args).To(ContainElement("--collect-detailed-traces"),
+				"VLLM_USE_RUST_FRONTEND=%q is not a Rust-frontend selection", value)
+		}
+	})
+}
+
 func TestInjectServerTracing_CustomEndpoint(t *testing.T) {
 	g := NewGomegaWithT(t)
 	container := &corev1.Container{Name: "main"}

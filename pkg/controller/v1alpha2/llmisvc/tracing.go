@@ -119,16 +119,53 @@ func injectGoTracing(t *v1alpha2.TracingSpec, namespace, llmisvcName, serviceNam
 // TracingSpec field values are expected to be populated by the well-known config
 // merge (kserve-config-llm-tracing) before this function is called.
 func injectServerTracing(t *v1alpha2.TracingSpec, namespace, llmisvcName, roleSuffix string, container *corev1.Container) bool {
-	if !injectVLLMTracing(t, namespace, llmisvcName, defaultServerServiceName+roleSuffix, container) {
+	if !injectVLLMTracingEnv(t, namespace, llmisvcName, defaultServerServiceName+roleSuffix, container) {
 		return false
 	}
+
+	// The vLLM Rust frontend exits at startup on both tracing args
+	// (rust/src/cmd/src/cli/unsupported.rs — still unsupported on main, so
+	// unlike the launch-script gating this has no version floor to grow into).
+	// Such a container gets the OTEL_* env vars only: the frontend ignores
+	// them and the managed Python engine behind it still reads them.
+	if rustFrontendSelected(container) {
+		return true
+	}
+
+	appendOtlpEndpointArg(t, container)
+	// Engine-only: --collect-detailed-traces traces model and worker execution.
 	if !tracing.HasArg(container.Args, "--collect-detailed-traces") {
 		container.Args = append(container.Args, "--collect-detailed-traces", "all")
 	}
 	return true
 }
 
-func injectVLLMTracing(t *v1alpha2.TracingSpec, namespace, llmisvcName, serviceName string, container *corev1.Container) bool {
+// injectTokenizerTracing injects tracing args and env vars into the tokenizer
+// deployment's container. The tokenizer runs `vllm launch render`, an
+// engine-free rendering server, so it takes --otlp-traces-endpoint but not the
+// engine-only --collect-detailed-traces. It is a Python entrypoint that never
+// dispatches to the Rust frontend, so no frontend gating applies.
+func injectTokenizerTracing(t *v1alpha2.TracingSpec, namespace, llmisvcName string, container *corev1.Container) bool {
+	if !injectVLLMTracingEnv(t, namespace, llmisvcName, defaultTokenizerServiceName, container) {
+		return false
+	}
+	appendOtlpEndpointArg(t, container)
+	return true
+}
+
+// appendOtlpEndpointArg appends --otlp-traces-endpoint unless the container
+// already sets it in Args, or sets it in Command on a preset that opts in to
+// component tracing.
+func appendOtlpEndpointArg(t *v1alpha2.TracingSpec, container *corev1.Container) {
+	commandOverride := supportsComponentTracing(container) && tracing.HasArg(container.Command, "--otlp-traces-endpoint")
+	if !tracing.HasArg(container.Args, "--otlp-traces-endpoint") && !commandOverride {
+		container.Args = append(container.Args, "--otlp-traces-endpoint", ptr.Deref(t.ExporterEndpoint, ""))
+	}
+}
+
+// injectVLLMTracingEnv injects the OTEL_* env vars every vLLM component reads.
+// Returns false when tracing is not configured, leaving the container untouched.
+func injectVLLMTracingEnv(t *v1alpha2.TracingSpec, namespace, llmisvcName, serviceName string, container *corev1.Container) bool {
 	if t == nil {
 		return false
 	}
@@ -136,11 +173,6 @@ func injectVLLMTracing(t *v1alpha2.TracingSpec, namespace, llmisvcName, serviceN
 	endpoint := ptr.Deref(t.ExporterEndpoint, "")
 	if endpoint == "" {
 		return false
-	}
-
-	commandOverride := supportsComponentTracing(container) && tracing.HasArg(container.Command, "--otlp-traces-endpoint")
-	if !tracing.HasArg(container.Args, "--otlp-traces-endpoint") && !commandOverride {
-		container.Args = append(container.Args, "--otlp-traces-endpoint", endpoint)
 	}
 
 	resourceAttrs := otelResourceAttributeEnvVars(namespace, llmisvcName)

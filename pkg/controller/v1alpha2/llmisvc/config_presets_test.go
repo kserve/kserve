@@ -1692,20 +1692,21 @@ const rustFrontendGateMarker = "# The vLLM Rust frontend"
 // TestVLLMPresetsSkipUnsupportedRustFrontendArgs executes every built-in vLLM
 // preset from its Rust-frontend gate onward with a stub vllm and verifies the
 // selected frontend decides which arguments reach vLLM: the Python frontend
-// keeps --root-path and --enable-ssl-refresh, while the Rust frontend never
-// receives --enable-ssl-refresh (certificate hot-reload is not implemented in
-// the Rust frontend yet) and only receives --root-path from vLLM 0.34.0 on.
+// keeps --root-path and --enable-ssl-refresh, while a pod that force-selects
+// the Rust frontend (VLLM_USE_RUST_FRONTEND, parsed as bool(int(value)) like
+// vllm/envs.py) receives neither — the Rust frontend exits at startup on both,
+// and --root-path is redundant anyway because the router rewrites the path
+// prefix away before requests reach the pod. The gate must also apply with
+// platform TLS off, so scenarios vary both the frontend selection and TLS.
 func TestVLLMPresetsSkipUnsupportedRustFrontendArgs(t *testing.T) {
 	bashPath, err := exec.LookPath("bash")
 	if err != nil {
 		t.Skip("bash not available")
 	}
 
-	// Stand-in for vllm: reports the version under test and prints every
-	// argument it receives on its own line.
+	// Stand-in for vllm: prints every argument it receives on its own line.
 	stubDir := t.TempDir()
 	stub := "#!/bin/sh\n" +
-		"if [ \"$1\" = \"--version\" ]; then echo \"vllm ${TEST_VLLM_VERSION:-0.33.0}\"; exit 0; fi\n" +
 		"for arg in \"$@\"; do printf 'arg<%s>\\n' \"$arg\"; done\n"
 	if err := os.WriteFile(filepath.Join(stubDir, "vllm"), []byte(stub), 0o755); err != nil { //nolint:gosec // G306: stub must be executable
 		t.Fatalf("write vllm stub: %v", err)
@@ -1713,26 +1714,65 @@ func TestVLLMPresetsSkipUnsupportedRustFrontendArgs(t *testing.T) {
 
 	scenarios := []struct {
 		name           string
+		tls            bool
 		env            map[string]string
 		wantRootPath   bool
 		wantSslRefresh bool
 	}{
 		{
 			name:           "Python frontend keeps both arguments",
+			tls:            true,
 			wantRootPath:   true,
 			wantSslRefresh: true,
 		},
 		{
-			name:           "Rust frontend on vLLM 0.31.0 drops both",
-			env:            map[string]string{"VLLM_USE_RUST_FRONTEND": "1", "TEST_VLLM_VERSION": "0.31.0"},
+			// How a service turns off a 1 inherited from a baseRef.
+			name:           "VLLM_USE_RUST_FRONTEND=0 keeps both arguments",
+			tls:            true,
+			env:            map[string]string{"VLLM_USE_RUST_FRONTEND": "0"},
+			wantRootPath:   true,
+			wantSslRefresh: true,
+		},
+		{
+			name:           "Rust frontend drops both arguments",
+			tls:            true,
+			env:            map[string]string{"VLLM_USE_RUST_FRONTEND": "1"},
 			wantRootPath:   false,
 			wantSslRefresh: false,
 		},
 		{
-			name:           "Rust frontend on vLLM 0.34.0 keeps --root-path",
-			env:            map[string]string{"VLLM_USE_RUST_FRONTEND": "1", "TEST_VLLM_VERSION": "0.34.0"},
-			wantRootPath:   true,
+			// Any non-zero integer selects the Rust frontend, like bool(int(v)).
+			name:           "Rust frontend with a non-one integer drops both arguments",
+			tls:            true,
+			env:            map[string]string{"VLLM_USE_RUST_FRONTEND": "2"},
+			wantRootPath:   false,
 			wantSslRefresh: false,
+		},
+		{
+			// The gate must not be wrapped in the TLS template conditional.
+			name:         "Rust frontend with TLS off still drops --root-path",
+			tls:          false,
+			env:          map[string]string{"VLLM_USE_RUST_FRONTEND": "1"},
+			wantRootPath: false,
+			// --enable-ssl-refresh is template-omitted when TLS is off.
+			wantSslRefresh: false,
+		},
+		{
+			// vLLM's own bool(int(...)) parse rejects these; the gate must not
+			// pretend to skip arguments on their behalf.
+			name:           "values vLLM cannot parse keep both arguments",
+			tls:            true,
+			env:            map[string]string{"VLLM_USE_RUST_FRONTEND": "true"},
+			wantRootPath:   true,
+			wantSslRefresh: true,
+		},
+		{
+			// "auto" leaves the frontend choice to vLLM: not forced on.
+			name:           "auto keeps both arguments",
+			tls:            true,
+			env:            map[string]string{"VLLM_USE_RUST_FRONTEND": "auto"},
+			wantRootPath:   true,
+			wantSslRefresh: true,
 		},
 	}
 
@@ -1761,7 +1801,7 @@ func TestVLLMPresetsSkipUnsupportedRustFrontendArgs(t *testing.T) {
 
 		for _, tc := range scenarios {
 			t.Run(filename+"/"+tc.name, func(t *testing.T) {
-				rendered, err := llmisvc.ReplaceVariables(llmSvc, loadConfig(t, data, filePath), &llmisvc.Config{EnableTLS: true})
+				rendered, err := llmisvc.ReplaceVariables(llmSvc, loadConfig(t, data, filePath), &llmisvc.Config{EnableTLS: tc.tls})
 				if err != nil {
 					t.Fatalf("render %s: %v", filename, err)
 				}
