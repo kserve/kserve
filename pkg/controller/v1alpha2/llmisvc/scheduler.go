@@ -67,6 +67,7 @@ const (
 	kvBlockScorerConfigField          = "kvBlockScorerConfig"
 	dataParallelProfileHandlerPlugin  = "data-parallel-profile-handler"
 	loraAffinityScorerPlugin          = "lora-affinity-scorer"
+	loraResidencyScorerPlugin         = "lora-residency-scorer"
 	coreMetricsExtractorPlugin        = "model-server-protocol-metrics"
 	coreMetricsExtractorPluginRenamed = "core-metrics-extractor"
 	metricsDataSourcePlugin           = "metrics-data-source"
@@ -663,7 +664,11 @@ var schedulerConfigFlags = map[string]struct{}{
 func schedulerConfigText(llmSvc *v1alpha2.LLMInferenceService) string {
 	// lora-affinity-scorer is injected into every profile when LoRA adapters
 	// exist. The preset path does this in injectLoRAAffinityScorer; on this
-	// legacy path it has to be interpolated into the text.
+	// legacy path it has to be interpolated into the text. The
+	// lora-residency-scorer is never interpolated here: its injection is
+	// gated at >= loraResidencyScorerMinVersion, which is above
+	// routerPresetMinVersion, so every binary that can run it also takes the
+	// preset path.
 	var loraPlugin, loraProfileEntry string
 	if llmSvc.Spec.Model.LoRA != nil && len(llmSvc.Spec.Model.LoRA.Adapters) > 0 {
 		loraPlugin = fmt.Sprintf("- type: %s\n", loraAffinityScorerPlugin)

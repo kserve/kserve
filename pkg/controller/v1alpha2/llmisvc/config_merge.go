@@ -149,6 +149,19 @@ const (
 // running older router images fall back to the hardcoded schedulerConfigText().
 var routerPresetMinVersion = semver.New("1.0.0")
 
+// loraResidencyScorerMinVersion is the minimum llm-d-router version where
+// lora-residency-scorer is safe and useful as a default: it scores by the
+// adapter residency the model server reports (upstream reconciliation work,
+// llm-d/llm-d-router#3558, on top of vLLM's adapter-report metrics) instead
+// of a request-derived estimate alone, and it is expected to have graduated
+// out of the experimental-plugins flag. Older images keep receiving the
+// coarse lora-affinity-scorer. v1.1.0 is deliberately below the gate: it
+// registers the plugin name but only as an experimental, estimate-only
+// variant. No release carrying the reconciled behavior exists yet; 1.2.0 is
+// a placeholder that must be set to the actual llm-d-router release, keeping
+// it in sync with the llm-d release notes.
+var loraResidencyScorerMinVersion = semver.New("1.2.0")
+
 var useVersionedConfig, _ = strconv.ParseBool(constants.GetEnvOrDefault("LLM_INFERENCE_SERVICE_VERSIONED_CONFIG", "true"))
 
 // SGLangServingRuntimeName is the well-known ClusterServingRuntime name shipped
@@ -245,11 +258,11 @@ type CombinedConfig struct {
 
 type routingSidecarArgsError struct{ error }
 
-// routerVersionSupportsPreset reports whether the scheduler config's declared
-// llm-d-router version (app.kubernetes.io/version annotation) is >=
-// routerPresetMinVersion. Returns false when the annotation is absent or
-// unparseable, so the caller falls back to the hardcoded schedulerConfigText().
-func routerVersionSupportsPreset(ctx context.Context, cfg *v1alpha2.LLMInferenceServiceConfig) bool {
+// routerVersionSupportsPlugin reports whether the scheduler config's declared
+// llm-d-router version (app.kubernetes.io/version annotation) is at least the
+// given minimum. Returns false when the annotation is absent or unparseable,
+// so the caller keeps the previous behavior instead of guessing.
+func routerVersionSupportsPlugin(ctx context.Context, cfg *v1alpha2.LLMInferenceServiceConfig, minimum *semver.Version) bool {
 	if cfg.Spec.Router == nil || cfg.Spec.Router.Scheduler == nil {
 		return false
 	}
@@ -257,12 +270,20 @@ func routerVersionSupportsPreset(ctx context.Context, cfg *v1alpha2.LLMInference
 	if !ok || versionStr == "" {
 		return false
 	}
-	supportsPreset, err := versionAtLeast(versionStr, routerPresetMinVersion.String())
+	supported, err := versionAtLeast(versionStr, minimum.String())
 	if err != nil {
 		log.FromContext(ctx).Error(err, "Failed to parse llm-d-router version from scheduler config", "version", versionStr)
 		return false
 	}
-	return supportsPreset
+	return supported
+}
+
+// routerVersionSupportsPreset reports whether the scheduler config's declared
+// llm-d-router version (app.kubernetes.io/version annotation) is >=
+// routerPresetMinVersion. Returns false when the annotation is absent or
+// unparseable, so the caller falls back to the hardcoded schedulerConfigText().
+func routerVersionSupportsPreset(ctx context.Context, cfg *v1alpha2.LLMInferenceServiceConfig) bool {
+	return routerVersionSupportsPlugin(ctx, cfg, routerPresetMinVersion)
 }
 
 // validateRoutingSidecarArgs rejects P/D sidecar commands incompatible with
@@ -353,9 +374,12 @@ func hasMainContainerConfigFlag(spec v1alpha2.LLMInferenceServiceSpec) bool {
 	return configFlagFromContainers(spec.Router.Scheduler.Template.Containers) != nil
 }
 
-// injectLoRAAffinityScorer adds lora-affinity-scorer to the scheduler config
-// so requests go to pods that already have the adapter loaded. Skips if this plugin already present.
-func injectLoRAAffinityScorer(cfg *v1alpha2.LLMInferenceServiceConfig) error {
+// injectLoRAScorerPlugin adds the given LoRA scorer plugin to the scheduler
+// config so requests go to pods that already have the adapter loaded.
+// Skips if this plugin is already present, so repeated reconciliations don't
+// accumulate duplicate plugin references. parameters, when non-nil, is
+// emitted as the plugin's parameters block.
+func injectLoRAScorerPlugin(cfg *v1alpha2.LLMInferenceServiceConfig, pluginType string, parameters map[string]interface{}) error {
 	if cfg.Spec.Router == nil || cfg.Spec.Router.Scheduler == nil ||
 		cfg.Spec.Router.Scheduler.Config == nil || cfg.Spec.Router.Scheduler.Config.Inline == nil {
 		return nil
@@ -370,14 +394,18 @@ func injectLoRAAffinityScorer(cfg *v1alpha2.LLMInferenceServiceConfig) error {
 	plugins, _ := epp["plugins"].([]interface{})
 	for _, p := range plugins {
 		if m, ok := p.(map[string]interface{}); ok {
-			if t, _ := m["type"].(string); t == loraAffinityScorerPlugin {
+			if t, _ := m["type"].(string); t == pluginType {
 				return nil
 			}
 		}
 	}
-	epp["plugins"] = append(plugins, map[string]interface{}{"type": loraAffinityScorerPlugin})
+	plugin := map[string]interface{}{"type": pluginType}
+	if len(parameters) > 0 {
+		plugin["parameters"] = parameters
+	}
+	epp["plugins"] = append(plugins, plugin)
 
-	// Add lora-affinity-scorer with weight 4 into each scheduling profile's plugins.
+	// Add the scorer with weight 4 into each scheduling profile's plugins.
 	profiles, _ := epp["schedulingProfiles"].([]interface{})
 	for _, pr := range profiles {
 		profile, ok := pr.(map[string]interface{})
@@ -385,16 +413,34 @@ func injectLoRAAffinityScorer(cfg *v1alpha2.LLMInferenceServiceConfig) error {
 			continue
 		}
 		entries, _ := profile["plugins"].([]interface{})
-		profile["plugins"] = append(entries,
-			map[string]interface{}{"pluginRef": loraAffinityScorerPlugin, "weight": int64(4)})
+		profile["plugins"] = append(entries, map[string]interface{}{"pluginRef": pluginType, "weight": int64(4)})
 	}
 
 	raw, err := json.Marshal(epp)
 	if err != nil {
-		return fmt.Errorf("failed to marshal scheduler config after lora-affinity-scorer injection: %w", err)
+		return fmt.Errorf("failed to marshal scheduler config after %s injection: %w", pluginType, err)
 	}
 	cfg.Spec.Router.Scheduler.Config.Inline = &runtime.RawExtension{Raw: raw}
 	return nil
+}
+
+// injectLoRAAffinityScorer adds lora-affinity-scorer to the scheduler config
+// so requests go to pods that already have the adapter loaded. Skips if this plugin already present.
+func injectLoRAAffinityScorer(cfg *v1alpha2.LLMInferenceServiceConfig) error {
+	return injectLoRAScorerPlugin(cfg, loraAffinityScorerPlugin, nil)
+}
+
+// injectLoRAResidencyScorer adds lora-residency-scorer to the scheduler
+// config so requests for a LoRA adapter go to pods where that adapter is
+// resident, priced by the cost of the evictions a placement causes. The
+// plugin requires the baseModels parameter (from its own metrics it cannot
+// tell a base-model request from a cold adapter), so the caller must pass
+// the base model identifier exactly as requests name it. Skips if this
+// plugin already present.
+func injectLoRAResidencyScorer(cfg *v1alpha2.LLMInferenceServiceConfig, baseModel string) error {
+	return injectLoRAScorerPlugin(cfg, loraResidencyScorerPlugin, map[string]interface{}{
+		"baseModels": []string{baseModel},
+	})
 }
 
 // conditionMessage renders err for a status condition, dropping the "terminal
@@ -911,13 +957,34 @@ func (r *LLMISVCReconciler) combineBaseRefsConfig(ctx context.Context, llmSvc *v
 		route.Rules = normalizePublisherPathMatches(route.Rules, &effectiveSvc)
 	}
 
-	// Add the lora-affinity-scorer to the scheduler config only when
+	// Add a LoRA scorer to the scheduler config only when
 	// .spec.model.lora.adapters is set and the user did not supply their own
 	// scheduler config (via .spec.router.scheduler.config or a config flag in
-	// the scheduler template args).
+	// the scheduler template args). Exactly one LoRA scorer is injected
+	// (llm-d advises configuring one, not several):
+	// router images >= loraResidencyScorerMinVersion get
+	// lora-residency-scorer, which scores pods by the adapter state the model
+	// server reports and prices the evictions a placement causes; the coarse
+	// lora-affinity-scorer would double-count adapter affinity on top of it.
+	// Older images keep the lora-affinity-scorer, and images without a
+	// declared version are gated off as well. The merged llmSvcCfg carries
+	// the same effective version the preset selection reads above.
+	// lora-residency-scorer requires the baseModels parameter, so a service
+	// without a base model name falls back to lora-affinity-scorer.
 	if injectDefaultSchedulerConfig && resolvedSpec.Model.LoRA != nil && len(resolvedSpec.Model.LoRA.Adapters) > 0 {
-		if err := injectLoRAAffinityScorer(llmSvcCfg); err != nil {
-			return &CombinedConfig{Config: llmSvcCfg, AppliedConfigRefs: appliedRefs}, err
+		baseModel := ""
+		if llmSvcCfg.Spec.Model.Name != nil {
+			baseModel = *llmSvcCfg.Spec.Model.Name
+		}
+		switch {
+		case baseModel != "" && routerVersionSupportsPlugin(ctx, llmSvcCfg, loraResidencyScorerMinVersion):
+			if err := injectLoRAResidencyScorer(llmSvcCfg, baseModel); err != nil {
+				return &CombinedConfig{Config: llmSvcCfg, AppliedConfigRefs: appliedRefs}, err
+			}
+		default:
+			if err := injectLoRAAffinityScorer(llmSvcCfg); err != nil {
+				return &CombinedConfig{Config: llmSvcCfg, AppliedConfigRefs: appliedRefs}, err
+			}
 		}
 	}
 
