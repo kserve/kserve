@@ -485,21 +485,40 @@ func (a *matchFacts) mayOverlap(b *matchFacts) bool {
 	return true
 }
 
+// headerExactValues returns the Exact header values a match tests, keyed by
+// the lower-cased name. Header names are case-insensitive and Gateway API
+// only considers the first entry of equivalent names, ignoring the rest, so
+// a later entry never replaces the first one, and a name whose first entry
+// is not Exact has no value here.
 func headerExactValues(hs []gwapiv1.HTTPHeaderMatch) map[string]string {
 	out := map[string]string{}
+	seen := map[string]bool{}
 	for _, h := range hs {
+		name := strings.ToLower(string(h.Name))
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
 		if ptr.Deref(h.Type, gwapiv1.HeaderMatchExact) == gwapiv1.HeaderMatchExact {
-			out[strings.ToLower(string(h.Name))] = h.Value
+			out[name] = h.Value
 		}
 	}
 	return out
 }
 
+// queryExactValues is headerExactValues for query params, whose names are
+// compared exactly; as for headers, only the first entry of a name counts.
 func queryExactValues(qs []gwapiv1.HTTPQueryParamMatch) map[string]string {
 	out := map[string]string{}
+	seen := map[string]bool{}
 	for _, q := range qs {
+		name := string(q.Name)
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
 		if ptr.Deref(q.Type, gwapiv1.QueryParamMatchExact) == gwapiv1.QueryParamMatchExact {
-			out[string(q.Name)] = q.Value
+			out[name] = q.Value
 		}
 	}
 	return out

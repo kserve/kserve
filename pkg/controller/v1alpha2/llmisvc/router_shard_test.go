@@ -560,6 +560,57 @@ func TestShardHTTPRouteRulesPrecedenceGroups(t *testing.T) {
 		}
 	})
 
+	t.Run("only the first of case-insensitively equal header names counts", func(t *testing.T) {
+		// Gateway API ignores later entries with an equivalent header name, so
+		// both rules match X-Model: a and their order decides the winner.
+		withHeaders := func(backend, second string) gwapiv1.HTTPRouteRule {
+			r := backendRule("/v1/chat", gwapiv1.PathMatchPathPrefix, backend)
+			r.Matches[0].Headers = []gwapiv1.HTTPHeaderMatch{
+				{Name: "X-Model", Value: "a"},
+				{Name: "x-model", Value: second},
+			}
+			return r
+		}
+		rules := append(filler(15), withHeaders("first", "b"), withHeaders("second", "c"))
+		shards, err := shardHTTPRouteRules(rules)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if shardOf(t, shards, "/v1/chat", "first") != shardOf(t, shards, "/v1/chat", "second") {
+			t.Fatalf("rules that both match X-Model: a split over shards")
+		}
+	})
+
+	t.Run("a first header entry that is not exact hides later exact entries", func(t *testing.T) {
+		withHeaders := func(backend, value string) gwapiv1.HTTPRouteRule {
+			r := backendRule("/v1/chat", gwapiv1.PathMatchPathPrefix, backend)
+			r.Matches[0].Headers = []gwapiv1.HTTPHeaderMatch{
+				{Name: "X-Model", Type: ptr.To(gwapiv1.HeaderMatchRegularExpression), Value: ".*"},
+				{Name: "x-model", Value: value},
+			}
+			return r
+		}
+		rules := append(filler(15), withHeaders("first", "b"), withHeaders("second", "c"))
+		shards, err := shardHTTPRouteRules(rules)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if shardOf(t, shards, "/v1/chat", "first") != shardOf(t, shards, "/v1/chat", "second") {
+			t.Fatalf("ignored exact entries must not make the rules disjoint")
+		}
+	})
+
+	t.Run("only the first query param entry of a name counts", func(t *testing.T) {
+		got := queryExactValues([]gwapiv1.HTTPQueryParamMatch{
+			{Name: "model", Value: "a"},
+			{Name: "model", Value: "b"},
+			{Name: "Model", Value: "c"},
+		})
+		if got["model"] != "a" || got["Model"] != "c" || len(got) != 2 {
+			t.Fatalf("got %v, want first value per exact name", got)
+		}
+	})
+
 	t.Run("same action rules never group, so lora chunks split", func(t *testing.T) {
 		shards, err := shardHTTPRouteRules([]gwapiv1.HTTPRouteRule{pathRule("lora", 300)})
 		if err != nil {
