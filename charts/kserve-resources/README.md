@@ -2,14 +2,14 @@
 
 Helm chart for deploying kserve resources
 
-![Version: v0.21.0](https://img.shields.io/badge/Version-v0.21.0-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: v0.21.0](https://img.shields.io/badge/AppVersion-v0.21.0-informational?style=flat-square)
+![Version: v0.22.0-rc1](https://img.shields.io/badge/Version-v0.22.0--rc1-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: v0.22.0-rc1](https://img.shields.io/badge/AppVersion-v0.22.0--rc1-informational?style=flat-square)
 
 ## Installing the Chart
 
 To install the chart, run the following:
 
 ```console
-$ helm install kserve-resources oci://ghcr.io/kserve/charts/kserve-resources --version v0.21.0
+$ helm install kserve-resources oci://ghcr.io/kserve/charts/kserve-resources --version v0.22.0-rc1
 ```
 
 ## Values
@@ -101,7 +101,7 @@ $ helm install kserve-resources oci://ghcr.io/kserve/charts/kserve-resources --v
 | kserve.kernelcache.mcvCaptureReadinessTimeoutSeconds | int | `600` |  |
 | kserve.kernelcache.mcvImage | string | `"kserve/kserve-mcv"` |  |
 | kserve.kernelcache.mcvTag | string | `""` |  |
-| kserve.kernelcache.prefetchImage | string | `"registry.access.redhat.com/ubi9/ubi-minimal:latest"` |  |
+| kserve.kernelcache.prefetchImage | string | `"registry.access.redhat.com/ubi9/ubi-minimal:9.9"` |  |
 | kserve.kernelcache.prefetchTag | string | `""` |  |
 | kserve.kernelcache.reconcileIntervalSeconds | int | `300` |  |
 | kserve.kernelcache.registry.auth.pullRoleRef.kind | string | `""` |  |
@@ -182,4 +182,4 @@ $ helm install kserve-resources oci://ghcr.io/kserve/charts/kserve-resources --v
 | kserve.storage.tag | string | `""` |  |
 | kserve.storage.uidModelcar | int | `1010` |  |
 | kserve.storagecontainer.enabled | string | `""` |  |
-| kserve.version | string | `"v0.21.0"` |  |
+| kserve.version | string | `"v0.22.0-rc1"` |  |
