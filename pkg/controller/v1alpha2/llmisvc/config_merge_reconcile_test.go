@@ -41,6 +41,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 	"sigs.k8s.io/yaml"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
@@ -360,6 +361,66 @@ func TestReconcileBaseRefs_DryRunUpdateRetainsWVA(t *testing.T) {
 			assert.Equal(t, original.Spec, persisted.Spec)
 		})
 	}
+}
+
+// Earlier releases accepted a non-Gateway route parent that shares a gateway
+// ref's name; admission now rejects it on CREATE. The rendered config replaces
+// route parents with ones derived from gateway refs, so such a service must
+// still pass the rendered-config CREATE dry-run after an upgrade.
+func TestReconcileBaseRefs_DryRunCreateAcceptsLegacyNonGatewayParent(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1alpha2.AddToScheme(scheme))
+	gatewayRefs := []v1alpha2.GatewayObjectReference{{
+		UntypedObjectReference: v1alpha2.UntypedObjectReference{Name: "shared", Namespace: "test-ns"},
+	}}
+	llmSvc := &v1alpha2.LLMInferenceService{
+		ObjectMeta: metav1.ObjectMeta{Name: "legacy-parents", Namespace: "test-ns"},
+		Spec: v1alpha2.LLMInferenceServiceSpec{
+			Model: v1alpha2.LLMModelSpec{Name: ptr.To("test-model")},
+			Router: &v1alpha2.RouterSpec{
+				Gateway: &v1alpha2.GatewaySpec{Refs: gatewayRefs},
+				Route: &v1alpha2.GatewayRoutesSpec{HTTP: &v1alpha2.HTTPRouteSpec{Spec: &gwapiv1.HTTPRouteSpec{
+					CommonRouteSpec: gwapiv1.CommonRouteSpec{ParentRefs: []gwapiv1.ParentReference{{
+						Group: ptr.To(gwapiv1.Group(gwapiv1.GroupName)),
+						Kind:  ptr.To(gwapiv1.Kind("ListenerSet")),
+						Name:  "shared",
+					}}},
+				}}},
+			},
+		},
+	}
+	validator := &v1alpha2.LLMInferenceServiceValidator{}
+	_, err := validator.ValidateCreate(t.Context(), llmSvc)
+	require.Error(t, err, "precondition: admission rejects the user spec on CREATE")
+
+	objects := make([]client.Object, 0, 3)
+	objects = append(objects, llmSvc)
+	for _, name := range []string{configTemplateName, configRouterRouteName} {
+		objects = append(objects, &v1alpha2.LLMInferenceServiceConfig{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: constants.KServeNamespace},
+		})
+	}
+	var validated *v1alpha2.LLMInferenceService
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Create: func(ctx context.Context, _ client.WithWatch, obj client.Object, _ ...client.CreateOption) error {
+				var ok bool
+				validated, ok = obj.(*v1alpha2.LLMInferenceService)
+				require.True(t, ok)
+				_, err := validator.ValidateCreate(ctx, validated)
+				return err
+			},
+		}).Build()
+	require.NoError(t, fakeClient.Get(t.Context(), client.ObjectKeyFromObject(llmSvc), llmSvc))
+	reconciler := &LLMISVCReconciler{Client: fakeClient, EventRecorder: record.NewFakeRecorder(10)}
+
+	combined, err := reconciler.reconcileBaseRefs(t.Context(), llmSvc, &Config{})
+
+	require.NoError(t, err)
+	require.NotNil(t, combined)
+	require.NotNil(t, validated, "the rendered config must be dry-run validated")
+	assert.Equal(t, ToParentRefs(gatewayRefs), validated.Spec.Router.Route.HTTP.Spec.ParentRefs)
+	assert.True(t, llmSvc.Status.GetCondition(v1alpha2.PresetsCombined).IsTrue())
 }
 
 func TestMergeSpecsReplacesPVCEvictorResources(t *testing.T) {
