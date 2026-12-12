@@ -253,7 +253,7 @@ var _ = Describe("LocalModelNamespaceCache shared-PVC controller", func() {
 				Spec: v1alpha2.LLMInferenceServiceSpec{
 					Model: v1alpha2.LLMModelSpec{
 						URI: *baseModelURI,
-						LoRA: &v1alpha2.LoRASpec{Adapters: []v1alpha2.LLMModelSpec{{
+						LoRA: &v1alpha2.LoRASpec{Adapters: []v1alpha2.LoRAAdapterSpec{{
 							Name: ptr.To("my-adapter"),
 							URI:  *adapterModelURI,
 						}}},

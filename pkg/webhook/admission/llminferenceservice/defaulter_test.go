@@ -55,7 +55,7 @@ func newLLMSvc(modelUri string) *v1alpha2.LLMInferenceService {
 	return llmSvc
 }
 
-func newLLMSvcWithLoRA(modelUri string, adapters ...v1alpha2.LLMModelSpec) *v1alpha2.LLMInferenceService {
+func newLLMSvcWithLoRA(modelUri string, adapters ...v1alpha2.LoRAAdapterSpec) *v1alpha2.LLMInferenceService {
 	llmSvc := newLLMSvc(modelUri)
 	llmSvc.Spec.Model.LoRA = &v1alpha2.LoRASpec{Adapters: adapters}
 	return llmSvc
@@ -63,9 +63,9 @@ func newLLMSvcWithLoRA(modelUri string, adapters ...v1alpha2.LLMModelSpec) *v1al
 
 const testLoRAAdapterName = "my-adapter"
 
-func newLoRAAdapter(uri string) v1alpha2.LLMModelSpec {
+func newLoRAAdapter(uri string) v1alpha2.LoRAAdapterSpec {
 	parsed, _ := apis.ParseURL(uri)
-	return v1alpha2.LLMModelSpec{
+	return v1alpha2.LoRAAdapterSpec{
 		Name: ptr.To(testLoRAAdapterName),
 		URI:  *parsed,
 	}

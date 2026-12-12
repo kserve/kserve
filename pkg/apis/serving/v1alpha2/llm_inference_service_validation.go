@@ -479,7 +479,6 @@ func ValidateLoRAAdapters(loraSpec *LoRASpec, baseModelName string, loraPath *fi
 
 	for i, adapter := range loraSpec.Adapters {
 		namePath := adaptersPath.Index(i).Child("name")
-
 		if adapter.Name == nil || *adapter.Name == "" {
 			allErrs = append(allErrs, field.Required(namePath, "adapter name is required"))
 			continue
