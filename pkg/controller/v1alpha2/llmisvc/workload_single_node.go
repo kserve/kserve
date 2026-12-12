@@ -32,11 +32,16 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
+	"k8s.io/utils/ptr"
 	"knative.dev/pkg/kmeta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
+)
+
+const (
+	NoReadyReplicasReason = "NoReadyReplicas"
 )
 
 func (r *LLMISVCReconciler) reconcileSingleNodeWorkload(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, config *Config, useDisaggregatedSet bool) error {
@@ -472,10 +477,14 @@ func (r *LLMISVCReconciler) propagateWorkloadDeploymentStatus(ctx context.Contex
 		}
 
 		if cond.Type == appsv1.DeploymentAvailable {
-			if cond.Status == corev1.ConditionTrue {
-				ready()
-			} else {
+			switch {
+			case cond.Status != corev1.ConditionTrue:
 				notReady(cond.Reason, cond.Message)
+			// Available only means the rollout's minimum is met, which is zero pods when maxUnavailable >= replicas.
+			case ptr.Deref(curr.Spec.Replicas, 1) > 0 && curr.Status.ReadyReplicas == 0:
+				notReady(NoReadyReplicasReason, "Deployment %s has no ready replicas", curr.GetName())
+			default:
+				ready()
 			}
 			return nil
 		}
