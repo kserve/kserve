@@ -46,6 +46,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
+	"knative.dev/pkg/apis"
 	"knative.dev/pkg/kmeta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -2560,6 +2561,12 @@ var _ = Describe("LLMInferenceService Controller", func() {
 				g.Expect(envTest.Get(ctx, client.ObjectKeyFromObject(llmSvc), current)).To(Succeed())
 				g.Expect(current.Status).To(HaveCondition(string(v1alpha2.MainWorkloadReady), "False"))
 				g.Expect(current.Status).To(HaveCondition("Ready", "False"))
+				mainCond := current.Status.GetCondition(v1alpha2.MainWorkloadReady)
+				g.Expect(mainCond).ToNot(BeNil())
+				g.Expect(mainCond.Reason).To(Equal(llmisvc.NoReadyReplicasReason))
+				readyCond := current.Status.GetCondition(apis.ConditionReady)
+				g.Expect(readyCond).ToNot(BeNil())
+				g.Expect(readyCond.Reason).To(Equal(llmisvc.NoReadyReplicasReason))
 			}).WithContext(ctx).Should(Succeed())
 		})
 	})

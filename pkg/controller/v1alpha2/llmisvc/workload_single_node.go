@@ -40,6 +40,10 @@ import (
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 )
 
+const (
+	NoReadyReplicasReason = "NoReadyReplicas"
+)
+
 func (r *LLMISVCReconciler) reconcileSingleNodeWorkload(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, config *Config, useDisaggregatedSet bool) error {
 	log.FromContext(ctx).Info("Reconciling single-node workload")
 
@@ -478,7 +482,7 @@ func (r *LLMISVCReconciler) propagateWorkloadDeploymentStatus(ctx context.Contex
 				notReady(cond.Reason, cond.Message)
 			// Available only means the rollout's minimum is met, which is zero pods when maxUnavailable >= replicas.
 			case ptr.Deref(curr.Spec.Replicas, 1) > 0 && curr.Status.ReadyReplicas == 0:
-				notReady("NoReadyReplicas", "Deployment %s has no ready replicas", curr.GetName())
+				notReady(NoReadyReplicasReason, "Deployment %s has no ready replicas", curr.GetName())
 			default:
 				ready()
 			}
