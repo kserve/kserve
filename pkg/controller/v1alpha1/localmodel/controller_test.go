@@ -840,13 +840,17 @@ func (m withoutInferenceService) RESTMapping(gk schema.GroupKind, versions ...st
 }
 
 var _ = Describe("LocalModel controllers without the InferenceService CRD", func() {
-	It("Should set up both cache reconcilers", func() {
+	It("Should start both cache reconcilers", func(ctx SpecContext) {
 		mgr, err := ctrl.NewManager(cfg, ctrl.Options{
-			Scheme:     testScheme,
-			Metrics:    metricsserver.Options{BindAddress: "0"},
-			Cache:      NewCacheOptions(),
-			Client:     NewClientOptions(),
-			Controller: config.Controller{SkipNameValidation: ptr.To(true)},
+			Scheme:                 testScheme,
+			HealthProbeBindAddress: "0",
+			Metrics:                metricsserver.Options{BindAddress: "0"},
+			Cache:                  NewCacheOptions(),
+			Client:                 NewClientOptions(),
+			Controller: config.Controller{
+				SkipNameValidation: ptr.To(true),
+				CacheSyncTimeout:   2 * time.Second,
+			},
 			MapperProvider: func(c *rest.Config, httpClient *http.Client) (meta.RESTMapper, error) {
 				mapper, err := apiutil.NewDynamicRESTMapper(c, httpClient)
 				return withoutInferenceService{mapper}, err
@@ -868,6 +872,19 @@ var _ = Describe("LocalModel controllers without the InferenceService CRD", func
 			Scheme:    mgr.GetScheme(),
 			Log:       ctrl.Log.WithName("LocalModelNamespaceCacheWithoutInferenceService"),
 		}).SetupWithManager(mgr)).To(Succeed())
+
+		mgrCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- mgr.Start(mgrCtx)
+		}()
+		defer func() {
+			cancel()
+			Eventually(errCh, 10*time.Second).Should(Receive(Succeed()))
+		}()
+
+		Expect(mgr.GetCache().WaitForCacheSync(mgrCtx)).To(BeTrue())
+		Consistently(errCh, 3*time.Second).ShouldNot(Receive())
 	})
 })
 
