@@ -251,6 +251,10 @@ func (r *LLMISVCReconciler) reconcileDisaggregatedSet(ctx context.Context, llmSv
 	if err != nil {
 		return nil, fmt.Errorf("failed to build the expected DisaggregatedSet: %w", err)
 	}
+	for i := range expected.Spec.Roles {
+		role := &expected.Spec.Roles[i]
+		r.warnTracingCertificateLeaderWorkerMounts(ctx, llmSvc, role.Name+" inference server", &role.Spec.LeaderWorkerTemplate)
+	}
 	// current was just read, so create or update directly rather than through Reconcile,
 	// which would read it again.
 	if current == nil {

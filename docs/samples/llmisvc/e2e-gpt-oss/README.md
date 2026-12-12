@@ -305,6 +305,22 @@ spec:
     samplerArg: "0.05"
 ```
 
+For a collector using a private CA, set `exporterCertificate` to the path of a
+PEM-encoded CA bundle available in each tracing component's container.
+KServe passes this path to the OpenTelemetry exporter; it does not mount the
+certificate file itself. For vLLM-based containers, KServe also sets the generic
+`OTEL_EXPORTER_OTLP_CERTIFICATE` variable for exporters that need it. This
+generic variable may affect other OTLP signals exported by those containers.
+Existing certificate environment variables take precedence.
+
+If the rendered pod template has no volume mount covering a configured
+certificate path, KServe emits a `TracingCertificateMountNotFound` warning event.
+The file may still be supplied by the container image or an admission webhook.
+For ConfigMap and Secret volumes, KServe emits a `TracingCertificateFileNotFound`
+warning when the requested file is not projected by the current configuration.
+These warnings do not verify certificate contents or runtime file readability;
+other volume types and admission changes cannot be checked this way.
+
 KServe configures tracing for the EPP, inference server, routing sidecar (when
 present), and standalone HTTP tokenizer (when enabled). Traces use the service
 names `inference-scheduler`, `inference-server-decode`,
