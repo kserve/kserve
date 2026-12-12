@@ -143,6 +143,43 @@ class TestStreamPredict:
         )
 
 
+class DummyStreamHeaderModel(Model):
+    def __init__(self, name):
+        super().__init__(name, return_response_headers=True)
+        self.name = name
+        self.ready = True
+
+    async def predict(self, request, headers=None, response_headers=None):
+        response_headers["content-type"] = "text/event-stream"
+        response_headers["x-stream-id"] = "abc"
+        return fake_data_streamer()
+
+
+class TestStreamPredictResponseHeaders:
+    @pytest_asyncio.fixture(scope="class")
+    async def app(self, server):  # pylint: disable=no-self-use
+        model = DummyStreamHeaderModel("TestStreamHeaderModel")
+        server.register_model(model)
+        yield kserve_app
+        await server.model_repository_extension.unload("TestStreamHeaderModel")
+
+    @pytest.fixture(scope="class")
+    def http_server_client(self, app):
+        return TestClient(app)
+
+    def test_predict_stream_keeps_response_headers(self, http_server_client):
+        with http_server_client.stream(
+            "POST",
+            "/v1/models/TestStreamHeaderModel:predict",
+            content=b'{"instances":[[1,2]]}',
+        ) as response:
+            response: httpx.Response
+            assert response.status_code == 200
+            assert response.headers["content-type"] == "text/event-stream"
+            assert response.headers["x-stream-id"] == "abc"
+            assert fake_stream_data in b"".join(response.iter_bytes()).decode()
+
+
 class DummyModel(Model):
     def __init__(self, name):
         super().__init__(name)
