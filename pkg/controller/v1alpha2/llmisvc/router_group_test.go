@@ -35,6 +35,7 @@ import (
 	"knative.dev/pkg/apis"
 	duckv1 "knative.dev/pkg/apis/duck/v1"
 	"knative.dev/pkg/kmeta"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -666,6 +667,47 @@ func TestTrafficFieldsChanged(t *testing.T) {
 	}
 }
 
+func TestGroupBackendAfterPoolChange(t *testing.T) {
+	for _, group := range []gwapiv1.Group{constants.InferencePoolV1Alpha2APIGroupName, constants.InferencePoolV1APIGroupName} {
+		t.Run(string(group), func(t *testing.T) {
+			scheme := runtime.NewScheme()
+			require.NoError(t, v1alpha2.AddToScheme(scheme))
+			self := memberSvc("canary", "g", 20, false, metav1.Now())
+			self.Status.Router = &v1alpha2.RouterStatus{Scheduler: &v1alpha2.ObservedSchedulerStatus{
+				InferencePool: &gwapiv1.ObjectReference{Group: constants.InferencePoolV1APIGroupName, Kind: "InferencePool", Name: "old-external"},
+			}}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&self).
+				WithIndex(&v1alpha2.LLMInferenceService{}, groupFieldIndex, groupIndexValue).Build()
+			r := &LLMISVCReconciler{Client: c}
+
+			// Group injection runs before the pool check refreshes scheduler status.
+			want := gwapiv1.BackendObjectReference{
+				Group: ptr.To(group), Kind: ptr.To(gwapiv1.Kind("InferencePool")),
+				Name: "canary-inference-pool", Port: ptr.To(gwapiv1.PortNumber(8000)),
+			}
+			route := &gwapiv1.HTTPRoute{}
+			route.Spec.Rules = []gwapiv1.HTTPRouteRule{
+				{
+					Matches: []gwapiv1.HTTPRouteMatch{{Path: &gwapiv1.HTTPPathMatch{Value: ptr.To("/default/canary/v1")}}},
+					BackendRefs: []gwapiv1.HTTPBackendRef{{BackendRef: gwapiv1.BackendRef{
+						BackendObjectReference: gwapiv1.BackendObjectReference{Name: "canary-kserve-workload-svc"},
+					}}},
+				},
+				{BackendRefs: []gwapiv1.HTTPBackendRef{{BackendRef: gwapiv1.BackendRef{BackendObjectReference: *want.DeepCopy()}}}},
+			}
+
+			matching, _, err := r.injectGroupBackendRefs(t.Context(), &self, route)
+			require.NoError(t, err)
+			require.Len(t, matching, 1)
+			assert.Equal(t, want, matching[0].backendRef)
+			refs := route.Spec.Rules[1].BackendRefs
+			require.Len(t, refs, 1)
+			assert.Equal(t, want, refs[0].BackendObjectReference)
+			assert.Equal(t, ptr.To(int32(20)), refs[0].Weight)
+		})
+	}
+}
+
 func TestResolveMemberBackendRef(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -819,6 +861,12 @@ func memberSvc(name, group string, weight int32, stopped bool, ts metav1.Time) v
 	return svc
 }
 
+// httpRouteGVK builds the HTTPRoute GroupVersionKind from the non-deprecated
+// GroupVersion declaration.
+func httpRouteGVK() schema.GroupVersionKind {
+	return schema.GroupVersion(gwapiv1.GroupVersion).WithKind("HTTPRoute")
+}
+
 func TestFinalizeGroupMembership(t *testing.T) {
 	const group = "group"
 	deleting := &v1alpha2.LLMInferenceService{
@@ -872,6 +920,7 @@ func TestFinalizeGroupMembership(t *testing.T) {
 		route     *gwapiv1.HTTPRoute
 		poolRef   string
 		getErr    error
+		mapper    meta.RESTMapper
 		converged bool
 		wantErr   bool
 	}{
@@ -890,6 +939,20 @@ func TestFinalizeGroupMembership(t *testing.T) {
 			converged: true,
 		},
 		{
+			// The strict cache rejects the read before discovery because the
+			// Gateway API watch is CRD-gated and never started an informer.
+			name:      "HTTPRoute API is not installed and its informer is missing",
+			getErr:    &cache.ErrResourceNotCached{GVK: httpRouteGVK()},
+			mapper:    restMapperFor(),
+			converged: true,
+		},
+		{
+			name:    "HTTPRoute informer is missing for an installed API",
+			getErr:  &cache.ErrResourceNotCached{GVK: httpRouteGVK()},
+			mapper:  restMapperFor(httpRouteGVK()),
+			wantErr: true,
+		},
+		{
 			name: "peer route read denied",
 			getErr: apierrors.NewForbidden(
 				schema.GroupResource{Group: gwapiv1.GroupName, Resource: "httproutes"}, "route", errors.New("denied")),
@@ -903,6 +966,9 @@ func TestFinalizeGroupMembership(t *testing.T) {
 
 			builder := fake.NewClientBuilder().WithScheme(scheme).WithObjects(deleting, peer).
 				WithIndex(&v1alpha2.LLMInferenceService{}, groupFieldIndex, groupIndexValue)
+			if tt.mapper != nil {
+				builder = builder.WithRESTMapper(tt.mapper)
+			}
 			if tt.route != nil {
 				builder = builder.WithObjects(tt.route)
 			}

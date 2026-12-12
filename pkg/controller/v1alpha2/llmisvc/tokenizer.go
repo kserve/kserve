@@ -22,6 +22,7 @@ import (
 	"maps"
 	"path"
 	"slices"
+	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -240,11 +241,9 @@ func (r *LLMISVCReconciler) expectedTokenizerDeployment(ctx context.Context, llm
 		injectVLLMTracing(llmSvc.Spec.Tracing, llmSvc.Namespace, llmSvc.Name, defaultTokenizerServiceName, container)
 	}
 
-	// Fetch the current deployment before resolving the ServiceAccount: a
-	// tokenizer that already runs keeps the ServiceAccount it runs with, so
-	// a controller upgrade never rewrites the tokenizer identity and never
-	// rolls the deployment. The main-workload fallback below applies at
-	// creation only.
+	// Fetch the current deployment before resolving the ServiceAccount so
+	// tokenizer Pods retain their identity on upgrade. The main workload's
+	// ServiceAccount is a fallback at creation only.
 	curr := &appsv1.Deployment{}
 	currFound := false
 	if err := r.Get(ctx, client.ObjectKeyFromObject(d), curr); err != nil {
@@ -271,13 +270,9 @@ func (r *LLMISVCReconciler) expectedTokenizerDeployment(ctx context.Context, llm
 		}
 	}
 	if tokenizerServiceAccountName != "" && tokenizerServiceAccountName != curr.Spec.Template.Spec.ServiceAccountName {
-		// Fail closed: a ServiceAccount that does not exist — whether the
-		// tokenizer template names it, the main-workload fallback resolved
-		// it, or an update switches the tokenizer to it — would leave the
-		// tokenizer downloading without the identity the spec asks for.
-		// The identity an already-running tokenizer keeps is not
-		// re-validated, so deleting that ServiceAccount in the meantime
-		// does not block reconciling an otherwise unchanged deployment.
+		// Validate the ServiceAccount before assigning a new identity to the
+		// tokenizer Deployment. Storage-specific credential lookup runs when
+		// the storage initializer is configured.
 		tokenizerServiceAccount := &corev1.ServiceAccount{}
 		if err := r.Get(ctx, types.NamespacedName{
 			Name:      tokenizerServiceAccountName,
@@ -289,15 +284,12 @@ func (r *LLMISVCReconciler) expectedTokenizerDeployment(ctx context.Context, llm
 	}
 	d.Spec.Template.Spec.ServiceAccountName = tokenizerServiceAccountName
 
-	// Static storage credentials keep coming from the scheduler (EPP)
-	// ServiceAccount, exactly as in releases before this change, so an
-	// existing tokenizer keeps its credential environment on upgrade. IRSA
-	// needs no credential lookup here: it follows the ServiceAccount the
-	// pod runs with.
-
-	// Attach model artifacts so the tokenizer has access to tokenizer files
+	// ModelScope downloads use the tokenizer Pod's ServiceAccount. Keep the
+	// scheduler credentials for existing storage backends so their tokenizer
+	// credentials are preserved on upgrade.
 	var existingServiceAccount *corev1.ServiceAccount
-	if llmSvc.Spec.Router != nil && llmSvc.Spec.Router.Scheduler != nil &&
+	if !strings.HasPrefix(llmSvc.Spec.Model.URI.String(), constants.MsURIPrefix) &&
+		llmSvc.Spec.Router != nil && llmSvc.Spec.Router.Scheduler != nil &&
 		llmSvc.Spec.Router.Scheduler.Template != nil && llmSvc.Spec.Router.Scheduler.Template.ServiceAccountName != "" {
 		existingServiceAccount = &corev1.ServiceAccount{}
 		err := r.Get(ctx, types.NamespacedName{
@@ -330,6 +322,11 @@ func (r *LLMISVCReconciler) expectedTokenizerDeployment(ctx context.Context, llm
 	modelPath := path.Join(constants.DefaultModelLocalMountPath, "base")
 	if err := r.attachModelArtifacts(ctx, existingServiceAccount, llmSvc, curr.Spec.Template.Spec, &d.Spec.Template.Spec, config, tokenizerDeploymentContainerName, modelPath, constants.LLMISVCSchedulerAttachesLoRA); err != nil {
 		return d, fmt.Errorf("failed to attach model artifacts to tokenizer deployment: %w", err)
+	}
+	// The standalone tokenizer's main container only needs tokenizer files.
+	init := utils.GetInitContainerWithName(&d.Spec.Template.Spec, constants.StorageInitializerContainerName)
+	if init != nil && len(init.Args) > 0 && strings.HasPrefix(init.Args[0], constants.MsURIPrefix) {
+		utils.AddEnvVars(init, []corev1.EnvVar{*tokenizerOnlyDownload.DeepCopy()})
 	}
 
 	log.FromContext(ctx).V(2).Info("Expected tokenizer deployment", "deployment", d)
