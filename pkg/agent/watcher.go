@@ -150,7 +150,7 @@ func (w *Watcher) parseConfig(modelConfigs modelconfig.ModelConfigs, initializin
 				stale: false,
 			}
 			// Changed - replace
-			w.modelRemoved(name)
+			w.modelRemoved(name, initializing)
 			w.modelAdded(name, &spec, initializing)
 		default:
 			// This model didn't change, mark the stale flag to false
@@ -164,7 +164,7 @@ func (w *Watcher) parseConfig(modelConfigs modelconfig.ModelConfigs, initializin
 		if wrapper.stale {
 			// Remove the models that are marked as stale
 			delete(w.ModelTracker, name)
-			w.modelRemoved(name)
+			w.modelRemoved(name, initializing)
 		} else {
 			// Mark all the models as stale by default, when the next CREATE event is triggered
 			// the watcher will mark stale: false to all the models that didn't change so they won't
@@ -187,9 +187,10 @@ func (w *Watcher) modelAdded(name string, spec *v1alpha1.ModelSpec, initializing
 	}
 }
 
-func (w *Watcher) modelRemoved(name string) {
+func (w *Watcher) modelRemoved(name string, initializing bool) {
 	w.logger.Infof("removing model %s", name)
 	w.ModelEvents <- ModelOp{
+		OnStartup: initializing,
 		ModelName: name,
 		Op:        Remove,
 	}
