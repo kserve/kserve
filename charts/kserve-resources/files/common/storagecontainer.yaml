@@ -7,13 +7,6 @@ spec:
     image: kserve/storage-initializer:latest
     imagePullPolicy: IfNotPresent
     name: storage-initializer
-    resources:
-      limits:
-        cpu: "1"
-        memory: 1Gi
-      requests:
-        cpu: 100m
-        memory: 100Mi
   supportedUriFormats:
   - prefix: gs://
   - prefix: s3://

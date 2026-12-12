@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 source "${SCRIPT_DIR}/../common.sh"
 
 # KServe and Common
-kustomize build ${REPO_ROOT}/config/default > ${REPO_ROOT}/charts/kserve-resources/files/kserve/resources.yaml
+kustomize build ${REPO_ROOT}/config/overlays/charts-kserve > ${REPO_ROOT}/charts/kserve-resources/files/kserve/resources.yaml
 kustomize build ${REPO_ROOT}/config/certmanager > ${REPO_ROOT}/charts/kserve-resources/files/common/certmanager.yaml
 kustomize build ${REPO_ROOT}/config/configmap > ${REPO_ROOT}/charts/kserve-resources/files/common/configmap.yaml
 
@@ -14,14 +14,14 @@ kustomize build ${REPO_ROOT}/config/llmisvcconfig > ${REPO_ROOT}/charts/kserve-r
 kustomize build ${REPO_ROOT}/config/runtimes > ${REPO_ROOT}/charts/kserve-runtime-configs/files/runtimes/resources.yaml
 
 # LLMISVC and Common
-kustomize build ${REPO_ROOT}/config/llmisvc > ${REPO_ROOT}/charts/kserve-llmisvc-resources/files/llmisvc/resources.yaml
+kustomize build ${REPO_ROOT}/config/overlays/charts-llmisvc > ${REPO_ROOT}/charts/kserve-llmisvc-resources/files/llmisvc/resources.yaml
 kustomize build ${REPO_ROOT}/config/certmanager > ${REPO_ROOT}/charts/kserve-llmisvc-resources/files/common/certmanager.yaml
 kustomize build ${REPO_ROOT}/config/configmap > ${REPO_ROOT}/charts/kserve-llmisvc-resources/files/common/configmap.yaml
 
 # StorageContainer resources for Helm charts
 echo "Building storagecontainer resources..."
-kustomize build ${REPO_ROOT}/config/storagecontainers > ${REPO_ROOT}/charts/kserve-resources/files/common/storagecontainer.yaml
-kustomize build ${REPO_ROOT}/config/storagecontainers > ${REPO_ROOT}/charts/kserve-llmisvc-resources/files/common/storagecontainer.yaml
+kustomize build ${REPO_ROOT}/config/overlays/charts-storagecontainers > ${REPO_ROOT}/charts/kserve-resources/files/common/storagecontainer.yaml
+kustomize build ${REPO_ROOT}/config/overlays/charts-storagecontainers > ${REPO_ROOT}/charts/kserve-llmisvc-resources/files/common/storagecontainer.yaml
 echo "✅ Built storagecontainer resources"
 
 # LocalModel and Common

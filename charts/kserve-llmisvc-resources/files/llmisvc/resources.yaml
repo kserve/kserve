@@ -1883,13 +1883,6 @@ spec:
           initialDelaySeconds: 30
           periodSeconds: 5
           timeoutSeconds: 5
-        resources:
-          limits:
-            cpu: 500m
-            memory: 300Mi
-          requests:
-            cpu: 100m
-            memory: 300Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:

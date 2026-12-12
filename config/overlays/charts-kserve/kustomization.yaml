@@ -1,0 +1,19 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+- ../../default
+
+# Used by hack/setup/scripts/generate_chart_manifests.sh to build the
+# kserve-resources chart's files/kserve/resources.yaml. The chart sets the
+# manager's resources from .Values.kserve.controller.resources
+# (files/kserve/deployment-patch.yaml). The hardcoded resources must not remain
+# in the base: Helm would merge them back in, making it impossible to remove a
+# request or limit.
+patches:
+- target:
+    kind: Deployment
+    name: kserve-controller-manager
+  patch: |-
+    - op: remove
+      path: /spec/template/spec/containers/0/resources
