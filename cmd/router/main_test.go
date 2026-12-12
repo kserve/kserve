@@ -145,7 +145,7 @@ func TestSimpleModelChainer(t *testing.T) {
 		"Authorization": {"Bearer Token"},
 	}
 
-	res, _, err := routeStep("root", graphSpec, jsonBytes, headers)
+	res, _, err := routeStep(t.Context(), "root", graphSpec, jsonBytes, headers)
 	if err != nil {
 		t.Fatalf("routeStep failed: %v", err)
 	}
@@ -235,7 +235,7 @@ func TestSimpleModelEnsemble(t *testing.T) {
 	headers := http.Header{
 		"Authorization": {"Bearer Token"},
 	}
-	res, _, err := routeStep("root", graphSpec, jsonBytes, headers)
+	res, _, err := routeStep(t.Context(), "root", graphSpec, jsonBytes, headers)
 	if err != nil {
 		t.Fatalf("routeStep failed: %v", err)
 	}
@@ -447,7 +447,7 @@ func TestInferenceGraphWithCondition(t *testing.T) {
 	headers := http.Header{
 		"Authorization": {"Bearer Token"},
 	}
-	res, _, err := routeStep("root", graphSpec, jsonBytes, headers)
+	res, _, err := routeStep(t.Context(), "root", graphSpec, jsonBytes, headers)
 	if err != nil {
 		t.Fatalf("routeStep failed: %v", err)
 	}
@@ -543,7 +543,7 @@ func TestInferenceGraphSequenceWithUnmetCondition(t *testing.T) {
 	}
 	jsonBytes, _ := json.Marshal(input)
 	headers := http.Header{}
-	res, statusCode, err := routeStep("root", graphSpec, jsonBytes, headers)
+	res, statusCode, err := routeStep(t.Context(), "root", graphSpec, jsonBytes, headers)
 	if err != nil {
 		t.Fatalf("routeStep failed: %v", err)
 	}
@@ -617,7 +617,7 @@ func TestCallServiceWhenNoneHeadersToPropagateIsEmpty(t *testing.T) {
 	}
 	// Propagating no header
 	compiledHeaderPatterns = []*regexp.Regexp{}
-	res, _, err := callService(model1Url.String(), jsonBytes, headers)
+	res, _, err := callService(t.Context(), model1Url.String(), jsonBytes, headers)
 	if err != nil {
 		t.Fatalf("callService failed: %v", err)
 	}
@@ -683,7 +683,7 @@ func TestCallServiceWhen1HeaderToPropagate(t *testing.T) {
 	compiledHeaderPatterns, err = compilePatterns(headersToPropagate)
 	require.NoError(t, err)
 
-	res, _, err := callService(model1Url.String(), jsonBytes, headers)
+	res, _, err := callService(t.Context(), model1Url.String(), jsonBytes, headers)
 	require.NoError(t, err)
 
 	var response map[string]interface{}
@@ -748,7 +748,7 @@ func TestCallServiceWhenMultipleHeadersToPropagate(t *testing.T) {
 	compiledHeaderPatterns, err = compilePatterns(headersToPropagate)
 	require.NoError(t, err)
 
-	res, _, err := callService(model1Url.String(), jsonBytes, headers)
+	res, _, err := callService(t.Context(), model1Url.String(), jsonBytes, headers)
 	if err != nil {
 		t.Fatalf("callService failed: %v", err)
 	}
@@ -768,7 +768,7 @@ func TestCallServiceWhenMultipleHeadersToPropagate(t *testing.T) {
 
 func TestMalformedURL(t *testing.T) {
 	malformedURL := "http://single-1.default.{$your-domain}/switch"
-	_, response, err := callService(malformedURL, []byte{}, http.Header{})
+	_, response, err := callService(t.Context(), malformedURL, []byte{}, http.Header{})
 	require.Error(t, err)
 	require.Equal(t, 500, response)
 }
@@ -827,7 +827,7 @@ func TestCallServiceWhenMultipleHeadersToPropagateUsingPatterns(t *testing.T) {
 	compiledHeaderPatterns, err = compilePatterns(headersToPropagate)
 	require.NoError(t, err)
 
-	res, _, err := callService(model1Url.String(), jsonBytes, headers)
+	res, _, err := callService(t.Context(), model1Url.String(), jsonBytes, headers)
 	if err != nil {
 		t.Fatalf("callService failed: %v", err)
 	}
@@ -887,7 +887,7 @@ func TestCallServiceW3CHeaders(t *testing.T) {
 				w.WriteHeader(http.StatusOK)
 			}))
 			defer downstream.Close()
-			_, status, err := callService(downstream.URL, []byte(`{}`), request.Header)
+			_, status, err := callService(t.Context(), downstream.URL, []byte(`{}`), request.Header)
 			require.NoError(t, err)
 			require.Equal(t, http.StatusOK, status)
 			headers := <-received
@@ -966,7 +966,7 @@ func TestCallServiceWhenMultipleHeadersToPropagateUsingInvalidPattern(t *testing
 	compiledHeaderPatterns, err = compilePatterns(headersToPropagate)
 	require.Error(t, err)
 
-	res, _, err := callService(model1Url.String(), jsonBytes, headers)
+	res, _, err := callService(t.Context(), model1Url.String(), jsonBytes, headers)
 	if err != nil {
 		t.Fatalf("callService failed: %v", err)
 	}
@@ -1014,7 +1014,7 @@ func TestServerTimeout(t *testing.T) {
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
 			drainSleepDuration = 0 * time.Millisecond // instant shutdown
-			isShuttingDown = false
+			isShuttingDown.Store(false)
 
 			// Setup and start dummy models
 			model1 := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
@@ -1084,13 +1084,15 @@ func TestServerTimeout(t *testing.T) {
 			*jsonGraph = string(jsonBytes)
 
 			// Start InferenceGraph router server in a separate goroutine
+			mainDone := make(chan struct{})
 			go func() {
+				defer close(mainDone)
 				main()
 			}()
 			t.Cleanup(func() {
-				http.DefaultServeMux = http.NewServeMux() // reset http handlers
 				signalChan <- syscall.SIGTERM             // shutdown the server
-				time.Sleep(100 * time.Millisecond)        // wait for server to release port before next subtest
+				<-mainDone                                // wait until the server has shut down and released the port
+				http.DefaultServeMux = http.NewServeMux() // reset http handlers
 			})
 
 			// Retry until the server is up instead of a fixed sleep.
