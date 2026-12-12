@@ -20,8 +20,8 @@ kustomize build ${REPO_ROOT}/config/configmap > ${REPO_ROOT}/charts/kserve-llmis
 
 # StorageContainer resources for Helm charts
 echo "Building storagecontainer resources..."
-kustomize build ${REPO_ROOT}/config/storagecontainers > ${REPO_ROOT}/charts/kserve-resources/files/common/storagecontainer.yaml
-kustomize build ${REPO_ROOT}/config/storagecontainers > ${REPO_ROOT}/charts/kserve-llmisvc-resources/files/common/storagecontainer.yaml
+kustomize build ${REPO_ROOT}/config/overlays/charts-storagecontainers > ${REPO_ROOT}/charts/kserve-resources/files/common/storagecontainer.yaml
+kustomize build ${REPO_ROOT}/config/overlays/charts-storagecontainers > ${REPO_ROOT}/charts/kserve-llmisvc-resources/files/common/storagecontainer.yaml
 echo "✅ Built storagecontainer resources"
 
 # LocalModel and Common
