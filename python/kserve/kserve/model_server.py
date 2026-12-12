@@ -343,6 +343,7 @@ class ModelServer:
         self._rest_server = None
         self._rest_multiprocess_server = None
         self._grpc_server = None
+        self._shutdown_task: Optional[asyncio.Task] = None
         self.servers = []
 
     def setup_event_loop(self):
@@ -369,7 +370,13 @@ class ModelServer:
     async def _serve(self):
         # asyncio.run creates a new loop; configure the loop serving requests.
         self.setup_event_loop()
-        await asyncio.gather(*self.servers)
+        try:
+            await asyncio.gather(*self.servers)
+        finally:
+            # asyncio.run cancels whatever is still running once this returns,
+            # so let the shutdown (draining loads, unloading models) finish.
+            if self._shutdown_task is not None:
+                await asyncio.gather(self._shutdown_task, return_exceptions=True)
 
     def start(self, models: List[BaseKServeModel]) -> None:
         """Start the model server with a set of registered models.
@@ -443,10 +450,18 @@ class ModelServer:
                 # Unload only after the servers have drained, so in-flight
                 # requests don't run against a stopped model or engine. Unload
                 # even if a server failed to stop.
+                # A load still running would register its model after the
+                # unload below, leaving a model that never gets stopped.
+                await self.model_repository_extension.drain_loads(
+                    timeout=self.grace_period
+                )
                 for model_name in list(self.registered_models.get_models().keys()):
                     self.registered_models.unload(model_name)
 
-        asyncio.create_task(shutdown())
+        if self._shutdown_task is not None and not self._shutdown_task.done():
+            return
+        # Keep a reference: the event loop holds tasks weakly and _serve awaits it.
+        self._shutdown_task = asyncio.create_task(shutdown())
 
     def register_exception_handler(
         self,
