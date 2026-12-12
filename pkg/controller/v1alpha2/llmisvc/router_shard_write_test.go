@@ -341,7 +341,8 @@ func TestReconcileHTTPRouteShards_ReturnsShardsKeptForHandoff(t *testing.T) {
 	// given two shards a gateway serves
 	stored, _ := shardsOf(rules)
 	require.Len(t, stored, 2)
-	objs := []client.Object{llmSvc}
+	objs := make([]client.Object, 0, 1+len(stored))
+	objs = append(objs, llmSvc)
 	for _, shard := range stored {
 		shard.Generation = 1
 		shard.Status.Parents = []gwapiv1.RouteParentStatus{{
