@@ -19,6 +19,7 @@ package localmodel
 import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -66,11 +67,17 @@ var _ = Describe("LocalModelNode spec updates from stale copies", func() {
 
 		Expect(reconcilers.UpdateLocalModelNode(ctx, k8sClient, logger, first, cache("model-b", "s3://bucket/b"), nil, "gpu")).To(Succeed())
 		// The second writer still holds the list without model-b. Its write must not win.
-		_ = reconcilers.UpdateLocalModelNode(ctx, k8sClient, logger, second, cache("model-c", "s3://bucket/c"), nil, "gpu")
+		err := reconcilers.UpdateLocalModelNode(ctx, k8sClient, logger, second, cache("model-c", "s3://bucket/c"), nil, "gpu")
+		Expect(errors.IsConflict(err)).To(BeTrue(), "expected a conflict, got %v", err)
+
+		// The retried reconcile reads the node again and its write goes through.
+		retry := &v1alpha1.LocalModelNode{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(node), retry)).To(Succeed())
+		Expect(reconcilers.UpdateLocalModelNode(ctx, k8sClient, logger, retry, cache("model-c", "s3://bucket/c"), nil, "gpu")).To(Succeed())
 
 		latest := &v1alpha1.LocalModelNode{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(node), latest)).To(Succeed())
-		Expect(modelNames(latest)).To(ContainElements("model-a", "model-b"))
+		Expect(modelNames(latest)).To(ConsistOf("model-a", "model-b", "model-c"))
 	})
 
 	It("does not drop a model another writer added when deleting one", func(ctx SpecContext) {
@@ -89,10 +96,16 @@ var _ = Describe("LocalModelNode spec updates from stale copies", func() {
 		Expect(reconcilers.UpdateLocalModelNode(ctx, k8sClient, logger, fresh, cache("model-b", "s3://bucket/b"), nil, "gpu")).To(Succeed())
 
 		// Deleting model-a from the stale copy must not also remove model-b.
-		_ = reconcilers.DeleteModelFromNode(ctx, k8sClient, logger, stale, "model-a", "")
+		err := reconcilers.DeleteModelFromNode(ctx, k8sClient, logger, stale, "model-a", "")
+		Expect(errors.IsConflict(err)).To(BeTrue(), "expected a conflict, got %v", err)
+
+		// The retried reconcile reads the node again and the delete goes through.
+		retry := &v1alpha1.LocalModelNode{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(node), retry)).To(Succeed())
+		Expect(reconcilers.DeleteModelFromNode(ctx, k8sClient, logger, retry, "model-a", "")).To(Succeed())
 
 		latest := &v1alpha1.LocalModelNode{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(node), latest)).To(Succeed())
-		Expect(modelNames(latest)).To(ContainElement("model-b"))
+		Expect(modelNames(latest)).To(ConsistOf("model-b"))
 	})
 })
