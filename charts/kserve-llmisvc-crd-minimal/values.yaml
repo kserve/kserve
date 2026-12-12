@@ -1,0 +1,2 @@
+# -- Namespace that runs the `llmisvc-webhook-server-service` Service and the `llmisvc-serving-cert` Certificate, i.e. where `kserve-llmisvc-resources` is installed. The CRD conversion webhook and its cert-manager CA injection point there. Empty means the release namespace.
+webhookNamespace: ""

@@ -96,12 +96,9 @@ Mismatch will result in cache misses even for identical prefixes.
 
 ### Cache Event Endpoint
 
-The ZMQ endpoint format:
-```
-tcp://{{ ChildName .ObjectMeta.Name `-epp-service` }}:5557
-```
+Each workload binds its own ZMQ socket, for example `tcp://*:5557`. The scheduler uses `discoverPods` and connects to each workload pod directly.
 
-This uses a Kubernetes template to reference the event publisher service created by the operator.
+The older shared endpoint, `tcp://{{ ChildName .ObjectMeta.Name `-epp-service` }}:5557`, is rejected by llm-d-router v1.1.0 unless `allowUntrustedPublishers` is explicitly set. If you are upgrading from that mode, update the workload publisher and scheduler together.
 
 ## Resource Requirements
 

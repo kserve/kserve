@@ -19,6 +19,7 @@ from functools import partial
 import glob
 import gzip
 import ipaddress
+from itertools import chain
 import json
 import mimetypes
 import multiprocessing
@@ -36,7 +37,7 @@ import zipfile
 from pathlib import Path
 from typing import Tuple
 from urllib.error import HTTPError
-from urllib.parse import urljoin, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 from urllib.request import Request, urlopen
 import certifi
 import requests
@@ -361,6 +362,15 @@ _worker_s3_resource = None
 # Azure async download configuration
 _AZURE_MAX_FILE_CONCURRENCY = int(os.getenv("AZURE_MAX_FILE_CONCURRENCY", "4"))
 _AZURE_MAX_CHUNK_CONCURRENCY = int(os.getenv("AZURE_MAX_CHUNK_CONCURRENCY", "4"))
+
+
+def _is_under_prefix(key: str, prefix: str) -> bool:
+    """Match the prefix on a path boundary, so "models/bert" skips "models/bert-v2/"."""
+    return (
+        not prefix
+        or key == prefix
+        or key.startswith(prefix if prefix.endswith("/") else prefix + "/")
+    )
 
 
 def _should_download(
@@ -971,6 +981,13 @@ class Storage(object):
         parsed = urlparse(uri, scheme="s3")
         bucket_name = parsed.netloc
         bucket_path = parsed.path.lstrip("/")
+        strict_prefix = parse_qs(parsed.query).get("strictPrefix") == ["true"]
+        if not strict_prefix:
+            logger.warning(
+                "Legacy S3 prefix matching is deprecated. Strict prefix matching "
+                "will become the default in a future release. Set strictPrefix=true "
+                "on the S3 URI and use an exact object key or directory prefix."
+            )
 
         try:
             s3 = boto3.resource("s3", **kwargs)
@@ -989,6 +1006,10 @@ class Storage(object):
             for obj in bucket.objects.filter(Prefix=bucket_path):
                 if obj.key.endswith("/") or obj.size == 0:
                     logger.debug("Skipping: %s", obj.key)
+                    continue
+
+                if strict_prefix and not _is_under_prefix(obj.key, bucket_path):
+                    logger.debug("Skipping %s outside of %s", obj.key, bucket_path)
                     continue
 
                 logger.info("Found S3 object: %s (%d bytes)", obj.key, obj.size)
@@ -1194,7 +1215,6 @@ class Storage(object):
         from google.auth import exceptions as auth_exceptions
         from google.cloud import storage
         from google.api_core import exceptions as api_exceptions
-        import copy
 
         try:
             storage_client = storage.Client()
@@ -1210,21 +1230,19 @@ class Storage(object):
             prefix = bucket_path
             if not prefix.endswith("/"):
                 prefix = prefix + "/"
-            blobs = bucket.list_blobs(prefix=prefix)
+            blobs = iter(bucket.list_blobs(prefix=prefix))
+            first_blob = next(blobs, None)
             file_count = 0
 
-            # Shallow copy, otherwise Iterator has already started
-            shallow_blobs = copy.copy(blobs)
-            blob = bucket.blob(bucket_path)
-            # checks if the blob is a file or a directory
-            if blob.name == bucket_path and len(list(shallow_blobs)) == 0:
+            if first_blob is None:
+                blob = bucket.blob(bucket_path)
                 dest_path = os.path.join(temp_dir, os.path.basename(bucket_path))
                 logger.info("Downloading single file to: %s", dest_path)
                 blob.download_to_filename(dest_path)
                 file_count = 1
 
             else:
-                for blob in blobs:
+                for blob in chain((first_blob,), blobs):
                     # Replace any prefix from the object key with temp_dir
                     subdir_object_key = blob.name.replace(bucket_path, "", 1).lstrip(
                         "/"
@@ -1412,6 +1430,14 @@ class Storage(object):
             HttpResponseError,
         )
 
+        strict_prefix = parse_qs(urlparse(uri).query).get("strictPrefix") == ["true"]
+        if not strict_prefix:
+            logger.warning(
+                "Legacy Azure Blob prefix matching is deprecated. Strict prefix matching "
+                "will become the default in a future release. Set strictPrefix=true "
+                "on the Blob URI and use an exact blob key or directory prefix."
+            )
+
         account_name, account_url, container_name, prefix = Storage._parse_azure_uri(
             uri
         )
@@ -1446,6 +1472,9 @@ class Storage(object):
                 blobs = []
                 logger.info("Listing blobs with prefix: %s", prefix)
                 async for blob in container_client.list_blobs(name_starts_with=prefix):
+                    if strict_prefix and not _is_under_prefix(blob.name, prefix):
+                        logger.debug("Skipping %s outside of %s", blob.name, prefix)
+                        continue
                     logger.info("Found blob: %s (%d bytes)", blob.name, blob.size)
                     if blob.size > 0:
                         relative_path = blob.name.replace(prefix, "", 1).lstrip("/")
@@ -2032,7 +2061,12 @@ class Storage(object):
 
             if encoding == "gzip":
                 stream = gzip.GzipFile(fileobj=response.raw)
-                local_path = os.path.join(out_dir, f"{filename}.tar")
+                if mimetype == "application/x-tar":
+                    local_path = os.path.join(out_dir, f"{filename}.tar")
+                elif Path(filename).suffix == ".gz":
+                    # A gzipped single file such as model.joblib.gz is stored
+                    # decompressed under its own name, model.joblib.
+                    local_path = os.path.join(out_dir, Path(filename).stem)
             else:
                 stream = response.raw
             with open(local_path, "wb") as out:

@@ -4977,6 +4977,13 @@ func TestLocalModelPVC(t *testing.T) {
 			pvcName:                  "model-h100",
 			expectedSubPath:          "models/" + v1alpha1.GetStorageKey("s3://foo/") + "/model1",
 		},
+		"extra / at the end of source uri": {
+			storageUri:               "s3://foo",
+			localModelLabel:          "bar",
+			localModelSourceUriLabel: "s3://foo/",
+			pvcName:                  "model-h100",
+			expectedSubPath:          "models/" + v1alpha1.GetStorageKey("s3://foo/") + "/",
+		},
 	}
 
 	podScenarios := make(map[string]struct {

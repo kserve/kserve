@@ -1794,6 +1794,10 @@
           "x-kubernetes-patch-merge-key": "name",
           "x-kubernetes-patch-strategy": "merge,retainKeys"
         },
+        "runtimeClassName": {
+          "description": "RuntimeClassName is the name of the RuntimeClass to use for this pod. More info: https://kubernetes.io/docs/concepts/containers/runtime-class/",
+          "type": "string"
+        },
         "schedulerName": {
           "description": "If specified, the pod will be dispatched by specified scheduler. If not specified, the pod will be dispatched by default scheduler.",
           "type": "string"
@@ -1918,6 +1922,10 @@
           "x-kubernetes-list-type": "map",
           "x-kubernetes-patch-merge-key": "name",
           "x-kubernetes-patch-strategy": "merge,retainKeys"
+        },
+        "runtimeClassName": {
+          "description": "RuntimeClassName is the name of the RuntimeClass to use for this pod. More info: https://kubernetes.io/docs/concepts/containers/runtime-class/",
+          "type": "string"
         },
         "schedulerName": {
           "description": "If specified, the pod will be dispatched by specified scheduler. If not specified, the pod will be dispatched by default scheduler.",
@@ -4619,6 +4627,10 @@
         "kserveIngressGateway": {
           "type": "string"
         },
+        "llmInferenceServiceEPPMaxRequestBodySize": {
+          "description": "LLMInferenceServiceEPPMaxRequestBodySize caps the size of a single request body the llm-d-router EPP accepts. Use a whole-byte quantity such as 64Mi (a trailing B is accepted); 0 or unset means no per-request cap. The value must not exceed the EPP request-body memory budget (GOMEMLIMIT/16 by default), or the EPP refuses to start. It does not apply to schedulers pinned below llm-d-router v1.1.0.",
+          "type": "string"
+        },
         "llmInferenceServiceTLSCipherSuites": {
           "description": "LLMInferenceServiceTLSCipherSuites configures TLS 1.2 cipher suites using Go/IANA names; values are translated to OpenSSL names for vLLM.",
           "type": "string"
@@ -5088,6 +5100,10 @@
           "description": "Number of log records per batch for blob storage. Defaults to 1 (immediate).",
           "type": "integer",
           "format": "int32"
+        },
+        "logAllResponses": {
+          "description": "Log responses regardless of their status code, and add a statuscode extension attribute to the response cloud event. Only 200 responses are logged when this is unset. Defaults to false. Applies only to the \"all\" and \"response\" modes. The \"request\" mode ignores it.",
+          "type": "boolean"
         },
         "marshallerUrl": {
           "description": "URL of the log marshaller service that transforms log records before storage. Defaults to the embedded JSON marshaller at http://localhost:9083/marshal.",

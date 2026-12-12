@@ -1374,6 +1374,8 @@ spec:
                 x-kubernetes-list-map-keys:
                 - name
                 x-kubernetes-list-type: map
+              runtimeClassName:
+                type: string
               schedulerName:
                 type: string
               storageHelper:
@@ -3490,6 +3492,8 @@ spec:
                     x-kubernetes-list-map-keys:
                     - name
                     x-kubernetes-list-type: map
+                  runtimeClassName:
+                    type: string
                   schedulerName:
                     type: string
                   tensorParallelSize:
@@ -10464,6 +10468,8 @@ spec:
                               type: string
                             batchSize:
                               type: integer
+                            logAllResponses:
+                              type: boolean
                             marshallerUrl:
                               type: string
                             metadataAnnotations:
@@ -25604,6 +25610,8 @@ spec:
                         type: string
                       batchSize:
                         type: integer
+                      logAllResponses:
+                        type: boolean
                       marshallerUrl:
                         type: string
                       metadataAnnotations:
@@ -30619,6 +30627,8 @@ spec:
                         type: string
                       batchSize:
                         type: integer
+                      logAllResponses:
+                        type: boolean
                       marshallerUrl:
                         type: string
                       metadataAnnotations:
@@ -44907,6 +44917,8 @@ spec:
                         type: string
                       batchSize:
                         type: integer
+                      logAllResponses:
+                        type: boolean
                       marshallerUrl:
                         type: string
                       metadataAnnotations:
@@ -47748,6 +47760,8 @@ spec:
                 x-kubernetes-list-map-keys:
                 - name
                 x-kubernetes-list-type: map
+              runtimeClassName:
+                type: string
               schedulerName:
                 type: string
               storageHelper:
@@ -49864,6 +49878,8 @@ spec:
                     x-kubernetes-list-map-keys:
                     - name
                     x-kubernetes-list-type: map
+                  runtimeClassName:
+                    type: string
                   schedulerName:
                     type: string
                   tensorParallelSize:
@@ -155657,6 +155673,15 @@ spec:
                     type: object
                   scheduler:
                     properties:
+                      features:
+                        properties:
+                          flowControl:
+                            enum:
+                            - Enabled
+                            - Disabled
+                            - Unknown
+                            type: string
+                        type: object
                       inferencePool:
                         properties:
                           group:

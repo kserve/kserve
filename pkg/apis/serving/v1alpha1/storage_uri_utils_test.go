@@ -30,6 +30,11 @@ func TestMatchStorageURI(t *testing.T) {
 		{"subdirectory match", "gs://bucket/model", "gs://bucket/model/subdir", true},
 		{"no match different path", "gs://bucket/model", "gs://bucket/other", false},
 		{"no match prefix attack", "gs://bucket/model", "gs://bucket/model-evil", false},
+		{"query string exact match", "s3://bucket/model?strictPrefix=true", "s3://bucket/model?strictPrefix=true", true},
+		{"query string no subdirectory match", "s3://bucket/model?strictPrefix=true", "s3://bucket/model/subdir?strictPrefix=true", false},
+		{"query string not served by plain parent", "s3://bucket/model", "s3://bucket/model/subdir?strictPrefix=true", false},
+		{"query string not served by plain same path", "s3://bucket/model", "s3://bucket/model?strictPrefix=true", false},
+		{"azure query string not served by plain parent", "https://acct.blob.core.windows.net/container/model", "https://acct.blob.core.windows.net/container/model/subdir?strictPrefix=true", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

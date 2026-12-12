@@ -22,7 +22,7 @@ spec:
     initContainers:
     - name: llm-d-routing-sidecar
       imagePullPolicy: IfNotPresent
-      image: ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.0.0
+      image: ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.1.0
       restartPolicy: Always
       ports:
       - name: routing-sidecar
@@ -131,7 +131,7 @@ spec:
           drop:
             - ALL
         runAsNonRoot: true
-    - image: docker.io/vllm/vllm-openai:v0.31.0
+    - image: vllm/vllm-openai:v0.34.0
       imagePullPolicy: IfNotPresent
       name: main
       ports:
@@ -371,9 +371,12 @@ spec:
           {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
           ${VLLM_ADDITIONAL_ARGS} \
-          $@"
+          \"\$@\""
       - --
       env:
+      # Container args reach vLLM as written, so the controller adds its own unquoted.
+      - name: KSERVE_ARGS_CONFIG_VERSION
+        value: "1"
       - name: KSERVE_KV_TRANSFER_ARGS
         value: ''
       - name: KSERVE_MODEL_ARGS
@@ -412,6 +415,7 @@ spec:
         allowPrivilegeEscalation: false
         readOnlyRootFilesystem: false
         runAsNonRoot: true
+        runAsUser: 2000
         capabilities:
           add:
           - IPC_LOCK
@@ -485,7 +489,7 @@ spec:
         secretName: '{{ ChildName .ObjectMeta.Name `-kserve-self-signed-certs` }}'
   worker:
     containers:
-    - image: docker.io/vllm/vllm-openai:v0.31.0
+    - image: vllm/vllm-openai:v0.34.0
       imagePullPolicy: IfNotPresent
       name: main
       ports:
@@ -725,9 +729,12 @@ spec:
           {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
           ${VLLM_ADDITIONAL_ARGS} \
-          $@"
+          \"\$@\""
       - --
       env:
+      # Container args reach vLLM as written, so the controller adds its own unquoted.
+      - name: KSERVE_ARGS_CONFIG_VERSION
+        value: "1"
       - name: KSERVE_KV_TRANSFER_ARGS
         value: ''
       - name: KSERVE_MODEL_ARGS
@@ -766,6 +773,7 @@ spec:
         allowPrivilegeEscalation: false
         readOnlyRootFilesystem: false
         runAsNonRoot: true
+        runAsUser: 2000
         capabilities:
           add:
           - IPC_LOCK
@@ -840,7 +848,7 @@ spec:
     initContainers:
     - name: llm-d-routing-sidecar
       imagePullPolicy: IfNotPresent
-      image: ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.0.0
+      image: ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.1.0
       restartPolicy: Always
       ports:
       - name: routing-sidecar
