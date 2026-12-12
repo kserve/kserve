@@ -2883,7 +2883,9 @@ spec:
         ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
         SSL_REFRESH_ARGS="--enable-ssl-refresh"
         RUST_FRONTEND_ENV="$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-0}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
-        if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [ "$((RUST_FRONTEND_ENV))" -ne 0 ]; then
+        # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
+        # octal and fails the launch, while vLLM's int() parse is decimal.
+        if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
           SSL_REFRESH_ARGS=""
           ROOT_PATH_ARGS=""
           echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
@@ -3295,7 +3297,9 @@ spec:
         ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
         SSL_REFRESH_ARGS="--enable-ssl-refresh"
         RUST_FRONTEND_ENV="$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-0}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
-        if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [ "$((RUST_FRONTEND_ENV))" -ne 0 ]; then
+        # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
+        # octal and fails the launch, while vLLM's int() parse is decimal.
+        if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
           SSL_REFRESH_ARGS=""
           ROOT_PATH_ARGS=""
           echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
@@ -3700,7 +3704,9 @@ spec:
         ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
         SSL_REFRESH_ARGS="--enable-ssl-refresh"
         RUST_FRONTEND_ENV="$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-0}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
-        if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [ "$((RUST_FRONTEND_ENV))" -ne 0 ]; then
+        # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
+        # octal and fails the launch, while vLLM's int() parse is decimal.
+        if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
           SSL_REFRESH_ARGS=""
           ROOT_PATH_ARGS=""
           echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
@@ -4050,7 +4056,9 @@ spec:
         ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
         SSL_REFRESH_ARGS="--enable-ssl-refresh"
         RUST_FRONTEND_ENV="$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-0}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
-        if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [ "$((RUST_FRONTEND_ENV))" -ne 0 ]; then
+        # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
+        # octal and fails the launch, while vLLM's int() parse is decimal.
+        if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
           SSL_REFRESH_ARGS=""
           ROOT_PATH_ARGS=""
           echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
@@ -4520,7 +4528,9 @@ spec:
         ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
         SSL_REFRESH_ARGS="--enable-ssl-refresh"
         RUST_FRONTEND_ENV="$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-0}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
-        if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [ "$((RUST_FRONTEND_ENV))" -ne 0 ]; then
+        # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
+        # octal and fails the launch, while vLLM's int() parse is decimal.
+        if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
           SSL_REFRESH_ARGS=""
           ROOT_PATH_ARGS=""
           echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
@@ -5023,7 +5033,9 @@ spec:
           ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
           SSL_REFRESH_ARGS="--enable-ssl-refresh"
           RUST_FRONTEND_ENV="$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-0}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
-          if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [ "$((RUST_FRONTEND_ENV))" -ne 0 ]; then
+          # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
+          # octal and fails the launch, while vLLM's int() parse is decimal.
+          if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
             SSL_REFRESH_ARGS=""
             ROOT_PATH_ARGS=""
             echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
@@ -5353,7 +5365,9 @@ spec:
           ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
           SSL_REFRESH_ARGS="--enable-ssl-refresh"
           RUST_FRONTEND_ENV="$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-0}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
-          if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [ "$((RUST_FRONTEND_ENV))" -ne 0 ]; then
+          # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
+          # octal and fails the launch, while vLLM's int() parse is decimal.
+          if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
             SSL_REFRESH_ARGS=""
             ROOT_PATH_ARGS=""
             echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
@@ -5691,7 +5705,9 @@ spec:
           ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
           SSL_REFRESH_ARGS="--enable-ssl-refresh"
           RUST_FRONTEND_ENV="$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-0}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
-          if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [ "$((RUST_FRONTEND_ENV))" -ne 0 ]; then
+          # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
+          # octal and fails the launch, while vLLM's int() parse is decimal.
+          if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
             SSL_REFRESH_ARGS=""
             ROOT_PATH_ARGS=""
             echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
@@ -6024,7 +6040,9 @@ spec:
           ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
           SSL_REFRESH_ARGS="--enable-ssl-refresh"
           RUST_FRONTEND_ENV="$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-0}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
-          if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [ "$((RUST_FRONTEND_ENV))" -ne 0 ]; then
+          # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
+          # octal and fails the launch, while vLLM's int() parse is decimal.
+          if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
             SSL_REFRESH_ARGS=""
             ROOT_PATH_ARGS=""
             echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
@@ -6405,7 +6423,9 @@ spec:
           ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
           SSL_REFRESH_ARGS="--enable-ssl-refresh"
           RUST_FRONTEND_ENV="$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-0}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
-          if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [ "$((RUST_FRONTEND_ENV))" -ne 0 ]; then
+          # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
+          # octal and fails the launch, while vLLM's int() parse is decimal.
+          if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
             SSL_REFRESH_ARGS=""
             ROOT_PATH_ARGS=""
             echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
@@ -7407,7 +7427,9 @@ spec:
         ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
         SSL_REFRESH_ARGS="--enable-ssl-refresh"
         RUST_FRONTEND_ENV="$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-0}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
-        if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [ "$((RUST_FRONTEND_ENV))" -ne 0 ]; then
+        # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
+        # octal and fails the launch, while vLLM's int() parse is decimal.
+        if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
           SSL_REFRESH_ARGS=""
           ROOT_PATH_ARGS=""
           echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
@@ -7891,7 +7913,9 @@ spec:
         ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
         SSL_REFRESH_ARGS="--enable-ssl-refresh"
         RUST_FRONTEND_ENV="$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-0}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
-        if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [ "$((RUST_FRONTEND_ENV))" -ne 0 ]; then
+        # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
+        # octal and fails the launch, while vLLM's int() parse is decimal.
+        if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
           SSL_REFRESH_ARGS=""
           ROOT_PATH_ARGS=""
           echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
@@ -8212,7 +8236,9 @@ spec:
         ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
         SSL_REFRESH_ARGS="--enable-ssl-refresh"
         RUST_FRONTEND_ENV="$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-0}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
-        if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [ "$((RUST_FRONTEND_ENV))" -ne 0 ]; then
+        # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
+        # octal and fails the launch, while vLLM's int() parse is decimal.
+        if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
           SSL_REFRESH_ARGS=""
           ROOT_PATH_ARGS=""
           echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2

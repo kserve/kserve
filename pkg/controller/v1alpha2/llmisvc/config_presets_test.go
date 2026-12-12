@@ -1774,6 +1774,30 @@ func TestVLLMPresetsSkipUnsupportedRustFrontendArgs(t *testing.T) {
 			wantRootPath:   true,
 			wantSslRefresh: true,
 		},
+		{
+			// Bash arithmetic would read these as octal and fail the launch,
+			// while vLLM's int() parse is decimal and selects the frontend.
+			name:           "Rust frontend with a leading zero drops both arguments",
+			tls:            true,
+			env:            map[string]string{"VLLM_USE_RUST_FRONTEND": "08"},
+			wantRootPath:   false,
+			wantSslRefresh: false,
+		},
+		{
+			name:           "Rust frontend with a padded value drops both arguments",
+			tls:            true,
+			env:            map[string]string{"VLLM_USE_RUST_FRONTEND": "007"},
+			wantRootPath:   false,
+			wantSslRefresh: false,
+		},
+		{
+			// int("00") is 0: zero in any padding keeps the Python frontend.
+			name:           "padded zero keeps both arguments",
+			tls:            true,
+			env:            map[string]string{"VLLM_USE_RUST_FRONTEND": "00"},
+			wantRootPath:   true,
+			wantSslRefresh: true,
+		},
 	}
 
 	presetsDir := filepath.Join(kservetesting.ProjectRoot(), "config", "llmisvcconfig")
