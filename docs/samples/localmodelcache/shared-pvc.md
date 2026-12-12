@@ -86,6 +86,8 @@ Apply it:
 kubectl apply -f shared-pvc.yaml
 ```
 
+For an Azure Kubernetes Service (AKS) example using **Azure Files SSD Provisioned v2 (NFS 4.1)** (`file.csi.azure.com`), see `shared-pvc-azure-files.yaml` in this directory.
+
 ## Import and retry lifecycle
 
 - The import Job is deterministic: `<cacheName>-import` (hashed when the name would
