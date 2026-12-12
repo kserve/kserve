@@ -29,6 +29,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
+	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	kservevalidation "github.com/kserve/kserve/pkg/validation"
@@ -39,7 +40,14 @@ import (
 // LLMInferenceServiceValidator is responsible for validating the LLMInferenceService resource
 // when it is created, updated, or deleted.
 // +kubebuilder:object:generate=false
-type LLMInferenceServiceValidator struct{}
+type LLMInferenceServiceValidator struct {
+	// InlineRouteDryRun, when set, dry-runs the inline route rules as
+	// HTTPRoutes; see v1alpha2.LLMInferenceServiceValidator.
+	InlineRouteDryRun v1alpha2.InlineRouteDryRunFunc
+	// InlineRouteCap, when set, rejects inline rules that cannot fit the
+	// HTTPRoutes the service may use; see v1alpha2.LLMInferenceServiceValidator.
+	InlineRouteCap v1alpha2.InlineRouteCapFunc
+}
 
 var _ admission.Validator[*LLMInferenceService] = &LLMInferenceServiceValidator{}
 
@@ -66,6 +74,13 @@ func (l *LLMInferenceServiceValidator) ValidateDelete(_ context.Context, _ *LLMI
 	return admission.Warnings{}, nil
 }
 
+func inlineRouteSpec(llmSvc *LLMInferenceService) *gwapiv1.HTTPRouteSpec {
+	if r := llmSvc.Spec.Router; r != nil && r.Route != nil && r.Route.HTTP != nil {
+		return r.Route.HTTP.Spec
+	}
+	return nil
+}
+
 func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMInferenceService, llmSvc *LLMInferenceService) (admission.Warnings, error) {
 	logger := log.FromContext(ctx)
 	logger.Info("Validating LLMInferenceService v1alpha1", "name", llmSvc.Name, "namespace", llmSvc.Namespace)
@@ -73,6 +88,13 @@ func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMIn
 	confidentialWarnings, confidentialErrs := l.validateConfidential(llmSvc)
 	warnings := make(admission.Warnings, 0, len(confidentialWarnings))
 	warnings = append(warnings, confidentialWarnings...)
+	var inlineRouteErrs field.ErrorList
+	if r := llmSvc.Spec.Router; r != nil && r.Route != nil && r.Route.HTTP != nil && r.Route.HTTP.Spec != nil {
+		inlineRouteErrs = slices.Concat(
+			v1alpha2.ValidateHTTPRoutePaths(r.Route.HTTP.Spec, field.NewPath("spec", "router", "route", "http", "spec")),
+			v1alpha2.ValidateHTTPRouteSize(r.Route.HTTP.Spec, field.NewPath("spec", "router", "route", "http", "spec")),
+		)
+	}
 
 	allErrs := slices.Concat(
 		l.validateRouterCrossFieldConstraints(llmSvc),
@@ -88,10 +110,40 @@ func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMIn
 		l.validateModelExpress(llmSvc),
 		confidentialErrs,
 		v1alpha2.ValidateLoRAModelRoutingStrategyAnnotation(llmSvc.Spec.Annotations, field.NewPath("spec", "annotations")),
+		v1alpha2.ValidateHTTPRouteMaxShardsAnnotation(llmSvc.Spec.Annotations, field.NewPath("spec", "annotations")),
+		inlineRouteErrs,
 		v1alpha2.ValidateRouteRuleNamingAnnotation(llmSvc.Spec.Annotations, field.NewPath("spec", "annotations")),
 		kservevalidation.ValidateDisaggregatedSetAnnotation(llmSvc.Spec.Annotations, field.NewPath("spec", "annotations")),
 		l.validateImmutable(prev, llmSvc),
 	)
+
+	// Last and only on an otherwise valid spec, as it calls the API server. An
+	// update that leaves the inline route alone has nothing new to check, so a
+	// metadata or workload write does not depend on the HTTPRoute API.
+	var prevSpec *gwapiv1.HTTPRouteSpec
+	var prevAnnotations map[string]string
+	if prev != nil {
+		prevSpec = inlineRouteSpec(prev)
+		prevAnnotations = prev.Spec.Annotations
+	}
+	spec := inlineRouteSpec(llmSvc)
+	checkCtx, cancel := v1alpha2.InlineRouteCheckContext(ctx)
+	defer cancel()
+	// No rendered spec dry-run skip: the controller sends that as v1alpha2.
+	if len(allErrs) == 0 &&
+		(v1alpha2.InlineRouteCapInputChanged(prevSpec, spec, prevAnnotations, llmSvc.Spec.Annotations) ||
+			prev != nil && v1alpha2.InlineRouteBaseRefsEditChecked(checkCtx, l.InlineRouteCap, llmSvc.Namespace, spec, llmSvc.Spec.Annotations, prev.Spec.BaseRefs, llmSvc.Spec.BaseRefs)) {
+		capWarnings, capErrs := v1alpha2.CheckInlineRouteCap(checkCtx, l.InlineRouteCap, llmSvc.Namespace, llmSvc.Spec.Annotations, llmSvc.Spec.BaseRefs,
+			spec, field.NewPath("spec", "router", "route", "http", "spec"))
+		warnings = append(warnings, capWarnings...)
+		allErrs = append(allErrs, capErrs...)
+	}
+	if len(allErrs) == 0 && !v1alpha2.InlineRouteUnchanged(prevSpec, spec) {
+		dryRunWarnings, dryRunErrs := v1alpha2.DryRunInlineRouteSpec(checkCtx, l.InlineRouteDryRun, llmSvc.Namespace, llmSvc.Name,
+			spec, field.NewPath("spec", "router", "route", "http", "spec"))
+		warnings = append(warnings, dryRunWarnings...)
+		allErrs = append(allErrs, dryRunErrs...)
+	}
 
 	if len(allErrs) == 0 {
 		logger.V(2).Info("LLMInferenceService v1alpha1 is valid", "llmisvc", llmSvc)

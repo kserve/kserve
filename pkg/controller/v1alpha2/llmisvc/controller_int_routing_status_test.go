@@ -313,6 +313,48 @@ var _ = Describe("Routing Status", func() {
 		})
 	})
 
+	Context("Status addresses from referenced HTTPRoutes", func() {
+		It("lists an address once for each referenced HTTPRoute that exposes it", func(ctx SpecContext) {
+			// given - two referenced HTTPRoutes on one Gateway, both matching "/"
+			testNs := NewTestNamespace(ctx, envTest)
+			customRouteSpec(ctx, envTest.Client, testNs.Name, "shared-gw", "shared-backend")
+			gw := &gwapiv1.Gateway{}
+			Expect(envTest.Get(ctx, client.ObjectKey{Namespace: testNs.Name, Name: "shared-gw"}, gw)).To(Succeed())
+			setGatewayStatusAddresses(ctx, envTest.Client, gw, "203.0.113.78")
+			second := HTTPRoute("custom-route-2",
+				InNamespace[*gwapiv1.HTTPRoute](testNs.Name),
+				WithParentRef(GatewayParentRef("shared-gw", testNs.Name)),
+				WithHTTPRouteRule(HTTPRouteRuleWithBackendAndTimeouts("shared-backend", 8000, "/", "0s", "0s")),
+			)
+			Expect(envTest.Client.Create(ctx, second)).To(Succeed())
+			ensureHTTPRouteReady(ctx, envTest.Client, second)
+
+			llmSvc := LLMInferenceService("test-llm-addr-refs",
+				InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
+				WithModelURI("hf://facebook/opt-125m"),
+				WithGatewayRefs(LLMGatewayRef("shared-gw", testNs.Name)),
+				WithHTTPRouteRefs(HTTPRouteRef("custom-route"), HTTPRouteRef("custom-route-2")),
+			)
+
+			// when
+			Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
+			defer func() {
+				testNs.DeleteAndWait(ctx, llmSvc)
+			}()
+
+			// then - each route contributes its own entry, as it does without sharding
+			Eventually(func(g Gomega, ctx context.Context) {
+				current := &v1alpha2.LLMInferenceService{}
+				g.Expect(envTest.Get(ctx, client.ObjectKeyFromObject(llmSvc), current)).To(Succeed())
+				urls := make([]string, 0, len(current.Status.Addresses))
+				for _, addr := range current.Status.Addresses {
+					urls = append(urls, addr.URL.String())
+				}
+				g.Expect(urls).To(Equal([]string{"http://203.0.113.78:9991/", "http://203.0.113.78:9991/"}))
+			}).WithContext(ctx).Should(Succeed())
+		})
+	})
+
 	Context("HTTPRoute readiness before a Gateway observes the route", func() {
 		It("does not report HTTPRoutesReady until a Gateway controller accepts the managed route", func(ctx SpecContext) {
 			// given - a service with a managed route, and deliberately nothing simulating

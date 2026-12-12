@@ -17,14 +17,19 @@ limitations under the License.
 package v1alpha2
 
 import (
+	"context"
+	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kserve/kserve/pkg/constants"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	admissionv1 "k8s.io/api/admission/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -32,6 +37,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/utils/ptr"
 	"knative.dev/pkg/apis"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
@@ -1345,6 +1351,302 @@ func TestValidateModelExpress(t *testing.T) {
 			for i, e := range errs {
 				assert.Equal(t, tt.wantFields[i], e.Field)
 			}
+		})
+	}
+}
+
+func TestValidateHTTPRouteMaxShardsAnnotation(t *testing.T) {
+	path := field.NewPath("spec", "annotations")
+	for _, tt := range []struct {
+		name    string
+		ann     map[string]string
+		wantErr bool
+	}{
+		{name: "absent", ann: nil},
+		{name: "one", ann: map[string]string{constants.HTTPRouteMaxShardsAnnotationKey: "1"}},
+		{name: "trimmed upper bound", ann: map[string]string{constants.HTTPRouteMaxShardsAnnotationKey: " 16 "}},
+		{name: "zero", ann: map[string]string{constants.HTTPRouteMaxShardsAnnotationKey: "0"}, wantErr: true},
+		{name: "above bound", ann: map[string]string{constants.HTTPRouteMaxShardsAnnotationKey: "17"}, wantErr: true},
+		{name: "not a number", ann: map[string]string{constants.HTTPRouteMaxShardsAnnotationKey: "many"}, wantErr: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			errs := ValidateHTTPRouteMaxShardsAnnotation(tt.ann, path)
+			if (len(errs) > 0) != tt.wantErr {
+				t.Fatalf("got %v, wantErr %v", errs, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestValidateHTTPRoutePaths(t *testing.T) {
+	path := field.NewPath("spec")
+	match := func(t gwapiv1.PathMatchType, v string) gwapiv1.HTTPRouteMatch {
+		return gwapiv1.HTTPRouteMatch{Path: &gwapiv1.HTTPPathMatch{Type: ptr.To(t), Value: ptr.To(v)}}
+	}
+	for _, tt := range []struct {
+		name    string
+		m       gwapiv1.HTTPRouteMatch
+		wantErr string
+	}{
+		{name: "valid prefix", m: match(gwapiv1.PathMatchPathPrefix, "/v1/completions")},
+		{name: "valid percent encoding", m: match(gwapiv1.PathMatchExact, "/a%20b")},
+		{name: "regex is not checked", m: match(gwapiv1.PathMatchRegularExpression, "/a b.*")},
+		{name: "space", m: match(gwapiv1.PathMatchPathPrefix, "/a b"), wantErr: "valid characters"},
+		{name: "relative", m: match(gwapiv1.PathMatchExact, "a"), wantErr: "start with '/'"},
+		{name: "double slash", m: match(gwapiv1.PathMatchPathPrefix, "/a//b"), wantErr: "'//'"},
+		{name: "encoded slash", m: match(gwapiv1.PathMatchPathPrefix, "/a%2Fb"), wantErr: "encoded"},
+		{name: "dot segment", m: match(gwapiv1.PathMatchPathPrefix, "/a/.."), wantErr: "must not end"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			spec := &gwapiv1.HTTPRouteSpec{Rules: []gwapiv1.HTTPRouteRule{{Matches: []gwapiv1.HTTPRouteMatch{tt.m}}}}
+			errs := ValidateHTTPRoutePaths(spec, path)
+			if tt.wantErr == "" {
+				require.Empty(t, errs)
+				return
+			}
+			require.Len(t, errs, 1)
+			assert.Contains(t, errs[0].Error(), tt.wantErr)
+			assert.Contains(t, errs[0].Field, "spec.rules[0].matches[0].path.value")
+		})
+	}
+}
+
+func TestValidateHTTPRouteSize(t *testing.T) {
+	path := field.NewPath("spec")
+	rules := func(n, matches int) []gwapiv1.HTTPRouteRule {
+		out := make([]gwapiv1.HTTPRouteRule, n)
+		for i := range out {
+			out[i].Matches = make([]gwapiv1.HTTPRouteMatch, matches)
+		}
+		return out
+	}
+	for _, tt := range []struct {
+		name    string
+		rules   []gwapiv1.HTTPRouteRule
+		wantErr string
+	}{
+		{name: "256 rules of 8 matches fit", rules: rules(256, 8)},
+		{name: "a rule without matches counts as one", rules: rules(256, 0)},
+		{name: "rules split for the per rule match limit count", rules: rules(129, 65), wantErr: "Too many: 258"},
+		{name: "too many matches", rules: rules(32, 65), wantErr: "2080 matches"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			errs := ValidateHTTPRouteSize(&gwapiv1.HTTPRouteSpec{Rules: tt.rules}, path)
+			if tt.wantErr == "" {
+				if len(errs) != 0 {
+					t.Fatalf("unexpected errors: %v", errs)
+				}
+				return
+			}
+			if !strings.Contains(errs.ToAggregate().Error(), tt.wantErr) {
+				t.Fatalf("want %q in %v", tt.wantErr, errs)
+			}
+		})
+	}
+}
+
+func TestDryRunInlineRoute(t *testing.T) {
+	path := field.NewPath("spec")
+	router := &RouterSpec{Route: &GatewayRoutesSpec{HTTP: &HTTPRouteSpec{Spec: &gwapiv1.HTTPRouteSpec{
+		Rules: []gwapiv1.HTTPRouteRule{{}},
+	}}}}
+	calls := 0
+	accept := func(context.Context, string, string, *gwapiv1.HTTPRouteSpec) error { calls++; return nil }
+	reject := func(context.Context, string, string, *gwapiv1.HTTPRouteSpec) error {
+		return &InlineRouteRejectedError{Err: errors.New("bad header")}
+	}
+	unavailable := func(context.Context, string, string, *gwapiv1.HTTPRouteSpec) error {
+		return errors.New("etcdserver: request timed out")
+	}
+
+	if warnings, errs := DryRunInlineRoute(t.Context(), nil, "ns", "svc", router, path); len(errs) != 0 || len(warnings) != 0 {
+		t.Fatalf("no dry-run func means no check: %v %v", errs, warnings)
+	}
+	if warnings, errs := DryRunInlineRoute(t.Context(), accept, "ns", "svc", router, path); len(errs) != 0 || len(warnings) != 0 || calls != 1 {
+		t.Fatalf("accepted route: errs=%v warnings=%v calls=%d", errs, warnings, calls)
+	}
+	empty := &RouterSpec{Route: &GatewayRoutesSpec{HTTP: &HTTPRouteSpec{Spec: &gwapiv1.HTTPRouteSpec{}}}}
+	if _, _ = DryRunInlineRoute(t.Context(), accept, "ns", "svc", empty, path); calls != 1 {
+		t.Fatalf("a route without rules is not sent")
+	}
+	_, errs := DryRunInlineRoute(t.Context(), reject, "ns", "svc", router, path)
+	if len(errs) != 1 || !strings.Contains(errs[0].Error(), "bad header") {
+		t.Fatalf("rejection must surface as a field error: %v", errs)
+	}
+	warnings, errs := DryRunInlineRoute(t.Context(), unavailable, "ns", "svc", router, path)
+	if len(errs) != 0 || len(warnings) != 1 {
+		t.Fatalf("a failure to check must admit with a warning: errs=%v warnings=%v", errs, warnings)
+	}
+}
+
+func TestValidateUpdateSkipsDryRunWhenInlineRouteUnchanged(t *testing.T) {
+	route := func(paths ...string) *RouterSpec {
+		rules := make([]gwapiv1.HTTPRouteRule, 0, len(paths))
+		for _, p := range paths {
+			rules = append(rules, gwapiv1.HTTPRouteRule{Matches: []gwapiv1.HTTPRouteMatch{{Path: &gwapiv1.HTTPPathMatch{Value: ptr.To(p)}}}})
+		}
+		return &RouterSpec{Route: &GatewayRoutesSpec{HTTP: &HTTPRouteSpec{Spec: &gwapiv1.HTTPRouteSpec{Rules: rules}}}}
+	}
+	for _, tt := range []struct {
+		name      string
+		prev, cur *RouterSpec
+		wantCalls int
+	}{
+		{name: "unchanged route", prev: route("/a"), cur: route("/a")},
+		{name: "changed rules", prev: route("/a"), cur: route("/b"), wantCalls: 1},
+		{name: "route added", prev: nil, cur: route("/a"), wantCalls: 1},
+		{name: "route removed", prev: route("/a"), cur: nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := 0
+			v := &LLMInferenceServiceValidator{InlineRouteDryRun: func(context.Context, string, string, *gwapiv1.HTTPRouteSpec) error {
+				calls++
+				return nil
+			}}
+			prev, cur := newBaseLLMInferenceServiceV1Alpha2(), newBaseLLMInferenceServiceV1Alpha2()
+			prev.Spec.Router, cur.Spec.Router = tt.prev, tt.cur
+			_, err := v.ValidateUpdate(t.Context(), prev, cur)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if calls != tt.wantCalls {
+				t.Fatalf("dry-run calls = %d, want %d", calls, tt.wantCalls)
+			}
+		})
+	}
+}
+
+func TestValidateInlineRouteCap(t *testing.T) {
+	route := func(paths ...string) *RouterSpec {
+		rules := make([]gwapiv1.HTTPRouteRule, 0, len(paths))
+		for _, p := range paths {
+			rules = append(rules, gwapiv1.HTTPRouteRule{Matches: []gwapiv1.HTTPRouteMatch{{Path: &gwapiv1.HTTPPathMatch{Value: ptr.To(p)}}}})
+		}
+		return &RouterSpec{Route: &GatewayRoutesSpec{HTTP: &HTTPRouteSpec{Spec: &gwapiv1.HTTPRouteSpec{Rules: rules}}}}
+	}
+	capAt := func(v string) map[string]string {
+		return map[string]string{constants.HTTPRouteMaxShardsAnnotationKey: v}
+	}
+	raisesCap := []corev1.LocalObjectReference{{Name: "raises-cap"}}
+	for _, tt := range []struct {
+		name              string
+		router            *RouterSpec
+		annotations       map[string]string
+		baseRefs          []corev1.LocalObjectReference
+		generateName      string
+		marker, dryRun    bool
+		capErr            error
+		wantRejected      bool
+		prevRouterForEdit *RouterSpec
+		prevBaseRefs      []corev1.LocalObjectReference
+	}{
+		{name: "create", router: route("/a"), wantRejected: true},
+		{name: "create without rules", router: &RouterSpec{Route: &GatewayRoutesSpec{}}},
+		{name: "create with generateName", router: route("/a"), generateName: "svc-", wantRejected: true},
+		{name: "rule edit of a service created with generateName", generateName: "svc-", prevRouterForEdit: route("/a"), router: route("/b"), wantRejected: true},
+		{name: "the controller's rendered spec dry-run", router: route("/a"), generateName: "svc-validation-", marker: true, dryRun: true},
+		{name: "the marker on a write that is not a dry-run", router: route("/a"), marker: true, wantRejected: true},
+		{name: "a user's server-side dry-run", router: route("/a"), dryRun: true, wantRejected: true},
+		{name: "update that leaves rules and annotation alone", prevRouterForEdit: route("/a"), router: route("/a")},
+		{name: "update of the rules", prevRouterForEdit: route("/a"), router: route("/b"), wantRejected: true},
+		{name: "update of the annotation", prevRouterForEdit: route("/a"), router: route("/a"), annotations: capAt("2"), wantRejected: true},
+		{
+			name: "update of the baseRefs that drops a cap-raising preset", prevRouterForEdit: route("/a"), router: route("/a"),
+			prevBaseRefs: raisesCap, wantRejected: true,
+		},
+		{
+			name: "update of the baseRefs under a cap lowered out of band", prevRouterForEdit: route("/a"), router: route("/a"),
+			prevBaseRefs: []corev1.LocalObjectReference{{Name: "workload-a"}}, baseRefs: []corev1.LocalObjectReference{{Name: "workload-b"}},
+		},
+		{name: "a cap that cannot be read admits with a warning", router: route("/a"), capErr: errors.New("boom")},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			// Rules fit only when a baseRef raises the cap.
+			v := &LLMInferenceServiceValidator{InlineRouteCap: func(_ context.Context, _ string, _ map[string]string, baseRefs []corev1.LocalObjectReference, _ *gwapiv1.HTTPRouteSpec) error {
+				switch {
+				case tt.capErr != nil:
+					return tt.capErr
+				case slices.Equal(baseRefs, raisesCap):
+					return nil
+				}
+				return &InlineRouteRejectedError{Err: errors.New("needs 17 rules")}
+			}}
+			cur := newBaseLLMInferenceServiceV1Alpha2()
+			cur.GenerateName = tt.generateName
+			if tt.marker {
+				cur.Annotations = map[string]string{constants.RenderedSpecValidationAnnotationKey: "true"}
+			}
+			ctx := t.Context()
+			if tt.dryRun {
+				ctx = admission.NewContextWithRequest(ctx, admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{DryRun: ptr.To(true)}})
+			}
+			cur.Spec.Router, cur.Spec.Annotations, cur.Spec.BaseRefs = tt.router, tt.annotations, tt.baseRefs
+			var warnings admission.Warnings
+			var err error
+			if tt.prevRouterForEdit != nil {
+				prev := newBaseLLMInferenceServiceV1Alpha2()
+				prev.GenerateName = tt.generateName
+				prev.Spec.Router, prev.Spec.BaseRefs = tt.prevRouterForEdit, tt.prevBaseRefs
+				warnings, err = v.ValidateUpdate(ctx, prev, cur)
+			} else {
+				warnings, err = v.ValidateCreate(ctx, cur)
+			}
+			switch {
+			case tt.capErr != nil && (err != nil || len(warnings) != 1):
+				t.Fatalf("a cap that cannot be read must admit with one warning, got %v, warnings %q", err, warnings)
+			case tt.wantRejected && (err == nil || !strings.Contains(err.Error(), "needs 17 rules")):
+				t.Fatalf("a route that does not fit must be rejected, got %v", err)
+			case !tt.wantRejected && err != nil:
+				t.Fatalf("want admitted, got %v", err)
+			}
+		})
+	}
+}
+
+func TestInlineRouteChecksShareOneDeadline(t *testing.T) {
+	withRoute := func(baseRefs ...corev1.LocalObjectReference) *LLMInferenceService {
+		svc := newBaseLLMInferenceServiceV1Alpha2()
+		svc.Spec.BaseRefs = baseRefs
+		svc.Spec.Router = &RouterSpec{Route: &GatewayRoutesSpec{HTTP: &HTTPRouteSpec{Spec: &gwapiv1.HTTPRouteSpec{
+			Rules: []gwapiv1.HTTPRouteRule{{Matches: []gwapiv1.HTTPRouteMatch{{Path: &gwapiv1.HTTPPathMatch{Value: ptr.To("/a")}}}}},
+		}}}}
+		return svc
+	}
+	for _, tt := range []struct {
+		name string
+		prev *LLMInferenceService
+	}{
+		{name: "create: cap check and dry-run"},
+		{name: "baseRefs edit: cap check before and after", prev: withRoute(corev1.LocalObjectReference{Name: "a"})},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var deadlines []time.Time
+			record := func(ctx context.Context) {
+				deadline, ok := ctx.Deadline()
+				require.True(t, ok, "an inline route check must not wait past the webhook timeout")
+				deadlines = append(deadlines, deadline)
+			}
+			v := &LLMInferenceServiceValidator{
+				InlineRouteCap: func(ctx context.Context, _ string, _ map[string]string, _ []corev1.LocalObjectReference, _ *gwapiv1.HTTPRouteSpec) error {
+					record(ctx)
+					return nil
+				},
+				InlineRouteDryRun: func(ctx context.Context, _, _ string, _ *gwapiv1.HTTPRouteSpec) error {
+					record(ctx)
+					return nil
+				},
+			}
+			var err error
+			if tt.prev != nil {
+				_, err = v.ValidateUpdate(t.Context(), tt.prev, withRoute(corev1.LocalObjectReference{Name: "b"}))
+			} else {
+				_, err = v.ValidateCreate(t.Context(), withRoute())
+			}
+
+			require.NoError(t, err)
+			require.Len(t, deadlines, 2)
+			require.Equal(t, deadlines[0], deadlines[1], "the checks share one budget")
+			require.LessOrEqual(t, time.Until(deadlines[0]), 5*time.Second, "at most half the 10 s webhook timeout")
 		})
 	}
 }

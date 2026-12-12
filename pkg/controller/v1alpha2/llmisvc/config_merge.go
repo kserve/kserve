@@ -495,10 +495,14 @@ func (r *LLMISVCReconciler) reconcileBaseRefs(ctx context.Context, llmSvc *v1alp
 	// rules and KServe's validating webhook.
 	validationSpec := *result.Config.Spec.DeepCopy()
 	normalizeRawExtensionsToJSON(&validationSpec)
+	// The marker lets the webhook skip the cap check on this dry-run only: the
+	// rules and cap presets add are reported at reconcile, through the routing
+	// condition, not as an invalid rendered config.
 	validationService := &v1alpha2.LLMInferenceService{
 		ObjectMeta: metav1.ObjectMeta{
 			GenerateName: kmeta.ChildName(llmSvc.Name, "-validation-"),
 			Namespace:    llmSvc.GetNamespace(),
+			Annotations:  map[string]string{constants.RenderedSpecValidationAnnotationKey: "true"},
 		},
 		Spec: validationSpec,
 	}
@@ -509,6 +513,7 @@ func (r *LLMISVCReconciler) reconcileBaseRefs(ctx context.Context, llmSvc *v1alp
 		// instead: admission still rejects WVA additions or mutations, and
 		// the rendered spec is validated without changing the stored resource.
 		validationService.ObjectMeta = *llmSvc.ObjectMeta.DeepCopy()
+		metav1.SetMetaDataAnnotation(&validationService.ObjectMeta, constants.RenderedSpecValidationAnnotationKey, "true")
 		err = r.Update(ctx, validationService, client.DryRunAll)
 	} else {
 		err = r.Create(ctx, validationService, client.DryRunAll)
@@ -1499,18 +1504,24 @@ func (e *configNotFoundError) Error() string {
 // namespace or from the SystemNamespace (e.g. 'kserve'), prioritizing the former.
 // This allows for both global default configs and service-specific overrides.
 func (r *LLMISVCReconciler) getConfig(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, name string) (*v1alpha2.LLMInferenceServiceConfig, error) {
+	return lookupConfig(ctx, r.Client, llmSvc.Namespace, name)
+}
+
+// lookupConfig is getConfig for callers without a reconciler, such as the
+// webhook, which must find a config where reconcile does.
+func lookupConfig(ctx context.Context, c client.Reader, namespace, name string) (*v1alpha2.LLMInferenceServiceConfig, error) {
 	cfg := &v1alpha2.LLMInferenceServiceConfig{}
-	if err := r.Get(ctx, client.ObjectKey{Name: name, Namespace: llmSvc.Namespace}, cfg); err != nil {
+	if err := c.Get(ctx, client.ObjectKey{Name: name, Namespace: namespace}, cfg); err != nil {
 		if !apierrors.IsNotFound(err) {
-			return nil, fmt.Errorf("failed to get LLMInferenceServiceConfig %s/%s: %w", llmSvc.Namespace, name, err)
+			return nil, fmt.Errorf("failed to get LLMInferenceServiceConfig %s/%s: %w", namespace, name, err)
 		}
 		cfg = &v1alpha2.LLMInferenceServiceConfig{}
-		if err := r.Get(ctx, client.ObjectKey{Name: name, Namespace: constants.KServeNamespace}, cfg); err != nil {
+		if err := c.Get(ctx, client.ObjectKey{Name: name, Namespace: constants.KServeNamespace}, cfg); err != nil {
 			if apierrors.IsNotFound(err) {
-				return nil, &configNotFoundError{Name: name, Namespaces: []string{llmSvc.Namespace, constants.KServeNamespace}}
+				return nil, &configNotFoundError{Name: name, Namespaces: []string{namespace, constants.KServeNamespace}}
 			}
 			return nil, fmt.Errorf("failed to get LLMInferenceServiceConfig %q from namespaces [%q, %q]: %w",
-				name, llmSvc.Namespace, constants.KServeNamespace, err)
+				name, namespace, constants.KServeNamespace, err)
 		}
 		return cfg, nil
 	}

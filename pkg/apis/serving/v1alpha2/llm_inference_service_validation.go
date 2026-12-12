@@ -19,10 +19,13 @@ package v1alpha2
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/utils/ptr"
@@ -46,7 +49,41 @@ import (
 // LLMInferenceServiceValidator is responsible for validating the LLMInferenceService resource
 // when it is created, updated, or deleted.
 // +kubebuilder:object:generate=false
-type LLMInferenceServiceValidator struct{}
+type LLMInferenceServiceValidator struct {
+	// InlineRouteDryRun, when set, sends the inline route rules to the API
+	// server as dry-run HTTPRoutes so the Gateway API CRD validates them
+	// before the workload rolls. Set by the controller, which has the client.
+	InlineRouteDryRun InlineRouteDryRunFunc
+	// InlineRouteCap, when set, rejects inline rules that cannot fit the
+	// HTTPRoutes the service may use. Set by the controller, which reads the
+	// cluster cap and the presets.
+	InlineRouteCap InlineRouteCapFunc
+}
+
+// InlineRouteCapFunc checks spec against the cap that applies to a service with
+// these annotations and baseRefs. Rules that do not fit are an
+// *InlineRouteRejectedError; any other error means the cap could not be read.
+// +kubebuilder:object:generate=false
+type InlineRouteCapFunc func(ctx context.Context, namespace string, annotations map[string]string, baseRefs []corev1.LocalObjectReference, spec *gwapiv1.HTTPRouteSpec) error
+
+// InlineRouteDryRunFunc dry-runs the rules of an inline route as one or more
+// HTTPRoutes in namespace, named after name, and returns the API server's
+// verdict. It returns nil when the Gateway API is not installed.
+// A rejection of the rules is an *InlineRouteRejectedError; any other error
+// means the rules could not be checked.
+// +kubebuilder:object:generate=false
+type InlineRouteDryRunFunc func(ctx context.Context, namespace, name string, spec *gwapiv1.HTTPRouteSpec) error
+
+// InlineRouteRejectedError is the API server rejecting the inline route
+// rules as an HTTPRoute.
+// +kubebuilder:object:generate=false
+type InlineRouteRejectedError struct {
+	Err error
+}
+
+func (e *InlineRouteRejectedError) Error() string { return e.Err.Error() }
+
+func (e *InlineRouteRejectedError) Unwrap() error { return e.Err }
 
 var _ admission.Validator[*LLMInferenceService] = &LLMInferenceServiceValidator{}
 
@@ -97,11 +134,40 @@ func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMIn
 		l.validateManagedDRAAnnotations(llmSvc),
 		l.validateModelExpress(llmSvc),
 		l.validateLoRAModelRoutingStrategyAnnotation(llmSvc),
+		ValidateHTTPRouteMaxShardsAnnotation(llmSvc.Spec.Annotations, field.NewPath("spec", "annotations")),
+		ValidateInlineRoutePaths(llmSvc.Spec.Router, field.NewPath("spec", "router", "route", "http", "spec")),
+		ValidateInlineRouteSize(llmSvc.Spec.Router, field.NewPath("spec", "router", "route", "http", "spec")),
 		l.validateRouteRuleNamingAnnotation(llmSvc),
 		l.validateDisaggregatedSetAnnotation(llmSvc),
 		l.validateImmutable(prev, llmSvc),
 		confidentialErrs,
 	)
+
+	// Last and only on an otherwise valid spec, as it calls the API server. An
+	// update that leaves the inline route alone has nothing new to check, so a
+	// metadata or workload write does not depend on the HTTPRoute API.
+	var prevSpec *gwapiv1.HTTPRouteSpec
+	var prevAnnotations map[string]string
+	if prev != nil {
+		prevSpec = inlineRouteSpec(prev.Spec.Router)
+		prevAnnotations = prev.Spec.Annotations
+	}
+	checkCtx, cancel := InlineRouteCheckContext(ctx)
+	defer cancel()
+	if len(allErrs) == 0 && !isRenderedSpecDryRun(ctx, llmSvc) &&
+		(InlineRouteCapInputChanged(prevSpec, inlineRouteSpec(llmSvc.Spec.Router), prevAnnotations, llmSvc.Spec.Annotations) ||
+			prev != nil && InlineRouteBaseRefsEditChecked(checkCtx, l.InlineRouteCap, llmSvc.Namespace, inlineRouteSpec(llmSvc.Spec.Router), llmSvc.Spec.Annotations, prev.Spec.BaseRefs, llmSvc.Spec.BaseRefs)) {
+		capWarnings, capErrs := CheckInlineRouteCap(checkCtx, l.InlineRouteCap, llmSvc.Namespace, llmSvc.Spec.Annotations, llmSvc.Spec.BaseRefs,
+			inlineRouteSpec(llmSvc.Spec.Router), field.NewPath("spec", "router", "route", "http", "spec"))
+		warnings = append(warnings, capWarnings...)
+		allErrs = append(allErrs, capErrs...)
+	}
+	if len(allErrs) == 0 && !InlineRouteUnchanged(prevSpec, inlineRouteSpec(llmSvc.Spec.Router)) {
+		dryRunWarnings, dryRunErrs := DryRunInlineRoute(checkCtx, l.InlineRouteDryRun, llmSvc.Namespace, llmSvc.Name, llmSvc.Spec.Router,
+			field.NewPath("spec", "router", "route", "http", "spec"))
+		warnings = append(warnings, dryRunWarnings...)
+		allErrs = append(allErrs, dryRunErrs...)
+	}
 
 	if len(allErrs) == 0 {
 		logger.V(2).Info("LLMInferenceService v1alpha2 is valid", "llmisvc", llmSvc)
@@ -1002,6 +1068,240 @@ func ValidateLoRAModelRoutingStrategyAnnotation(annotations map[string]string, p
 		raw,
 		[]string{constants.LoRAModelRoutingStrategyExact, constants.LoRAModelRoutingStrategyRegex},
 	)}
+}
+
+// ValidateHTTPRouteMaxShardsAnnotation rejects a serving.kserve.io/httproute-max-shards
+// value that is not an integer between 1 and constants.MaxHTTPRouteMaxShards. Shared
+// with the v1alpha1 validator so both API versions reject the same values.
+func ValidateHTTPRouteMaxShardsAnnotation(annotations map[string]string, path *field.Path) field.ErrorList {
+	raw, ok := annotations[constants.HTTPRouteMaxShardsAnnotationKey]
+	if !ok {
+		return nil
+	}
+	if n, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && n >= 1 && n <= constants.MaxHTTPRouteMaxShards {
+		return nil
+	}
+	return field.ErrorList{field.Invalid(
+		path.Key(constants.HTTPRouteMaxShardsAnnotationKey),
+		raw,
+		fmt.Sprintf("must be an integer between 1 and %d", constants.MaxHTTPRouteMaxShards),
+	)}
+}
+
+// inlineRoutePathCharacters is the Gateway API HTTPPathMatch character rule for Exact and PathPrefix values.
+var inlineRoutePathCharacters = regexp.MustCompile(`^(?:[-A-Za-z0-9/._~!$&'()*+,;=:@]|[%][0-9a-fA-F]{2})+$`)
+
+// ValidateInlineRoutePaths checks the Exact and PathPrefix path matches of an inline route against the
+// Gateway API HTTPPathMatch rules. The inline schema drops the nested Gateway API CEL rules so a route
+// larger than one HTTPRoute fits the CEL budget; checking paths here keeps an invalid path failing the
+// apply instead of only the HTTPRoute write. Every other rule is still enforced by the Gateway API CRD
+// through the controller's dry-run. Shared with the v1alpha1 validator.
+func ValidateInlineRoutePaths(router *RouterSpec, path *field.Path) field.ErrorList {
+	if router == nil || router.Route == nil || router.Route.HTTP == nil || router.Route.HTTP.Spec == nil {
+		return nil
+	}
+	return ValidateHTTPRoutePaths(router.Route.HTTP.Spec, path)
+}
+
+// ValidateHTTPRoutePaths checks the Exact and PathPrefix path matches of spec; see ValidateInlineRoutePaths.
+func ValidateHTTPRoutePaths(spec *gwapiv1.HTTPRouteSpec, path *field.Path) field.ErrorList {
+	var allErrs field.ErrorList
+	for i := range spec.Rules {
+		for j := range spec.Rules[i].Matches {
+			m := spec.Rules[i].Matches[j].Path
+			if m == nil || m.Value == nil {
+				continue
+			}
+			t := ptr.Deref(m.Type, gwapiv1.PathMatchPathPrefix)
+			if t != gwapiv1.PathMatchExact && t != gwapiv1.PathMatchPathPrefix {
+				continue
+			}
+			if msg := invalidPathValue(*m.Value); msg != "" {
+				allErrs = append(allErrs, field.Invalid(
+					path.Child("rules").Index(i).Child("matches").Index(j).Child("path", "value"), *m.Value, msg))
+			}
+		}
+	}
+	return allErrs
+}
+
+func invalidPathValue(v string) string {
+	switch {
+	case !strings.HasPrefix(v, "/"):
+		return "must be an absolute path and start with '/'"
+	case strings.Contains(v, "//"):
+		return "must not contain '//'"
+	case strings.Contains(v, "/./"):
+		return "must not contain '/./'"
+	case strings.Contains(v, "/../"):
+		return "must not contain '/../'"
+	case strings.Contains(v, "%2f"), strings.Contains(v, "%2F"):
+		return "must not contain an encoded '/'"
+	case strings.Contains(v, "#"):
+		return "must not contain '#'"
+	case strings.HasSuffix(v, "/.."), strings.HasSuffix(v, "/."):
+		return "must not end with '/..' or '/.'"
+	case !inlineRoutePathCharacters.MatchString(v):
+		return "must only contain valid characters (matching " + inlineRoutePathCharacters.String() + ")"
+	}
+	return ""
+}
+
+// Bounds of an inline route: at most constants.MaxHTTPRouteMaxShards
+// HTTPRoutes of 16 rules and 128 matches each. The rule count is also capped
+// by the CRD schema (rules.maxItems); the match count cannot be expressed
+// there within the CEL budget, so it is checked here.
+const (
+	inlineRouteMaxRules   = constants.MaxHTTPRouteMaxShards * 16
+	inlineRouteMaxMatches = constants.MaxHTTPRouteMaxShards * 128
+	httpRouteRuleMatches  = 64
+)
+
+// ValidateInlineRouteSize rejects an inline route that could never fit in
+// the most HTTPRoutes a service may use: more than 256 rules once rules with
+// more than 64 matches are split, or more than 2048 matches. Shared with the
+// v1alpha1 validator.
+func ValidateInlineRouteSize(router *RouterSpec, path *field.Path) field.ErrorList {
+	if router == nil || router.Route == nil || router.Route.HTTP == nil || router.Route.HTTP.Spec == nil {
+		return nil
+	}
+	return ValidateHTTPRouteSize(router.Route.HTTP.Spec, path)
+}
+
+// ValidateHTTPRouteSize checks spec against the inline route bounds; see ValidateInlineRouteSize.
+func ValidateHTTPRouteSize(spec *gwapiv1.HTTPRouteSpec, path *field.Path) field.ErrorList {
+	rules, matches := 0, 0
+	for i := range spec.Rules {
+		n := max(1, len(spec.Rules[i].Matches))
+		matches += n
+		rules += (n + httpRouteRuleMatches - 1) / httpRouteRuleMatches
+	}
+	var allErrs field.ErrorList
+	if rules > inlineRouteMaxRules {
+		allErrs = append(allErrs, field.TooMany(path.Child("rules"), rules, inlineRouteMaxRules))
+	}
+	if matches > inlineRouteMaxMatches {
+		allErrs = append(allErrs, field.Invalid(path.Child("rules"), matches,
+			fmt.Sprintf("the rules hold %d matches; an inline route may hold at most %d (%d HTTPRoutes of 128)",
+				matches, inlineRouteMaxMatches, constants.MaxHTTPRouteMaxShards)))
+	}
+	return allErrs
+}
+
+func inlineRouteSpec(router *RouterSpec) *gwapiv1.HTTPRouteSpec {
+	if router == nil || router.Route == nil || router.Route.HTTP == nil {
+		return nil
+	}
+	return router.Route.HTTP.Spec
+}
+
+// InlineRouteUnchanged reports whether cur is the inline route an update found
+// stored as prev. Shared with the v1alpha1 validator.
+func InlineRouteUnchanged(prev, cur *gwapiv1.HTTPRouteSpec) bool {
+	return prev != nil && equality.Semantic.DeepEqual(prev, cur)
+}
+
+// InlineRouteCapInputChanged is false on an update that leaves the rules and the
+// cap annotation alone, so a cap lowered under a stored service reports through
+// its status and does not block its unrelated writes. Shared with the v1alpha1
+// validator.
+func InlineRouteCapInputChanged(prev, cur *gwapiv1.HTTPRouteSpec, prevAnnotations, annotations map[string]string) bool {
+	if cur == nil || len(cur.Rules) == 0 {
+		return false
+	}
+	if prev == nil || !equality.Semantic.DeepEqual(prev.Rules, cur.Rules) {
+		return true
+	}
+	return prevAnnotations[constants.HTTPRouteMaxShardsAnnotationKey] != annotations[constants.HTTPRouteMaxShardsAnnotationKey]
+}
+
+// InlineRouteCheckContext bounds the API calls of the cap check and the
+// dry-run together, at half the 10 s webhook timeout, so a slow API server
+// admits with the warning a failed check gives instead of failing the write
+// with a webhook timeout. Shared with the v1alpha1 validator.
+func InlineRouteCheckContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, 5*time.Second)
+}
+
+// isRenderedSpecDryRun reports whether llmSvc is the controller's dry-run of a
+// rendered spec. Its rules and cap come partly from presets, which reconcile
+// reports through the routing condition, so the cap check skips it. It takes
+// the marker and a dry-run request together: the marker alone would let any
+// write skip the cap, and a user's server-side dry-run must get the rejection
+// the real write would.
+func isRenderedSpecDryRun(ctx context.Context, llmSvc *LLMInferenceService) bool {
+	if _, marked := llmSvc.Annotations[constants.RenderedSpecValidationAnnotationKey]; !marked {
+		return false
+	}
+	req, err := admission.RequestFromContext(ctx)
+	return err == nil && ptr.Deref(req.DryRun, false)
+}
+
+// InlineRouteBaseRefsEditChecked reports whether an update that changes only
+// the baseRefs must pass the cap check: when the rules fitted the cap the
+// previous baseRefs gave, so the edit is what makes them stop fitting. A route
+// that did not fit before, as under a cap lowered out of band, keeps reporting
+// through its status, and an unrelated preset swap is admitted. Shared with the
+// v1alpha1 validator.
+func InlineRouteBaseRefsEditChecked(ctx context.Context, check InlineRouteCapFunc, namespace string, spec *gwapiv1.HTTPRouteSpec, annotations map[string]string, prevBaseRefs, baseRefs []corev1.LocalObjectReference) bool {
+	if spec == nil || len(spec.Rules) == 0 || equality.Semantic.DeepEqual(prevBaseRefs, baseRefs) {
+		return false
+	}
+	_, errs := CheckInlineRouteCap(ctx, check, namespace, annotations, prevBaseRefs, spec, field.NewPath("spec"))
+	return len(errs) == 0
+}
+
+// CheckInlineRouteCap runs check on spec. Rules that do not fit become a field
+// error. A cap that could not be read admits with a warning, as reconcile
+// checks the cap again before it writes anything. Shared with the v1alpha1
+// validator.
+func CheckInlineRouteCap(ctx context.Context, check InlineRouteCapFunc, namespace string, annotations map[string]string, baseRefs []corev1.LocalObjectReference, spec *gwapiv1.HTTPRouteSpec, path *field.Path) (admission.Warnings, field.ErrorList) {
+	if check == nil {
+		return nil, nil
+	}
+	err := check(ctx, namespace, annotations, baseRefs, spec)
+	if err == nil {
+		return nil, nil
+	}
+	var rejected *InlineRouteRejectedError
+	if errors.As(err, &rejected) {
+		return nil, field.ErrorList{field.Invalid(path.Child("rules"), field.OmitValueType{}, rejected.Error())}
+	}
+	log.FromContext(ctx).Error(err, "could not read the inline route cap", "namespace", namespace)
+	return admission.Warnings{"could not check the inline route against the HTTPRoute cap; the controller checks it before it writes an HTTPRoute"}, nil
+}
+
+// DryRunInlineRoute runs dryRun on the inline route of router, when both are
+// set and the route has rules. A rejection of the rules becomes a field
+// error. Any other failure means the rules could not be checked; the write is
+// admitted with a warning, as the controller dry-runs every shard before it
+// writes one, so a bad rule still cannot reach an HTTPRoute, and an HTTPRoute
+// API problem does not stop unrelated writes or the workload reconcile.
+// Shared with the v1alpha1 validator.
+func DryRunInlineRoute(ctx context.Context, dryRun InlineRouteDryRunFunc, namespace, name string, router *RouterSpec, path *field.Path) (admission.Warnings, field.ErrorList) {
+	if router == nil || router.Route == nil || router.Route.HTTP == nil {
+		return nil, nil
+	}
+	return DryRunInlineRouteSpec(ctx, dryRun, namespace, name, router.Route.HTTP.Spec, path)
+}
+
+// DryRunInlineRouteSpec is DryRunInlineRoute for the inline HTTPRoute spec
+// itself, for API versions whose RouterSpec differs.
+func DryRunInlineRouteSpec(ctx context.Context, dryRun InlineRouteDryRunFunc, namespace, name string, spec *gwapiv1.HTTPRouteSpec, path *field.Path) (admission.Warnings, field.ErrorList) {
+	if dryRun == nil || spec == nil || len(spec.Rules) == 0 {
+		return nil, nil
+	}
+	err := dryRun(ctx, namespace, name, spec)
+	if err == nil {
+		return nil, nil
+	}
+	var rejected *InlineRouteRejectedError
+	if errors.As(err, &rejected) {
+		return nil, field.ErrorList{field.Invalid(path.Child("rules"), "<inline route rules>",
+			"rejected as an HTTPRoute by the Gateway API CRD: "+rejected.Error())}
+	}
+	log.FromContext(ctx).Error(err, "could not dry-run the inline route rules", "namespace", namespace, "name", name)
+	return admission.Warnings{"could not validate the inline route rules; the controller checks them before it writes an HTTPRoute"}, nil
 }
 
 // ValidateRouteRuleNamingAnnotation is exported for the v1alpha1 validator.
