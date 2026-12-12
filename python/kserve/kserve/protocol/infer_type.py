@@ -110,6 +110,16 @@ def deserialize_bytes_tensor(encoded_tensor: bytes) -> np.ndarray:
     return np.array(strs, dtype=np.object_)
 
 
+def _flatten_tensor_data(data: List) -> List:
+    """Flatten tensor data to one dimension in row-major order.
+
+    REST JSON may carry tensor data as nested lists, gRPC contents must be flat.
+    """
+    if not data or not isinstance(data[0], list):
+        return data
+    return [val for row in data for val in _flatten_tensor_data(row)]
+
+
 class InferInput:
     _name: str
     _shape: List[int]
@@ -820,7 +830,7 @@ class InferRequest:
                 if data_key is not None:
                     infer_input._data = [
                         bytes(val, "utf-8") if isinstance(val, str) else val
-                        for val in infer_input.data
+                        for val in _flatten_tensor_data(infer_input.data)
                     ]  # str to byte conversion for grpc proto
                     infer_input_dict["contents"][data_key] = infer_input.data
                 else:
@@ -1450,7 +1460,7 @@ class InferResponse:
                 if data_key is not None:
                     infer_output._data = [
                         bytes(val, "utf-8") if isinstance(val, str) else val
-                        for val in infer_output.data
+                        for val in _flatten_tensor_data(infer_output.data)
                     ]  # str to byte conversion for grpc proto
                     infer_output_dict["contents"][data_key] = infer_output.data
                 else:
