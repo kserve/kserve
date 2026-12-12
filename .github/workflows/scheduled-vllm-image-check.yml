@@ -1,0 +1,68 @@
+name: Weekly vLLM image check
+
+# External images are pinned rather than retagged on release (#6712), so the
+# pinned vLLM version goes stale unless someone bumps it. This opens one
+# tracking issue when a newer stable vllm/vllm-openai tag is published, and
+# comments on it when a later one follows.
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check for a newer vLLM image
+    # Forks get the schedule too; only upstream should open issues on its own.
+    if: github.repository == 'kserve/kserve' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Compare pinned and latest tags
+        id: check
+        run: ./hack/check-vllm-image-update.sh
+
+      - name: Open or update the tracking issue
+        if: steps.check.outputs.update_available == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PINNED: ${{ steps.check.outputs.pinned }}
+          LATEST: ${{ steps.check.outputs.latest }}
+        run: |
+          title_prefix="New vLLM image available"
+          body="A newer stable \`vllm/vllm-openai\` image is available: \`${LATEST}\` (pinned: \`${PINNED}\`).
+
+          Bump it in \`config/runtimes/kustomization.yaml\` and \`charts/kserve-runtime-configs/values.yaml\`, then run \`make precommit\`.
+
+          Opened by the [${GITHUB_WORKFLOW}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}) workflow."
+
+          title="${title_prefix}: ${LATEST}"
+
+          # The open tracking issue, if any. Its title always names the newest tag reported.
+          # A failed lookup fails the step, so it is never mistaken for "no issue".
+          lookup=$(gh issue list --repo "${GITHUB_REPOSITORY}" --state open \
+            --search "in:title \"${title_prefix}\"" --json number,title \
+            --jq "[.[] | select(.title | startswith(\"${title_prefix}\"))][0] | select(.) | \"\(.number) \(.title)\"")
+          existing="${lookup%% *}"
+          existing_title="${lookup#* }"
+
+          if [[ -z "${existing}" ]]; then
+            gh issue create --repo "${GITHUB_REPOSITORY}" --title "${title}" --body "${body}"
+          elif [[ "${existing_title}" != "${title}" ]]; then
+            # Comment first: the title marks the release as reported, so it changes last.
+            gh issue comment "${existing}" --repo "${GITHUB_REPOSITORY}" --body "${body}"
+            gh issue edit "${existing}" --repo "${GITHUB_REPOSITORY}" --title "${title}"
+          else
+            echo "Issue #${existing} already reports ${LATEST}."
+          fi
