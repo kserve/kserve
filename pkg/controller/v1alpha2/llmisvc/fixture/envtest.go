@@ -36,6 +36,7 @@ import (
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/constants"
+	"github.com/kserve/kserve/pkg/controller/manageropts"
 	"github.com/kserve/kserve/pkg/controller/v1alpha2/llmisvc"
 	pkgtest "github.com/kserve/kserve/pkg/testing"
 	llmisvcwebhook "github.com/kserve/kserve/pkg/webhook/admission/llminferenceservice"
@@ -98,10 +99,15 @@ func SetupTestEnv(ctx context.Context) *pkgtest.Client {
 	envTest := pkgtest.NewEnvTest(append([]pkgtest.Option{webhookManifests}, additionalEnvTestOptions()...)...).
 		WithWebhooks(SetupWebhooks).
 		WithControllers(llmCtrlFunc, llmConfigCtrlFunc).
-		// Reconcile with the production worker count, so the suite catches reconciles of
-		// different objects interfering with each other.
-		WithManagerOptions(func(opts *ctrl.Options) {
+		WithManagerOptions(func(opts *ctrl.Options, cfg *rest.Config) {
+			clientOpts, err := llmisvc.NewClientOptions(cfg)
+			gomega.Expect(err).NotTo(gomega.HaveOccurred())
+			opts.Client = clientOpts
+			// Reconcile with the production worker count, so the suite catches reconciles of
+			// different objects interfering with each other.
 			opts.Controller.MaxConcurrentReconciles = llmisvc.DefaultMaxConcurrentReconciles
+			opts.Cache.ReaderFailOnMissingInformer = true
+			gomega.Expect(manageropts.Apply(opts, llmisvc.PlatformOptions(cfg)...)).To(gomega.Succeed())
 		}).
 		// The suite manager/webhook must outlive BeforeSuite node context.
 		Start(context.Background()) //nolint:contextcheck // intentional: manager context must not be tied to BeforeSuite

@@ -30,6 +30,26 @@ For this guide you also need:
 - Optional: Envoy-based [Gateway API](https://gateway-api.sigs.k8s.io/) and AIGatewayRoute for the AI gateway
 - Optional: Prometheus + Grafana for metrics
 
+### EPP memory and request body limits
+
+The default scheduler preset sets the EPP's `GOMEMLIMIT` environment variable to 90% of its own `limits.memory`, leaving 10% for memory the Go runtime does not track. The preset uses a `16Gi` limit, which renders `GOMEMLIMIT=15461882266` bytes. If you override the scheduler memory limit, `GOMEMLIMIT` follows 90% of the new limit. If you set `GOMEMLIMIT` yourself in `spec.router.scheduler.template`, your value wins. Use Go runtime syntax such as `8GiB` or a byte count.
+
+Omitting `GOMEMLIMIT` from a custom `spec.router.scheduler.template` does not disable it: the template is merged with the preset, so the inherited value remains. To disable the soft limit, explicitly set `GOMEMLIMIT` to Go's default, `9223372036854775807` bytes.
+
+KServe can also cap the EPP request body size cluster-wide. Edit the `ingress` object in the `inferenceservice-config` ConfigMap and add:
+
+```json
+"llmInferenceServiceEPPMaxRequestBodySize": "64MiB"
+```
+
+The value must be a non-negative whole-byte Kubernetes quantity, optionally with a trailing `B`. For example, `64Mi` and `64MiB` mean 67,108,864 bytes, while `64M` and `64MB` mean 64,000,000 bytes. Plain `16` means 16 bytes. `0` disables the per-request cap. Negative, fractional, and invalid-unit values are rejected when KServe loads the ConfigMap. When the key is absent, KServe renders `--max-request-body-size=0`, which preserves the previous no-limit behavior.
+
+This setting affects schedulers rendered from this release's default scheduler preset. Services pinned to an older preset, using a custom `spec.router.scheduler.template.command`, or using `pool.ref` do not inherit it.
+
+An invalid value fails ConfigMap loading, so KServe stops reconciling every `LLMInferenceService`.
+
+llm-d-router v1.1.0 rejects a body limit above `request-body-memory-limit`, which defaults to `GOMEMLIMIT/16`. With the default 16Gi scheduler memory limit, that bound is about 921MiB. Choose a body limit that is valid for the smallest scheduler memory limit in the cluster.
+
 ---
 
 ## 1. Create namespace
@@ -199,7 +219,7 @@ kubectl apply -f llmisvc_config_prefix_cache.yaml -n kserve-lab
 
 This creates `llmisvc-prefix-caching`. It adds:
 
-- vLLM args: `--prefix-caching-hash-algo sha256_cbor`, `--block-size 64`, `--kv-events-config` (ZMQ to EPP)
+- vLLM args: `--prefix-caching-hash-algo sha256_cbor`, `--block-size 64`, `--kv-events-config` (per-pod ZMQ discovery)
 - Router scheduler with `token-producer`, `precise-prefix-cache-producer`, `prefix-cache-scorer`, `queue-scorer`, `kv-cache-utilization-scorer`, and `active-request-scorer`
 - Standalone tokenizer deployment (auto-deployed from `token-producer` plugin presence)
 - Scheduler needs `hf-token` secret for tokenizer download (already created above)
@@ -301,7 +321,7 @@ This can roll the affected workloads, so plan the change accordingly. Updating
 presets in place, rather than using release-versioned names, can also trigger
 rollouts for services referencing them.
 
-The default tokenizer preset pins vLLM v0.23.0, whose `vllm launch render` path
+The default tokenizer preset pins vLLM v0.31.0, whose `vllm launch render` path
 does not initialize tracing or emit render-request spans. Tokenizer span export
 requires an image containing the
 [renderer tracing fix](https://github.com/vllm-project/vllm/pull/61683);
@@ -372,4 +392,4 @@ kubectl apply -k docs/samples/llmisvc/e2e-gpt-oss/ -n kserve-lab
 - **GPU resource**: Inference YAMLs use `nvidia.com/gpu`. Replace with your GPU resource name if different (e.g. MIG `nvidia.com/mig-3g.40gb`).
 - **Storage class**: If your cluster does not have `local-path`, change `storageClassName` in the PVC or create a matching PV.
 
-For more on llm-d and monitoring, see [llm-d Observability and Monitoring](https://github.com/llm-d/llm-d/blob/main/docs/monitoring/README.md).
+For more on llm-d and monitoring, see [llm-d Observability and Monitoring](https://github.com/llm-d/llm-d/blob/main/docs/operations/observability/README.md).
