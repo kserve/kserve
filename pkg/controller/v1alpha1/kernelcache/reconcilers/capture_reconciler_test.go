@@ -250,7 +250,7 @@ func TestReopenProducerGoneCaptureClearsStaleState(t *testing.T) {
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).
 		WithObjects(capture).WithStatusSubresource(capture).Build()
 
-	reopened, err := reopenProducerGoneCapture(t.Context(), k8sClient, k8sClient, client.ObjectKeyFromObject(capture))
+	reopened, err := prepareCaptureForPod(t.Context(), k8sClient, k8sClient, capture, &corev1.Pod{})
 	require.NoError(t, err)
 	require.NotNil(t, reopened)
 	require.Equal(t, v1alpha1.KernelCacheCapturePhasePending, reopened.Status.Phase)
@@ -264,6 +264,41 @@ func TestReopenProducerGoneCaptureClearsStaleState(t *testing.T) {
 	condition := meta.FindStatusCondition(reopened.Status.Conditions, kernelCacheCaptureReadyConditionType)
 	require.NotNil(t, condition)
 	require.Equal(t, kernelCacheCaptureReasonRetryingProducerGone, condition.Reason)
+}
+
+func TestSelectedCapturePreservesFinalReportDuringRecovery(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
+	capture := &v1alpha1.KernelCacheCapture{
+		ObjectMeta: metav1.ObjectMeta{Name: "capture", Namespace: "team", UID: "capture-uid"},
+		Status: v1alpha1.KernelCacheCaptureStatus{
+			Phase:         v1alpha1.KernelCacheCapturePhaseCapturing,
+			ActiveSession: &v1alpha1.KernelCacheCaptureSession{ID: "old-session", PodName: "old-pod"},
+			RuntimeResult: map[string]string{
+				runtimeResultStateKey:            runtimeResultCapturingState,
+				runtimeResultCaptureSessionIDKey: "old-session",
+				runtimeResultSourcePodNameKey:    "old-pod",
+			},
+		},
+	}
+	conflicted := false
+	k8sClient := newCaptureClientWithStatusConflict(scheme, capture, func(ctx context.Context, c client.Client, current *v1alpha1.KernelCacheCapture) error {
+		conflicted = true
+		current.Status.RuntimeResult[runtimeResultStateKey] = runtimeResultUnchangedState
+		return c.Status().Update(ctx, current)
+	})
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name:        "replacement-pod",
+		Annotations: map[string]string{constants.KernelCacheCaptureAnnotationKey: capture.Name},
+	}}
+
+	prepared, err := prepareCaptureForPod(t.Context(), k8sClient, k8sClient, capture, pod)
+	require.NoError(t, err)
+	require.True(t, conflicted)
+	require.NotNil(t, prepared)
+	require.Equal(t, capture.Status.ActiveSession, prepared.Status.ActiveSession)
+	require.Equal(t, runtimeResultUnchangedState, prepared.Status.RuntimeResult[runtimeResultStateKey])
 }
 
 func TestKernelCacheCaptureReconcilerDoesNotCreateDefaultCapture(t *testing.T) {

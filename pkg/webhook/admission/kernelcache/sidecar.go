@@ -30,8 +30,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/uuid"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -83,13 +81,14 @@ func (m *PodMutator) injectMCVSidecar(ctx context.Context, pod *corev1.Pod, cfg 
 	if err != nil {
 		return err
 	}
-	if capture == nil {
+	selected := capture != nil
+	if !selected {
 		capture, err = captureForSidecar(ctx, reader, pod.Namespace, workload, revisionID)
 		if err != nil {
 			return err
 		}
 	}
-	if skipSidecarForTerminalCapture(capture) {
+	if skipSidecarForTerminalCapture(capture, selected) {
 		return nil
 	}
 	if capture != nil {
@@ -172,7 +171,7 @@ func (m *PodMutator) injectMCVSidecar(ctx context.Context, pod *corev1.Pod, cfg 
 	updatedConfig.CaptureName = captureName
 	updatedConfig.CaptureNamespace = pod.Namespace
 	updatedConfig.CaptureSessionID = captureID
-	manifests, err := getSidecarManifestsWithConfigs(updatedConfig, readinessConfig, runtimeInfo)
+	manifests, err := getSidecarManifestsWithConfigs(updatedConfig, readinessConfig, runtimeInfo, selected)
 	if err != nil {
 		return err
 	}
@@ -212,7 +211,7 @@ func (m *PodMutator) injectMCVSidecar(ctx context.Context, pod *corev1.Pod, cfg 
 	return nil
 }
 
-func skipSidecarForTerminalCapture(capture *v1alpha1.KernelCacheCapture) bool {
+func skipSidecarForTerminalCapture(capture *v1alpha1.KernelCacheCapture, selected bool) bool {
 	if capture == nil {
 		return false
 	}
@@ -221,14 +220,8 @@ func skipSidecarForTerminalCapture(capture *v1alpha1.KernelCacheCapture) bool {
 		v1alpha1.KernelCacheCapturePhaseUnchanged:
 		return true
 	case v1alpha1.KernelCacheCapturePhaseFailed:
-		if capture.Labels[constants.KernelCacheCaptureGeneratedLabelKey] != "true" {
-			return true
-		}
-		if capture.Status.Artifact != nil || capture.Status.KernelCacheRef != nil {
-			return true
-		}
-		condition := meta.FindStatusCondition(capture.Status.Conditions, kernelcacheutil.KernelCacheCaptureReadyConditionType)
-		return condition == nil || condition.Status != metav1.ConditionFalse || condition.Reason != kernelcacheutil.KernelCacheCaptureReasonProducerGone
+		return (!selected && capture.Labels[constants.KernelCacheCaptureGeneratedLabelKey] != "true") ||
+			!kernelcacheutil.IsRetryableProducerGoneCapture(capture)
 	default:
 		return false
 	}
@@ -255,7 +248,7 @@ func captureForSidecar(
 	return nil, nil
 }
 
-func getSidecarManifestsWithConfigs(cfg *v1beta1.KernelCacheConfig, readiness captureconfig.ReadinessConfig, runtimeInfo captureconfig.RuntimeInfo) (corev1.PodSpec, error) {
+func getSidecarManifestsWithConfigs(cfg *v1beta1.KernelCacheConfig, readiness captureconfig.ReadinessConfig, runtimeInfo captureconfig.RuntimeInfo, waitForClaim bool) (corev1.PodSpec, error) {
 	captureValue, err := captureconfig.MarshalCaptureConfig(captureconfig.CaptureConfig{
 		Version:     captureconfig.CurrentVersion,
 		CacheDir:    "/workspace/cache/0",
@@ -265,7 +258,8 @@ func getSidecarManifestsWithConfigs(cfg *v1beta1.KernelCacheConfig, readiness ca
 			Namespace: cfg.CaptureNamespace,
 			SessionID: cfg.CaptureSessionID,
 		},
-		CachePaths: cfg.CachePaths,
+		CachePaths:   cfg.CachePaths,
+		WaitForClaim: waitForClaim,
 	})
 	if err != nil {
 		return corev1.PodSpec{}, err

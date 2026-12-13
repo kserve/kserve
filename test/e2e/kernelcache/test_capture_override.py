@@ -17,10 +17,9 @@
 Each test creates its own namespace, KCC, and ISVC. The initial-selection and
 ReplicaSet-rollout cases can run separately or in either order.
 
-Pods remain unscheduled so capture cannot finish before the rollout. This tests
-the real ISVC, Deployment, ReplicaSet, admission, and capture controllers without
-requiring GPU hardware, image pulls, or registry access. It does not test the
-runtime capture or artifact publishing flow.
+Pods remain unscheduled. The rollout test simulates their capture reports to
+exercise the real admission and capture controllers without running MCV,
+pulling images, or publishing artifacts.
 """
 
 import json
@@ -69,14 +68,20 @@ def capture_namespace(kserve_client):
 def _wait_for_resource(list_resources, predicate, description, **kwargs):
     """List, then watch from that version so resource creation cannot be missed."""
     resources = list_resources(**kwargs)
-    for resource in resources.items:
+    if isinstance(resources, dict):
+        items = resources["items"]
+        resource_version = resources["metadata"]["resourceVersion"]
+    else:
+        items = resources.items
+        resource_version = resources.metadata.resource_version
+    for resource in items:
         if predicate(resource):
             return resource
     watcher = watch.Watch()
     try:
         for event in watcher.stream(
             list_resources,
-            resource_version=resources.metadata.resource_version,
+            resource_version=resource_version,
             timeout_seconds=POD_WAIT_TIMEOUT,
             **kwargs,
         ):
@@ -120,17 +125,62 @@ def _assert_pod_uses_capture(pod, capture):
     return config
 
 
-def _wait_for_reporter_secret(kserve_client, pod, previous_uid=None):
+def _wait_for_reporter_secret(kserve_client, pod):
     """Wait for the capture controller's observable result after Pod admission."""
     reporter_name = pod.metadata.annotations[REPORTER_ANNOTATION]
     return _wait_for_resource(
         kserve_client.core_api.list_namespaced_secret,
-        lambda secret: secret.metadata.deletion_timestamp is None
-        and secret.metadata.uid != previous_uid,
+        lambda secret: secret.metadata.deletion_timestamp is None,
         f"the reporter Secret for {pod.metadata.name}",
         namespace=pod.metadata.namespace,
         field_selector=f"metadata.name={reporter_name}",
     )
+
+
+def _wait_for_capture_status(api, capture, predicate, description):
+    metadata = capture["metadata"]
+    return _wait_for_resource(
+        api.list_namespaced_custom_object,
+        lambda current: current["metadata"]["uid"] == metadata["uid"]
+        and predicate(current.get("status", {})),
+        description,
+        group=constants.KSERVE_GROUP,
+        version=constants.KSERVE_V1ALPHA1_VERSION,
+        namespace=metadata["namespace"],
+        plural=CAPTURE_PLURAL,
+        field_selector=f"metadata.name={metadata['name']}",
+    )
+
+
+def _report_waiting_for_workload(api, capture, pod, config):
+    """Simulate the first MCV report; only the controller sets activeSession."""
+    session_id = config["capture"]["sessionID"]
+    api.patch_namespaced_custom_object_status(
+        constants.KSERVE_GROUP,
+        constants.KSERVE_V1ALPHA1_VERSION,
+        capture["metadata"]["namespace"],
+        CAPTURE_PLURAL,
+        capture["metadata"]["name"],
+        {
+            "status": {
+                "runtimeResult": {
+                    "state": "WaitingForWorkload",
+                    "sourcePodName": pod.metadata.name,
+                    "captureSessionID": session_id,
+                }
+            }
+        },
+    )
+
+    def claimed(status):
+        active = status.get("activeSession") or {}
+        return (
+            status.get("phase") == "WaitingForWorkload"
+            and active.get("podName") == pod.metadata.name
+            and active.get("id") == session_id
+        )
+
+    _wait_for_capture_status(api, capture, claimed, f"{pod.metadata.name}'s session")
 
 
 def _assert_only_referenced_capture(api, capture):
@@ -299,19 +349,10 @@ def test_capture_override_uses_referenced_capture(kserve_client, capture_namespa
 
 @pytest.mark.kernelcache
 def test_capture_override_reused_across_replicasets(kserve_client, capture_namespace):
-    """Test that a new ReplicaSet reuses the ISVC's selected KCC.
-
-    The test:
-    1. Creates its own user-owned KCC and annotated ISVC.
-    2. Records the first Pod's ReplicaSet and selected KCC.
-    3. Updates a predictor-template annotation to create a new ReplicaSet.
-    4. Verifies the new Pod and capture controller still use the original KCC.
-    5. Verifies no additional KCC was created during the rollout.
-    """
+    """The replacement Pod takes over the same KCC after its producer is gone."""
     namespace = capture_namespace
     service_name = "capture-override-rollout"
     capture_name = "user-created-capture"
-    core_api = kserve_client.core_api
     api = kserve_client.api_instance
     apps_api = kserve_client.app_api
 
@@ -330,12 +371,9 @@ def test_capture_override_reused_across_replicasets(kserve_client, capture_names
     reporter_name = first_pod.metadata.annotations[REPORTER_ANNOTATION]
     reporter = _wait_for_reporter_secret(kserve_client, first_pod)
     assert _controller_owner(reporter, "KernelCacheCapture").uid == capture_uid
-    # Remove this test's reporter Secret before creating the new Pod. Its
-    # recreation lets us observe capture-controller work for the new revision;
-    # checking MCV configuration alone would only exercise Pod admission.
-    core_api.delete_namespaced_secret(reporter_name, namespace)
-    # Change only a predictor-template annotation: Kubernetes must create a new
-    # ReplicaSet while the model and selected KCC stay the same.
+    _report_waiting_for_workload(api, capture, first_pod, first_config)
+
+    # Allow the old Pod to be removed even though neither revision can become Ready.
     api.patch_namespaced_custom_object(
         constants.KSERVE_GROUP,
         constants.KSERVE_V1BETA1_VERSION,
@@ -344,7 +382,13 @@ def test_capture_override_reused_across_replicasets(kserve_client, capture_names
         service_name,
         {
             "spec": {
-                "predictor": {"annotations": {"kernelcache.kserve.io/rollout": "2"}}
+                "predictor": {
+                    "annotations": {"kernelcache.kserve.io/rollout": "2"},
+                    "deploymentStrategy": {
+                        "type": "RollingUpdate",
+                        "rollingUpdate": {"maxSurge": 0, "maxUnavailable": 1},
+                    },
+                }
             }
         },
     )
@@ -370,12 +414,18 @@ def test_capture_override_reused_across_replicasets(kserve_client, capture_names
     ), "The new ReplicaSet belongs to a different Deployment"
     assert second_config["capture"]["sessionID"] != first_config["capture"]["sessionID"]
     assert second_pod.metadata.annotations[REPORTER_ANNOTATION] == reporter_name
-    new_reporter = _wait_for_reporter_secret(
-        kserve_client, second_pod, previous_uid=reporter.metadata.uid
+
+    # A shared Secret cannot identify which Pod was reconciled. Only a
+    # replacement Pod can cause the controller to release the old session.
+    _wait_for_capture_status(
+        api,
+        capture,
+        lambda status: status.get("phase") == "Pending"
+        and not status.get("activeSession")
+        and not status.get("runtimeResult"),
+        "the replacement Pod to reopen the selected capture",
     )
-    assert _controller_owner(new_reporter, "KernelCacheCapture").uid == capture_uid, (
-        "The new Pod's reporter Secret is not owned by the original KCC"
-    )
+    _report_waiting_for_workload(api, capture, second_pod, second_config)
 
     # Reuse means the original name and UID survive, with no per-revision KCCs.
     _assert_only_referenced_capture(api, capture)

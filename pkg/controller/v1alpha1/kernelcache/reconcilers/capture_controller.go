@@ -162,18 +162,9 @@ func (r *KernelCacheCaptureControllerReconciler) Reconcile(ctx context.Context, 
 		if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: ns, Name: captureConfig.Capture.Name}, capture); err != nil {
 			return ctrl.Result{}, err
 		}
-		if isTerminalCapture(capture) {
-			if !isReopenableProducerGoneCapture(capture) {
-				return ctrl.Result{}, nil
-			}
-			reopened, reopenErr := reopenProducerGoneCapture(ctx, r.Client, r.Reader, client.ObjectKeyFromObject(capture))
-			if reopenErr != nil {
-				return ctrl.Result{}, reopenErr
-			}
-			if reopened == nil {
-				return ctrl.Result{}, nil
-			}
-			capture = reopened
+		capture, err = prepareCaptureForPod(ctx, r.Client, r.Reader, capture, capturePod)
+		if err != nil || capture == nil {
+			return ctrl.Result{}, err
 		}
 		// Reporter credentials use TokenRequest even when registry publishing
 		// authentication is disabled. Ensure the static binding exists before

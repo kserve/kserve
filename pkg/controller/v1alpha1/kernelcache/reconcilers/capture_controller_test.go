@@ -227,10 +227,17 @@ func TestCaptureControllerCreatesDeterministicCaptureAndReporterIdentity(t *test
 
 func TestCaptureControllerCaptureOverride(t *testing.T) {
 	const annotation = "serving.kserve.io/kernelcache-capture"
+	oldClaim := map[string]string{
+		runtimeResultStateKey:            runtimeResultWaitingForWorkloadState,
+		runtimeResultCaptureSessionIDKey: "old-session",
+		runtimeResultSourcePodNameKey:    "old-pod",
+	}
+	active := &v1alpha1.KernelCacheCaptureSession{ID: "old-session", PodName: "old-pod"}
 	for _, tc := range []struct {
-		name    string
-		mutate  func(*appsv1.ReplicaSet, *corev1.Pod)
-		missing bool
+		name           string
+		mutate         func(*appsv1.ReplicaSet, *corev1.Pod)
+		missing        bool
+		previousStatus *v1alpha1.KernelCacheCaptureStatus
 	}{
 		{name: "uses user capture without adopting it"},
 		{name: "reuses referenced capture for a new ReplicaSet and Pod", mutate: func(rs *appsv1.ReplicaSet, pod *corev1.Pod) {
@@ -243,6 +250,24 @@ func TestCaptureControllerCaptureOverride(t *testing.T) {
 			pod.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(rs, appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))}
 		}},
 		{name: "missing capture does not generate a replacement", missing: true},
+		{name: "reopens after the active producer is deleted", previousStatus: &v1alpha1.KernelCacheCaptureStatus{
+			Phase:         v1alpha1.KernelCacheCapturePhaseWaitingForWorkload,
+			ActiveSession: active,
+			RuntimeResult: oldClaim,
+		}},
+		{name: "releases an unprocessed claim after its producer is gone", previousStatus: &v1alpha1.KernelCacheCaptureStatus{
+			RuntimeResult: oldClaim,
+		}},
+		{name: "retries a capture already marked ProducerGone", previousStatus: &v1alpha1.KernelCacheCaptureStatus{
+			Phase:         v1alpha1.KernelCacheCapturePhaseFailed,
+			ActiveSession: active,
+			RuntimeResult: oldClaim,
+			Conditions: []metav1.Condition{{
+				Type:   kernelCacheCaptureReadyConditionType,
+				Status: metav1.ConditionFalse,
+				Reason: kernelCacheCaptureReasonProducerGone,
+			}},
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			scheme := runtime.NewScheme()
@@ -293,6 +318,14 @@ func TestCaptureControllerCaptureOverride(t *testing.T) {
 				&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: constants.InferenceServiceConfigMapName, Namespace: constants.KServeNamespace}, Data: map[string]string{"kernelcache": `{"enabled":true}`}},
 				isvc, deployment, rs, pod,
 			}
+			var oldPod *corev1.Pod
+			if tc.previousStatus != nil {
+				capture.Status = *tc.previousStatus.DeepCopy()
+				if capture.Status.Phase == v1alpha1.KernelCacheCapturePhaseWaitingForWorkload {
+					oldPod = &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: active.PodName, Namespace: capture.Namespace}}
+					objects = append(objects, oldPod)
+				}
+			}
 			if !tc.missing {
 				objects = append(objects, capture)
 			}
@@ -319,9 +352,21 @@ func TestCaptureControllerCaptureOverride(t *testing.T) {
 				require.ErrorContains(t, err, capture.Name)
 			} else {
 				require.NoError(t, err)
-				// Reconciliation is idempotent and never adopts or rewrites the user resource.
+				if oldPod != nil {
+					current := &v1alpha1.KernelCacheCapture{}
+					require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(capture), current))
+					require.Equal(t, original, current, "a live producer must keep its session")
+					require.NoError(t, k8sClient.Delete(t.Context(), oldPod))
+				}
 				_, err = reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pod)})
 				require.NoError(t, err)
+				if tc.previousStatus != nil {
+					current := &v1alpha1.KernelCacheCapture{}
+					require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(capture), current))
+					require.Equal(t, v1alpha1.KernelCacheCapturePhasePending, current.Status.Phase)
+					require.Nil(t, current.Status.ActiveSession)
+					require.Nil(t, current.Status.RuntimeResult)
+				}
 				role := &rbacv1.Role{}
 				require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKey{Namespace: "team", Name: reporter.RoleName(capture.Name)}, role))
 				require.Equal(t, []string{capture.Name}, role.Rules[1].ResourceNames)
@@ -333,7 +378,23 @@ func TestCaptureControllerCaptureOverride(t *testing.T) {
 			if !tc.missing {
 				updated := &v1alpha1.KernelCacheCapture{}
 				require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(capture), updated))
+				if tc.previousStatus != nil {
+					original.Status = updated.Status
+					original.ResourceVersion = updated.ResourceVersion
+				}
 				require.Equal(t, original, updated)
+				if tc.previousStatus != nil {
+					updated.Status.RuntimeResult = map[string]string{
+						runtimeResultStateKey:            runtimeResultWaitingForWorkloadState,
+						runtimeResultCaptureSessionIDKey: "session-id",
+						runtimeResultSourcePodNameKey:    pod.Name,
+					}
+					require.NoError(t, k8sClient.Status().Update(t.Context(), updated))
+					statusReconciler := &KernelCacheCaptureReconciler{Client: k8sClient, Reader: k8sClient}
+					current, err := statusReconciler.reconcileRuntimeResult(t.Context(), updated)
+					require.NoError(t, err)
+					require.Equal(t, &v1alpha1.KernelCacheCaptureSession{ID: "session-id", PodName: pod.Name}, current.Status.ActiveSession)
+				}
 			}
 			generated := &v1alpha1.KernelCacheCapture{}
 			generatedName := constants.KernelCacheCaptureRevisionName(isvc.Name, pod.Labels[appsv1.DefaultDeploymentUniqueLabelKey])

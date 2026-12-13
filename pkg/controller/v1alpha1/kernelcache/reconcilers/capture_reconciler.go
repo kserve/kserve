@@ -226,14 +226,14 @@ func (r *KernelCacheCaptureReconciler) shouldDeleteGeneratedCapture(
 	if capture.Labels[constants.KernelCacheCaptureGeneratedLabelKey] != "true" {
 		return false, nil
 	}
-	if isReopenableProducerGoneCapture(capture) {
+	if kernelcacheutil.IsRetryableProducerGoneCapture(capture) {
 		return config.AbandonedCapturePolicy == "delete", nil
 	}
 	if capture.Status.ActiveSession == nil || capture.Status.ActiveSession.PodName == "" {
 		return false, nil
 	}
 	active := capture.Status.ActiveSession
-	if active != nil && capture.Status.RuntimeResult != nil &&
+	if capture.Status.RuntimeResult != nil &&
 		(capture.Status.RuntimeResult[runtimeResultCaptureSessionIDKey] != active.ID ||
 			capture.Status.RuntimeResult[runtimeResultSourcePodNameKey] != active.PodName) {
 		return false, nil
@@ -242,11 +242,11 @@ func (r *KernelCacheCaptureReconciler) shouldDeleteGeneratedCapture(
 	if reader == nil {
 		reader = r.Client
 	}
-	pod := &corev1.Pod{}
-	if err := reader.Get(ctx, client.ObjectKey{Namespace: capture.Namespace, Name: active.PodName}, pod); err != nil && !apierrors.IsNotFound(err) {
+	gone, err := captureProducerGone(ctx, reader, capture.Namespace, active.PodName)
+	if err != nil {
 		return false, err
 	}
-	if pod.Name != "" && pod.DeletionTimestamp == nil && pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed {
+	if !gone {
 		return false, nil
 	}
 

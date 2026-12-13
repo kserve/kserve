@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -51,4 +53,14 @@ func ResolveCaptureOverride(ctx context.Context, reader client.Reader, namespace
 		return nil, fmt.Errorf("KernelCacheCapture %s/%s is deleting", namespace, name)
 	}
 	return capture, nil
+}
+
+// IsRetryableProducerGoneCapture reports whether a failed capture can be reopened.
+func IsRetryableProducerGoneCapture(capture *v1alpha1.KernelCacheCapture) bool {
+	if capture == nil || capture.Status.Phase != v1alpha1.KernelCacheCapturePhaseFailed ||
+		capture.Status.Artifact != nil || capture.Status.KernelCacheRef != nil {
+		return false
+	}
+	condition := meta.FindStatusCondition(capture.Status.Conditions, KernelCacheCaptureReadyConditionType)
+	return condition != nil && condition.Status == metav1.ConditionFalse && condition.Reason == KernelCacheCaptureReasonProducerGone
 }

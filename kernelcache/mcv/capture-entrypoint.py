@@ -293,8 +293,30 @@ def wait_for_readiness():
                 raise ShutdownRequested()
 
 
+def check_capture_claim_phase(status):
+    phase = status.get("phase")
+    if (
+        phase == "Failed"
+        and status.get("artifact") is None
+        and status.get("kernelCacheRef") is None
+        and any(
+            condition.get("type") == "Ready"
+            and condition.get("status") == "False"
+            and condition.get("reason") == "ProducerGone"
+            for condition in status.get("conditions") or []
+        )
+    ):
+        raise RuntimeError("waiting for the capture controller to reopen the capture")
+    if phase in ("Complete", "Unchanged", "Failed"):
+        raise CaptureSessionSuperseded()
+
+
 def reporter_request(status):
     config = capture_config()
+    wait_for_claim = (
+        config.get("waitForClaim") is True
+        and status.get("state") == "WaitingForWorkload"
+    )
     capture = config["capture"]
     namespace = capture["namespace"]
     name = capture["name"]
@@ -326,21 +348,25 @@ def reporter_request(status):
         current_status = capture.get("status")
         if not isinstance(current_status, dict):
             current_status = {}
+        if wait_for_claim:
+            check_capture_claim_phase(current_status)
         active_session = current_status.get("activeSession")
-        if active_session is not None and (
+        other_active_session = active_session is not None and (
             not isinstance(active_session, dict)
             or active_session.get("id") != session_id
             or active_session.get("podName") != source_pod_name
-        ):
-            raise CaptureSessionSuperseded()
+        )
         current_result = current_status.get("runtimeResult")
         if not isinstance(current_result, dict):
             current_result = {}
         current_source = current_result.get("sourcePodName", "")
         current_session = current_result.get("captureSessionID", "")
-        if (current_source or current_session) and (
+        other_claim = (current_source or current_session) and (
             current_source != source_pod_name or current_session != session_id
-        ):
+        )
+        if other_active_session or other_claim:
+            if wait_for_claim:
+                raise RuntimeError("waiting for the previous capture session to end")
             raise CaptureSessionSuperseded()
 
         updated_result = dict(current_result)
@@ -361,7 +387,7 @@ def reporter_request(status):
         response = error.read().decode("utf-8", errors="replace")
         if error.code in (404, 410):
             raise CaptureTargetGone() from error
-        if is_capture_session_superseded(error.code, response):
+        if not wait_for_claim and is_capture_session_superseded(error.code, response):
             raise CaptureSessionSuperseded() from error
         raise RuntimeError(f"HTTP Error {error.code}: {response[:1024]}") from error
 

@@ -207,6 +207,7 @@ func TestInjectSidecarUsesReplicaSetRevisionIdentity(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(containerEnvValue(pod.Spec.Containers[1], captureconfig.CaptureConfigEnv)), &captureConfig))
 	require.Equal(t, "qwen-kcc-669889f77f", captureConfig.Capture.Name)
 	require.Contains(t, captureConfig.TargetImage, ":669889f77f")
+	require.False(t, captureConfig.WaitForClaim)
 	require.Equal(t, reporter.SecretName(captureConfig.Capture.Name), pod.Annotations[reporter.AccessSecretAnnotation])
 	var reporterVolume *corev1.Volume
 	for index := range pod.Spec.Volumes {
@@ -234,6 +235,14 @@ func TestInjectSidecarCaptureOverride(t *testing.T) {
 		}, wantError: "sourceRef"},
 		{name: "completed user capture skips sidecar", terminal: true, mutate: func(c *v1alpha1.KernelCacheCapture) {
 			c.Status.Phase = v1alpha1.KernelCacheCapturePhaseComplete
+		}},
+		{name: "selected capture with lost producer still gets a sidecar", mutate: func(c *v1alpha1.KernelCacheCapture) {
+			c.Status.Phase = v1alpha1.KernelCacheCapturePhaseFailed
+			c.Status.Conditions = []metav1.Condition{{
+				Type:   "Ready",
+				Status: metav1.ConditionFalse,
+				Reason: "ProducerGone",
+			}}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -283,6 +292,7 @@ func TestInjectSidecarCaptureOverride(t *testing.T) {
 			require.NoError(t, json.Unmarshal([]byte(containerEnvValue(pod.Spec.Containers[1], captureconfig.CaptureConfigEnv)), &got))
 			require.Equal(t, capture.Name, got.Capture.Name)
 			require.Equal(t, capture.Namespace, got.Capture.Namespace)
+			require.True(t, got.WaitForClaim)
 			require.Equal(t, reporter.SecretName(capture.Name), pod.Annotations[reporter.AccessSecretAnnotation])
 			require.Equal(t, capture.Spec.TargetImage, got.TargetImage)
 			require.Equal(t, capture.Spec.CachePaths, got.CachePaths)
@@ -548,7 +558,7 @@ func TestSkipSidecarForTerminalCapture(t *testing.T) {
 					Reason: test.reason,
 				}}
 			}
-			require.Equal(t, test.wantSkip, skipSidecarForTerminalCapture(capture))
+			require.Equal(t, test.wantSkip, skipSidecarForTerminalCapture(capture, false))
 		})
 	}
 	for _, phase := range []v1alpha1.KernelCacheCapturePhase{
@@ -561,7 +571,7 @@ func TestSkipSidecarForTerminalCapture(t *testing.T) {
 		t.Run("non-terminal-"+string(phase), func(t *testing.T) {
 			require.False(t, skipSidecarForTerminalCapture(&v1alpha1.KernelCacheCapture{
 				Status: v1alpha1.KernelCacheCaptureStatus{Phase: phase},
-			}))
+			}, false))
 		})
 	}
 }
@@ -575,7 +585,7 @@ func TestSidecarManifestsAndExistingMount(t *testing.T) {
 		CaptureNamespace:   "team",
 		CaptureSessionID:   "session-id",
 	}
-	manifests, err := getSidecarManifestsWithConfigs(cfg, captureconfig.ReadinessConfig{URL: "http://127.0.0.1:8080/", MCVCaptureReadinessTimeoutSeconds: 600}, captureconfig.RuntimeInfo{})
+	manifests, err := getSidecarManifestsWithConfigs(cfg, captureconfig.ReadinessConfig{URL: "http://127.0.0.1:8080/", MCVCaptureReadinessTimeoutSeconds: 600}, captureconfig.RuntimeInfo{}, false)
 	require.NoError(t, err)
 	require.Len(t, manifests.Containers, 1)
 	require.Len(t, manifests.Volumes, 2)

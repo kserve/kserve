@@ -19,7 +19,8 @@ causes Pod admission to fail without falling back to an automatic capture.
 
 New ReplicaSets and Pods reuse the selected capture through the existing lifecycle.
 Without the annotation, automatic capture creation is unchanged. User-created
-captures remain outside the generated-capture cleanup path.
+captures remain outside the generated-capture cleanup path. If an unfinished
+producer is lost, a replacement Pod can claim a new session on the same capture.
 
 ## Capture flow
 
@@ -61,6 +62,9 @@ The webhook provides grouped JSON configuration through three environment variab
 ```
 
 `cacheDir`, `targetImage`, and the three capture identity fields are required. The current capture flow processes one `cacheDir`. `cachePaths` describes the container paths passed through as capture result metadata; it does not add additional capture roots.
+
+For an explicitly selected capture, the webhook sets `waitForClaim: true` so
+the initial report waits for any previous session to finish or be released.
 
 ### `MCV_READINESS_CONFIG`
 
