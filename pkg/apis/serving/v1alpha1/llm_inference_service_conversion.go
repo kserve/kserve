@@ -65,6 +65,7 @@ func (src *LLMInferenceService) ConvertTo(dstRaw conversion.Hub) error {
 			Addressable: addr,
 		})
 	}
+	dst.Status.Router = convertRouterStatusToV1Alpha2(src.Status.Router)
 
 	return nil
 }
@@ -82,8 +83,7 @@ func (dst *LLMInferenceService) ConvertFrom(srcRaw conversion.Hub) error {
 	// Restore criticality values from annotations
 	restoreCriticalityFromAnnotations(&dst.ObjectMeta, &dst.Spec.Model)
 
-	// Status conversion - Origin is lost on this path (v1alpha1 doesn't have it),
-	// but status is controller-produced and gets re-populated on next reconcile.
+	// Status fields that v1alpha1 does not declare are lost until the next successful reconcile.
 	dst.Status = LLMInferenceServiceStatus{
 		URL:    src.Status.URL,
 		Status: src.Status.Status,
@@ -92,6 +92,7 @@ func (dst *LLMInferenceService) ConvertFrom(srcRaw conversion.Hub) error {
 	for _, sa := range src.Status.Addresses {
 		dst.Status.Addresses = append(dst.Status.Addresses, sa.Addressable)
 	}
+	dst.Status.Router = convertRouterStatusFromV1Alpha2(src.Status.Router)
 
 	return nil
 }
@@ -733,6 +734,44 @@ func convertInferencePoolSpecFromV1(src *igwapiv1.InferencePoolSpec) *igwapiv1al
 	}
 
 	return &dstPool.Spec
+}
+
+func convertRouterStatusToV1Alpha2(src *RouterStatus) *v1alpha2.RouterStatus {
+	if src == nil {
+		return nil
+	}
+
+	dst := &v1alpha2.RouterStatus{}
+	for _, gw := range src.Gateways {
+		dst.Gateways = append(dst.Gateways, v1alpha2.ObservedGateway(gw))
+	}
+	if src.Scheduler != nil {
+		dst.Scheduler = &v1alpha2.ObservedSchedulerStatus{
+			InferencePool: src.Scheduler.InferencePool,
+			Service:       src.Scheduler.Service,
+		}
+	}
+
+	return dst
+}
+
+func convertRouterStatusFromV1Alpha2(src *v1alpha2.RouterStatus) *RouterStatus {
+	if src == nil {
+		return nil
+	}
+
+	dst := &RouterStatus{}
+	for _, gw := range src.Gateways {
+		dst.Gateways = append(dst.Gateways, ObservedGateway(gw))
+	}
+	if src.Scheduler != nil {
+		dst.Scheduler = &ObservedSchedulerStatus{
+			InferencePool: src.Scheduler.InferencePool,
+			Service:       src.Scheduler.Service,
+		}
+	}
+
+	return dst
 }
 
 // saveCriticalityToAnnotations stores criticality values in annotations to prevent data loss
