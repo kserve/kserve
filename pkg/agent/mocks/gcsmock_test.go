@@ -75,7 +75,7 @@ func TestMockWriterAndReaderDoNotRace(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		out := make([]byte, size)
-		for i := 0; i < 5000; i++ {
+		for i := range 5000 {
 			r, err := obj.NewReader(ctx)
 			if err != nil {
 				fail(fmt.Errorf("reader %d: %w", i, err))
