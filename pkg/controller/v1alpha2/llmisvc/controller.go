@@ -232,6 +232,8 @@ func (r *LLMISVCReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	if err := r.Get(ctx, req.NamespacedName, original); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	// A copy, because finalize writes conditions into original.
+	readStatus := original.Status.DeepCopy()
 
 	// Handle finalizer for proper cleanup on deletion
 	finalizerName := constants.KServeAPIGroupName + "/llmisvc-finalizer"
@@ -253,7 +255,7 @@ func (r *LLMISVCReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 			}
 			if !done {
 				logger.Info("Finalization incomplete, requeueing")
-				if statusErr := r.updateStatus(ctx, original); statusErr != nil {
+				if statusErr := r.updateStatus(ctx, readStatus, original); statusErr != nil {
 					logger.Error(statusErr, "Failed to persist finalization status")
 				}
 				return ctrl.Result{RequeueAfter: r.finalizationRequeueAfter()}, nil
@@ -292,7 +294,7 @@ func (r *LLMISVCReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		r.Eventf(original, corev1.EventTypeWarning, "Error", "Reconciliation failed: %v", err.Error())
 	}
 
-	if err := r.updateStatus(ctx, resource); err != nil {
+	if err := r.updateStatus(ctx, readStatus, resource); err != nil {
 		logger.Error(err, "Failed to update status for LLMInferenceService")
 		return ctrl.Result{}, err
 	}
@@ -415,15 +417,22 @@ func (r *LLMISVCReconciler) finalize(ctx context.Context, llmSvc *v1alpha2.LLMIn
 }
 
 // updateStatus updates the status of the LLMInferenceService with retry on conflict.
+// It writes only while the stored status still equals read, the one the pass started from. A
+// newer status has triggered another pass, which publishes what this one skips.
 // It also emits K8s Events on readiness state transitions (Ready <-> NotReady),
 // mirroring the pattern used by the InferenceService controller.
-func (r *LLMISVCReconciler) updateStatus(ctx context.Context, desired *v1alpha2.LLMInferenceService) error {
+func (r *LLMISVCReconciler) updateStatus(ctx context.Context, read *v1alpha2.LLMInferenceServiceStatus, desired *v1alpha2.LLMInferenceService) error {
 	logger := log.FromContext(ctx)
 
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		latest := &v1alpha2.LLMInferenceService{}
 		if err := r.Get(ctx, client.ObjectKeyFromObject(desired), latest); err != nil {
 			return client.IgnoreNotFound(err)
+		}
+
+		// For everything the pass did not compute, desired repeats read.
+		if !equality.Semantic.DeepEqual(&latest.Status, read) {
+			return nil
 		}
 
 		wasReady := llmInferenceServiceReadiness(latest.Status)
