@@ -23,9 +23,11 @@ package jobs
 import (
 	"context"
 	"fmt"
+	"maps"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
@@ -40,18 +42,28 @@ const (
 	DefaultJobImage = "kserve/storage-initializer:latest"
 )
 
-// ResolveDownloadContainer returns the download container for a source URI. It prefers a matching
-// enabled ClusterStorageContainer (workload type LocalModelDownloadJob) for backward
-// compatibility, and falls back to the StorageInitializerConfig image otherwise.
+// ResolveDownloadContainer returns the download container for a source URI.
 func ResolveDownloadContainer(ctx context.Context, cl client.Client, config *pkgtypes.StorageInitializerConfig, sourceModelUri string) (*corev1.Container, error) {
-	container, err := containerFromStorageContainers(ctx, cl, sourceModelUri)
+	container, _, err := ResolveDownloadContainerWithMetadata(ctx, cl, config, sourceModelUri)
+	return container, err
+}
+
+// ResolveDownloadContainerWithMetadata returns the container and Pod template metadata
+// from the same matching ClusterStorageContainer. The fallback has no custom metadata.
+func ResolveDownloadContainerWithMetadata(ctx context.Context, cl client.Client, config *pkgtypes.StorageInitializerConfig, sourceModelUri string) (*corev1.Container, metav1.ObjectMeta, error) {
+	var podMeta metav1.ObjectMeta
+	spec, err := matchingStorageContainer(ctx, cl, sourceModelUri)
 	if err != nil {
-		return nil, err
+		return nil, podMeta, err
 	}
-	if container == nil {
-		container = ContainerFromConfig(config)
+	if spec == nil {
+		return ContainerFromConfig(config), podMeta, nil
 	}
-	return container, nil
+	if spec.PodMetadata != nil {
+		podMeta.Labels = maps.Clone(spec.PodMetadata.Labels)
+		podMeta.Annotations = maps.Clone(spec.PodMetadata.Annotations)
+	}
+	return spec.Container.DeepCopy(), podMeta, nil
 }
 
 // ContainerFromConfig returns the fallback download container built from the
@@ -68,9 +80,9 @@ func ContainerFromConfig(config *pkgtypes.StorageInitializerConfig) *corev1.Cont
 	}
 }
 
-// containerFromStorageContainers returns the container spec of the first enabled
+// matchingStorageContainer returns the container spec of the first enabled
 // ClusterStorageContainer that supports the source URI for local-model downloads, or nil.
-func containerFromStorageContainers(ctx context.Context, cl client.Client, sourceModelUri string) (*corev1.Container, error) {
+func matchingStorageContainer(ctx context.Context, cl client.Client, sourceModelUri string) (*v1alpha1.StorageContainerSpec, error) {
 	storageContainers := &v1alpha1.ClusterStorageContainerList{}
 	if err := cl.List(ctx, storageContainers); err != nil {
 		return nil, err
@@ -88,7 +100,7 @@ func containerFromStorageContainers(ctx context.Context, cl client.Client, sourc
 			return nil, fmt.Errorf("error checking storage container %s: %w", sc.Name, err)
 		}
 		if supported {
-			return sc.Spec.Container.DeepCopy(), nil
+			return &sc.Spec, nil
 		}
 	}
 	return nil, nil

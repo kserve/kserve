@@ -147,7 +147,7 @@ func (c *LocalModelNodeReconciler) launchJob(ctx context.Context, localModelNode
 
 	// Resolve the download container from ClusterStorageContainer (backward compatibility) or
 	// the StorageInitializerConfig fallback.
-	container, err := jobs.ResolveDownloadContainer(ctx, c.Client, storageInitializerConfig, modelInfo.SourceModelUri)
+	container, podMeta, err := jobs.ResolveDownloadContainerWithMetadata(ctx, c.Client, storageInitializerConfig, modelInfo.SourceModelUri)
 	if err != nil {
 		return nil, err
 	}
@@ -229,6 +229,7 @@ func (c *LocalModelNodeReconciler) launchJob(ctx context.Context, localModelNode
 		Spec: batchv1.JobSpec{
 			TTLSecondsAfterFinished: &jobTTLSecondsAfterFinished,
 			Template: corev1.PodTemplateSpec{
+				ObjectMeta: podMeta,
 				Spec: corev1.PodSpec{
 					NodeSelector:  map[string]string{"kubernetes.io/hostname": nodeName},
 					Containers:    []corev1.Container{*container},
