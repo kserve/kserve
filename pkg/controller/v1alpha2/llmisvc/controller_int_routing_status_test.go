@@ -411,6 +411,72 @@ var _ = Describe("Routing Status", func() {
 				g.Expect(string(current.Status.Router.Scheduler.Service.Name)).To(Equal(eppName))
 			}).WithContext(ctx).Should(Succeed())
 		})
+
+		It("keeps the last observed scheduler through a failed pass and drops it once the router is removed", func(ctx SpecContext) {
+			testNs := NewTestNamespace(ctx, envTest)
+			llmSvc := LLMInferenceService("test-status-failed-pass",
+				InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
+				WithModelURI("hf://facebook/opt-125m"),
+				WithReplicas(1),
+				WithManagedScheduler(),
+			)
+			updateSpec := func(mutate func(*v1alpha2.LLMInferenceServiceSpec)) {
+				GinkgoHelper()
+				Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+					_, err := ctrl.CreateOrUpdate(ctx, envTest.Client, llmSvc, func() error {
+						mutate(&llmSvc.Spec)
+						return nil
+					})
+					return err
+				})).To(Succeed())
+			}
+
+			// given a service whose scheduler has been observed
+			Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
+			defer func() {
+				testNs.DeleteAndWait(ctx, llmSvc)
+			}()
+
+			var observed *v1alpha2.ObservedSchedulerStatus
+			Eventually(func(g Gomega, ctx context.Context) {
+				current := &v1alpha2.LLMInferenceService{}
+				g.Expect(envTest.Get(ctx, client.ObjectKeyFromObject(llmSvc), current)).To(Succeed())
+				g.Expect(current.Status.Router).ToNot(BeNil())
+				g.Expect(current.Status.Router.Scheduler).To(HaveField("InferencePool.Group", gwapiv1.Group(constants.InferencePoolV1APIGroupName)))
+				observed = current.Status.Router.Scheduler
+			}).WithContext(ctx).Should(Succeed())
+
+			// when the managed route name is taken by a route the service does not own,
+			// so the pass fails on its deletion before it reaches the pool
+			foreignRoute := HTTPRoute(kmeta.ChildName(llmSvc.Name, "-kserve-route"), InNamespace[*gwapiv1.HTTPRoute](testNs.Name))
+			Expect(envTest.Create(ctx, foreignRoute)).To(Succeed())
+			defer func() {
+				testNs.DeleteAndWait(ctx, foreignRoute)
+			}()
+			updateSpec(func(spec *v1alpha2.LLMInferenceServiceSpec) { spec.Replicas = new(int32(2)) })
+
+			// then
+			Eventually(func(g Gomega, ctx context.Context) {
+				current := &v1alpha2.LLMInferenceService{}
+				g.Expect(envTest.Get(ctx, client.ObjectKeyFromObject(llmSvc), current)).To(Succeed())
+				g.Expect(current.Status.ObservedGeneration).To(Equal(llmSvc.Generation))
+				g.Expect(current.Status.GetCondition(v1alpha2.HTTPRoutesReady)).To(HaveField("Reason", "HTTPRouteReconcileError"))
+				g.Expect(current.Status.Router).To(Equal(&v1alpha2.RouterStatus{Scheduler: observed}))
+			}).WithContext(ctx).Should(Succeed())
+
+			// when a pass without a router succeeds
+			testNs.DeleteAndWait(ctx, foreignRoute)
+			updateSpec(func(spec *v1alpha2.LLMInferenceServiceSpec) { spec.Router = nil })
+
+			// then
+			Eventually(func(g Gomega, ctx context.Context) {
+				current := &v1alpha2.LLMInferenceService{}
+				g.Expect(envTest.Get(ctx, client.ObjectKeyFromObject(llmSvc), current)).To(Succeed())
+				g.Expect(current.Status.ObservedGeneration).To(Equal(llmSvc.Generation))
+				g.Expect(current.Status.GetCondition(v1alpha2.HTTPRoutesReady)).To(BeNil())
+				g.Expect(current.Status.Router).To(BeNil())
+			}).WithContext(ctx).Should(Succeed())
+		})
 	})
 
 	Context("External scheduler without route or gateway refs", func() {
