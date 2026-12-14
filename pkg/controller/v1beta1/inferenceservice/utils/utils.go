@@ -273,7 +273,7 @@ func mergeArgs(runtimeArgs, isvcArgs []string) []string {
 	for i := 0; i < len(runtimeArgs); i++ {
 		name := flagName(runtimeArgs[i])
 		if name != "" && overridden[name] {
-			if !strings.Contains(runtimeArgs[i], "=") && i+1 < len(runtimeArgs) && !strings.HasPrefix(runtimeArgs[i+1], "-") {
+			if !strings.Contains(runtimeArgs[i], "=") && i+1 < len(runtimeArgs) && !isFlag(runtimeArgs[i+1]) {
 				i++
 			}
 			continue
@@ -343,7 +343,7 @@ func isFlag(arg string) bool {
 }
 
 func flagName(arg string) string {
-	if !strings.HasPrefix(arg, "-") {
+	if !isFlag(arg) {
 		return ""
 	}
 	if idx := strings.Index(arg, "="); idx >= 0 {
