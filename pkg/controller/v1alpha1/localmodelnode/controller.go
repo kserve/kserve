@@ -150,7 +150,7 @@ func (c *LocalModelNodeReconciler) launchJob(ctx context.Context, localModelNode
 	if err := kserveutils.ValidateLocalModelSourceUri(modelInfo.SourceModelUri); err != nil {
 		return nil, err
 	}
-	container, err := jobs.ResolveDownloadContainer(ctx, c.Client, storageInitializerConfig, modelInfo.SourceModelUri)
+	container, podMeta, err := jobs.ResolveDownloadContainerWithMetadata(ctx, c.Client, storageInitializerConfig, modelInfo.SourceModelUri)
 	if err != nil {
 		return nil, err
 	}
@@ -232,6 +232,7 @@ func (c *LocalModelNodeReconciler) launchJob(ctx context.Context, localModelNode
 		Spec: batchv1.JobSpec{
 			TTLSecondsAfterFinished: &jobTTLSecondsAfterFinished,
 			Template: corev1.PodTemplateSpec{
+				ObjectMeta: podMeta,
 				Spec: corev1.PodSpec{
 					NodeSelector:  map[string]string{"kubernetes.io/hostname": nodeName},
 					Containers:    []corev1.Container{*container},

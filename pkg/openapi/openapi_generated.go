@@ -93,6 +93,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		"github.com/kserve/kserve/pkg/apis/serving/v1alpha1.ServingRuntimePodSpec":                schema_pkg_apis_serving_v1alpha1_ServingRuntimePodSpec(ref),
 		"github.com/kserve/kserve/pkg/apis/serving/v1alpha1.ServingRuntimeSpec":                   schema_pkg_apis_serving_v1alpha1_ServingRuntimeSpec(ref),
 		"github.com/kserve/kserve/pkg/apis/serving/v1alpha1.ServingRuntimeStatus":                 schema_pkg_apis_serving_v1alpha1_ServingRuntimeStatus(ref),
+		"github.com/kserve/kserve/pkg/apis/serving/v1alpha1.StorageContainerPodMetadata":          schema_pkg_apis_serving_v1alpha1_StorageContainerPodMetadata(ref),
 		"github.com/kserve/kserve/pkg/apis/serving/v1alpha1.StorageContainerSpec":                 schema_pkg_apis_serving_v1alpha1_StorageContainerSpec(ref),
 		"github.com/kserve/kserve/pkg/apis/serving/v1alpha1.StorageHelper":                        schema_pkg_apis_serving_v1alpha1_StorageHelper(ref),
 		"github.com/kserve/kserve/pkg/apis/serving/v1alpha1.SupportedModelFormat":                 schema_pkg_apis_serving_v1alpha1_SupportedModelFormat(ref),
@@ -3656,16 +3657,57 @@ func schema_pkg_apis_serving_v1alpha1_ServingRuntimeStatus(ref common.ReferenceC
 	}
 }
 
+func schema_pkg_apis_serving_v1alpha1_StorageContainerPodMetadata(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "StorageContainerPodMetadata configures metadata for Pods that download models.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"labels": {
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"object"},
+							AdditionalProperties: &spec.SchemaOrBool{
+								Allows: true,
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+					"annotations": {
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"object"},
+							AdditionalProperties: &spec.SchemaOrBool{
+								Allows: true,
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
 func schema_pkg_apis_serving_v1alpha1_StorageContainerSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "StorageContainerSpec defines the container spec for the storage initializer init container, and the protocols it supports.",
+				Description: "StorageContainerSpec defines a storage initializer and the URI formats it supports.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"container": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Container spec for the storage initializer init container",
+							Description: "Container spec for the storage initializer",
 							Default:     map[string]interface{}{},
 							Ref:         ref("k8s.io/api/core/v1.Container"),
 						},
@@ -3689,6 +3731,12 @@ func schema_pkg_apis_serving_v1alpha1_StorageContainerSpec(ref common.ReferenceC
 							Format: "",
 						},
 					},
+					"podMetadata": {
+						SchemaProps: spec.SchemaProps{
+							Description: "PodMetadata sets labels and annotations on the Pod template of new download Jobs when workloadType is localModelDownloadJob. It is ignored for initContainer workloads.",
+							Ref:         ref("github.com/kserve/kserve/pkg/apis/serving/v1alpha1.StorageContainerPodMetadata"),
+						},
+					},
 					"supportsMultiModelDownload": {
 						SchemaProps: spec.SchemaProps{
 							Type:   []string{"boolean"},
@@ -3700,7 +3748,7 @@ func schema_pkg_apis_serving_v1alpha1_StorageContainerSpec(ref common.ReferenceC
 			},
 		},
 		Dependencies: []string{
-			"github.com/kserve/kserve/pkg/apis/serving/v1alpha1.SupportedUriFormat", "k8s.io/api/core/v1.Container"},
+			"github.com/kserve/kserve/pkg/apis/serving/v1alpha1.StorageContainerPodMetadata", "github.com/kserve/kserve/pkg/apis/serving/v1alpha1.SupportedUriFormat", "k8s.io/api/core/v1.Container"},
 	}
 }
 
