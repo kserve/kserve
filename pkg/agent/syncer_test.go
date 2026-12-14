@@ -87,7 +87,7 @@ func TestSyncModelDirReturnsWalkError(t *testing.T) {
 	if err := os.Chmod(blocked, 0o000); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(blocked, 0o700) })
+	t.Cleanup(func() { _ = os.Chmod(blocked, 0o600) })
 
 	// A walk that cannot read a directory hands the callback a nil FileInfo and a non-nil error.
 	// Returning that error is the point: touching info first panics.
