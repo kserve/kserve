@@ -783,8 +783,8 @@ type ObservedSchedulerStatus struct {
 }
 
 // RouterStatus records the networking resources observed during the last
-// successful routing reconciliation. Nil when routing is not configured or
-// the service is stopped.
+// successful routing reconciliation.
+// Nil when the service is stopped or has no route, no gateway refs and no scheduler.
 type RouterStatus struct {
 	// Gateways lists the Gateways this service is configured to use: the parents
 	// of its HTTPRoutes or, without spec.router.route, the Gateways in
@@ -827,7 +827,7 @@ type LLMInferenceServiceStatus struct {
 	duckv1.AddressStatus `json:",inline,omitempty"`
 
 	// Router records the observed networking topology for this service.
-	// Nil when routing is not configured or the service is stopped.
+	// Nil when the service is stopped or has no route, no gateway refs and no scheduler.
 	// +optional
 	Router *RouterStatus `json:"router,omitempty"`
 }
