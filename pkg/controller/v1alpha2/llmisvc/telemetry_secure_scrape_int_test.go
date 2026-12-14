@@ -39,6 +39,9 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
+	"github.com/prometheus/common/expfmt"
+	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	authenticationv1 "k8s.io/api/authentication/v1"
@@ -205,13 +208,7 @@ func TestInfoMetricsSecureScrapeContract(t *testing.T) {
 		return err == nil && resp.StatusCode == http.StatusOK
 	}, 30*time.Second, 100*time.Millisecond, "authorized secure scrape should succeed")
 
-	for _, name := range []string{
-		"kserve_llminferenceservice_info",
-		"kserve_llminferenceservice_pod_info",
-		"kserve_llminferenceservice_pod_inventory_up",
-	} {
-		assert.Contains(t, string(body), name, "secure scrape should expose %s", name)
-	}
+	assertSecureScrapeMetrics(t, body)
 
 	unauthenticated, err := httpClient.Get(scrapeURL)
 	require.NoError(t, err)
@@ -378,16 +375,88 @@ func infoMetricsScrapeFixture(t *testing.T) client.Client {
 	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(service, pod).Build()
 }
 
-// InfoMetricsCollector is unchecked by design. Wrapping it with a stable
-// descriptor lets this test remove it from the process-wide manager registry.
+// The fixture has no dynamic observability labels, so the wrapper can describe
+// the exact metric contract and be unregistered from the manager registry.
 type secureScrapeMetricsCollector struct {
 	collector *InfoMetricsCollector
 }
 
 func (c *secureScrapeMetricsCollector) Describe(ch chan<- *prometheus.Desc) {
+	ch <- prometheus.NewDesc(
+		"kserve_llminferenceservice_info",
+		"Info metric (value=1) for each active LLMInferenceService, labeled by identity, accelerator type and model.",
+		infoLabels,
+		nil,
+	)
+	ch <- prometheus.NewDesc(
+		"kserve_llminferenceservice_pod_info",
+		"Info metric (value=1) for each Pod owned by an LLMInferenceService.",
+		podInfoLabels,
+		nil,
+	)
 	ch <- podInventoryUpDesc
+	ch <- podInventoryOwnerAvailableDesc
 }
 
 func (c *secureScrapeMetricsCollector) Collect(ch chan<- prometheus.Metric) {
 	c.collector.Collect(ch)
+}
+
+func assertSecureScrapeMetrics(t *testing.T, body []byte) {
+	t.Helper()
+	parser := expfmt.NewTextParser(model.LegacyValidation)
+	parsed, err := parser.TextToMetricFamilies(bytes.NewReader(body))
+	require.NoError(t, err)
+	metrics := map[string][]*dto.Metric{}
+	for _, family := range parsed {
+		metrics[family.GetName()] = family.GetMetric()
+	}
+
+	for _, name := range []string{
+		"kserve_llminferenceservice_info",
+		"kserve_llminferenceservice_pod_info",
+		"kserve_llminferenceservice_pod_inventory_up",
+		"kserve_llminferenceservice_pod_inventory_owner_available",
+	} {
+		require.Contains(t, metrics, name)
+	}
+
+	require.Len(t, metrics["kserve_llminferenceservice_info"], 1)
+	assert.Equal(t, float64(1), metrics["kserve_llminferenceservice_info"][0].GetGauge().GetValue())
+	assert.Equal(t, map[string]string{
+		"namespace":   "kserve",
+		"name":        "secure-scrape",
+		"llmisvc_uid": "secure-scrape-uid",
+		"accelerator": "cpu",
+		"model_name":  "secure-scrape",
+		"model_uri":   "hf://facebook/opt-125m",
+	}, metricLabels(t, metrics["kserve_llminferenceservice_info"][0]))
+
+	require.Len(t, metrics["kserve_llminferenceservice_pod_info"], 1)
+	assert.Equal(t, float64(1), metrics["kserve_llminferenceservice_pod_info"][0].GetGauge().GetValue())
+	assert.Equal(t, map[string]string{
+		"namespace":    "kserve",
+		"llmisvc_name": "secure-scrape",
+		"llmisvc_uid":  "secure-scrape-uid",
+		"component":    "",
+		"role":         "",
+		"pod":          "secure-scrape-pod",
+		"pod_uid":      "secure-scrape-pod-uid",
+	}, metricLabels(t, metrics["kserve_llminferenceservice_pod_info"][0]))
+
+	require.Len(t, metrics["kserve_llminferenceservice_pod_inventory_up"], 1)
+	assert.Equal(t, float64(1), metrics["kserve_llminferenceservice_pod_inventory_up"][0].GetGauge().GetValue())
+	assert.Empty(t, metrics["kserve_llminferenceservice_pod_inventory_up"][0].GetLabel())
+
+	require.Len(t, metrics["kserve_llminferenceservice_pod_inventory_owner_available"], 2)
+	owners := map[string]float64{}
+	for _, metric := range metrics["kserve_llminferenceservice_pod_inventory_owner_available"] {
+		labels := metricLabels(t, metric)
+		assert.Equal(t, "available", labels["reason"])
+		owners[labels["owner_kind"]] = metric.GetGauge().GetValue()
+	}
+	assert.Equal(t, map[string]float64{
+		"LeaderWorkerSet":  1,
+		"DisaggregatedSet": 1,
+	}, owners)
 }

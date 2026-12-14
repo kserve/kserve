@@ -176,6 +176,11 @@ func TestInfoMetricsManagerCache(t *testing.T) {
 			families, err := registry.Gather()
 			require.NoError(t, err)
 			assertPodInventoryHealth(t, families, 0)
+			ownerAvailable := 0.0
+			if withLWS {
+				ownerAvailable = 1
+			}
+			assertOwnerAvailable(t, families, ownerAvailable)
 			for _, family := range families {
 				assert.NotContains(t, []string{"kserve_llminferenceservice_info", "kserve_llminferenceservice_pod_info"}, family.GetName())
 			}
@@ -187,7 +192,11 @@ func TestInfoMetricsManagerCache(t *testing.T) {
 				assert.NoError(t, <-managerErr)
 			})
 			require.True(t, mgr.GetCache().WaitForCacheSync(ctx))
-			r := &LLMISVCReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader()}
+			r := &LLMISVCReconciler{
+				Client:                  mgr.GetClient(),
+				APIReader:               mgr.GetAPIReader(),
+				directReadFallbackKinds: cachedMetricsOwnerKinds(opts),
+			}
 			for _, obj := range unlabeled {
 				key := client.ObjectKeyFromObject(obj)
 				require.True(t, apierrors.IsNotFound(mgr.GetCache().Get(ctx, key, obj)), "unlabeled %T must not enter the cache", obj)
@@ -227,6 +236,7 @@ func TestInfoMetricsManagerCache(t *testing.T) {
 			families, err = registry.Gather()
 			require.NoError(t, err)
 			assertPodInventoryHealth(t, families, 1)
+			assertOwnerAvailable(t, families, ownerAvailable)
 			for _, family := range families {
 				if family.GetName() == "kserve_llminferenceservice_pod_info" {
 					require.Len(t, family.GetMetric(), 1)
@@ -239,6 +249,32 @@ func TestInfoMetricsManagerCache(t *testing.T) {
 			t.Fatal("pod info metric family not found")
 		})
 	}
+}
+
+func assertOwnerAvailable(t *testing.T, families []*dto.MetricFamily, want float64) {
+	t.Helper()
+	for _, family := range families {
+		if family.GetName() != "kserve_llminferenceservice_pod_inventory_owner_available" {
+			continue
+		}
+		require.Len(t, family.GetMetric(), 2)
+		owners := map[string]float64{}
+		for _, metric := range family.GetMetric() {
+			labels := metricLabels(t, metric)
+			reason := "available"
+			if want == 0 {
+				reason = "api_unavailable"
+			}
+			assert.Equal(t, reason, labels["reason"])
+			owners[labels["owner_kind"]] = metric.GetGauge().GetValue()
+		}
+		assert.Equal(t, map[string]float64{
+			"LeaderWorkerSet":  want,
+			"DisaggregatedSet": want,
+		}, owners)
+		return
+	}
+	t.Fatal("owner availability metric family not found")
 }
 
 func assertPodInventoryHealth(t *testing.T, families []*dto.MetricFamily, want float64) {

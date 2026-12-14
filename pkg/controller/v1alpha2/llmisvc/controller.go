@@ -21,6 +21,7 @@ import (
 	"crypto/rsa"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -151,7 +152,10 @@ type LLMISVCReconciler struct {
 	client.Client
 	// APIReader reads resources directly from the API server without using the cache.
 	APIReader client.Reader
-	Config    *rest.Config
+	// directReadFallbackKinds contains cached metrics owner types whose label
+	// filtered cache misses should be retried by name against the API server.
+	directReadFallbackKinds []client.Object
+	Config                  *rest.Config
 	record.EventRecorder
 	Clientset kubernetes.Interface
 
@@ -180,17 +184,20 @@ func (r *LLMISVCReconciler) finalizationRequeueAfter() time.Duration {
 	return DefaultFinalizationRequeueAfter
 }
 
-// Get falls back to a named API read for filtered LWS resources so the
+// Get falls back to a named API read for filtered metrics owner resources so the
 // reconciler can still handle an unlabeled workload or detect a name collision.
 func (r *LLMISVCReconciler) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 	err := r.Client.Get(ctx, key, obj, opts...)
-	if r.APIReader != nil && apierrors.IsNotFound(err) {
-		switch obj.(type) {
-		case *lwsapi.LeaderWorkerSet, *disaggregatedsetv1.DisaggregatedSet:
-			return r.APIReader.Get(ctx, key, obj, opts...)
-		}
+	if r.APIReader != nil && apierrors.IsNotFound(err) && r.shouldReadDirect(obj) {
+		return r.APIReader.Get(ctx, key, obj, opts...)
 	}
 	return err
+}
+
+func (r *LLMISVCReconciler) shouldReadDirect(obj client.Object) bool {
+	return slices.ContainsFunc(r.directReadFallbackKinds, func(fallback client.Object) bool {
+		return reflect.TypeOf(obj) == reflect.TypeOf(fallback)
+	})
 }
 
 //+kubebuilder:rbac:groups=serving.kserve.io,resources=llminferenceservices,verbs=get;list;watch;create;update;patch;delete
@@ -510,9 +517,10 @@ func GetFailConditions(svc *v1alpha2.LLMInferenceService) string {
 // SetupWithManager sets up the controller with the Manager.
 // It configures watches for the LLMInferenceService and its owned resources.
 // The controller conditionally registers watchers based on CRD availability to avoid errors in environments where optional CRDs are not installed.
-func (r *LLMISVCReconciler) SetupWithManager(mgr ctrl.Manager) error {
+func (r *LLMISVCReconciler) SetupWithManager(mgr ctrl.Manager, clientOpts client.Options) error {
 	logger := mgr.GetLogger().WithName("LLMInferenceService.SetupWithManager")
 	r.APIReader = mgr.GetAPIReader()
+	r.directReadFallbackKinds = cachedMetricsOwnerKinds(clientOpts)
 
 	if err := setupGroupFieldIndex(context.Background(), mgr.GetFieldIndexer()); err != nil {
 		return fmt.Errorf("failed to set up field indexer for routing group: %w", err)

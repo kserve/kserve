@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -49,8 +50,10 @@ const (
 	acceleratorGPU     = "gpu"
 	acceleratorUnknown = "unknown"
 
-	observabilityLabelPrefix = "observability.serving.kserve.io/"
-	labelLLMIsvcUID          = "llmisvc_uid"
+	observabilityLabelPrefix       = "observability.serving.kserve.io/"
+	labelLLMIsvcUID                = "llmisvc_uid"
+	defaultObservabilityLabelLimit = 8
+	observabilityLabelLimitEnvVar  = "LLMISVC_OBSERVABILITY_LABEL_LIMIT"
 )
 
 var (
@@ -65,29 +68,51 @@ var (
 		nil,
 		nil,
 	)
+	podInventoryOwnerAvailableDesc = prometheus.NewDesc(
+		"kserve_llminferenceservice_pod_inventory_owner_available",
+		"Whether the optional owner API used for Pod attribution is available (1 for available, 0 for unavailable).",
+		[]string{"owner_kind", "reason"},
+		nil,
+	)
 )
 
 // InfoMetricsCollector implements prometheus.Collector to expose
 // deployment-inventory metrics for LLMInferenceServices.
 // Metrics are pulled on-demand during Prometheus scrape rather than pushed during reconciliation.
 type InfoMetricsCollector struct {
-	reader            client.Reader
-	cacheSynced       func() bool
-	unavailableOwners map[schema.GroupVersionKind]struct{}
-	mu                sync.Mutex
-	last              []prometheus.Metric
+	reader                  client.Reader
+	cacheSynced             func() bool
+	unavailableOwners       map[schema.GroupVersionKind]struct{}
+	observabilityLabelLimit int
+	mu                      sync.Mutex
+	last                    []prometheus.Metric
 }
 
 // NewInfoMetricsCollector creates a new collector for LLMInferenceService info metrics.
 func NewInfoMetricsCollector(reader client.Reader) *InfoMetricsCollector {
-	return newInfoMetricsCollector(reader, nil, nil)
+	return newInfoMetricsCollector(reader, nil, nil, configuredObservabilityLabelLimit())
 }
 
-func newInfoMetricsCollector(reader client.Reader, unavailableOwners map[schema.GroupVersionKind]struct{}, cacheSynced func() bool) *InfoMetricsCollector {
+func configuredObservabilityLabelLimit() int {
+	limit, err := strconv.Atoi(constants.GetEnvOrDefault(
+		observabilityLabelLimitEnvVar,
+		strconv.Itoa(defaultObservabilityLabelLimit),
+	))
+	if err != nil || limit < 0 {
+		return defaultObservabilityLabelLimit
+	}
+	return limit
+}
+
+func newInfoMetricsCollector(reader client.Reader, unavailableOwners map[schema.GroupVersionKind]struct{}, cacheSynced func() bool, observabilityLabelLimit int) *InfoMetricsCollector {
+	if observabilityLabelLimit < 0 {
+		observabilityLabelLimit = defaultObservabilityLabelLimit
+	}
 	return &InfoMetricsCollector{
-		reader:            reader,
-		unavailableOwners: unavailableOwners,
-		cacheSynced:       cacheSynced,
+		reader:                  reader,
+		unavailableOwners:       unavailableOwners,
+		cacheSynced:             cacheSynced,
+		observabilityLabelLimit: observabilityLabelLimit,
 	}
 }
 
@@ -99,6 +124,7 @@ func (c *InfoMetricsCollector) Describe(chan<- *prometheus.Desc) {}
 // A failed service list re-emits the last successful service inventory.
 // Pod ownership is only emitted when it can be verified on the current scrape.
 func (c *InfoMetricsCollector) Collect(ch chan<- prometheus.Metric) {
+	c.emitOwnerAvailable(ch)
 	if c.cacheSynced != nil && !c.cacheSynced() {
 		ch <- mustGauge(podInventoryUpDesc, 0)
 		return
@@ -116,7 +142,7 @@ func (c *InfoMetricsCollector) Collect(ch chan<- prometheus.Metric) {
 		return
 	}
 
-	next := collectInfoMetrics(llmisvcs.Items)
+	next := collectInfoMetrics(llmisvcs.Items, c.observabilityLabelLimit)
 	c.mu.Lock()
 	c.last = next
 	c.mu.Unlock()
@@ -131,6 +157,19 @@ func (c *InfoMetricsCollector) Collect(ch chan<- prometheus.Metric) {
 	ch <- mustGauge(podInventoryUpDesc, up)
 }
 
+func (c *InfoMetricsCollector) emitOwnerAvailable(ch chan<- prometheus.Metric) {
+	for _, owner := range metricsOwnerKinds {
+		gvk := owner.gvk
+		value := 1.0
+		reason := "available"
+		if _, unavailable := c.unavailableOwners[gvk]; unavailable {
+			value = 0
+			reason = "api_unavailable"
+		}
+		ch <- mustGauge(podInventoryOwnerAvailableDesc, value, gvk.Kind, reason)
+	}
+}
+
 func (c *InfoMetricsCollector) emitLast(ch chan<- prometheus.Metric) {
 	c.mu.Lock()
 	last := c.last
@@ -140,7 +179,7 @@ func (c *InfoMetricsCollector) emitLast(ch chan<- prometheus.Metric) {
 	}
 }
 
-func collectInfoMetrics(items []v1alpha2.LLMInferenceService) []prometheus.Metric {
+func collectInfoMetrics(items []v1alpha2.LLMInferenceService, observabilityLabelLimit int) []prometheus.Metric {
 	out := make([]prometheus.Metric, 0, len(items))
 	for i := range items {
 		isvc := &items[i]
@@ -154,7 +193,7 @@ func collectInfoMetrics(items []v1alpha2.LLMInferenceService) []prometheus.Metri
 		infoDesc := prometheus.NewDesc(
 			"kserve_llminferenceservice_info",
 			"Info metric (value=1) for each active LLMInferenceService, labeled by identity, accelerator type and model.",
-			infoLabels, observabilityLabels(isvc),
+			infoLabels, observabilityLabels(isvc, observabilityLabelLimit),
 		)
 		out = append(out, mustGauge(infoDesc, 1,
 			isvc.Namespace,
@@ -168,8 +207,8 @@ func collectInfoMetrics(items []v1alpha2.LLMInferenceService) []prometheus.Metri
 	return out
 }
 
-func observabilityLabels(svc *v1alpha2.LLMInferenceService) prometheus.Labels {
-	var exported prometheus.Labels
+func observabilityLabels(svc *v1alpha2.LLMInferenceService, limit int) prometheus.Labels {
+	candidates := make(map[string]string)
 	var conflicts map[string]struct{}
 	for key, value := range svc.Labels {
 		suffix, ok := strings.CutPrefix(key, observabilityLabelPrefix)
@@ -187,8 +226,8 @@ func observabilityLabels(svc *v1alpha2.LLMInferenceService) prometheus.Labels {
 		if _, conflict := conflicts[name]; conflict {
 			continue
 		}
-		if _, duplicate := exported[name]; duplicate {
-			delete(exported, name)
+		if _, duplicate := candidates[name]; duplicate {
+			delete(candidates, name)
 			if conflicts == nil {
 				conflicts = make(map[string]struct{})
 			}
@@ -196,10 +235,23 @@ func observabilityLabels(svc *v1alpha2.LLMInferenceService) prometheus.Labels {
 			log.Log.WithName("metrics").V(1).Info("skipping colliding observability labels", "service", client.ObjectKeyFromObject(svc), "metricLabel", name)
 			continue
 		}
-		if exported == nil {
-			exported = make(prometheus.Labels)
-		}
-		exported[name] = value
+		candidates[name] = value
+	}
+
+	names := make([]string, 0, len(candidates))
+	for name := range candidates {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	if limit > len(names) {
+		limit = len(names)
+	}
+	if limit == 0 {
+		return nil
+	}
+	exported := make(prometheus.Labels, limit)
+	for _, name := range names[:limit] {
+		exported[name] = candidates[name]
 	}
 	return exported
 }
@@ -238,7 +290,7 @@ func (c *InfoMetricsCollector) collectPodInfo(ctx context.Context, services []v1
 			desc = prometheus.NewDesc(
 				"kserve_llminferenceservice_pod_info",
 				"Info metric (value=1) for each Pod owned by an LLMInferenceService.",
-				podInfoLabels, observabilityLabels(svc),
+				podInfoLabels, observabilityLabels(svc, c.observabilityLabelLimit),
 			)
 			descs[svc] = desc
 		}
@@ -291,7 +343,7 @@ func (r *podOwnerResolver) serviceFor(ctx context.Context, child client.Object) 
 	case appsv1.SchemeGroupVersion.WithKind("StatefulSet"):
 		owner = &appsv1.StatefulSet{}
 	case corev1.SchemeGroupVersion.WithKind("Pod"):
-		// LWS worker StatefulSets are owned by their leader Pods.
+		// In LWS, the leader Pod owns the worker StatefulSet.
 		owner = &corev1.Pod{}
 	case lwsapi.GroupVersion.WithKind("LeaderWorkerSet"):
 		owner = &lwsapi.LeaderWorkerSet{}

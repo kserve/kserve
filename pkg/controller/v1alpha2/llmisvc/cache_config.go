@@ -51,6 +51,16 @@ import (
 	"github.com/kserve/kserve/pkg/utils"
 )
 
+type metricsOwnerKind struct {
+	gvk schema.GroupVersionKind
+	obj client.Object
+}
+
+var metricsOwnerKinds = []metricsOwnerKind{
+	{lwsapi.GroupVersion.WithKind("LeaderWorkerSet"), &lwsapi.LeaderWorkerSet{}},
+	{disaggregatedsetv1.GroupVersion.WithKind("DisaggregatedSet"), &disaggregatedsetv1.DisaggregatedSet{}},
+}
+
 // NewCacheOptions uses the discovery results from NewClientOptions to configure
 // filters without requiring optional CRDs to be installed.
 func NewCacheOptions(clientOpts client.Options) cache.Options {
@@ -78,7 +88,10 @@ func NewCacheOptions(clientOpts client.Options) cache.Options {
 }
 
 func cachedMetricsOwnerKinds(clientOpts client.Options) []client.Object {
-	kinds := []client.Object{&lwsapi.LeaderWorkerSet{}, &disaggregatedsetv1.DisaggregatedSet{}}
+	kinds := make([]client.Object, 0, len(metricsOwnerKinds))
+	for _, kind := range metricsOwnerKinds {
+		kinds = append(kinds, kind.obj)
+	}
 	if clientOpts.Cache == nil {
 		return kinds
 	}
@@ -95,15 +108,8 @@ func unavailableMetricsOwnerGVKs(clientOpts client.Options) map[schema.GroupVers
 	if clientOpts.Cache == nil {
 		return nil
 	}
-	optionalOwners := []struct {
-		gvk schema.GroupVersionKind
-		obj client.Object
-	}{
-		{lwsapi.GroupVersion.WithKind("LeaderWorkerSet"), &lwsapi.LeaderWorkerSet{}},
-		{disaggregatedsetv1.GroupVersion.WithKind("DisaggregatedSet"), &disaggregatedsetv1.DisaggregatedSet{}},
-	}
 	var unavailable map[schema.GroupVersionKind]struct{}
-	for _, optional := range optionalOwners {
+	for _, optional := range metricsOwnerKinds {
 		disabled := slices.ContainsFunc(clientOpts.Cache.DisableFor, func(disabled client.Object) bool {
 			return reflect.TypeOf(optional.obj) == reflect.TypeOf(disabled)
 		})
@@ -118,17 +124,30 @@ func unavailableMetricsOwnerGVKs(clientOpts client.Options) map[schema.GroupVers
 	return unavailable
 }
 
+type replicaRunnable func(context.Context) error
+
+func (r replicaRunnable) Start(ctx context.Context) error { return r(ctx) }
+func (r replicaRunnable) NeedLeaderElection() bool        { return false }
+
+type infoMetricsCache interface {
+	WaitForCacheSync(context.Context) bool
+}
+
+func newInfoMetricsCacheReadinessRunnable(c infoMetricsCache, ready *atomic.Bool) replicaRunnable {
+	return func(ctx context.Context) error {
+		if c.WaitForCacheSync(ctx) {
+			ready.Store(true)
+		}
+		return nil
+	}
+}
+
 // NewManagerInfoMetricsCollector wires the collector to the manager cache and
 // keeps inventory health at zero until that cache has completed its initial sync.
 func NewManagerInfoMetricsCollector(mgr manager.Manager, clientOpts client.Options) (*InfoMetricsCollector, error) {
 	ready := &atomic.Bool{}
-	collector := newInfoMetricsCollector(mgr.GetCache(), unavailableMetricsOwnerGVKs(clientOpts), ready.Load)
-	err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
-		if mgr.GetCache().WaitForCacheSync(ctx) {
-			ready.Store(true)
-		}
-		return nil
-	}))
+	collector := newInfoMetricsCollector(mgr.GetCache(), unavailableMetricsOwnerGVKs(clientOpts), ready.Load, configuredObservabilityLabelLimit())
+	err := mgr.Add(newInfoMetricsCacheReadinessRunnable(mgr.GetCache(), ready))
 	if err != nil {
 		return nil, fmt.Errorf("set up info metrics cache readiness runnable: %w", err)
 	}

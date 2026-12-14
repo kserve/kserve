@@ -19,6 +19,7 @@ package llmisvc
 import (
 	"context"
 	"errors"
+	"strconv"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -107,7 +108,7 @@ func metricLabels(t *testing.T, m *dto.Metric) map[string]string {
 
 func collectAndParse(t *testing.T, items []v1alpha2.LLMInferenceService) []*dto.Metric {
 	t.Helper()
-	metrics := collectInfoMetrics(items)
+	metrics := collectInfoMetrics(items, defaultObservabilityLabelLimit)
 	result := make([]*dto.Metric, 0, len(metrics))
 	for _, m := range metrics {
 		dm := &dto.Metric{}
@@ -545,19 +546,19 @@ func TestCollectInfoMetrics(t *testing.T) {
 	gpuSvc := withAcceleratorAnnotation(gpuLLMInferenceService("opt-125m-gpu", "test-ns"))
 
 	t.Run("emits one metric per service", func(t *testing.T) {
-		metrics := collectInfoMetrics([]v1alpha2.LLMInferenceService{*cpuSvc, *gpuSvc})
+		metrics := collectInfoMetrics([]v1alpha2.LLMInferenceService{*cpuSvc, *gpuSvc}, defaultObservabilityLabelLimit)
 		assert.Len(t, metrics, 2)
 	})
 
 	t.Run("empty list produces no metrics", func(t *testing.T) {
-		metrics := collectInfoMetrics([]v1alpha2.LLMInferenceService{})
+		metrics := collectInfoMetrics([]v1alpha2.LLMInferenceService{}, defaultObservabilityLabelLimit)
 		assert.Empty(t, metrics)
 	})
 
 	t.Run("skips stopped services", func(t *testing.T) {
 		svc := withAcceleratorAnnotation(cpuLLMInferenceService("stopped-svc", "ns"))
 		svc.Annotations = map[string]string{constants.StopAnnotationKey: "true"}
-		metrics := collectInfoMetrics([]v1alpha2.LLMInferenceService{*svc})
+		metrics := collectInfoMetrics([]v1alpha2.LLMInferenceService{*svc}, defaultObservabilityLabelLimit)
 		assert.Empty(t, metrics)
 	})
 
@@ -565,9 +566,33 @@ func TestCollectInfoMetrics(t *testing.T) {
 		svc := withAcceleratorAnnotation(cpuLLMInferenceService("deleting-svc", "ns"))
 		now := metav1.Now()
 		svc.DeletionTimestamp = &now
-		metrics := collectInfoMetrics([]v1alpha2.LLMInferenceService{*svc})
+		metrics := collectInfoMetrics([]v1alpha2.LLMInferenceService{*svc}, defaultObservabilityLabelLimit)
 		assert.Empty(t, metrics)
 	})
+}
+
+func TestObservabilityLabelLimit(t *testing.T) {
+	svc := cpuLLMInferenceService("limited", "test-ns")
+	svc.Labels = map[string]string{}
+	for i := range 9 {
+		svc.Labels["observability.serving.kserve.io/label_"+strconv.Itoa(i)] = strconv.Itoa(i)
+	}
+
+	labels := observabilityLabels(svc, defaultObservabilityLabelLimit)
+	require.Len(t, labels, defaultObservabilityLabelLimit)
+	assert.NotContains(t, labels, "label_8")
+
+	t.Setenv(observabilityLabelLimitEnvVar, "2")
+	labels = observabilityLabels(svc, configuredObservabilityLabelLimit())
+	require.Len(t, labels, 2)
+	assert.Equal(t, map[string]string{"label_0": "0", "label_1": "1"}, map[string]string(labels))
+
+	t.Setenv(observabilityLabelLimitEnvVar, "not-a-number")
+	assert.Equal(t, defaultObservabilityLabelLimit, configuredObservabilityLabelLimit())
+	t.Setenv(observabilityLabelLimitEnvVar, "-1")
+	assert.Equal(t, defaultObservabilityLabelLimit, configuredObservabilityLabelLimit())
+	t.Setenv(observabilityLabelLimitEnvVar, "0")
+	assert.Empty(t, observabilityLabels(svc, configuredObservabilityLabelLimit()))
 }
 
 func TestCollectInfoMetricsCPULabels(t *testing.T) {

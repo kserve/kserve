@@ -102,8 +102,12 @@ These become `org_id` and `cost_center` in Prometheus. KServe strips the prefix,
 replaces dots and hyphens with underscores, and adds a leading underscore to
 names that start with a digit. It skips names reserved by either metric or by
 Prometheus (`__`), and skips all labels that map to the same name. Services
-without prefixed labels emit only the built-in labels. Before using an exported
-label for billing, control who can set it, for example with an admission policy.
+without prefixed labels emit only the built-in labels. Each service exports at
+most eight observability labels, selected in sorted label-name order. Set the
+controller environment variable `LLMISVC_OBSERVABILITY_LABEL_LIMIT` to change
+the limit; invalid and negative values fall back to eight. Before using an
+exported label for billing, control who can set it, for example with an
+admission policy.
 
 `kserve_llminferenceservice_pod_inventory_up` is `0` if the collector fails to
 list services or Pods or hits an error looking up an owner. It is `1` on success,
@@ -111,6 +115,11 @@ even if the inventory is empty. A deleted owner or one that no longer matches
 does not count as an error. The collector can still report Pods it verified
 during a partial failure. Check this gauge alongside Prometheus `up`, which
 reports whether Prometheus could scrape the endpoint.
+
+`kserve_llminferenceservice_pod_inventory_owner_available` reports whether the
+optional LeaderWorkerSet and DisaggregatedSet APIs were available when the
+controller started. A value of `0` means Pods owned through that API cannot be
+attributed until the controller is restarted with the API installed.
 
 ## Example PromQL joins
 
@@ -126,7 +135,7 @@ the samples from those targets:
 ```yaml
 - record: kserve:llmisvc_pod_owner
   expr: |
-    max by (namespace, pod, pod_uid, llmisvc_name, llmisvc_uid, org_id, component, role) (
+    topk by (namespace, pod, pod_uid) (1,
       kserve_llminferenceservice_pod_info
     )
 ```
