@@ -392,9 +392,10 @@ class HuggingfaceEncoderModel(Model, OpenAIEncoderModel):  # pylint:disable=c-ex
         request = context["payload"]
 
         if isinstance(outputs, InferResponse):
-            shape = torch.Size(outputs.outputs[0].shape)
-            data = torch.Tensor(outputs.outputs[0].data)
-            outputs = data.view(shape)
+            # as_numpy() reads raw_output_contents too: gRPC predictors such as
+            # Triton return tensors there and leave the typed contents empty.
+            data = np.asarray(outputs.outputs[0].as_numpy(), dtype=np.float32)
+            outputs = torch.from_numpy(data.copy())
             input_ids = torch.Tensor(input_ids)
 
         return outputs, input_ids, request
