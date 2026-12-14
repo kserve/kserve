@@ -7,6 +7,7 @@ resources:
   - config-llm-decode-template.yaml
   - config-llm-decode-worker-data-parallel.yaml
   - config-llm-decode-worker-data-parallel-multi-port.yaml
+  - config-llm-embedding.yaml
   - config-llm-prefill-template.yaml
   - config-llm-prefill-worker-data-parallel.yaml
   - config-llm-prefill-worker-data-parallel-multi-port.yaml

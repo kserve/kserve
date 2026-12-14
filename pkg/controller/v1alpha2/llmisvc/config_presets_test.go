@@ -494,6 +494,7 @@ func TestPresetFiles(t *testing.T) {
 									},
 									Env: []corev1.EnvVar{
 										{Name: "KSERVE_ARGS_CONFIG_VERSION", Value: "1"},
+										{Name: "KSERVE_EMBEDDING_ARGS"},
 										{Name: "KSERVE_KV_TRANSFER_ARGS"},
 										{Name: "KSERVE_MODEL_ARGS"},
 										{

@@ -30,6 +30,7 @@ import (
 
 	"github.com/coreos/go-semver/semver"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -79,6 +80,8 @@ const (
 	configRouterSchedulerModalityEPPConfigNameSuffix  = "config-llm-scheduler-eppconfig-modality"   // load-only EPPConfig for omni TTS/TTI
 	configRouterRouteNameSuffix                       = "config-llm-router-route"
 	configTokenizerNameSuffix                         = "config-llm-tokenizer" // #nosec G101
+	// Opt-in embedding overlay, selected through spec.baseRefs
+	configEmbeddingNameSuffix = "config-llm-embedding"
 	// Tracing configurations
 	configTracingNameSuffix = "config-llm-tracing"
 )
@@ -102,6 +105,7 @@ var (
 	configRouterSchedulerModalityEPPConfigName  = configPrefix + configRouterSchedulerModalityEPPConfigNameSuffix
 	configRouterRouteName                       = configPrefix + configRouterRouteNameSuffix
 	configTokenizerName                         = configPrefix + configTokenizerNameSuffix
+	configEmbeddingName                         = configPrefix + configEmbeddingNameSuffix
 	configTracingName                           = configPrefix + configTracingNameSuffix
 )
 
@@ -138,6 +142,7 @@ var WellKnownDefaultConfigs = sets.New[string](
 var WellKnownBaseRefConfigs = sets.New[string](
 	configPrefix+configDecodeWorkerDataParallelMultiPortNameSuffix,
 	configPrefix+configPrefillWorkerDataParallelMultiPortNameSuffix,
+	configEmbeddingName,
 )
 
 const (
@@ -608,6 +613,10 @@ func validationDetail(err error) string {
 type configRef struct {
 	corev1.LocalObjectReference
 	source v1alpha2.AppliedConfigSource
+	// fromBaseRefs is true for the refs copied from spec.baseRefs; only those
+	// contribute additive route rules. It is carried at creation time because
+	// a baseRef can shadow a well-known name and fetch the same object.
+	fromBaseRefs bool
 }
 
 // presetRef is a config KServe selected for this service.
@@ -788,11 +797,14 @@ func (r *LLMISVCReconciler) combineBaseRefsConfig(ctx context.Context, llmSvc *v
 	for _, ref := range llmSvc.Spec.BaseRefs {
 		// Standalone topology presets keep their sizing policy across renamed
 		// release prefixes. Namespace-local copies remain user-owned below.
+		var cr configRef
 		if baseRefPresets.Has(ref.Name) {
-			refs = append(refs, presetRef(ref.Name))
+			cr = presetRef(ref.Name)
 		} else {
-			refs = append(refs, userRef(ref))
+			cr = userRef(ref)
 		}
+		cr.fromBaseRefs = true
+		refs = append(refs, cr)
 	}
 
 	specs := make([]v1alpha2.LLMInferenceServiceSpec, 0, len(refs)+1)
@@ -816,13 +828,25 @@ func (r *LLMISVCReconciler) combineBaseRefsConfig(ctx context.Context, llmSvc *v
 	}
 
 	shmSizing := kvCacheShmSizing{}
+	// The service spec is the top merge layer: when it sets route rules it owns
+	// the route, and baseRef rules must not be added back on top of it.
+	_, serviceOwnsRouteRules := takeRouteRules(&llmSvc.Spec)
+	var routeRuleAdditions []gwapiv1.HTTPRouteRule
 	for _, ref := range refs {
 		cfg, err := r.getConfig(ctx, llmSvc, ref.Name)
 		if err != nil {
 			return nil, err
 		}
 		if cfg != nil {
-			specs = append(specs, cfg.Spec)
+			mergeSpec := cfg.Spec
+			if ref.fromBaseRefs && !serviceOwnsRouteRules {
+				if rules, ok := takeRouteRules(&mergeSpec); ok {
+					routeRuleAdditions = append(routeRuleAdditions, rules...)
+					mergeSpec = *cfg.Spec.DeepCopy()
+					mergeSpec.Router.Route.HTTP.Spec.Rules = nil
+				}
+			}
+			specs = append(specs, mergeSpec)
 			// getConfig prefers the service's namespace, so a copy a user put there
 			// answers to a well-known name. Being asked for by KServe is not enough;
 			// the object must also be one KServe ships.
@@ -871,6 +895,16 @@ func (r *LLMISVCReconciler) combineBaseRefsConfig(ctx context.Context, llmSvc *v
 		return nil, &dataParallelRoutingError{err}
 	}
 	dpConfigs.configureActivePorts(llmSvcCfg)
+	applyRouteRuleAdditions(&llmSvcCfg.Spec, routeRuleAdditions)
+	// reconcileBaseRefs dry-runs the merged spec against the CRD, which caps
+	// route rules at 16 and the route preset uses all of them. Strip the
+	// omni-only rules here so the validated spec is the one that gets
+	// rendered; the strip in expectedHTTPRoute is then a no-op.
+	if !isOmniRuntime(resolvedSpec.Runtime) &&
+		llmSvcCfg.Spec.Router != nil && llmSvcCfg.Spec.Router.Route != nil &&
+		llmSvcCfg.Spec.Router.Route.HTTP != nil && llmSvcCfg.Spec.Router.Route.HTTP.Spec != nil {
+		llmSvcCfg.Spec.Router.Route.HTTP.Spec.Rules = stripModalityRouteRules(llmSvcCfg.Spec.Router.Route.HTTP.Spec.Rules)
+	}
 	var resolvedSchedulerConfigMap *types.NamespacedName
 
 	if llmSvcCfg.Spec.Router != nil &&
@@ -1118,6 +1152,98 @@ func stripModelBasedRoutingRules(rules []gwapiv1.HTTPRouteRule, headerName strin
 		}
 	}
 	return filtered
+}
+
+// takeRouteRules reports the route rules a spec carries, and whether it has
+// any. Callers strip them from the layers entering MergeSpecs and compose them
+// through applyRouteRuleAdditions instead.
+func takeRouteRules(spec *v1alpha2.LLMInferenceServiceSpec) ([]gwapiv1.HTTPRouteRule, bool) {
+	if spec.Router == nil || spec.Router.Route == nil ||
+		spec.Router.Route.HTTP == nil || spec.Router.Route.HTTP.Spec == nil {
+		return nil, false
+	}
+	rules := spec.Router.Route.HTTP.Spec.Rules
+	if len(rules) == 0 {
+		return nil, false
+	}
+	return rules, true
+}
+
+// applyRouteRuleAdditions appends route rules from baseRef-selected configs to
+// the merged route rules. Rules that went through MergeSpecs would replace the
+// generated routes instead of extending them, so the caller strips them from
+// the merge layers. A rule sharing a name with a merged rule contributes its
+// matches to that rule; a rule with a new name is inserted before the
+// catch-all rules so it is matched first. Matches already present are skipped,
+// so re-reconciles and shadowed preset names are no-ops.
+func applyRouteRuleAdditions(spec *v1alpha2.LLMInferenceServiceSpec, additions []gwapiv1.HTTPRouteRule) {
+	if len(additions) == 0 ||
+		spec.Router == nil || spec.Router.Route == nil ||
+		spec.Router.Route.HTTP == nil || spec.Router.Route.HTTP.Spec == nil {
+		return
+	}
+	rules := spec.Router.Route.HTTP.Spec.Rules
+	for _, add := range additions {
+		if idx := routeRuleIndexByName(rules, add.Name); idx >= 0 {
+			rules[idx].Matches = appendUniqueRouteMatches(rules[idx].Matches, add.Matches)
+			continue
+		}
+		if routeRuleIndexByValue(rules, add) >= 0 {
+			continue
+		}
+		insertAt := len(rules)
+		for i := range rules {
+			if strings.Contains(routeRuleName(rules[i]), "catch-all") {
+				insertAt = i
+				break
+			}
+		}
+		rules = append(rules, add)
+		copy(rules[insertAt+1:], rules[insertAt:])
+		rules[insertAt] = add
+	}
+	spec.Router.Route.HTTP.Spec.Rules = rules
+}
+
+func routeRuleName(rule gwapiv1.HTTPRouteRule) string {
+	return string(ptr.Deref(rule.Name, ""))
+}
+
+func routeRuleIndexByName(rules []gwapiv1.HTTPRouteRule, name *gwapiv1.SectionName) int {
+	if name == nil {
+		return -1
+	}
+	for i := range rules {
+		if rules[i].Name != nil && *rules[i].Name == *name {
+			return i
+		}
+	}
+	return -1
+}
+
+func routeRuleIndexByValue(rules []gwapiv1.HTTPRouteRule, rule gwapiv1.HTTPRouteRule) int {
+	for i := range rules {
+		if equality.Semantic.DeepEqual(rules[i], rule) {
+			return i
+		}
+	}
+	return -1
+}
+
+func appendUniqueRouteMatches(dst, additions []gwapiv1.HTTPRouteMatch) []gwapiv1.HTTPRouteMatch {
+	for _, add := range additions {
+		duplicate := false
+		for _, existing := range dst {
+			if equality.Semantic.DeepEqual(existing, add) {
+				duplicate = true
+				break
+			}
+		}
+		if !duplicate {
+			dst = append(dst, add)
+		}
+	}
+	return dst
 }
 
 // modalityEndpointPathPrefixes are the URL path prefixes of the omni TTS/TTI

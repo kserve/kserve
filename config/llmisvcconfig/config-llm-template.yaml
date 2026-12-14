@@ -216,6 +216,7 @@ spec:
               ${ACCESS_LOG_ARGS} \
               ${SHUTDOWN_TIMEOUT_ARGS} \
               ${KV_TRANSFER_ARGS} \
+              ${KSERVE_EMBEDDING_ARGS} \
               {{- if and .Spec.Parallelism .Spec.Parallelism.Tensor }} --tensor-parallel-size {{ .Spec.Parallelism.Tensor }}{{- end }} \
               {{ if .GlobalConfig.EnableTLS }}--enable-ssl-refresh{{- end }} \
               {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
@@ -229,6 +230,11 @@ spec:
           # Container args reach vLLM as written, so the controller adds its own unquoted.
           - name: KSERVE_ARGS_CONFIG_VERSION
             value: "1"
+          # Reserved slot: the embedding preset fills this with the runner vLLM needs
+          # for embedding models. A preset env var composes with user container args,
+          # which replace preset args wholesale.
+          - name: KSERVE_EMBEDDING_ARGS
+            value: ''
           - name: KSERVE_KV_TRANSFER_ARGS
             value: ''
           - name: KSERVE_MODEL_ARGS
