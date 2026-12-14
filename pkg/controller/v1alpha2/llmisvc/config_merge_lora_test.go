@@ -17,13 +17,19 @@ limitations under the License.
 package llmisvc
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"k8s.io/utils/ptr"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
+	"sigs.k8s.io/yaml"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
+	kservetesting "github.com/kserve/kserve/pkg/testing"
 )
 
 const headerName = "X-Gateway-Model-Name"
@@ -270,4 +276,76 @@ func TestExpandLoRAAdapterMatches(t *testing.T) {
 			tt.wantFn(t, tt.rules)
 		})
 	}
+}
+
+// The consolidated v1-model-routing rule holds a header match for every
+// model-routing endpoint; LoRA expansion duplicates all of them once per
+// adapter. The Gateway API caps a rule at 64 matches, and the API server
+// rejects a rendered route over it. The match count comes from the shipped
+// presets, so the boundary is derived here rather than hardcoded: whatever
+// the presets ship today, the last fitting adapter count must fit and the
+// next one must cross the cap.
+func TestExpandLoRAAdapterMatches_MatchBudget(t *testing.T) {
+	const gatewayAPIMatchesPerRule = 64
+
+	readPreset := func(file string) *v1alpha2.LLMInferenceServiceConfig {
+		path := filepath.Join(kservetesting.ProjectRoot(), "config", "llmisvcconfig", file)
+		data, err := os.ReadFile(filepath.Clean(path))
+		require.NoError(t, err)
+		preset := &v1alpha2.LLMInferenceServiceConfig{}
+		require.NoError(t, yaml.Unmarshal(data, preset))
+		return preset
+	}
+
+	routePreset := readPreset("config-llm-router-route.yaml")
+	embeddingPreset := readPreset("config-llm-embedding.yaml")
+	spec := routeSpecForTest(routePreset.Spec.Router.Route.HTTP.Spec.Rules...)
+	applyRouteRuleAdditions(spec, embeddingPreset.Spec.Router.Route.HTTP.Spec.Rules)
+	rules := stripModalityRouteRules(spec.Router.Route.HTTP.Spec.Rules)
+
+	var base int
+	for _, r := range rules {
+		if routeRuleName(r) == "v1-model-routing" {
+			base = len(r.Matches)
+		}
+	}
+	require.NotZero(t, base, "the presets must ship the consolidated model-routing rule")
+	require.LessOrEqual(t, base, gatewayAPIMatchesPerRule,
+		"the base matches alone exceed the Gateway API cap; every LoRA service would be unroutable")
+
+	maxAdapters := gatewayAPIMatchesPerRule/base - 1
+	require.Positive(t, maxAdapters, "no adapter fits next to the base matches")
+
+	adapters := func(n int) []v1alpha2.LLMModelSpec {
+		list := make([]v1alpha2.LLMModelSpec, 0, n)
+		for i := range n {
+			list = append(list, v1alpha2.LLMModelSpec{Name: ptr.To(fmt.Sprintf("a%d", i+1))})
+		}
+		return list
+	}
+
+	t.Run("last fitting adapter count stays within the cap", func(t *testing.T) {
+		expanded := []gwapiv1.HTTPRouteRule{ruleWithMatches(modelRoutingMatchesForTest(base)...)}
+		expandLoRAAdapterMatches(expanded, "ns", adapters(maxAdapters), headerName)
+		require.Len(t, expanded[0].Matches, base*(1+maxAdapters))
+		require.LessOrEqual(t, len(expanded[0].Matches), gatewayAPIMatchesPerRule)
+	})
+
+	t.Run("one more adapter crosses the cap", func(t *testing.T) {
+		expanded := []gwapiv1.HTTPRouteRule{ruleWithMatches(modelRoutingMatchesForTest(base)...)}
+		expandLoRAAdapterMatches(expanded, "ns", adapters(maxAdapters+1), headerName)
+		require.Greater(t, len(expanded[0].Matches), gatewayAPIMatchesPerRule,
+			"the API server rejects a route with %d matches in one rule", len(expanded[0].Matches))
+	})
+}
+
+// modelRoutingMatchesForTest builds n header matches shaped like the
+// consolidated model-routing rule's: one per endpoint, each carrying the
+// model-routing header.
+func modelRoutingMatchesForTest(n int) []gwapiv1.HTTPRouteMatch {
+	matches := make([]gwapiv1.HTTPRouteMatch, 0, n)
+	for i := range n {
+		matches = append(matches, exactPathWithHeaderMatch(fmt.Sprintf("/v1/endpoint-%d", i), "publishers/ns/models/base-model"))
+	}
+	return matches
 }
