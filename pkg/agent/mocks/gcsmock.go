@@ -70,8 +70,13 @@ func (b mockBucketHandle) Create(_ context.Context, _ string, attrs *gstorage.Bu
 
 func (b mockBucketHandle) Objects(ctx context.Context, query *gstorage.Query) stiface.ObjectIterator {
 	var items []*gstorage.ObjectAttrs
-	objs := b.c.buckets[b.name].objects
-	for key, element := range objs {
+	// Listing is the other side of the same race NewReader had: a test that
+	// enumerates a bucket while the downloader writes to it walks the map as it
+	// grows, which the runtime reports as a concurrent map access.
+	bkt := b.c.buckets[b.name]
+	bkt.mu.RLock()
+	defer bkt.mu.RUnlock()
+	for key, element := range bkt.objects {
 		if strings.Contains(key, query.Prefix) {
 			items = append(items, element)
 		}
