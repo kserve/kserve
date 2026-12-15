@@ -21,10 +21,10 @@ from kserve_storage import Storage
 STORAGE_MODULE = "kserve_storage.kserve_storage"
 
 
-def create_mock_item(path):
+def create_mock_item(path, size=1024):
     mock_obj = mock.MagicMock()
     mock_obj.name = path
-    mock_obj.size = 1024  # Mock non-zero size for regular files
+    mock_obj.size = size
 
     # For async streaming, we need to mock the chunks() method
     async def mock_chunks():
@@ -37,8 +37,11 @@ def create_mock_item(path):
     return mock_obj
 
 
-def create_mock_blob(mock_storage, paths):
-    mock_objs = [create_mock_item(path) for path in paths]
+def create_mock_blob(mock_storage, paths, empty_paths=()):
+    mock_objs = [
+        create_mock_item(path, size=0 if path in empty_paths else 1024)
+        for path in paths
+    ]
     mock_container = mock.MagicMock()
 
     # Mock async list_blobs (changed from walk_blobs)
@@ -360,6 +363,29 @@ def test_blob_exact_file_does_not_match_sibling_file(mock_storage, mock_makedirs
     # then
     actual_calls = get_call_args(mock_container.get_blob_client.call_args_list)
     assert actual_calls == [("models/model.pt",)]
+
+
+@mock.patch(STORAGE_MODULE + ".os.makedirs")
+@mock.patch("azure.storage.blob.aio.BlobServiceClient")
+def test_blob_includes_zero_byte_files(mock_storage, mock_makedirs):  # pylint: disable=unused-argument
+    """Zero-byte blobs in the prefix are downloaded, not dropped.
+
+    Before this fix a prefix holding only empty blobs raised "No model found",
+    and an empty blob sitting next to real files was silently lost.
+    """
+    blob_path = "https://accountname.blob.core.windows.net/container/models/ensemble"
+    paths = ["models/ensemble/config.pbtxt", "models/ensemble/1/.gitkeep"]
+    _, mock_container = create_mock_blob(
+        mock_storage, paths, empty_paths=["models/ensemble/1/.gitkeep"]
+    )
+
+    Storage._download_azure_blob(blob_path, "some/dest/path")
+
+    actual_calls = get_call_args(mock_container.get_blob_client.call_args_list)
+    assert actual_calls == [
+        ("models/ensemble/1/.gitkeep",),
+        ("models/ensemble/config.pbtxt",),
+    ]
 
 
 @mock.patch(STORAGE_MODULE + ".os.makedirs")
