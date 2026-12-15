@@ -17,7 +17,6 @@ limitations under the License.
 package v1alpha1
 
 import (
-	"cmp"
 	"testing"
 
 	kedav1alpha1 "github.com/kedacore/keda/v2/apis/keda/v1alpha1"
@@ -854,8 +853,6 @@ func TestLLMInferenceServiceConversion_RouterStatus(t *testing.T) {
 		name  string
 		hub   *v1alpha2.RouterStatus
 		spoke *RouterStatus
-		// restored is the hub status after the round trip, when v1alpha1 cannot hold all of it.
-		restored *v1alpha2.RouterStatus
 	}{
 		{name: "no router status"},
 		{name: "empty router status", hub: &v1alpha2.RouterStatus{}, spoke: &RouterStatus{}},
@@ -876,13 +873,15 @@ func TestLLMInferenceServiceConversion_RouterStatus(t *testing.T) {
 			spoke: &RouterStatus{Scheduler: &ObservedSchedulerStatus{InferencePool: pool}},
 		},
 		{
-			name: "fields v1alpha1 does not have",
+			name: "scheduler features and routing group",
 			hub: &v1alpha2.RouterStatus{
 				Scheduler: &v1alpha2.ObservedSchedulerStatus{Service: epp, Features: &v1alpha2.SchedulerFeatures{FlowControl: v1alpha2.FlowControlEnabled}},
 				Group:     &v1alpha2.GroupStatus{Name: "group"},
 			},
-			spoke:    &RouterStatus{Scheduler: &ObservedSchedulerStatus{Service: epp}},
-			restored: &v1alpha2.RouterStatus{Scheduler: &v1alpha2.ObservedSchedulerStatus{Service: epp}},
+			spoke: &RouterStatus{
+				Scheduler: &ObservedSchedulerStatus{Service: epp, Features: &SchedulerFeatures{FlowControl: FlowControlEnabled}},
+				Group:     &GroupStatus{Name: "group"},
+			},
 		},
 	}
 	for _, tt := range tests {
@@ -893,7 +892,7 @@ func TestLLMInferenceServiceConversion_RouterStatus(t *testing.T) {
 
 			restored := &v1alpha2.LLMInferenceService{}
 			require.NoError(t, (&LLMInferenceService{Status: LLMInferenceServiceStatus{Router: tt.spoke}}).ConvertTo(restored))
-			assert.Equal(t, cmp.Or(tt.restored, tt.hub), restored.Status.Router)
+			assert.Equal(t, tt.hub, restored.Status.Router)
 		})
 	}
 }
