@@ -714,8 +714,10 @@ func (r *LLMISVCReconciler) combineBaseRefsConfig(ctx context.Context, llmSvc *v
 			if injectDefaultSchedulerConfig && routerVersionSupportsPreset(ctx, versionCfg) {
 				switch {
 				case isOmniRuntime(resolvedSpec.Runtime):
-					// Omni TTS/TTI: load-only profile. The text prefix-cache
-					// chain has no TokenizedRequest for audio/image inputs.
+					// Omni TTS/TTI: work-based profile on the v1.1.0 estimator
+					// (TTS codec frames, image diffusion work); older routers
+					// degrade to a flat per-request estimate, which is
+					// request-count quality rather than a failure.
 					refs = append(refs, presetRef(wr.Resolve(llmSvc, configRouterSchedulerModalityEPPConfigName)))
 				case resolvedSpec.Prefill != nil: // P/D disagg.
 					refs = append(refs, presetRef(wr.Resolve(llmSvc, configRouterSchedulerDefaultPDEPPConfigName)))
