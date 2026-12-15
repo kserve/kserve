@@ -173,6 +173,15 @@ const (
 	// Independent of the Ready rollup.
 	// Only present when serving.kserve.io/exp-modelexpress-mode is set.
 	ModelExpressReady apis.ConditionType = "ModelExpressReady"
+
+	// LoRAAdaptersWarm is True when every lifecycle-enabled LoRA adapter has
+	// met its minReplicas warm-copy target across the fleet. False with reason
+	// LoRAAdaptersBelowTarget when one or more adapters are below target.
+	// Independent of the Ready rollup - a service can be Ready while adapters
+	// are being warmed.
+	// Only present when spec.model.lora.lifecycleEnabled is true and at least
+	// one adapter has minReplicas greater than zero.
+	LoRAAdaptersWarm apis.ConditionType = "LoRAAdaptersWarm"
 )
 
 var llmInferenceServiceCondSet = apis.NewLivingConditionSet(
@@ -247,6 +256,22 @@ func (in *LLMInferenceService) MarkModelExpressNotReady(reason, messageFormat st
 
 func (in *LLMInferenceService) MarkModelExpressUnset() {
 	_ = in.GetConditionSet().Manage(in.GetStatus()).ClearCondition(ModelExpressReady)
+}
+
+func (in *LLMInferenceService) MarkLoRAAdaptersWarm() {
+	in.GetConditionSet().Manage(in.GetStatus()).MarkTrueWithReason(
+		LoRAAdaptersWarm,
+		"LoRAAdaptersWarm",
+		"All lifecycle-enabled LoRA adapters have reached their minReplicas warm-copy targets",
+	)
+}
+
+func (in *LLMInferenceService) MarkLoRAAdaptersNotWarm(reason, messageFormat string, messageA ...interface{}) {
+	in.GetConditionSet().Manage(in.GetStatus()).MarkFalse(LoRAAdaptersWarm, reason, messageFormat, messageA...)
+}
+
+func (in *LLMInferenceService) MarkLoRAAdaptersUnset() {
+	_ = in.GetConditionSet().Manage(in.GetStatus()).ClearCondition(LoRAAdaptersWarm)
 }
 
 func (in *LLMInferenceService) MarkScalingReady() {
