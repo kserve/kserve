@@ -64,6 +64,8 @@ func SetupTestEnv(ctx context.Context) *pkgtest.Client {
 	llmCtrlFunc := func(cfg *rest.Config, mgr ctrl.Manager) error {
 		clientSet, err := kubernetes.NewForConfig(cfg)
 		gomega.Expect(err).NotTo(gomega.HaveOccurred())
+		clientOpts, err := llmisvc.NewClientOptions(cfg)
+		gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
 		eventBroadcaster := record.NewBroadcaster()
 		eventBroadcaster.StartRecordingToSink(&typedcorev1.EventSinkImpl{Interface: clientSet.CoreV1().Events("")})
@@ -79,7 +81,7 @@ func SetupTestEnv(ctx context.Context) *pkgtest.Client {
 			// the default requeue would make every such spec wait it out.
 			FinalizationRequeueAfter: ptr.To(250 * time.Millisecond),
 		}
-		return llmCtrl.SetupWithManager(mgr)
+		return llmCtrl.SetupWithManager(mgr, clientOpts)
 	}
 
 	llmConfigCtrlFunc := func(_ *rest.Config, mgr ctrl.Manager) error {
