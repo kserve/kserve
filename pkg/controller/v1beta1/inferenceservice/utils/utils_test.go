@@ -1032,6 +1032,27 @@ func TestMergePodSpec(t *testing.T) {
 				RuntimeClassName: ptr.To("gvisor"),
 			},
 		},
+		"MergeWithHostIPC": {
+			podSpecBase: &v1alpha1.ServingRuntimePodSpec{
+				HostIPC: true,
+			},
+			podSpecOverride: &PodSpec{
+				ServiceAccountName: "testAccount",
+			},
+			expected: &corev1.PodSpec{
+				ServiceAccountName: "testAccount",
+				HostIPC:            true,
+			},
+		},
+		"IsvcEnablesHostIPC": {
+			podSpecBase: &v1alpha1.ServingRuntimePodSpec{},
+			podSpecOverride: &PodSpec{
+				HostIPC: true,
+			},
+			expected: &corev1.PodSpec{
+				HostIPC: true,
+			},
+		},
 		"RuntimeOnlyResourceClaims": {
 			podSpecBase: &v1alpha1.ServingRuntimePodSpec{
 				ResourceClaims: []corev1.PodResourceClaim{
