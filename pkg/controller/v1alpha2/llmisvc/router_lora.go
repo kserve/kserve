@@ -182,7 +182,7 @@ func applyLoRARegexMatches(rules []gwapiv1.HTTPRouteRule, namespace, baseModel s
 	var recognized []*gwapiv1.HTTPHeaderMatch
 	for i := range rules {
 		for j := range rules[i].Matches {
-			match := rules[i].Matches[j]
+			match := rules[i].Matches[j] //nolint:gosec // G602: j ranges over rules[i].Matches
 			if match.Path != nil && isModalityRoutingMatchPath(ptr.Deref(match.Path.Value, "")) {
 				continue
 			}
