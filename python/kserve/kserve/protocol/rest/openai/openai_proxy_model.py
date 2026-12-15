@@ -273,6 +273,14 @@ class OpenAIProxyModel(OpenAIGenerativeModel):
         )
         return req
 
+    async def _send_streaming_request(self, req: httpx.Request) -> httpx.Response:
+        r = await self._http_client.send(req, stream=True)
+        if not r.is_success:
+            # error_handler parses the body; reading it also releases the connection.
+            await r.aread()
+        r.raise_for_status()
+        return r
+
     @error_handler
     async def create_completion(
         self,
@@ -283,8 +291,7 @@ class OpenAIProxyModel(OpenAIGenerativeModel):
         self.preprocess_completion_request(request, raw_request)
         if request.stream:
             req = self._build_request(self._completions_endpoint, request, raw_request)
-            r = await self._http_client.send(req, stream=True)
-            r.raise_for_status()
+            r = await self._send_streaming_request(req)
             it = AsyncMappingIterator(
                 iterator=r.aiter_lines(),
                 mapper=partial(
@@ -325,8 +332,7 @@ class OpenAIProxyModel(OpenAIGenerativeModel):
             req = self._build_request(
                 self._chat_completions_endpoint, request, raw_request
             )
-            r = await self._http_client.send(req, stream=True)
-            r.raise_for_status()
+            r = await self._send_streaming_request(req)
             it = AsyncMappingIterator(
                 iterator=r.aiter_lines(),
                 mapper=partial(
