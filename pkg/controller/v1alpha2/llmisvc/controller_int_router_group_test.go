@@ -32,6 +32,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/constants"
 	. "github.com/kserve/kserve/pkg/controller/v1alpha2/llmisvc/fixture"
@@ -143,6 +144,51 @@ var _ = Describe("LLMInferenceService Group Routing", func() {
 				g.Expect(cond.IsTrue()).To(BeTrue())
 			}).WithContext(ctx).Should(Succeed())
 		})
+	})
+
+	It("keeps the peer route unchanged after a label edit through v1alpha1", func(ctx SpecContext) {
+		ns := NewTestNamespace(ctx, envTest)
+		member := func(name string, weight int32) *v1alpha2.LLMInferenceService {
+			return LLMInferenceService(name,
+				InNamespace[*v1alpha2.LLMInferenceService](ns.Name),
+				WithModelURI("hf://facebook/opt-125m"),
+				WithModelName("opt"),
+				WithManagedRoute(), WithManagedGateway(), WithManagedScheduler(),
+				WithGroup("conversion"), WithWeight(weight))
+		}
+		a, b := member("model-a", 80), member("model-b", 20)
+		for _, svc := range []*v1alpha2.LLMInferenceService{a, b} {
+			Expect(envTest.Create(ctx, svc)).To(Succeed())
+			defer ns.DeleteAndWait(ctx, svc)
+		}
+		ensureRouterManagedResourcesAreReady(ctx, envTest.Client, a)
+		ensureRouterManagedResourcesAreReady(ctx, envTest.Client, b)
+
+		var before *gwapiv1.HTTPRoute
+		Eventually(func(g Gomega, ctx context.Context) {
+			routes, err := managedRoutes(ctx, b)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(routes).To(HaveLen(1))
+			g.Expect(groupRoutingBackendRefs(&routes[0], b)).To(ConsistOf(
+				inferencePoolBackendRef(a.Name, 80), inferencePoolBackendRef(b.Name, 20)))
+			g.Expect(allBackendRefs(&routes[0])).NotTo(ContainElement(
+				HaveField("Group", HaveValue(Equal(gwapiv1.Group(constants.InferencePoolV1Alpha2APIGroupName))))))
+			before = routes[0].DeepCopy()
+		}).WithContext(ctx).Should(Succeed())
+
+		old := &v1alpha1.LLMInferenceService{}
+		Expect(envTest.Get(ctx, client.ObjectKeyFromObject(a), old)).To(Succeed())
+		patch := client.MergeFrom(old.DeepCopy())
+		old.Labels["edited-through"] = "v1alpha1"
+		Expect(envTest.Patch(ctx, old, patch)).To(Succeed())
+
+		// A peer can remove and restore a backend between polls. Both writes advance generation.
+		Consistently(func(g Gomega, ctx context.Context) {
+			current := &gwapiv1.HTTPRoute{}
+			g.Expect(envTest.Get(ctx, client.ObjectKeyFromObject(before), current)).To(Succeed())
+			g.Expect(current.UID).To(Equal(before.UID))
+			g.Expect(current.Generation).To(Equal(before.Generation))
+		}).WithContext(ctx).WithTimeout(2 * time.Second).Should(Succeed())
 	})
 
 	Context("Member route re-acceptance", func() {

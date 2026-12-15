@@ -192,25 +192,11 @@ func conversionFiller(seed int64) *randfill.Filler {
 					ref.PortNumber = new(pool.PortNumber(9002))
 				}
 			},
-			// These controller-reported fields have no v1alpha1 representation.
-			func(s *v1alpha2.LLMInferenceServiceStatus, c randfill.Continue) {
+			// v1alpha1 embeds Knative's AddressStatus. Its addresses have no origin or models.
+			func(s *v1alpha2.SourcedAddress, c randfill.Continue) {
 				c.FillNoCustom(s)
-				s.Workloads = nil
-				s.AppliedConfigRefs = nil
-				for i := range s.Addresses {
-					s.Addresses[i].Models = nil
-					s.Addresses[i].Origin = nil
-				}
-				if s.Router != nil {
-					s.Router.Group = nil
-					if s.Router.Scheduler != nil {
-						s.Router.Scheduler.Features = nil
-					}
-				}
-			},
-			func(s *v1alpha2.LLMInferenceServiceConfigStatus, c randfill.Continue) {
-				c.FillNoCustom(s)
-				s.ReferencedBy = nil
+				s.Models = nil
+				s.Origin = nil
 			},
 		)
 }
