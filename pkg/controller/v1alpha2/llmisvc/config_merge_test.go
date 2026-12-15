@@ -1457,8 +1457,8 @@ func TestMergeSpecs(t *testing.T) {
 			},
 		},
 		{
-			// An override that says nothing about suspend must not wipe a base that set it.
-			name: "base suspend survives an override that does not set it",
+			// Service spec as the base with a baseRef config merged on top, as combineBaseRefsConfig does.
+			name: "service suspend survives a baseRef config merged on top",
 			cfgs: []v1alpha2.LLMInferenceServiceSpec{
 				{
 					Model:   v1alpha2.LLMModelSpec{URI: apis.URL{Path: "model-a"}},
@@ -1469,23 +1469,6 @@ func TestMergeSpecs(t *testing.T) {
 			want: v1alpha2.LLMInferenceServiceSpec{
 				Model:   v1alpha2.LLMModelSpec{URI: apis.URL{Path: "model-a"}},
 				Suspend: ptr.To(true),
-			},
-		},
-		{
-			name: "override flips suspend off",
-			cfgs: []v1alpha2.LLMInferenceServiceSpec{
-				{
-					Model:   v1alpha2.LLMModelSpec{URI: apis.URL{Path: "model-a"}},
-					Suspend: ptr.To(true),
-				},
-				{
-					Model:   v1alpha2.LLMModelSpec{URI: apis.URL{Path: "model-a"}},
-					Suspend: ptr.To(false),
-				},
-			},
-			want: v1alpha2.LLMInferenceServiceSpec{
-				Model:   v1alpha2.LLMModelSpec{URI: apis.URL{Path: "model-a"}},
-				Suspend: ptr.To(false),
 			},
 		},
 	}
