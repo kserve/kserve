@@ -316,6 +316,31 @@ func TestExpandLoRAAdapterMatches(t *testing.T) {
 				assert.Zero(t, adapterModality, "modality must stay base-model only")
 			},
 		},
+		{
+			// isModalityRoutingMatchPath must not catch paths that merely end
+			// in a modality prefix: only the canonical /v1/audio/... and
+			// /v1/images/... forms skip expansion.
+			name: "suffix-lookalike path with a routing header still expands",
+			rules: []gwapiv1.HTTPRouteRule{
+				ruleWithMatches(
+					exactPathWithHeaderMatch("/custom/v1/images", "publishers/ns/models/base-model"),
+					exactPathWithHeaderMatch("/v1/images/edits", "publishers/ns/models/base-model"),
+				),
+			},
+			namespace:  "ns",
+			adapters:   adapters,
+			headerName: headerName,
+			wantFn: func(t *testing.T, rules []gwapiv1.HTTPRouteRule) {
+				// Custom path: 1 base + 2 adapter copies. Modality: base only.
+				assert.Len(t, rules[0].Matches, 4)
+				assert.Equal(t, "/custom/v1/images", *rules[0].Matches[2].Path.Value)
+				assert.Equal(t, "publishers/ns/models/adapter-a", rules[0].Matches[2].Headers[0].Value)
+				assert.Equal(t, "/custom/v1/images", *rules[0].Matches[3].Path.Value)
+				assert.Equal(t, "publishers/ns/models/adapter-b", rules[0].Matches[3].Headers[0].Value)
+				assert.Equal(t, "publishers/ns/models/base-model", rules[0].Matches[1].Headers[0].Value,
+					"the modality match must stay base-model only")
+			},
+		},
 	}
 
 	for _, tt := range tests {

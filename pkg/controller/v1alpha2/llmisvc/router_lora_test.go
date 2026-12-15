@@ -129,6 +129,25 @@ func TestApplyLoRARegexMatches(t *testing.T) {
 		assert.Equal(t, wantPattern, regexHeaderMatchValue(t, rules[2].Matches[0]))
 	})
 
+	t.Run("modality-path matches keep the Exact base header", func(t *testing.T) {
+		rules := []gwapiv1.HTTPRouteRule{
+			ruleWithMatches(
+				exactPathWithHeaderMatch("/v1/completions", base),
+				exactPathWithHeaderMatch("/v1/audio/speech", base),
+				headerOnlyMatch(base),
+			),
+		}
+
+		require.NoError(t, applyLoRARegexMatches(rules, "ns", "base-model", adapterNames, headerName))
+
+		assert.Equal(t, wantPattern, regexHeaderMatchValue(t, rules[0].Matches[0]))
+		// The modality match stays Exact: adapter identities can never be
+		// served there and fall to the catch-all, as in exact expansion.
+		assert.Equal(t, gwapiv1.HeaderMatchExact, *rules[0].Matches[1].Headers[0].Type)
+		assert.Equal(t, base, rules[0].Matches[1].Headers[0].Value)
+		assert.Equal(t, wantPattern, regexHeaderMatchValue(t, rules[0].Matches[2]))
+	})
+
 	t.Run("unrelated headers are never rewritten", func(t *testing.T) {
 		rules := []gwapiv1.HTTPRouteRule{
 			{Matches: []gwapiv1.HTTPRouteMatch{{

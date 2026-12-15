@@ -167,6 +167,9 @@ func loraAdapterNames(adapters []v1alpha2.LLMModelSpec) []string {
 // instead of being silently overwritten; validation runs over the whole rule
 // set before any header is rewritten, so a failure never leaves a partially
 // transformed spec. Path rules and unrelated headers are never touched.
+// Modality-path matches are skipped like in expandLoRAAdapterMatches: their
+// endpoints never resolve an adapter by model name, so adapter identities
+// fall to the catch-all Service route under both strategies.
 func applyLoRARegexMatches(rules []gwapiv1.HTTPRouteRule, namespace, baseModel string, adapterNames []string, headerName string) error {
 	if len(adapterNames) == 0 {
 		return nil // nothing to collapse; a base-only pattern would be misleading
@@ -179,6 +182,10 @@ func applyLoRARegexMatches(rules []gwapiv1.HTTPRouteRule, namespace, baseModel s
 	var recognized []*gwapiv1.HTTPHeaderMatch
 	for i := range rules {
 		for j := range rules[i].Matches {
+			match := rules[i].Matches[j]
+			if match.Path != nil && isModalityRoutingMatchPath(ptr.Deref(match.Path.Value, "")) {
+				continue
+			}
 			header, err := recognizeBaseModelHeader(&rules[i].Matches[j], headerName, baseValue) //nolint:gosec // G602: i and j range over rules and their Matches
 			if err != nil {
 				return fmt.Errorf("LoRA routing strategy %q cannot be applied: rule %q match %d %w",

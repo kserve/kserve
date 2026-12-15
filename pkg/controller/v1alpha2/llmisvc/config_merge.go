@@ -1138,6 +1138,20 @@ func isModalityEndpointPath(path string) bool {
 	return false
 }
 
+// isModalityRoutingMatchPath reports whether a model-routing match path
+// (canonical /v1/audio/... or /v1/images/... form) targets a modality
+// endpoint. Narrower than isModalityEndpointPath, which also matches the
+// prefix-rule tails; only strip sees those, because matches carrying the
+// routing header never use them.
+func isModalityRoutingMatchPath(path string) bool {
+	for _, prefix := range modalityEndpointPathPrefixes {
+		if strings.HasPrefix(path, prefix+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 // stripModalityRouteRules drops the omni audio/image endpoint rules and matches
 // from a rendered route. The route preset ships them so one preset can serve
 // every runtime, but they consume the Gateway API rule and match caps that
@@ -1195,7 +1209,7 @@ func expandLoRAAdapterMatches(rules []gwapiv1.HTTPRouteRule, namespace string, a
 	for i := range rules {
 		var adapterMatches []gwapiv1.HTTPRouteMatch
 		for _, match := range rules[i].Matches {
-			if match.Path != nil && isModalityEndpointPath(ptr.Deref(match.Path.Value, "")) {
+			if match.Path != nil && isModalityRoutingMatchPath(ptr.Deref(match.Path.Value, "")) {
 				continue
 			}
 			if !isModelBasedRoutingMatch(match, headerName) {
