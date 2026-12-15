@@ -270,6 +270,10 @@ func (in *LLMInferenceService) MarkLoRAAdaptersNotWarm(reason, messageFormat str
 	in.GetConditionSet().Manage(in.GetStatus()).MarkFalse(LoRAAdaptersWarm, reason, messageFormat, messageA...)
 }
 
+func (in *LLMInferenceService) MarkLoRAAdaptersUnknown(reason, messageFormat string, messageA ...interface{}) {
+	in.GetConditionSet().Manage(in.GetStatus()).MarkUnknown(LoRAAdaptersWarm, reason, messageFormat, messageA...)
+}
+
 func (in *LLMInferenceService) MarkLoRAAdaptersUnset() {
 	_ = in.GetConditionSet().Manage(in.GetStatus()).ClearCondition(LoRAAdaptersWarm)
 }

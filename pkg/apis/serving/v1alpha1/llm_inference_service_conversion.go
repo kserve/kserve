@@ -382,7 +382,7 @@ func convertLoRAAdapterSpecToV1Alpha2(src *LoRAAdapterSpec) v1alpha2.LoRAAdapter
 		// Note: Criticality is preserved via annotations in ConvertTo/ConvertFrom.
 	}
 	if src.LoRA != nil {
-		dst.LoRA = src.LoRA.DeepCopy()
+		dst.LoRA = convertLoRASpecToV1Alpha2(src.LoRA)
 	}
 	if src.Confidential != nil {
 		dst.Confidential = &v1alpha2.ConfidentialSpec{
@@ -401,7 +401,7 @@ func convertLoRAAdapterSpecFromV1Alpha2(src *v1alpha2.LoRAAdapterSpec) LoRAAdapt
 		// Note: Criticality is restored from annotations in ConvertTo/ConvertFrom.
 	}
 	if src.LoRA != nil {
-		dst.LoRA = src.LoRA.DeepCopy()
+		dst.LoRA = convertLoRASpecFromV1Alpha2(src.LoRA)
 	}
 	if src.Confidential != nil {
 		dst.Confidential = &ConfidentialSpec{
@@ -422,6 +422,7 @@ func convertLoRASpecToV1Alpha2(src *LoRASpec) *v1alpha2.LoRASpec {
 		MaxRank:          src.MaxRank,
 		MaxAdapters:      src.MaxAdapters,
 		MaxCpuAdapters:   src.MaxCpuAdapters,
+		Raw:              *src.Raw.DeepCopy(),
 	}
 	for _, adapter := range src.Adapters {
 		dst.Adapters = append(dst.Adapters, convertLoRAAdapterSpecToV1Alpha2(&adapter))
@@ -440,6 +441,7 @@ func convertLoRASpecFromV1Alpha2(src *v1alpha2.LoRASpec) *LoRASpec {
 		MaxRank:          src.MaxRank,
 		MaxAdapters:      src.MaxAdapters,
 		MaxCpuAdapters:   src.MaxCpuAdapters,
+		Raw:              *src.Raw.DeepCopy(),
 	}
 	for _, adapter := range src.Adapters {
 		dst.Adapters = append(dst.Adapters, convertLoRAAdapterSpecFromV1Alpha2(&adapter))

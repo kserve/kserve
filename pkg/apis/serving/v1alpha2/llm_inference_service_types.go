@@ -17,6 +17,8 @@ limitations under the License.
 package v1alpha2
 
 import (
+	"encoding/json"
+
 	kedav1alpha1 "github.com/kedacore/keda/v2/apis/keda/v1alpha1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
@@ -364,11 +366,11 @@ type LoRAAdapterSpec struct {
 	// +kubebuilder:validation:Minimum=0
 	MinReplicas int32 `json:"minReplicas,omitempty"`
 
-	// LoRA preserves the legacy nested adapter configuration as opaque JSON.
+	// LoRA config for adapters with nested adapter configuration.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	// +kubebuilder:validation:Schemaless
-	LoRA *runtime.RawExtension `json:"lora,omitempty"`
+	LoRA *LoRASpec `json:"lora,omitempty"`
 
 	// Confidential enables confidential adapter serving.
 	// +optional
@@ -406,6 +408,51 @@ type LoRASpec struct {
 	// +optional
 	// +kubebuilder:validation:Minimum=1
 	MaxCpuAdapters *int32 `json:"maxCpuAdapters,omitempty"`
+
+	// Raw preserves the original JSON representation of a LoRASpec, including
+	// fields that are not represented by the typed fields above. It is not part
+	// of the serialized API and is used only for lossless Go round trips.
+	// +optional
+	Raw runtime.RawExtension `json:"-"`
+}
+
+// MarshalJSON merges the typed LoRASpec fields with any unknown fields
+// preserved in Raw. Typed fields take precedence over the original JSON.
+func (s *LoRASpec) MarshalJSON() ([]byte, error) {
+	type plain LoRASpec
+	typed, err := json.Marshal(plain(*s))
+	if err != nil {
+		return nil, err
+	}
+	if len(s.Raw.Raw) == 0 {
+		return typed, nil
+	}
+
+	var rawMap, typedMap map[string]interface{}
+	_ = json.Unmarshal(s.Raw.Raw, &rawMap)
+	if len(rawMap) == 0 {
+		return typed, nil
+	}
+	if err := json.Unmarshal(typed, &typedMap); err != nil {
+		return nil, err
+	}
+	for key, value := range typedMap {
+		rawMap[key] = value
+	}
+	return json.Marshal(rawMap)
+}
+
+// UnmarshalJSON decodes the typed LoRASpec fields and preserves the original
+// JSON in Raw so unknown fields survive a Go round trip.
+func (s *LoRASpec) UnmarshalJSON(data []byte) error {
+	type plain LoRASpec
+	var value plain
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	*s = LoRASpec(value)
+	s.Raw.Raw = append([]byte(nil), data...)
+	return nil
 }
 
 // StorageInitializerSpec defines the configuration for the storage initializer.

@@ -636,7 +636,7 @@ func TestLLMInferenceServiceConversion_NilScalingSpec(t *testing.T) {
 func TestLLMInferenceServiceConversion_PreservesLoRASpecFields(t *testing.T) {
 	modelName := "base-model"
 	adapterName := "my-adapter"
-	legacyNestedLoRA := &runtime.RawExtension{Raw: []byte(`{"adapters":[{"name":"nested"}]}`)}
+	legacyNestedLoRA := []byte(`{"adapters":[{"name":"nested"}]}`)
 
 	src := &LLMInferenceService{
 		ObjectMeta: metav1.ObjectMeta{
@@ -654,7 +654,7 @@ func TestLLMInferenceServiceConversion_PreservesLoRASpecFields(t *testing.T) {
 							URI:         apis.URL{Scheme: "hf", Host: "my-org/my-adapter"},
 							Name:        &adapterName,
 							MinReplicas: 2,
-							LoRA:        legacyNestedLoRA,
+							LoRA:        &LoRASpec{Raw: runtime.RawExtension{Raw: legacyNestedLoRA}},
 						},
 					},
 					MaxRank:        ptr.To(int32(128)),
@@ -668,13 +668,13 @@ func TestLLMInferenceServiceConversion_PreservesLoRASpecFields(t *testing.T) {
 	// Verify the legacy nested adapter configuration keeps its JSON shape.
 	encodedAdapter, err := json.Marshal(LoRAAdapterSpec{
 		URI:  apis.URL{Scheme: "hf", Host: "my-adapter"},
-		LoRA: legacyNestedLoRA,
+		LoRA: &LoRASpec{Raw: runtime.RawExtension{Raw: legacyNestedLoRA}},
 	})
 	require.NoError(t, err)
 	decodedAdapter := &LoRAAdapterSpec{}
 	require.NoError(t, json.Unmarshal(encodedAdapter, decodedAdapter))
 	require.NotNil(t, decodedAdapter.LoRA)
-	assert.JSONEq(t, string(legacyNestedLoRA.Raw), string(decodedAdapter.LoRA.Raw))
+	assert.JSONEq(t, string(legacyNestedLoRA), string(decodedAdapter.LoRA.Raw.Raw))
 
 	// Convert to v1alpha2 (hub)
 	dst := &v1alpha2.LLMInferenceService{}
@@ -688,7 +688,7 @@ func TestLLMInferenceServiceConversion_PreservesLoRASpecFields(t *testing.T) {
 	assert.Len(t, dst.Spec.Model.LoRA.Adapters, 1)
 	assert.Equal(t, int32(2), dst.Spec.Model.LoRA.Adapters[0].MinReplicas)
 	require.NotNil(t, dst.Spec.Model.LoRA.Adapters[0].LoRA)
-	assert.JSONEq(t, string(legacyNestedLoRA.Raw), string(dst.Spec.Model.LoRA.Adapters[0].LoRA.Raw))
+	assert.JSONEq(t, string(legacyNestedLoRA), string(dst.Spec.Model.LoRA.Adapters[0].LoRA.Raw.Raw))
 	require.NotNil(t, dst.Spec.Model.LoRA.MaxRank)
 	assert.Equal(t, int32(128), *dst.Spec.Model.LoRA.MaxRank)
 	require.NotNil(t, dst.Spec.Model.LoRA.MaxAdapters)
@@ -709,7 +709,7 @@ func TestLLMInferenceServiceConversion_PreservesLoRASpecFields(t *testing.T) {
 	assert.Equal(t, adapterName, *restored.Spec.Model.LoRA.Adapters[0].Name)
 	assert.Equal(t, int32(2), restored.Spec.Model.LoRA.Adapters[0].MinReplicas)
 	require.NotNil(t, restored.Spec.Model.LoRA.Adapters[0].LoRA)
-	assert.JSONEq(t, string(legacyNestedLoRA.Raw), string(restored.Spec.Model.LoRA.Adapters[0].LoRA.Raw))
+	assert.JSONEq(t, string(legacyNestedLoRA), string(restored.Spec.Model.LoRA.Adapters[0].LoRA.Raw.Raw))
 	require.NotNil(t, restored.Spec.Model.LoRA.MaxRank)
 	assert.Equal(t, int32(128), *restored.Spec.Model.LoRA.MaxRank)
 	require.NotNil(t, restored.Spec.Model.LoRA.MaxAdapters)

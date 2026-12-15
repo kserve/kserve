@@ -83,6 +83,30 @@ func WithLoRAAdapters(adapterNames ...string) LLMInferenceServiceOption {
 	}
 }
 
+func WithLoRALifecycleEnabled(enabled bool) LLMInferenceServiceOption {
+	return func(llmSvc *v1alpha2.LLMInferenceService) {
+		if llmSvc.Spec.Model.LoRA == nil {
+			llmSvc.Spec.Model.LoRA = &v1alpha2.LoRASpec{}
+		}
+		llmSvc.Spec.Model.LoRA.LifecycleEnabled = ptr.To(enabled)
+	}
+}
+
+func WithLoRAAdapterMinReplicas(adapterName string, minReplicas int32) LLMInferenceServiceOption {
+	return func(llmSvc *v1alpha2.LLMInferenceService) {
+		if llmSvc.Spec.Model.LoRA == nil {
+			llmSvc.Spec.Model.LoRA = &v1alpha2.LoRASpec{}
+		}
+		for i := range llmSvc.Spec.Model.LoRA.Adapters {
+			if llmSvc.Spec.Model.LoRA.Adapters[i].Name != nil && *llmSvc.Spec.Model.LoRA.Adapters[i].Name == adapterName {
+				llmSvc.Spec.Model.LoRA.Adapters[i].MinReplicas = minReplicas
+				return
+			}
+		}
+		panic("adapter not found: " + adapterName)
+	}
+}
+
 func WithGatewayRefs(refs ...v1alpha2.GatewayObjectReference) LLMInferenceServiceOption {
 	return func(llmSvc *v1alpha2.LLMInferenceService) {
 		if llmSvc.Spec.Router == nil {

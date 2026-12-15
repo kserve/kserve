@@ -24,6 +24,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"sync/atomic"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -32,21 +33,25 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
+	"k8s.io/utils/ptr"
 	"knative.dev/pkg/kmeta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	. "github.com/kserve/kserve/pkg/controller/v1alpha2/llmisvc/fixture"
+	. "github.com/kserve/kserve/pkg/testing"
 )
 
 var _ = Describe("LLMInferenceService adapter registration TLS polling", func() {
-	It("polls registrations over verified TLS and rejects redirects", func(ctx SpecContext) {
+	It("polls registrations over verified TLS, reports warm status, and rejects redirects", func(ctx SpecContext) {
 		testNs := NewTestNamespace(ctx, envTest)
 		llmSvc := LLMInferenceService("adapter-warm-tls",
 			InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
 			WithModelURI("hf://facebook/opt-125m"),
 			WithModelName("facebook/opt-125m"),
 			WithLoRAAdapters("warm-adapter"),
+			WithLoRALifecycleEnabled(true),
+			WithLoRAAdapterMinReplicas("warm-adapter", 1),
 		)
 		Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
 		defer testNs.DeleteAndWait(ctx, llmSvc)
@@ -88,8 +93,37 @@ var _ = Describe("LLMInferenceService adapter registration TLS polling", func() 
 		Expect(err).NotTo(HaveOccurred(), "the generated workload certificate must be verifiable for the polled service DNS name")
 
 		var redirectAfterInitial atomic.Bool
+		var adapterRegistered atomic.Bool
 		var redirectRequests atomic.Int32
 		var modelRequests atomic.Int32
+		var observedPass atomic.Int32
+		forceAdapterLifecyclePass := func() {
+			Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				current := &v1alpha2.LLMInferenceService{}
+				if err := envTest.Get(ctx, client.ObjectKeyFromObject(llmSvc), current); err != nil {
+					return err
+				}
+				if current.Annotations == nil {
+					current.Annotations = make(map[string]string)
+				}
+				current.Annotations["adapter-lifecycle-test-pass"] = strconv.FormatInt(int64(observedPass.Add(1)), 10)
+				return envTest.Update(ctx, current)
+			})).To(Succeed())
+		}
+		waitForWarmStatus := func(status string) {
+			Eventually(func(g Gomega, ctx context.Context) {
+				current := &v1alpha2.LLMInferenceService{}
+				g.Expect(envTest.Get(ctx, client.ObjectKeyFromObject(llmSvc), current)).To(Succeed())
+				g.Expect(current.Status).To(HaveCondition(string(v1alpha2.LoRAAdaptersWarm), status))
+			}).WithContext(ctx).Should(Succeed())
+		}
+		waitForWarmCleared := func() {
+			Eventually(func(g Gomega, ctx context.Context) {
+				current := &v1alpha2.LLMInferenceService{}
+				g.Expect(envTest.Get(ctx, client.ObjectKeyFromObject(llmSvc), current)).To(Succeed())
+				g.Expect(current.Status.GetCondition(v1alpha2.LoRAAdaptersWarm)).To(BeNil())
+			}).WithContext(ctx).Should(Succeed())
+		}
 		adapterID := fmt.Sprintf("publishers/%s/models/warm-adapter", testNs.Name)
 		redirectServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			redirectRequests.Add(1)
@@ -107,7 +141,11 @@ var _ = Describe("LLMInferenceService adapter registration TLS polling", func() 
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = fmt.Fprintf(w, `{"data":[{"id":"facebook/opt-125m","parent":null},{"id":%q,"parent":"facebook/opt-125m"}]}`, adapterID)
+			if adapterRegistered.Load() {
+				_, _ = fmt.Fprintf(w, `{"data":[{"id":"facebook/opt-125m","parent":null},{"id":%q,"parent":"facebook/opt-125m"}]}`, adapterID)
+				return
+			}
+			_, _ = fmt.Fprintf(w, `{"data":[{"id":"facebook/opt-125m","parent":null}]}`)
 		}))
 		tlsServer.Listener = listener
 		tlsServer.TLS = &tls.Config{
@@ -166,6 +204,27 @@ var _ = Describe("LLMInferenceService adapter registration TLS polling", func() 
 			return nil
 		}).WithContext(ctx).Should(Succeed())
 
+		// The first complete observation establishes the event baseline. It must
+		// not emit registration or warm events for an already-running workload.
+		forceAdapterLifecyclePass()
+		waitForWarmStatus("False")
+		warmEvents := func(ctx context.Context) int32 {
+			return eventCount(ctx, envTest.Client, llmSvc, "AdapterWarm", "")
+		}
+		registeredEvents := func(ctx context.Context) int32 {
+			return eventCount(ctx, envTest.Client, llmSvc, "AdapterRegistered", "")
+		}
+		Expect(warmEvents(ctx)).To(Equal(int32(0)))
+		Expect(registeredEvents(ctx)).To(Equal(int32(0)))
+
+		adapterRegistered.Store(true)
+		forceAdapterLifecyclePass()
+		waitForWarmStatus("True")
+		Eventually(warmEvents).WithContext(ctx).Should(BeNumerically(">=", int32(1)))
+		Eventually(registeredEvents).WithContext(ctx).Should(BeNumerically(">=", int32(1)))
+		warmCount := warmEvents(ctx)
+		registeredCount := registeredEvents(ctx)
+
 		requestsBeforeRedirect := modelRequests.Load()
 		redirectAfterInitial.Store(true)
 		Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
@@ -184,5 +243,32 @@ var _ = Describe("LLMInferenceService adapter registration TLS polling", func() 
 			return nil
 		}).WithContext(ctx).Should(Succeed())
 		Expect(redirectRequests.Load()).To(Equal(int32(0)))
+
+		// A failed observation reports Unknown and must not add transition events.
+		forceAdapterLifecyclePass()
+		waitForWarmStatus("Unknown")
+		Expect(warmEvents(ctx)).To(Equal(warmCount))
+		Expect(registeredEvents(ctx)).To(Equal(registeredCount))
+
+		// A recovered observation must not replay the previous warm transition.
+		redirectAfterInitial.Store(false)
+		forceAdapterLifecyclePass()
+		waitForWarmStatus("True")
+		Expect(warmEvents(ctx)).To(Equal(warmCount))
+		Expect(registeredEvents(ctx)).To(Equal(registeredCount))
+
+		// Disabling lifecycle clears the informational condition.
+		Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			current := &v1alpha2.LLMInferenceService{}
+			if err := envTest.Get(ctx, client.ObjectKeyFromObject(llmSvc), current); err != nil {
+				return err
+			}
+			current.Spec.Model.LoRA.LifecycleEnabled = ptr.To(false)
+			return envTest.Update(ctx, current)
+		})).To(Succeed())
+		forceAdapterLifecyclePass()
+		waitForWarmCleared()
+		Expect(warmEvents(ctx)).To(Equal(warmCount))
+		Expect(registeredEvents(ctx)).To(Equal(registeredCount))
 	})
 })

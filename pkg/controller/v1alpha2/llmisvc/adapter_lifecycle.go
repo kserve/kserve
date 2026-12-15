@@ -383,6 +383,13 @@ func (t *adapterWarmCopyTracker) removePodLocked(podUID types.UID) {
 type adapterLifecycleState struct {
 	serviceUID types.UID
 	tracker    *adapterWarmCopyTracker
+
+	// eventBaseline is the last successfully observed registration state used
+	// to suppress transition events after a controller restart or a failed
+	// observation sweep. eventBaselineInitialized records whether a complete
+	// observation has established that baseline.
+	eventBaseline            adapterWarmSnapshot
+	eventBaselineInitialized bool
 }
 
 var adapterLifecycleStates = struct {
@@ -390,7 +397,7 @@ var adapterLifecycleStates = struct {
 	byService map[types.NamespacedName]*adapterLifecycleState
 }{byService: make(map[types.NamespacedName]*adapterLifecycleState)}
 
-func adapterLifecycleTrackerFor(llmSvc *v1alpha2.LLMInferenceService) *adapterWarmCopyTracker {
+func adapterLifecycleStateFor(llmSvc *v1alpha2.LLMInferenceService) *adapterLifecycleState {
 	key := client.ObjectKeyFromObject(llmSvc)
 	adapterLifecycleStates.Lock()
 	defer adapterLifecycleStates.Unlock()
@@ -399,7 +406,11 @@ func adapterLifecycleTrackerFor(llmSvc *v1alpha2.LLMInferenceService) *adapterWa
 		state = &adapterLifecycleState{serviceUID: llmSvc.UID, tracker: newAdapterWarmCopyTracker()}
 		adapterLifecycleStates.byService[key] = state
 	}
-	return state.tracker
+	return state
+}
+
+func adapterLifecycleTrackerFor(llmSvc *v1alpha2.LLMInferenceService) *adapterWarmCopyTracker {
+	return adapterLifecycleStateFor(llmSvc).tracker
 }
 
 func forgetAdapterLifecycleState(llmSvc *v1alpha2.LLMInferenceService) {
@@ -488,7 +499,8 @@ func (r *LLMISVCReconciler) reconcileAdapterLifecycle(ctx context.Context, llmSv
 		llmSvc.MarkLoRAAdaptersUnset()
 	}
 
-	tracker := adapterLifecycleTrackerFor(llmSvc)
+	state := adapterLifecycleStateFor(llmSvc)
+	tracker := state.tracker
 	knownAdapters := make([]string, 0, len(targets))
 	for _, target := range targets {
 		knownAdapters = append(knownAdapters, target.name)
@@ -501,6 +513,9 @@ func (r *LLMISVCReconciler) reconcileAdapterLifecycle(ctx context.Context, llmSv
 	selector := GetWorkloadLabelSelector(llmSvc.ObjectMeta, &llmSvc.Spec)
 	if err := r.List(ctx, pods, client.InNamespace(llmSvc.Namespace), client.MatchingLabels(selector)); err != nil {
 		tracker.MarkAllUnknown()
+		if warmTargets {
+			llmSvc.MarkLoRAAdaptersUnknown("LoRAAdaptersObservationUnavailable", "LoRA adapter registration observations are unavailable")
+		}
 		log.FromContext(ctx).Error(err, "Failed to list workload pods for adapter registration polling")
 		return ctrl.Result{RequeueAfter: adapterLifecyclePollInterval}
 	}
@@ -512,6 +527,9 @@ func (r *LLMISVCReconciler) reconcileAdapterLifecycle(ctx context.Context, llmSv
 	if clientErr != nil {
 		log.FromContext(ctx).Error(clientErr, "Failed to prepare adapter model API client")
 		markAdapterPodsUnknown(pods.Items, knownAdapters, tracker)
+		if warmTargets {
+			llmSvc.MarkLoRAAdaptersUnknown("LoRAAdaptersObservationUnavailable", "LoRA adapter registration observations are unavailable")
+		}
 		return ctrl.Result{RequeueAfter: adapterLifecyclePollInterval}
 	}
 
@@ -522,7 +540,6 @@ func (r *LLMISVCReconciler) reconcileAdapterLifecycle(ctx context.Context, llmSv
 		}
 	}
 
-	before := tracker.Snapshot()
 	fetchModels := func(ctx context.Context, pod *corev1.Pod) ([]string, error) {
 		endpoint := adapterModelsEndpoint(scheme, pod.Status.PodIP, port)
 		return fetchAdapterModelIDs(ctx, httpClient, endpoint)
@@ -534,13 +551,31 @@ func (r *LLMISVCReconciler) reconcileAdapterLifecycle(ctx context.Context, llmSv
 
 	after := tracker.Snapshot()
 	if warmTargets {
-		markLoRAAdaptersStatus(llmSvc, targets, after)
-	}
-	for _, event := range adapterLifecycleEvents(before, after, targets, lifecycleEnabled, podNames) {
-		if r.EventRecorder == nil {
-			break
+		if len(observationErrors) > 0 {
+			llmSvc.MarkLoRAAdaptersUnknown("LoRAAdaptersObservationUnavailable", "LoRA adapter registration observations are unavailable")
+		} else {
+			markLoRAAdaptersStatus(llmSvc, targets, after)
 		}
-		r.Eventf(llmSvc, event.eventType, event.reason, "%s", event.message)
+	}
+
+	// A failed or incomplete observation must not change the event baseline.
+	// Otherwise a recovered probe would emit a burst of false registration or
+	// warm events for an unchanged workload. The first complete observation
+	// after a controller restart establishes the baseline without emitting
+	// events, which also prevents restart event bursts.
+	if len(observationErrors) == 0 {
+		if !state.eventBaselineInitialized {
+			state.eventBaseline = after
+			state.eventBaselineInitialized = true
+		} else {
+			for _, event := range adapterLifecycleEvents(state.eventBaseline, after, targets, lifecycleEnabled, podNames) {
+				if r.EventRecorder == nil {
+					break
+				}
+				r.Eventf(llmSvc, event.eventType, event.reason, "%s", event.message)
+			}
+			state.eventBaseline = after
+		}
 	}
 
 	return ctrl.Result{RequeueAfter: adapterLifecyclePollInterval}
