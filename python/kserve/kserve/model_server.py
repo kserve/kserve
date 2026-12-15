@@ -424,6 +424,12 @@ class ModelServer:
         Args:
             sig: The signal to stop the server.
         """
+        # Ignore repeated signals while a shutdown is already in flight, so a
+        # second shutdown can't unload models before the first one has
+        # drained the servers.
+        if self._shutdown_task is not None and not self._shutdown_task.done():
+            logger.info("Shutdown already in progress, ignoring signal %s", sig)
+            return
 
         async def shutdown():
             try:

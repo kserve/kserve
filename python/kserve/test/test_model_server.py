@@ -138,3 +138,24 @@ async def test_model_server_stop_unloads_models_when_server_stop_fails():
     server.stop(signal.SIGTERM)
     await _wait_until(lambda: "model stopped" in events)
     assert events == ["model stopped"]
+
+
+@pytest.mark.asyncio
+async def test_model_server_stop_ignores_signals_while_shutting_down():
+    events = []
+    drain = asyncio.Event()
+    server = ModelServer(registered_models=ModelRepository())
+    server.register_model(_RecordingModel("test-model", events))
+    server._grpc_server = _DrainingServer(events, drain)
+
+    server.stop(signal.SIGTERM)
+    shutdown_task = server._shutdown_task
+    await _wait_until(lambda: "drain started" in events)
+    server.stop(signal.SIGTERM)
+    await asyncio.sleep(0.1)
+    assert server._shutdown_task is shutdown_task
+    assert events == ["drain started"]
+
+    drain.set()
+    await shutdown_task
+    assert events == ["drain started", "drain finished", "model stopped"]
