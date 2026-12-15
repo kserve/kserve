@@ -33,7 +33,7 @@ env:
   DOCKER_IMAGES_PATH: "/mnt/docker-images"
   KO_DOCKER_REPO: "kserve"
   ENABLE_LLMISVC: "true"
-  VLLM_CPU_IMAGE: "vllm/vllm-openai-cpu:v0.19.0"
+  VLLM_CPU_IMAGE: "vllm/vllm-openai-cpu:v0.31.0"
 
 jobs:
 

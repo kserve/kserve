@@ -576,6 +576,9 @@ var _ = Describe("Inference Graph controller test", func() {
 												Capabilities: &corev1.Capabilities{
 													Drop: []corev1.Capability{corev1.Capability("ALL")},
 												},
+												SeccompProfile: &corev1.SeccompProfile{
+													Type: corev1.SeccompProfileTypeRuntimeDefault,
+												},
 											},
 										},
 									},
@@ -707,6 +710,9 @@ var _ = Describe("Inference Graph controller test", func() {
 												AllowPrivilegeEscalation: proto.Bool(false),
 												Capabilities: &corev1.Capabilities{
 													Drop: []corev1.Capability{corev1.Capability("ALL")},
+												},
+												SeccompProfile: &corev1.SeccompProfile{
+													Type: corev1.SeccompProfileTypeRuntimeDefault,
 												},
 											},
 										},
@@ -852,6 +858,9 @@ var _ = Describe("Inference Graph controller test", func() {
 												AllowPrivilegeEscalation: proto.Bool(false),
 												Capabilities: &corev1.Capabilities{
 													Drop: []corev1.Capability{corev1.Capability("ALL")},
+												},
+												SeccompProfile: &corev1.SeccompProfile{
+													Type: corev1.SeccompProfileTypeRuntimeDefault,
 												},
 											},
 											ReadinessProbe: expectedReadinessProbe,
@@ -1833,6 +1842,9 @@ var _ = Describe("Inference Graph controller test", func() {
 												AllowPrivilegeEscalation: proto.Bool(false),
 												Capabilities: &corev1.Capabilities{
 													Drop: []corev1.Capability{corev1.Capability("ALL")},
+												},
+												SeccompProfile: &corev1.SeccompProfile{
+													Type: corev1.SeccompProfileTypeRuntimeDefault,
 												},
 											},
 										},

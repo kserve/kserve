@@ -22,13 +22,67 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	kubernetesfake "k8s.io/client-go/kubernetes/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
+	"github.com/kserve/kserve/pkg/constants"
 	"github.com/kserve/kserve/pkg/controller/v1beta1/inferenceservice/reconcilers/autoscaler"
 	isvcutils "github.com/kserve/kserve/pkg/controller/v1beta1/inferenceservice/utils"
 )
+
+func TestDisabledScalingReconcilesDeploymentWithUnusedCPUMetric(t *testing.T) {
+	for _, autoscalerClass := range []string{"none", "external"} {
+		t.Run(autoscalerClass, func(t *testing.T) {
+			scheme := runtime.NewScheme()
+			require.NoError(t, corev1.AddToScheme(scheme))
+			require.NoError(t, appsv1.AddToScheme(scheme))
+			require.NoError(t, autoscalingv2.AddToScheme(scheme))
+			require.NoError(t, v1beta1.AddToScheme(scheme))
+			kubeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+			clientset := kubernetesfake.NewClientset(&corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Name: constants.InferenceServiceConfigMapName, Namespace: constants.KServeNamespace},
+			})
+			componentMeta := metav1.ObjectMeta{
+				Name: "predictor", Namespace: "default",
+				Labels: map[string]string{constants.InferenceServiceLabel: "model"},
+				Annotations: map[string]string{
+					constants.AutoscalerClass: autoscalerClass,
+					constants.DeploymentMode:  string(constants.Standard),
+				},
+			}
+			componentExt := &v1beta1.ComponentExtensionSpec{
+				AutoScaling: &v1beta1.AutoScalingSpec{
+					Metrics: []v1beta1.MetricsSpec{{
+						Type: v1beta1.ResourceMetricSourceType,
+						Resource: &v1beta1.ResourceMetricSource{
+							Name:   v1beta1.ResourceMetricCPU,
+							Target: v1beta1.MetricTarget{Type: v1beta1.AverageValueMetricType},
+						},
+					}},
+				},
+			}
+			podSpec := &corev1.PodSpec{Containers: []corev1.Container{{Name: constants.InferenceServiceContainerName, Image: "model:latest"}}}
+			reconciler, err := NewRawKubeReconciler(t.Context(), kubeClient, clientset, scheme,
+				componentMeta, metav1.ObjectMeta{}, componentExt, podSpec, nil, nil, nil, nil, nil, nil)
+			require.NoError(t, err)
+			owner := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Name: "model", Namespace: "default", UID: "model-uid"}}
+			_, err = reconciler.Reconcile(t.Context(), owner)
+			require.NoError(t, err)
+			deployment := &appsv1.Deployment{}
+			require.NoError(t, kubeClient.Get(t.Context(), client.ObjectKey{Name: componentMeta.Name, Namespace: componentMeta.Namespace}, deployment))
+			require.Equal(t, podSpec.Containers, deployment.Spec.Template.Spec.Containers)
+			hpas := &autoscalingv2.HorizontalPodAutoscalerList{}
+			require.NoError(t, kubeClient.List(t.Context(), hpas))
+			require.Empty(t, hpas.Items)
+		})
+	}
+}
 
 type cleanupWorkload struct {
 	err    error

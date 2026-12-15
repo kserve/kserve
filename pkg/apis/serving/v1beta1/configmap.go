@@ -135,10 +135,15 @@ type IngressConfig struct {
 	LLMInferenceServiceTLSMinVersion string `json:"llmInferenceServiceTLSMinVersion,omitempty"`
 	// LLMInferenceServiceTLSCipherSuites configures TLS 1.2 cipher suites using Go/IANA names; values are translated to OpenSSL names for vLLM.
 	LLMInferenceServiceTLSCipherSuites string `json:"llmInferenceServiceTLSCipherSuites,omitempty"`
-	DisableIstioVirtualHost            bool   `json:"disableIstioVirtualHost,omitempty"`
-	PathTemplate                       string `json:"pathTemplate,omitempty"`
-	DisableIngressCreation             bool   `json:"disableIngressCreation,omitempty"`
-	DisableHTTPRouteTimeout            bool   `json:"disableHTTPRouteTimeout,omitempty"`
+	// LLMInferenceServiceEPPMaxRequestBodySize caps the size of a single request body the llm-d-router EPP accepts.
+	// Use a whole-byte quantity such as 64Mi (a trailing B is accepted); 0 or unset means no per-request cap.
+	// The value must not exceed the EPP request-body memory budget (GOMEMLIMIT/16 by default), or the EPP refuses to start.
+	// It does not apply to schedulers pinned below llm-d-router v1.1.0.
+	LLMInferenceServiceEPPMaxRequestBodySize string `json:"llmInferenceServiceEPPMaxRequestBodySize,omitempty"`
+	DisableIstioVirtualHost                  bool   `json:"disableIstioVirtualHost,omitempty"`
+	PathTemplate                             string `json:"pathTemplate,omitempty"`
+	DisableIngressCreation                   bool   `json:"disableIngressCreation,omitempty"`
+	DisableHTTPRouteTimeout                  bool   `json:"disableHTTPRouteTimeout,omitempty"`
 
 	ModelBasedRoutingHeaderName string `json:"modelBasedRoutingHeaderName,omitempty"`
 	ModelBasedRoutingMode       string `json:"modelBasedRoutingMode,omitempty"`
