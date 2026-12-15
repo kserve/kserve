@@ -88,6 +88,11 @@ from .utils import _get_and_verify_max_len
 AnyTokenizer = Union[PreTrainedTokenizer, PreTrainedTokenizerFast]
 
 
+# Key in the per-request context under which the worker thread records, for each
+# generated sequence, whether it ended with an end-of-sequence token.
+EOS_REACHED_KEY = "eos_reached"
+
+
 class _GenerateRequest(TypedDict):
     kwargs: Dict[str, Any]
     request: CompletionRequest
@@ -116,6 +121,7 @@ class CompletionStreamer:
         generate_queue: asyncio.Queue,
         stop_sequence_stopping_criteria: Optional[StopSequenceStoppingCriteria] = None,
         system_fingerprint: Optional[str] = None,
+        context: Optional[Dict[str, Any]] = None,
     ):
         self.request = request
         self.generate_queue = generate_queue
@@ -123,23 +129,31 @@ class CompletionStreamer:
         self.id = generate_uuid()
         self.system_fingerprint = system_fingerprint
         self.stop_sequence_stopping_criteria = stop_sequence_stopping_criteria
+        self.context = context or {}
+        self.finished = False
 
     def __aiter__(self):
         return self
 
     async def __anext__(self):
+        if self.finished:
+            raise StopAsyncIteration()
         text = await self.generate_queue.get()
         if isinstance(text, _GenerateError):
             raise OpenAIError(str(text.exc)) from text.exc
+        finish_reason = None
         if text is None:
-            raise StopAsyncIteration()
-        if (
-            self.stop_sequence_stopping_criteria
-            and self.stop_sequence_stopping_criteria.triggered
-        ):
-            finish_reason = "stop"
-        else:
-            finish_reason = "length"
+            # Generation is over: send the finish_reason in a last, empty chunk.
+            # Every earlier chunk carries finish_reason=None.
+            self.finished = True
+            text = ""
+            if (
+                self.stop_sequence_stopping_criteria
+                and self.stop_sequence_stopping_criteria.triggered
+            ) or any(self.context.get(EOS_REACHED_KEY, [])):
+                finish_reason = "stop"
+            else:
+                finish_reason = "length"
         choices = [
             CompletionChunkChoice(
                 finish_reason=finish_reason, index=self.index, text=text, logprobs=None
@@ -298,6 +312,24 @@ class HuggingfaceGenerativeModel(OpenAIChatAdapterModel):  # pylint:disable=c-ex
             MLTask.text2text_generation,
         }
 
+    def _eos_reached(self, outputs: torch.Tensor, input_length: int) -> List[bool]:
+        """
+        For each generated sequence, whether it contains an end-of-sequence token.
+        """
+        # Decoder-only models return the prompt first, and encoder-decoder models
+        # start with the decoder start token; either may equal the EOS id.
+        if self.is_encoder_decoder:
+            outputs = outputs[:, 1:]
+        else:
+            outputs = outputs[:, input_length:]
+        eos_token_id = self._model.generation_config.eos_token_id
+        if eos_token_id is None:
+            return [False] * outputs.shape[0]
+        if isinstance(eos_token_id, int):
+            eos_token_id = [eos_token_id]
+        eos = torch.tensor(eos_token_id, device=outputs.device)
+        return torch.isin(outputs, eos).any(dim=-1).tolist()
+
     def _handle_request(self, req: _GenerateRequest):
         """
         Handle a single generation request
@@ -329,7 +361,10 @@ class HuggingfaceGenerativeModel(OpenAIChatAdapterModel):  # pylint:disable=c-ex
 
             def _run_generate():
                 try:
-                    self._model.generate(**kwargs, streamer=streamer)
+                    generated = self._model.generate(**kwargs, streamer=streamer)
+                    context[EOS_REACHED_KEY] = self._eos_reached(
+                        generated, kwargs["input_ids"].shape[-1]
+                    )
                 except BaseException as exc:
                     generate_errors.append(exc)
                 finally:
@@ -356,6 +391,9 @@ class HuggingfaceGenerativeModel(OpenAIChatAdapterModel):  # pylint:disable=c-ex
                 0 if echo or self.is_encoder_decoder else kwargs["input_ids"].shape[-1]
             )
             outputs = self._model.generate(**kwargs)
+            context[EOS_REACHED_KEY] = self._eos_reached(
+                outputs, kwargs["input_ids"].shape[-1]
+            )
             stats: LLMStats = context[LLM_STATS_KEY]
             stats.num_generation_tokens = (
                 outputs.shape[-1] * outputs.shape[0]
@@ -654,6 +692,7 @@ class HuggingfaceGenerativeModel(OpenAIChatAdapterModel):  # pylint:disable=c-ex
                 generate_queue=response_queue,
                 system_fingerprint=self.system_fingerprint,
                 stop_sequence_stopping_criteria=stop_sequence_stopping_criteria,
+                context=context,
             )
 
             async def stream_results() -> AsyncGenerator[str, None]:
@@ -667,16 +706,19 @@ class HuggingfaceGenerativeModel(OpenAIChatAdapterModel):  # pylint:disable=c-ex
             outputs = await response_queue.get()
             if isinstance(outputs, _GenerateError):
                 raise OpenAIError(str(outputs.exc)) from outputs.exc
-            if (
+            stop_triggered = (
                 stop_sequence_stopping_criteria is not None
                 and stop_sequence_stopping_criteria.triggered
-            ):
-                finish_reason = "stop"
-            else:
-                finish_reason = "length"
+            )
+            eos_reached = context[EOS_REACHED_KEY]
             choices = [
                 CompletionChoice(
-                    finish_reason=finish_reason, index=i, text=o, logprobs=None
+                    finish_reason="stop"
+                    if stop_triggered or eos_reached[i]
+                    else "length",
+                    index=i,
+                    text=o,
+                    logprobs=None,
                 )
                 for i, o in enumerate(outputs)
             ]
