@@ -58,7 +58,9 @@ def create_mock_blob(mock_storage, paths, empty_paths=()):
         # Return a stream-like object with chunks() method. A blob listed as empty streams nothing, so a test can
         # tell a zero-byte file from a real one by what lands on disk.
         stream = mock.MagicMock()
-        blob_name = kwargs.get("blob_name") or getattr(mock_download_blob, "blob_name", None)
+        blob_name = kwargs.get("blob_name") or getattr(
+            mock_download_blob, "blob_name", None
+        )
         empty = blob_name in empty_paths
 
         async def mock_chunks():
