@@ -9,10 +9,15 @@ empty when rendering offline, so offline tools need clusterStorageContainerCRD.i
 {{- if $existing -}}
   {{- $annotations := default dict $existing.metadata.annotations -}}
   {{- $owner := get $annotations "meta.helm.sh/release-name" -}}
-  {{- if and $owner (ne $owner .Release.Name) -}}
+  {{- $namespace := get $annotations "meta.helm.sh/release-namespace" -}}
+  {{- $managedBy := get (default dict $existing.metadata.labels) "app.kubernetes.io/managed-by" -}}
+  {{- if or (and $owner (ne $owner .Release.Name)) (and $namespace (ne $namespace .Release.Namespace)) -}}
     {{- $render = false -}}
-  {{- else if and (not $install) (eq $owner .Release.Name) (ne (get $annotations "helm.sh/resource-policy") "keep") -}}
-    {{- fail (printf "clusterStorageContainerCRD.install=false would delete the ClusterStorageContainer CRD and all its objects, because release %q owns it. To stop managing the CRD without deleting it, first run: kubectl annotate crd clusterstoragecontainers.serving.kserve.io helm.sh/resource-policy=keep" .Release.Name) -}}
+  {{- else if and .Release.IsUpgrade (not $install) (or $owner $namespace (eq $managedBy "Helm")) -}}
+    {{- /* Helm prunes from its previous manifest even if an ownership annotation is missing. */ -}}
+    {{- if ne (get $annotations "helm.sh/resource-policy") "keep" -}}
+      {{- fail (printf "clusterStorageContainerCRD.install=false could delete the ClusterStorageContainer CRD and all its objects on upgrade of %s/%s. To keep them, first run kubectl annotate crd clusterstoragecontainers.serving.kserve.io helm.sh/resource-policy=keep --overwrite" .Release.Namespace .Release.Name) -}}
+    {{- end -}}
   {{- end -}}
 {{- end -}}
 {{- if $render }}

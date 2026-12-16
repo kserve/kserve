@@ -7,6 +7,7 @@
 # What it checks:
 #   - Chart.yaml is well-formed
 #   - Templates are valid YAML
+#   - Disabling ClusterStorageContainer leaves the other CRDs in the chart
 #   - Required fields are present
 #   - No syntax errors in Go templates
 #   - The llmisvc CRD charts point the conversion webhook at the release namespace or webhookNamespace
@@ -22,6 +23,16 @@ set -euo pipefail
 echo "Linting Helm charts..."
 
 exit_code=0
+crd='  name: clusterstoragecontainers.serving.kserve.io'
+for chart in charts/kserve{,-llmisvc}-crd{,-minimal}; do
+  enabled=$(helm template t "$chart" | grep '^  name: ')
+  disabled=$(helm template t "$chart" --set clusterStorageContainerCRD.install=false | grep '^  name: ')
+  if [[ $(grep -Fxc "$crd" <<<"$enabled") -ne 1 || "$disabled" != "$(grep -Fxv "$crd" <<<"$enabled")" ]]; then
+    echo "✗ $chart must render ClusterStorageContainer once by default and omit only that CRD when disabled"
+    exit_code=1
+  fi
+done
+
 for chart in charts/*; do
   if [[ -f "$chart/Chart.yaml" ]]; then
     echo "→ Linting $(basename "$chart")..."

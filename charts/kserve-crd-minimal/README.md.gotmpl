@@ -10,3 +10,5 @@ To install the chart, run the following:
 ```console
 $ helm install kserve-crd-minimal oci://ghcr.io/kserve/charts/kserve-crd-minimal --version {{ template "chart.version" . }}
 ```
+
+{{ template "chart.valuesSection" . }}
