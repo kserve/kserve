@@ -272,8 +272,9 @@ def test_cli_grace_period_sets_model_server_default_and_preserves_explicit_overr
         "assert ModelServer().grace_period == 60; "
         "assert ModelServer(grace_period=15).grace_period == 15"
     )
+    # -P prevents python/ (CI's cwd) from shadowing the installed kserve package.
     result = subprocess.run(
-        [sys.executable, "-c", script, "--grace_period", "60"],
+        [sys.executable, "-P", "-c", script, "--grace_period", "60"],
         capture_output=True,
         text=True,
         check=False,
@@ -283,7 +284,7 @@ def test_cli_grace_period_sets_model_server_default_and_preserves_explicit_overr
 
 def test_cli_negative_grace_period_fails_on_import():
     result = subprocess.run(
-        [sys.executable, "-c", "import kserve", "--grace_period", "-1"],
+        [sys.executable, "-P", "-c", "import kserve", "--grace_period", "-1"],
         capture_output=True,
         text=True,
         check=False,
