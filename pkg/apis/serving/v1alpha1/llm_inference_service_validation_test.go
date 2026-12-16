@@ -679,3 +679,20 @@ func TestValidateWorkloadParallelismDataMultipleOfDataLocal(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateParallelismConstraintsPrefillDataMultipleOfDataLocal(t *testing.T) {
+	llmSvc := &LLMInferenceService{
+		Spec: LLMInferenceServiceSpec{
+			Prefill: &WorkloadSpec{
+				Parallelism: &ParallelismSpec{Data: ptr.To(int32(6)), DataLocal: ptr.To(int32(4))},
+				Worker:      &corev1.PodSpec{},
+			},
+		},
+	}
+
+	errs := (&LLMInferenceServiceValidator{}).validateParallelismConstraints(llmSvc)
+
+	require.Len(t, errs, 1)
+	assert.Equal(t, "spec.prefill.parallelism.data", errs[0].Field)
+	assert.Contains(t, errs[0].Detail, "must be a multiple of dataLocal")
+}
