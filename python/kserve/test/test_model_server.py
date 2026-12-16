@@ -14,12 +14,16 @@
 
 import asyncio
 import signal
+import subprocess
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from kserve import Model, ModelRepository, ModelServer, model_server
+from kserve.protocol.grpc.server import GRPCServer
+from kserve.protocol.rest.server import RESTServer
 
 UNKNOWN_MODEL_TYPE_ERR_MESSAGE = "Unknown model collection type"
 
@@ -224,3 +228,126 @@ async def test_model_server_stop_unloads_models_when_server_stop_fails():
     server.stop(signal.SIGTERM)
     await _wait_until(lambda: "model stopped" in events)
     assert events == ["model stopped"]
+
+
+def test_parser_grace_period_default():
+    parsed = model_server.parser.parse_args([])
+    assert parsed.grace_period == 30
+
+
+@pytest.mark.parametrize("raw_value,expected", [("0", 0), ("1", 1), ("60", 60)])
+def test_parser_grace_period_accepts_non_negative_int(raw_value, expected):
+    parsed = model_server.parser.parse_args(["--grace_period", raw_value])
+    assert parsed.grace_period == expected
+
+
+@pytest.mark.parametrize("raw_value", ["-1", "-30", "1.5", "abc", ""])
+def test_parser_grace_period_rejects_invalid_values(raw_value, capsys):
+    with pytest.raises(SystemExit) as exc:
+        model_server.parser.parse_args(["--grace_period", raw_value])
+    assert exc.value.code == 2
+    assert "argument --grace_period:" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("grace_period", [0, 30, 60])
+def test_model_server_accepts_non_negative_grace_period(grace_period):
+    server = ModelServer(grace_period=grace_period)
+    assert server.grace_period == grace_period
+
+
+def test_model_server_default_grace_period():
+    server = ModelServer()
+    assert server.grace_period == 30
+
+
+@pytest.mark.parametrize("invalid", [-1, -30, 1.5, "30", None, True, False])
+def test_model_server_rejects_invalid_grace_period(invalid):
+    with pytest.raises(ValueError, match="grace_period must be a non-negative integer"):
+        ModelServer(grace_period=invalid)
+
+
+def test_cli_grace_period_sets_model_server_default_and_preserves_explicit_override():
+    script = (
+        "from kserve import ModelServer; "
+        "assert ModelServer().grace_period == 60; "
+        "assert ModelServer(grace_period=15).grace_period == 15"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script, "--grace_period", "60"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_cli_negative_grace_period_fails_on_import():
+    result = subprocess.run(
+        [sys.executable, "-c", "import kserve", "--grace_period", "-1"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 2
+    assert "--grace_period" in result.stderr
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+@pytest.mark.parametrize("grace_period", [0, 60])
+def test_model_server_start_passes_grace_period_to_http_and_grpc(
+    monkeypatch, workers, grace_period
+):
+    captured = {}
+
+    class _DummyServer:
+        def __init__(self, key):
+            self.key = key
+
+        def __call__(self, *args, **kwargs):
+            captured[self.key] = kwargs["grace_period"]
+            return Mock(start=Mock(return_value=None))
+
+    http_attr = "RESTServerMultiProcess" if workers > 1 else "RESTServer"
+    monkeypatch.setattr(model_server, http_attr, _DummyServer("http"))
+    monkeypatch.setattr(model_server, "GRPCServer", _DummyServer("grpc"))
+    monkeypatch.setattr(model_server.asyncio, "run", lambda coro: coro.close())
+
+    model = Model("test-model")
+    model.ready = True
+    server = ModelServer(
+        workers=workers,
+        grace_period=grace_period,
+        enable_grpc=True,
+        registered_models=ModelRepository(),
+    )
+    monkeypatch.setattr(server, "register_signal_handler", Mock())
+
+    server.start([model])
+
+    assert captured == {"http": grace_period, "grpc": grace_period}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("grace_period", [0, 60])
+async def test_grace_period_reaches_uvicorn_and_grpc_stop(monkeypatch, grace_period):
+    monkeypatch.setattr(RESTServer, "create_application", lambda self: None)
+    rest = RESTServer(
+        app="dummy:app",
+        data_plane=Mock(),
+        model_repository_extension=Mock(),
+        http_port=8080,
+        grace_period=grace_period,
+    )
+    assert rest.config.timeout_graceful_shutdown == grace_period
+
+    grpc_server = GRPCServer(
+        port=8081,
+        data_plane=Mock(),
+        model_repository_extension=Mock(),
+        kwargs={},
+        grace_period=grace_period,
+    )
+    underlying = Mock(stop=AsyncMock())
+    grpc_server._server = underlying
+    await grpc_server.stop()
+    underlying.stop.assert_awaited_once_with(grace=grace_period)
