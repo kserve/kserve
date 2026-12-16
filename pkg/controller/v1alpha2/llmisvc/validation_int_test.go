@@ -235,6 +235,26 @@ var _ = Describe("LLMInferenceService webhook validation", func() {
 			Expect(errValidation.Error()).To(ContainSubstring("data must be set when dataLocal is set"))
 		})
 
+		It("should reject LLMInferenceService with data parallelism not a multiple of dataLocal", func(ctx SpecContext) {
+			// given
+			llmSvc := fixture.LLMInferenceService("test-data-not-multiple-of-datalocal",
+				fixture.InNamespace[*v1alpha2.LLMInferenceService](nsName),
+				fixture.WithModelURI("hf://facebook/opt-125m"),
+				fixture.WithParallelism(fixture.ParallelismSpec(
+					fixture.WithDataParallelism(6),
+					fixture.WithDataLocalParallelism(4),
+				)),
+				fixture.WithWorker(fixture.SimpleWorkerPodSpec()),
+			)
+
+			// when
+			errValidation := envTest.Create(ctx, llmSvc)
+
+			// then
+			Expect(errValidation).To(HaveOccurred())
+			Expect(errValidation.Error()).To(ContainSubstring("data parallelism must be a multiple of dataLocal (4)"))
+		})
+
 		It("should reject LLMInferenceService with worker but no parallelism configuration", func(ctx SpecContext) {
 			// given
 			llmSvc := fixture.LLMInferenceService("test-worker-no-parallelism",
@@ -340,7 +360,7 @@ var _ = Describe("LLMInferenceService webhook validation", func() {
 				fixture.InNamespace[*v1alpha2.LLMInferenceService](nsName),
 				fixture.WithModelURI("hf://facebook/opt-125m"),
 				fixture.WithParallelism(fixture.ParallelismSpec(
-					fixture.WithDataParallelism(1),
+					fixture.WithDataParallelism(8),
 					fixture.WithDataLocalParallelism(8),
 				)),
 				fixture.WithWorker(fixture.SimpleWorkerPodSpec()),
@@ -370,7 +390,7 @@ var _ = Describe("LLMInferenceService webhook validation", func() {
 				fixture.InNamespace[*v1alpha2.LLMInferenceService](nsName),
 				fixture.WithModelURI("hf://facebook/opt-125m"),
 				fixture.WithPrefillParallelism(fixture.ParallelismSpec(
-					fixture.WithDataParallelism(1),
+					fixture.WithDataParallelism(8),
 					fixture.WithDataLocalParallelism(8),
 				)),
 				fixture.WithPrefillWorker(fixture.SimpleWorkerPodSpec()),
