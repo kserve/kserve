@@ -181,7 +181,6 @@ func (r *LLMISVCReconciler) reconcileTokenizerDeployment(ctx context.Context, ll
 		return Delete(ctx, r, llmSvc, expected)
 	}
 
-	r.warnTracingCertificateMount(ctx, llmSvc, "tokenizer", &expected.Spec.Template.Spec)
 	if err := Reconcile(ctx, r, llmSvc, &appsv1.Deployment{}, expected, semanticDeploymentIsEqual, PreserveDeploymentReplicas(), PreserveDeploymentSelector()); err != nil {
 		return fmt.Errorf("failed to reconcile tokenizer deployment %s/%s: %w", expected.GetNamespace(), expected.GetName(), err)
 	}
@@ -239,7 +238,9 @@ func (r *LLMISVCReconciler) expectedTokenizerDeployment(ctx context.Context, llm
 	}
 
 	if container := utils.GetContainerWithName(&d.Spec.Template.Spec, tokenizerDeploymentContainerName); container != nil && supportsComponentTracing(container) {
-		injectTokenizerTracing(llmSvc.Spec.Tracing, llmSvc.Namespace, llmSvc.Name, container)
+		if injectTokenizerTracing(llmSvc.Spec.Tracing, llmSvc.Namespace, llmSvc.Name, container) {
+			injectTracingCertificateVolume(llmSvc.Spec.Tracing, &d.Spec.Template.Spec, container)
+		}
 	}
 
 	// Fetch the current deployment before resolving the ServiceAccount so

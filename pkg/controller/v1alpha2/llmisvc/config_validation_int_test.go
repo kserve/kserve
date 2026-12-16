@@ -153,5 +153,57 @@ var _ = Describe("Validating config configs", func() {
 				return apierrors.IsNotFound(err)
 			}).Should(BeTrue(), "invalid rendered config must not leave partial child resources")
 		})
+
+		It("should validate HTTPS after rendering a tracing endpoint template", func(ctx SpecContext) {
+			testNs := fixture.NewTestNamespace(ctx, envTest)
+			const configName = "tracing-endpoint-template"
+			preset := fixture.LLMInferenceServiceConfig(configName,
+				fixture.InNamespace[*v1alpha2.LLMInferenceServiceConfig](testNs.Name),
+				func(config *v1alpha2.LLMInferenceServiceConfig) {
+					config.Spec.Tracing = &v1alpha2.TracingSpec{
+						ExporterEndpoint: ptr.To("{{ .ObjectMeta.Annotations.collector }}"),
+						ExporterCertificate: &corev1.ConfigMapKeySelector{
+							LocalObjectReference: corev1.LocalObjectReference{Name: "collector-ca"},
+							Key:                  "ca.crt",
+						},
+					}
+				},
+			)
+			Expect(envTest.Create(ctx, preset)).To(Succeed(),
+				"the Config CRD must accept an endpoint template before rendering")
+
+			invalidSvc := fixture.LLMInferenceService("http-tracing-endpoint",
+				fixture.InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
+				fixture.WithModelURI("hf://facebook/opt-125m"),
+				fixture.WithBaseRefs(corev1.LocalObjectReference{Name: configName}),
+			)
+			invalidSvc.Annotations = map[string]string{"collector": "http://collector:4317"}
+			Expect(envTest.Create(ctx, invalidSvc)).To(Succeed(),
+				"the raw Config template is validated only after it is rendered into the service")
+
+			validSvc := fixture.LLMInferenceService("https-tracing-endpoint",
+				fixture.InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
+				fixture.WithModelURI("hf://facebook/opt-125m"),
+				fixture.WithBaseRefs(corev1.LocalObjectReference{Name: configName}),
+			)
+			validSvc.Annotations = map[string]string{"collector": "https://collector:4317"}
+			Expect(envTest.Create(ctx, validSvc)).To(Succeed())
+			defer testNs.DeleteAndWait(ctx, invalidSvc)
+			defer testNs.DeleteAndWait(ctx, validSvc)
+
+			Eventually(func(g Gomega) {
+				current := &v1alpha2.LLMInferenceService{}
+				g.Expect(envTest.Get(ctx, types.NamespacedName{Name: invalidSvc.Name, Namespace: testNs.Name}, current)).To(Succeed())
+				condition := current.Status.GetCondition(v1alpha2.PresetsCombined)
+				g.Expect(condition).NotTo(BeNil())
+				g.Expect(condition.Reason).To(Equal("InvalidRenderedConfig"))
+				g.Expect(condition.Message).To(ContainSubstring("must use HTTPS"))
+
+				g.Expect(envTest.Get(ctx, types.NamespacedName{Name: validSvc.Name, Namespace: testNs.Name}, current)).To(Succeed())
+				condition = current.Status.GetCondition(v1alpha2.PresetsCombined)
+				g.Expect(condition).NotTo(BeNil())
+				g.Expect(condition.IsTrue()).To(BeTrue())
+			}).Should(Succeed())
+		})
 	})
 })

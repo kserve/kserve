@@ -3019,8 +3019,8 @@ func (in *TracingSpec) DeepCopyInto(out *TracingSpec) {
 	}
 	if in.ExporterCertificate != nil {
 		in, out := &in.ExporterCertificate, &out.ExporterCertificate
-		*out = new(string)
-		**out = **in
+		*out = new(v1.ConfigMapKeySelector)
+		(*in).DeepCopyInto(*out)
 	}
 	if in.Sampler != nil {
 		in, out := &in.Sampler, &out.Sampler

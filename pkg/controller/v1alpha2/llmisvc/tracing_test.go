@@ -61,8 +61,8 @@ func TestInjectSchedulerTracing_CustomFields(t *testing.T) {
 	g := NewGomegaWithT(t)
 	container := &corev1.Container{Name: "main"}
 	spec := &v1alpha2.TracingSpec{
-		ExporterEndpoint:    ptr.To("http://collector:4317"),
-		ExporterCertificate: ptr.To("/etc/otel/ca/ca.crt"),
+		ExporterEndpoint:    ptr.To("https://collector:4317"),
+		ExporterCertificate: tracingCertificateTestReference(),
 		Sampler:             ptr.To("parentbased_traceidratio"),
 		SamplerArg:          ptr.To("0.1"),
 		Exporter:            ptr.To("otlp"),
@@ -71,11 +71,11 @@ func TestInjectSchedulerTracing_CustomFields(t *testing.T) {
 
 	envMap := envToMap(container.Env)
 	g.Expect(envMap).To(HaveKeyWithValue("OTEL_SERVICE_NAME", defaultSchedulerServiceName))
-	g.Expect(envMap).To(HaveKeyWithValue("OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector:4317"))
+	g.Expect(envMap).To(HaveKeyWithValue("OTEL_EXPORTER_OTLP_ENDPOINT", "https://collector:4317"))
 	g.Expect(envMap).To(HaveKeyWithValue("OTEL_TRACES_SAMPLER", "parentbased_traceidratio"))
 	g.Expect(envMap).To(HaveKeyWithValue("OTEL_TRACES_SAMPLER_ARG", "0.1"))
 	g.Expect(envMap).To(HaveKeyWithValue("OTEL_TRACES_EXPORTER", "otlp"))
-	g.Expect(envMap).To(HaveKeyWithValue(tracing.EnvOtelTracesCertificate, "/etc/otel/ca/ca.crt"))
+	g.Expect(envMap).To(HaveKeyWithValue(tracing.EnvOtelTracesCertificate, tracingCertificateFilePath))
 	g.Expect(envMap).NotTo(HaveKey("OTEL_EXPORTER_OTLP_CERTIFICATE"))
 }
 
@@ -244,22 +244,22 @@ func TestInjectServerTracing_CustomEndpoint(t *testing.T) {
 	g := NewGomegaWithT(t)
 	container := &corev1.Container{Name: "main"}
 	spec := &v1alpha2.TracingSpec{
-		ExporterEndpoint:    ptr.To("http://my-collector:4317"),
-		ExporterCertificate: ptr.To("/etc/otel/ca/ca.crt"),
+		ExporterEndpoint:    ptr.To("https://my-collector:4317"),
+		ExporterCertificate: tracingCertificateTestReference(),
 		Sampler:             ptr.To("always_on"),
 		SamplerArg:          ptr.To("1.0"),
 		Exporter:            ptr.To("otlp"),
 	}
 	injectServerTracing(spec, "prod", "llm-prod", "-decode", container)
 
-	g.Expect(container.Args).To(ContainElements("--otlp-traces-endpoint", "http://my-collector:4317"))
+	g.Expect(container.Args).To(ContainElements("--otlp-traces-endpoint", "https://my-collector:4317"))
 
 	envMap := envToMap(container.Env)
-	g.Expect(envMap).To(HaveKeyWithValue("OTEL_EXPORTER_OTLP_ENDPOINT", "http://my-collector:4317"))
+	g.Expect(envMap).To(HaveKeyWithValue("OTEL_EXPORTER_OTLP_ENDPOINT", "https://my-collector:4317"))
 	g.Expect(envMap).To(HaveKeyWithValue("OTEL_TRACES_SAMPLER", "always_on"))
 	g.Expect(envMap).To(HaveKeyWithValue("OTEL_TRACES_SAMPLER_ARG", "1.0"))
 	g.Expect(envMap).To(HaveKeyWithValue("OTEL_TRACES_EXPORTER", "otlp"))
-	g.Expect(envMap).To(HaveKeyWithValue(tracing.EnvOtelTracesCertificate, "/etc/otel/ca/ca.crt"))
+	g.Expect(envMap).To(HaveKeyWithValue(tracing.EnvOtelTracesCertificate, tracingCertificateFilePath))
 	g.Expect(envMap).To(HaveKeyWithValue("OTEL_SERVICE_NAME", defaultServerServiceName+"-decode"))
 }
 
@@ -293,9 +293,9 @@ func TestInjectServerTracing_PreservesExistingEnv(t *testing.T) {
 		},
 	}
 	injectServerTracing(&v1alpha2.TracingSpec{
-		ExporterEndpoint:    ptr.To("http://collector:4317"),
+		ExporterEndpoint:    ptr.To("https://collector:4317"),
 		Sampler:             ptr.To("injected-sampler"),
-		ExporterCertificate: ptr.To("/etc/otel/ca/ca.crt"),
+		ExporterCertificate: tracingCertificateTestReference(),
 	}, "ns", "svc", "-decode", container)
 
 	envMap := envToMap(container.Env)
@@ -310,42 +310,42 @@ func TestInjectServerTracing_CertificateEnvironment(t *testing.T) {
 	}}
 	for _, tt := range []struct {
 		name        string
-		certificate *string
+		certificate *corev1.ConfigMapKeySelector
 		existing    []corev1.EnvVar
 		wantGeneric *corev1.EnvVar
 		wantTrace   *corev1.EnvVar
 	}{
 		{
-			name: "configured certificate", certificate: ptr.To("/configured/ca.crt"),
-			wantGeneric: &corev1.EnvVar{Name: genericCertificate, Value: "/configured/ca.crt"},
-			wantTrace:   &corev1.EnvVar{Name: tracing.EnvOtelTracesCertificate, Value: "/configured/ca.crt"},
+			name: "configured certificate", certificate: tracingCertificateTestReference(),
+			wantGeneric: &corev1.EnvVar{Name: genericCertificate, Value: tracingCertificateFilePath},
+			wantTrace:   &corev1.EnvVar{Name: tracing.EnvOtelTracesCertificate, Value: tracingCertificateFilePath},
 		},
 		{
-			name: "existing traces certificate", certificate: ptr.To("/configured/ca.crt"),
+			name: "existing traces certificate", certificate: tracingCertificateTestReference(),
 			existing:    []corev1.EnvVar{{Name: tracing.EnvOtelTracesCertificate, Value: "/custom/ca.crt"}},
 			wantGeneric: &corev1.EnvVar{Name: genericCertificate, Value: "/custom/ca.crt"},
 			wantTrace:   &corev1.EnvVar{Name: tracing.EnvOtelTracesCertificate, Value: "/custom/ca.crt"},
 		},
 		{
-			name: "existing traces certificate from secret", certificate: ptr.To("/configured/ca.crt"),
+			name: "existing traces certificate from secret", certificate: tracingCertificateTestReference(),
 			existing:    []corev1.EnvVar{{Name: tracing.EnvOtelTracesCertificate, ValueFrom: &secretCert}},
 			wantGeneric: &corev1.EnvVar{Name: genericCertificate, ValueFrom: &secretCert},
 			wantTrace:   &corev1.EnvVar{Name: tracing.EnvOtelTracesCertificate, ValueFrom: &secretCert},
 		},
 		{
-			name: "existing generic certificate", certificate: ptr.To("/configured/ca.crt"),
+			name: "existing generic certificate", certificate: tracingCertificateTestReference(),
 			existing:    []corev1.EnvVar{{Name: genericCertificate, Value: "/user/ca.crt"}},
 			wantGeneric: &corev1.EnvVar{Name: genericCertificate, Value: "/user/ca.crt"},
-			wantTrace:   &corev1.EnvVar{Name: tracing.EnvOtelTracesCertificate, Value: "/configured/ca.crt"},
+			wantTrace:   &corev1.EnvVar{Name: tracing.EnvOtelTracesCertificate, Value: tracingCertificateFilePath},
 		},
 		{
-			name: "existing generic certificate from secret", certificate: ptr.To("/configured/ca.crt"),
+			name: "existing generic certificate from secret", certificate: tracingCertificateTestReference(),
 			existing:    []corev1.EnvVar{{Name: genericCertificate, ValueFrom: &secretCert}},
 			wantGeneric: &corev1.EnvVar{Name: genericCertificate, ValueFrom: &secretCert},
-			wantTrace:   &corev1.EnvVar{Name: tracing.EnvOtelTracesCertificate, Value: "/configured/ca.crt"},
+			wantTrace:   &corev1.EnvVar{Name: tracing.EnvOtelTracesCertificate, Value: tracingCertificateFilePath},
 		},
 		{name: "no certificate"},
-		{name: "empty certificate", certificate: ptr.To("")},
+		{name: "empty reference", certificate: &corev1.ConfigMapKeySelector{}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			g := NewGomegaWithT(t)
@@ -406,6 +406,39 @@ func TestInjectServerTracingIntoPodSpec_FindsMainContainer(t *testing.T) {
 
 	envMap := envToMap(podSpec.Containers[1].Env)
 	g.Expect(envMap).To(HaveKeyWithValue("OTEL_SERVICE_NAME", defaultServerServiceName+"-decode"))
+}
+
+func TestInjectServerTracingIntoPodSpec_MountsCertificateInExporters(t *testing.T) {
+	g := NewGomegaWithT(t)
+	podSpec := &corev1.PodSpec{
+		Containers: []corev1.Container{{Name: "main"}},
+		InitContainers: []corev1.Container{{
+			Name: constants.LLMISVCRoutingSidecarContainerName,
+			Env:  []corev1.EnvVar{{Name: tracingConfigVersionEnvVar, Value: "1"}},
+		}},
+	}
+	spec := &v1alpha2.TracingSpec{
+		ExporterEndpoint:    ptr.To("https://collector:4317"),
+		ExporterCertificate: tracingCertificateTestReference(),
+	}
+
+	g.Expect(injectServerTracingIntoPodSpec(spec, "ns", "svc", "-decode", podSpec)).To(BeTrue())
+	g.Expect(podSpec.Volumes).To(ConsistOf(corev1.Volume{
+		Name: tracingCertificateVolumeName,
+		VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+			LocalObjectReference: corev1.LocalObjectReference{Name: "otel-ca"},
+			Items:                []corev1.KeyToPath{{Key: "ca.crt", Path: tracingCertificateFileName}},
+		}},
+	}))
+	for _, container := range []*corev1.Container{&podSpec.Containers[0], &podSpec.InitContainers[0]} {
+		g.Expect(container.VolumeMounts).To(ContainElement(corev1.VolumeMount{
+			Name: tracingCertificateVolumeName, MountPath: tracingCertificateMountPath, ReadOnly: true,
+		}))
+		g.Expect(envToMap(container.Env)).To(HaveKeyWithValue(tracing.EnvOtelTracesCertificate, tracingCertificateFilePath))
+	}
+	before := podSpec.DeepCopy()
+	injectServerTracingIntoPodSpec(spec, "ns", "svc", "-decode", podSpec)
+	g.Expect(podSpec).To(Equal(before))
 }
 
 func TestInjectServerTracingIntoPodSpec_NoMainContainer(t *testing.T) {
@@ -514,4 +547,11 @@ func envToMap(envVars []corev1.EnvVar) map[string]string {
 		m[e.Name] = e.Value
 	}
 	return m
+}
+
+func tracingCertificateTestReference() *corev1.ConfigMapKeySelector {
+	return &corev1.ConfigMapKeySelector{
+		LocalObjectReference: corev1.LocalObjectReference{Name: "otel-ca"},
+		Key:                  "ca.crt",
+	}
 }

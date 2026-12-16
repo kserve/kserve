@@ -308,21 +308,27 @@ spec:
     samplerArg: "0.05"
 ```
 
-For a collector using a private CA, set `exporterCertificate` to the path of a
-PEM-encoded CA bundle available in each tracing component's container.
-KServe passes this path to the OpenTelemetry exporter; it does not mount the
-certificate file itself. For vLLM-based containers, KServe also sets the generic
-`OTEL_EXPORTER_OTLP_CERTIFICATE` variable for exporters that need it. This
-generic variable may affect other OTLP signals exported by those containers.
-Existing certificate environment variables take precedence.
+For a collector using a private CA, use an HTTPS endpoint and reference the
+ConfigMap key containing the PEM-encoded CA bundle:
 
-If the rendered pod template has no volume mount covering a configured
-certificate path, KServe emits a `TracingCertificateMountNotFound` warning event.
-The file may still be supplied by the container image or an admission webhook.
-For ConfigMap and Secret volumes, KServe emits a `TracingCertificateFileNotFound`
-warning when the requested file is not projected by the current configuration.
-These warnings do not verify certificate contents or runtime file readability;
-other volume types and admission changes cannot be checked this way.
+```yaml
+spec:
+  tracing:
+    exporterEndpoint: "https://otel-collector.kserve-lab.svc.cluster.local:4317"
+    exporterCertificate:
+      name: otel-collector-ca
+      key: ca.crt
+```
+
+KServe mounts the selected key read-only at
+`/var/run/kserve/tracing-certificate/ca.crt` in tracing components and configures
+their exporters to use it. The ConfigMap must be in the LLMInferenceService's
+namespace. Unless `optional` is set to `true`, a missing ConfigMap or key prevents
+the pod from starting and appears as a Kubernetes `FailedMount` event. KServe
+also sets `OTEL_EXPORTER_OTLP_CERTIFICATE` for vLLM-based containers that need
+the generic OTLP certificate variable, which may affect other OTLP signals from
+those containers. Existing certificate environment variables take precedence;
+KServe does not validate the PEM contents or whether the collector trusts the CA.
 
 KServe configures tracing for the EPP, inference server, routing sidecar (when
 present), and standalone HTTP tokenizer (when enabled). Traces use the service

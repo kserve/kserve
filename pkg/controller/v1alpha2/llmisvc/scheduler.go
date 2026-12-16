@@ -223,7 +223,6 @@ func (r *LLMISVCReconciler) reconcileSchedulerDeployment(ctx context.Context, ll
 		}
 		return nil, Delete(ctx, r, llmSvc, scheduler)
 	}
-	r.warnTracingCertificateMount(ctx, llmSvc, "scheduler", &scheduler.Spec.Template.Spec)
 	if err := Reconcile(ctx, r, llmSvc, &appsv1.Deployment{}, scheduler, semanticDeploymentIsEqual, PreserveDeploymentReplicas(), PreserveDeploymentSelector()); err != nil {
 		return nil, fmt.Errorf("failed to reconcile scheduler deployment %s/%s: %w", scheduler.GetNamespace(), scheduler.GetName(), err)
 	}
@@ -544,7 +543,9 @@ func (r *LLMISVCReconciler) expectedSchedulerDeployment(ctx context.Context, llm
 			)
 
 			// Inject tracing instrumentation when spec.tracing is set
-			injectSchedulerTracing(llmSvc.Spec.Tracing, llmSvc.GetNamespace(), llmSvc.GetName(), mainContainer)
+			if injectSchedulerTracing(llmSvc.Spec.Tracing, llmSvc.GetNamespace(), llmSvc.GetName(), mainContainer) {
+				injectTracingCertificateVolume(llmSvc.Spec.Tracing, &d.Spec.Template.Spec, mainContainer)
+			}
 		}
 
 		if isUsingTokenizerSidecar(llmSvc.Spec) {

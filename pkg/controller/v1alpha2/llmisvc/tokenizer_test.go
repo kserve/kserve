@@ -33,6 +33,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
+	"github.com/kserve/kserve/pkg/tracing"
 )
 
 func TestIsTokenizerEnabled(t *testing.T) {
@@ -661,7 +662,9 @@ plugins:
 
 func TestExpectedTokenizerDeploymentTracing(t *testing.T) {
 	tracingSpec := &v1alpha2.TracingSpec{
-		ExporterEndpoint: ptr.To("http://collector:4317"), Sampler: ptr.To("always_on"),
+		ExporterEndpoint:    ptr.To("https://collector:4317"),
+		ExporterCertificate: tracingCertificateTestReference(),
+		Sampler:             ptr.To("always_on"),
 	}
 	for _, tt := range []struct {
 		name    string
@@ -675,7 +678,7 @@ func TestExpectedTokenizerDeploymentTracing(t *testing.T) {
 		{name: "no endpoint", spec: &v1alpha2.TracingSpec{}, version: "1"},
 		{name: "legacy preset", spec: tracingSpec},
 		{name: "unknown version", spec: tracingSpec, version: "2"},
-		{name: "enabled", spec: tracingSpec, version: "1", want: []string{"--otlp-traces-endpoint", "http://collector:4317"}},
+		{name: "enabled", spec: tracingSpec, version: "1", want: []string{"--otlp-traces-endpoint", "https://collector:4317"}},
 		{name: "override", spec: tracingSpec, version: "1", args: []string{"--otlp-traces-endpoint=http://custom:4317"}, want: []string{"--otlp-traces-endpoint=http://custom:4317"}},
 		{name: "command override", spec: tracingSpec, version: "1", command: []string{"vllm", "launch", "render", "--otlp-traces-endpoint=http://custom:4317"}},
 	} {
@@ -706,7 +709,19 @@ func TestExpectedTokenizerDeploymentTracing(t *testing.T) {
 			g.Expect(container.Env).To(ContainElement(sampler))
 			if tt.spec == tracingSpec && tt.version == "1" {
 				g.Expect(envToMap(container.Env)).To(HaveKeyWithValue("OTEL_SERVICE_NAME", "tokenizer"))
-				g.Expect(envToMap(container.Env)).To(HaveKeyWithValue("OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector:4317"))
+				g.Expect(envToMap(container.Env)).To(HaveKeyWithValue("OTEL_EXPORTER_OTLP_ENDPOINT", "https://collector:4317"))
+				g.Expect(envToMap(container.Env)).To(HaveKeyWithValue(tracing.EnvOtelTracesCertificate, tracingCertificateFilePath))
+				g.Expect(envToMap(container.Env)).To(HaveKeyWithValue(tracing.EnvOtelExporterCertificate, tracingCertificateFilePath))
+				g.Expect(d.Spec.Template.Spec.Volumes).To(ContainElement(corev1.Volume{
+					Name: tracingCertificateVolumeName,
+					VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+						LocalObjectReference: corev1.LocalObjectReference{Name: "otel-ca"},
+						Items:                []corev1.KeyToPath{{Key: "ca.crt", Path: tracingCertificateFileName}},
+					}},
+				}))
+				g.Expect(container.VolumeMounts).To(ContainElement(corev1.VolumeMount{
+					Name: tracingCertificateVolumeName, MountPath: tracingCertificateMountPath, ReadOnly: true,
+				}))
 			} else {
 				g.Expect(envToMap(container.Env)).NotTo(HaveKey("OTEL_SERVICE_NAME"))
 				withoutTracing := svc.DeepCopy()

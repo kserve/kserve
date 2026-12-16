@@ -913,7 +913,10 @@ func TestLLMInferenceServiceConversion_StatusRoundTrip(t *testing.T) {
 
 func TestLLMInferenceServiceConversion_PreservesTracing(t *testing.T) {
 	endpoint := "http://my-collector:4317"
-	certificate := "/etc/otel/ca/ca.crt"
+	certificate := &corev1.ConfigMapKeySelector{
+		LocalObjectReference: corev1.LocalObjectReference{Name: "otel-ca"},
+		Key:                  "ca.crt",
+	}
 	sampler := "parentbased_traceidratio"
 	samplerArg := "0.1"
 	exporter := "otlp"
@@ -929,7 +932,7 @@ func TestLLMInferenceServiceConversion_PreservesTracing(t *testing.T) {
 			},
 			Tracing: &TracingSpec{
 				ExporterEndpoint:    &endpoint,
-				ExporterCertificate: &certificate,
+				ExporterCertificate: certificate,
 				Sampler:             &sampler,
 				SamplerArg:          &samplerArg,
 				Exporter:            &exporter,
@@ -944,7 +947,7 @@ func TestLLMInferenceServiceConversion_PreservesTracing(t *testing.T) {
 
 	require.NotNil(t, hub.Spec.Tracing)
 	assert.Equal(t, endpoint, *hub.Spec.Tracing.ExporterEndpoint)
-	assert.Equal(t, certificate, *hub.Spec.Tracing.ExporterCertificate)
+	assert.Equal(t, certificate, hub.Spec.Tracing.ExporterCertificate)
 	assert.Equal(t, sampler, *hub.Spec.Tracing.Sampler)
 	assert.Equal(t, samplerArg, *hub.Spec.Tracing.SamplerArg)
 	assert.Equal(t, exporter, *hub.Spec.Tracing.Exporter)
@@ -956,7 +959,7 @@ func TestLLMInferenceServiceConversion_PreservesTracing(t *testing.T) {
 
 	require.NotNil(t, restored.Spec.Tracing)
 	assert.Equal(t, endpoint, *restored.Spec.Tracing.ExporterEndpoint)
-	assert.Equal(t, certificate, *restored.Spec.Tracing.ExporterCertificate)
+	assert.Equal(t, certificate, restored.Spec.Tracing.ExporterCertificate)
 	assert.Equal(t, sampler, *restored.Spec.Tracing.Sampler)
 	assert.Equal(t, samplerArg, *restored.Spec.Tracing.SamplerArg)
 	assert.Equal(t, exporter, *restored.Spec.Tracing.Exporter)
