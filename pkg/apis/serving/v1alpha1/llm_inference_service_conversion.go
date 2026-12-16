@@ -142,9 +142,10 @@ func (dst *LLMInferenceServiceConfig) ConvertFrom(srcRaw conversion.Hub) error {
 
 func convertSpecToV1Alpha2(src *LLMInferenceServiceSpec) v1alpha2.LLMInferenceServiceSpec {
 	dst := v1alpha2.LLMInferenceServiceSpec{
-		Model:    convertModelSpecToV1Alpha2(&src.Model),
-		Runtime:  src.Runtime,
-		BaseRefs: src.BaseRefs,
+		Model:     convertModelSpecToV1Alpha2(&src.Model),
+		Runtime:   src.Runtime,
+		BaseRefs:  src.BaseRefs,
+		Selection: convertSelectionSpecToV1Alpha2(src.Selection),
 	}
 
 	// StorageInitializer - direct copy since structs are identical
@@ -183,9 +184,10 @@ func convertSpecToV1Alpha2(src *LLMInferenceServiceSpec) v1alpha2.LLMInferenceSe
 
 func convertSpecFromV1Alpha2(src *v1alpha2.LLMInferenceServiceSpec) LLMInferenceServiceSpec {
 	dst := LLMInferenceServiceSpec{
-		Model:    convertModelSpecFromV1Alpha2(&src.Model),
-		Runtime:  src.Runtime,
-		BaseRefs: src.BaseRefs,
+		Model:     convertModelSpecFromV1Alpha2(&src.Model),
+		Runtime:   src.Runtime,
+		BaseRefs:  src.BaseRefs,
+		Selection: convertSelectionSpecFromV1Alpha2(src.Selection),
 	}
 
 	// StorageInitializer - direct copy since structs are identical
@@ -219,6 +221,130 @@ func convertSpecFromV1Alpha2(src *v1alpha2.LLMInferenceServiceSpec) LLMInference
 		}
 	}
 
+	return dst
+}
+
+func convertSelectionSpecToV1Alpha2(src *SelectionSpec) *v1alpha2.SelectionSpec {
+	if src == nil {
+		return nil
+	}
+	dst := &v1alpha2.SelectionSpec{}
+	if src.Requirements != nil {
+		dst.Requirements = make([]v1alpha2.LabeledPlacementRequirement, 0, len(src.Requirements))
+		for _, req := range src.Requirements {
+			dst.Requirements = append(dst.Requirements, v1alpha2.LabeledPlacementRequirement{
+				Labels:               req.Labels,
+				PlacementRequirement: convertPlacementRequirementToV1Alpha2(req.PlacementRequirement),
+			})
+		}
+	}
+	if src.Roles != nil {
+		dst.Roles = &v1alpha2.RoleRequirements{
+			Decode:  convertRoleRequirementToV1Alpha2(src.Roles.Decode),
+			Prefill: convertRoleRequirementToV1Alpha2(src.Roles.Prefill),
+		}
+	}
+	return dst
+}
+
+func convertRoleRequirementToV1Alpha2(src *RoleRequirement) *v1alpha2.RoleRequirement {
+	if src == nil {
+		return nil
+	}
+	dst := &v1alpha2.RoleRequirement{
+		Requirements: convertPlacementRequirementsToV1Alpha2(src.Requirements),
+	}
+	if src.Worker != nil {
+		dst.Worker = &v1alpha2.WorkerRequirement{
+			Requirements: convertPlacementRequirementsToV1Alpha2(src.Worker.Requirements),
+		}
+	}
+	return dst
+}
+
+// convertPlacementRequirementsToV1Alpha2 keeps an omitted list nil, so a role
+// that sets none of its own keeps inheriting.
+func convertPlacementRequirementsToV1Alpha2(src []PlacementRequirement) []v1alpha2.PlacementRequirement {
+	if src == nil {
+		return nil
+	}
+	dst := make([]v1alpha2.PlacementRequirement, 0, len(src))
+	for _, req := range src {
+		dst = append(dst, convertPlacementRequirementToV1Alpha2(req))
+	}
+	return dst
+}
+
+func convertPlacementRequirementToV1Alpha2(src PlacementRequirement) v1alpha2.PlacementRequirement {
+	dst := v1alpha2.PlacementRequirement{}
+	if src.Node != nil {
+		dst.Node = &v1alpha2.NodeRequirement{
+			Resources:        src.Node.Resources,
+			NodeSelector:     src.Node.NodeSelector,
+			MatchExpressions: src.Node.MatchExpressions,
+		}
+	}
+	return dst
+}
+
+func convertSelectionSpecFromV1Alpha2(src *v1alpha2.SelectionSpec) *SelectionSpec {
+	if src == nil {
+		return nil
+	}
+	dst := &SelectionSpec{}
+	if src.Requirements != nil {
+		dst.Requirements = make([]LabeledPlacementRequirement, 0, len(src.Requirements))
+		for _, req := range src.Requirements {
+			dst.Requirements = append(dst.Requirements, LabeledPlacementRequirement{
+				Labels:               req.Labels,
+				PlacementRequirement: convertPlacementRequirementFromV1Alpha2(req.PlacementRequirement),
+			})
+		}
+	}
+	if src.Roles != nil {
+		dst.Roles = &RoleRequirements{
+			Decode:  convertRoleRequirementFromV1Alpha2(src.Roles.Decode),
+			Prefill: convertRoleRequirementFromV1Alpha2(src.Roles.Prefill),
+		}
+	}
+	return dst
+}
+
+func convertRoleRequirementFromV1Alpha2(src *v1alpha2.RoleRequirement) *RoleRequirement {
+	if src == nil {
+		return nil
+	}
+	dst := &RoleRequirement{
+		Requirements: convertPlacementRequirementsFromV1Alpha2(src.Requirements),
+	}
+	if src.Worker != nil {
+		dst.Worker = &WorkerRequirement{
+			Requirements: convertPlacementRequirementsFromV1Alpha2(src.Worker.Requirements),
+		}
+	}
+	return dst
+}
+
+func convertPlacementRequirementsFromV1Alpha2(src []v1alpha2.PlacementRequirement) []PlacementRequirement {
+	if src == nil {
+		return nil
+	}
+	dst := make([]PlacementRequirement, 0, len(src))
+	for _, req := range src {
+		dst = append(dst, convertPlacementRequirementFromV1Alpha2(req))
+	}
+	return dst
+}
+
+func convertPlacementRequirementFromV1Alpha2(src v1alpha2.PlacementRequirement) PlacementRequirement {
+	dst := PlacementRequirement{}
+	if src.Node != nil {
+		dst.Node = &NodeRequirement{
+			Resources:        src.Node.Resources,
+			NodeSelector:     src.Node.NodeSelector,
+			MatchExpressions: src.Node.MatchExpressions,
+		}
+	}
 	return dst
 }
 

@@ -861,6 +861,10 @@ func (r *LLMISVCReconciler) combineBaseRefsConfig(ctx context.Context, llmSvc *v
 	if err != nil {
 		return nil, fmt.Errorf("failed to merge specs: %w", err)
 	}
+	// Selection says when a config can be selected and is no part of what the
+	// service runs. The merged spec is validated as an LLMInferenceService, which
+	// may not carry it.
+	spec.Selection = nil
 
 	llmSvcCfg := &v1alpha2.LLMInferenceServiceConfig{
 		ObjectMeta: *llmSvc.ObjectMeta.DeepCopy(),

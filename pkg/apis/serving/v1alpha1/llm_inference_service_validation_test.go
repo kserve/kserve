@@ -648,3 +648,24 @@ func TestValidateCreateConfidential_V1Alpha1(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateCreateRejectsSelection(t *testing.T) {
+	validator := &LLMInferenceServiceValidator{}
+
+	svc := newBaseLLMInferenceService()
+	_, err := validator.ValidateCreate(t.Context(), svc)
+	require.NoError(t, err)
+
+	svc.Spec.Selection = &SelectionSpec{
+		Requirements: []LabeledPlacementRequirement{{PlacementRequirement: PlacementRequirement{
+			Node: &NodeRequirement{NodeSelector: map[string]string{"amd.com/gpu.product-name": "MI300X"}},
+		}}},
+	}
+	_, err = validator.ValidateCreate(t.Context(), svc)
+	require.ErrorContains(t, err, "spec.selection: Forbidden: selection is only permitted in LLMInferenceServiceConfig")
+
+	// Empty, the block is still one a service may not carry.
+	svc.Spec.Selection = &SelectionSpec{}
+	_, err = validator.ValidateCreate(t.Context(), svc)
+	require.ErrorContains(t, err, "spec.selection")
+}

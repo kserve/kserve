@@ -137,6 +137,110 @@ type LLMInferenceServiceSpec struct {
 	// When multiple baseRefs are provided, the last one in the list overrides previous ones.
 	// +optional
 	BaseRefs []corev1.LocalObjectReference `json:"baseRefs,omitempty"`
+
+	// Selection describes when this config can be selected for a service: the
+	// placement requirements of its pods. It is only permitted on
+	// `LLMInferenceServiceConfig`; a service that sets it is rejected.
+	// +optional
+	Selection *SelectionSpec `json:"selection,omitempty"`
+}
+
+// SelectionSpec describes when an LLMInferenceServiceConfig can be selected for a
+// service. It is read by KServe and never becomes part of a workload.
+type SelectionSpec struct {
+	// Requirements are the placement requirements of the config's model-server
+	// pods (decode and prefill, with their workers), as a list of alternatives:
+	// the config fits a cluster when any one entry does. Router and scheduler
+	// pods are not covered. The requirements apply to every role that sets none
+	// of its own under roles. A config without requirements fits any cluster.
+	// +optional
+	// +listType=atomic
+	Requirements []LabeledPlacementRequirement `json:"requirements,omitempty"`
+
+	// Roles sets requirements for single roles, in place of the top-level
+	// requirements. The config fits a cluster only when every role does. An entry
+	// for a role the final service doesn't have is ignored.
+	// +optional
+	Roles *RoleRequirements `json:"roles,omitempty"`
+}
+
+// LabeledPlacementRequirement is one alternative in the top-level list of
+// requirements, with optional labels that describe it.
+type LabeledPlacementRequirement struct {
+	// Labels describe this alternative, for example the hardware target it
+	// names, in addition to the config's own metadata.labels. They let one
+	// config cover several hardware targets. Only top-level alternatives carry
+	// labels; the alternatives of a single role don't.
+	// +optional
+	Labels map[string]string `json:"labels,omitempty"`
+
+	PlacementRequirement `json:",inline"`
+}
+
+// PlacementRequirement is one alternative in a list of requirements. Everything
+// set in it must hold at once.
+type PlacementRequirement struct {
+	// Node is what one pod needs from the node it runs on.
+	// +optional
+	Node *NodeRequirement `json:"node,omitempty"`
+}
+
+// NodeRequirement mirrors the scheduling fields of a pod. A node matches when it
+// carries the nodeSelector labels, satisfies the matchExpressions and has the
+// resources. A node that has the resources matches even while other pods use them.
+type NodeRequirement struct {
+	// Resources are what one pod requests, compared with the node's allocatable
+	// resources.
+	// +optional
+	Resources corev1.ResourceList `json:"resources,omitempty"`
+
+	// NodeSelector lists labels the node must carry, as in the pod's nodeSelector.
+	// +optional
+	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
+
+	// MatchExpressions are node label expressions that form one node affinity
+	// term: all of them must hold.
+	// +optional
+	// +listType=atomic
+	MatchExpressions []corev1.NodeSelectorRequirement `json:"matchExpressions,omitempty"`
+}
+
+// RoleRequirements holds the requirements of single roles. A role is a workload
+// whose pods need their own nodes.
+type RoleRequirements struct {
+	// Decode is the main workload: the decode workload of a service with
+	// prefill, and the only workload of a service without.
+	// +optional
+	Decode *RoleRequirement `json:"decode,omitempty"`
+
+	// Prefill is the prefill workload of a service with prefill.
+	// +optional
+	Prefill *RoleRequirement `json:"prefill,omitempty"`
+}
+
+// RoleRequirement holds the requirements of one role.
+type RoleRequirement struct {
+	// Requirements are the alternatives for this role's pods, in place of the
+	// top-level requirements. When omitted, the top-level requirements apply.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MinItems=1
+	Requirements []PlacementRequirement `json:"requirements,omitempty"`
+
+	// Worker sets requirements for the worker pods of a multi-node role. Without
+	// it, the workers have the same requirements as the role.
+	// +optional
+	Worker *WorkerRequirement `json:"worker,omitempty"`
+}
+
+// WorkerRequirement holds the requirements of a role's worker pods.
+type WorkerRequirement struct {
+	// Requirements are the alternatives for the worker pods, in place of the
+	// role's requirements. When omitted, the role's requirements apply.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MinItems=1
+	Requirements []PlacementRequirement `json:"requirements,omitempty"`
 }
 
 // WorkloadSpec defines the configuration for a deployment workload, such as replicas and pod specifications.
