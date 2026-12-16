@@ -64,9 +64,6 @@ spec:
               x-kubernetes-map-type: atomic
               x-kubernetes-preserve-unknown-fields: true
           type: object
-          x-kubernetes-validations:
-            - message: tracing.exporterEndpoint must use HTTPS when exporterCertificate is configured
-              rule: '!has(self.spec.tracing) || !has(self.spec.tracing.exporterCertificate) || !has(self.spec.tracing.exporterEndpoint) || self.spec.tracing.exporterEndpoint.startsWith(''https://'')'
       served: true
       storage: false
       subresources:

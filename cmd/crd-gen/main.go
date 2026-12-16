@@ -38,7 +38,12 @@ func removeCRDValidation(filename string) {
 	spec := crd["spec"].(obj)
 	versions := spec["versions"].([]interface{})
 	version := versions[0].(obj)
-	properties := version["schema"].(obj)["openAPIV3Schema"].(obj)["properties"].(obj)
+	schema := version["schema"].(obj)["openAPIV3Schema"].(obj)
+	// The first version is made schemaless below, so root-level CEL rules that
+	// inspect spec or status fields would refer to fields the API server cannot
+	// type-check in the minimal CRD.
+	delete(schema, "x-kubernetes-validations")
+	properties := schema["properties"].(obj)
 	for k := range properties {
 		if k == "spec" || k == "status" {
 			properties[k] = obj{"type": "object", "x-kubernetes-preserve-unknown-fields": true, "x-kubernetes-map-type": "atomic"}
