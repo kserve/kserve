@@ -960,6 +960,28 @@ class TestInferResponse:
         )
         assert json_length == 301
 
+    @pytest.mark.parametrize("datatype", ["FP32", "INT64", "BYTES"])
+    @pytest.mark.parametrize("binary", [True, False])
+    def test_infer_response_to_rest_with_empty_output(self, datatype, binary):
+        infer_output = InferOutput(
+            name="output1", shape=[0, 4], datatype=datatype, data=[]
+        )
+        infer_response = InferResponse(
+            response_id="1",
+            model_name="test_model",
+            infer_outputs=[infer_output],
+            use_binary_outputs=binary,
+        )
+        result, json_length = infer_response.to_rest()
+        if binary:
+            assert json_length == len(result)
+            output = orjson.loads(result)["outputs"][0]
+            assert output["parameters"] == {"binary_data_size": 0}
+            assert "data" not in output
+        else:
+            assert json_length is None
+            assert result["outputs"][0]["data"] == []
+
     def test_infer_response_to_rest_with_raw_data_with_binary_data_false(
         self,
     ):
