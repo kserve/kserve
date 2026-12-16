@@ -48,21 +48,6 @@ from .protocol.rest.server import RESTServer
 from .utils import utils
 from .utils.inference_client_factory import InferenceClientFactory
 
-
-def _non_negative_int(value: str) -> int:
-    try:
-        parsed = int(value)
-    except ValueError:
-        raise argparse.ArgumentTypeError(
-            f"invalid non-negative int value: {value!r}"
-        ) from None
-    if parsed < 0:
-        raise argparse.ArgumentTypeError(
-            f"must be a non-negative integer, got {parsed}"
-        )
-    return parsed
-
-
 parser = argparse.ArgumentParser(
     add_help=False, formatter_class=argparse.ArgumentDefaultsHelpFormatter
 )
@@ -160,7 +145,7 @@ parser.add_argument(
 parser.add_argument(
     "--grace_period",
     default=30,
-    type=_non_negative_int,
+    type=utils.non_negative_int,
     help="The grace period in seconds to wait for the server to stop.",
 )
 

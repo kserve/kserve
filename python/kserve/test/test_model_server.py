@@ -24,6 +24,7 @@ import pytest
 from kserve import Model, ModelRepository, ModelServer, model_server
 from kserve.protocol.grpc.server import GRPCServer
 from kserve.protocol.rest.server import RESTServer
+from kserve.utils import utils
 
 UNKNOWN_MODEL_TYPE_ERR_MESSAGE = "Unknown model collection type"
 
@@ -233,6 +234,17 @@ async def test_model_server_stop_unloads_models_when_server_stop_fails():
 def test_parser_grace_period_default():
     parsed = model_server.parser.parse_args([])
     assert parsed.grace_period == 30
+
+
+@pytest.mark.parametrize("raw_value,expected", [("0", 0), ("1", 1), ("60", 60)])
+def test_non_negative_int_accepts_valid_strings(raw_value, expected):
+    assert utils.non_negative_int(raw_value) == expected
+
+
+@pytest.mark.parametrize("raw_value", ["-1", "-30", "1.5", "abc", "", None, True, 1.5])
+def test_non_negative_int_rejects_invalid_values(raw_value):
+    with pytest.raises(ValueError):
+        utils.non_negative_int(raw_value)
 
 
 @pytest.mark.parametrize("raw_value,expected", [("0", 0), ("1", 1), ("60", 60)])
