@@ -517,8 +517,8 @@ func CommonStorageInitialization(ctx context.Context, params *StorageInitializer
 		if len(nonPVCStorageURIs) > 0 {
 			// Find common parent path for non-PVC storage URIs
 			nonPVCMountPath := utils.FindCommonParentPath(nonPVCMountPaths)
-			if csiPath := readOnlyCSIMountCovering(params.PodSpec, userContainer.Name, nonPVCMountPath); csiPath != "" {
-				return fmt.Errorf("storage URIs mounted under %q cannot be downloaded into the read-only CSI volume mounted at %q; use a mount path outside it", nonPVCMountPath, csiPath)
+			if readOnlyCSIMountAt(params.PodSpec, userContainer.Name, nonPVCMountPath) {
+				return fmt.Errorf("storage URIs cannot be downloaded into the read-only CSI volume mounted at %q; use a mount path outside it", nonPVCMountPath)
 			}
 
 			// Build init container arguments: alternating pairs of source URI and target path
@@ -770,25 +770,24 @@ var storageAuthEnvSources = []string{
 // containers onto the storage-initializer when an hf:// source needs it.
 // ValueFrom (including secretKeyRef) is preserved. An existing credential on
 // the init container is left unchanged, including one using the legacy alias.
-// readOnlyCSIMountCovering returns the mount path of a read-only CSI volume on the named container
-// that equals or contains path, or "" if there is none. The storage initializer cannot write
-// below such a mount.
-func readOnlyCSIMountCovering(podSpec *corev1.PodSpec, containerName, path string) string {
+// readOnlyCSIMountAt reports whether a read-only CSI volume is mounted at path on the named
+// container. The storage initializer cannot write there; a child path gets its own volume.
+func readOnlyCSIMountAt(podSpec *corev1.PodSpec, containerName, path string) bool {
 	container := utils.GetContainerWithName(podSpec, containerName)
 	if container == nil {
-		return ""
+		return false
 	}
 	for _, m := range container.VolumeMounts {
-		if path != m.MountPath && !strings.HasPrefix(path, strings.TrimSuffix(m.MountPath, "/")+"/") {
+		if strings.TrimSuffix(path, "/") != strings.TrimSuffix(m.MountPath, "/") {
 			continue
 		}
 		for _, v := range podSpec.Volumes {
 			if v.Name == m.Name && v.CSI != nil && (m.ReadOnly || (v.CSI.ReadOnly != nil && *v.CSI.ReadOnly)) {
-				return m.MountPath
+				return true
 			}
 		}
 	}
-	return ""
+	return false
 }
 
 func propagateStorageAuthEnvVars(storageURIs []v1beta1.StorageUri, podSpec *corev1.PodSpec, initContainer *corev1.Container) {

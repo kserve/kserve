@@ -6848,6 +6848,24 @@ func TestCommonStorageInitializationOciCsi(t *testing.T) {
 		assert.Empty(t, podSpec.InitContainers)
 	})
 
+	t.Run("a download below a read-only csi mount gets its own volume", func(t *testing.T) {
+		podSpec := corev1.PodSpec{Containers: []corev1.Container{{Name: constants.InferenceServiceContainerName}}}
+		params := &StorageInitializerParams{
+			Namespace: "default",
+			StorageURIs: []v1beta1.StorageUri{
+				{Uri: constants.OciCsiURIPrefix + "registry.io/org/a:v1", MountPath: constants.DefaultModelLocalMountPath},
+				{Uri: "s3://bucket/adapter", MountPath: constants.DefaultModelLocalMountPath + "/adapter"},
+			},
+			CredentialBuilder: credentials.NewCredentialBuilder(c, clientset, &corev1.ConfigMap{Data: map[string]string{}}),
+			PodSpec:           &podSpec,
+			Config:            cfg,
+			IsvcAnnotations:   map[string]string{},
+		}
+		require.NoError(t, CommonStorageInitialization(t.Context(), params))
+		assert.Len(t, podSpec.InitContainers, 1)
+		assert.Len(t, podSpec.Volumes, 2)
+	})
+
 	t.Run("same mount path across mixed modes is rejected", func(t *testing.T) {
 		podSpec := corev1.PodSpec{Containers: []corev1.Container{{Name: constants.InferenceServiceContainerName}}}
 		params := &StorageInitializerParams{
