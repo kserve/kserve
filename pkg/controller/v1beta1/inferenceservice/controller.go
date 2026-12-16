@@ -245,6 +245,11 @@ func (r *InferenceServiceReconciler) Reconcile(ctx context.Context, req ctrl.Req
 		return ctrl.Result{}, nil
 	}
 
+	if deploymentMode == constants.Standard {
+		isvc.Status.DeploymentMode = string(deploymentMode)
+		isvc.Status.ReconcileStandardTransformerReadiness(isvc.Spec.Transformer != nil)
+	}
+
 	// Advisory warning: if oci+native:// mode is configured, check the cluster K8s version
 	// and surface an OciImageVolumeCompatible condition when ImageVolume support may be absent.
 	if storageInitializerConfig, siErr := v1beta1.GetStorageInitializerConfigs(isvcConfigMap); siErr != nil {
