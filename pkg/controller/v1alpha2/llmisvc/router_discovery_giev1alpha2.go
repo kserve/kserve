@@ -101,6 +101,18 @@ func IsInferencePoolV1Alpha2ReadyForGateways(pool *igwapiv1alpha2.InferencePool,
 	return true
 }
 
+func v1alpha2PoolParents(pool *igwapiv1alpha2.InferencePool, inScope map[types.NamespacedName]struct{}) []poolParent {
+	var parents []poolParent
+	for _, parent := range pool.Status.Parents {
+		key := v1alpha2ParentKey(parent, pool.Namespace)
+		if _, ok := inScope[key]; ok {
+			parents = append(parents, newPoolParent(key, constants.InferencePoolV1Alpha2APIGroupName,
+				parent.Conditions, string(igwapiv1alpha2.InferencePoolConditionAccepted), pool.Generation))
+		}
+	}
+	return parents
+}
+
 func v1alpha2ParentKey(parent igwapiv1alpha2.PoolStatus, defaultNS string) types.NamespacedName {
 	key := types.NamespacedName{Name: string(parent.GatewayRef.Name), Namespace: defaultNS}
 	if parent.GatewayRef.Namespace != nil {

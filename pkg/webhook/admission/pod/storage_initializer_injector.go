@@ -38,6 +38,7 @@ import (
 	"github.com/kserve/kserve/pkg/credentials"
 	"github.com/kserve/kserve/pkg/credentials/hf"
 	"github.com/kserve/kserve/pkg/credentials/s3"
+	"github.com/kserve/kserve/pkg/localmodelcache"
 	"github.com/kserve/kserve/pkg/types"
 	"github.com/kserve/kserve/pkg/utils"
 )
@@ -1091,13 +1092,8 @@ func (mi *StorageInitializerInjector) InjectStorageInitializer(ctx context.Conte
 	// Not supported with multiple storage URIs
 	if _, ok := pod.Labels[constants.LocalModelLabel]; ok {
 		sourceUri := pod.Annotations[constants.LocalModelSourceUriAnnotationKey]
-		subPath, _ := strings.CutPrefix(srcURI, sourceUri)
-		if !strings.HasPrefix(subPath, "/") {
-			subPath = "/" + subPath
-		}
 		if pvcName, ok := pod.Annotations[constants.LocalModelPVCNameAnnotationKey]; ok {
-			storageKey := v1alpha1.GetStorageKey(sourceUri)
-			srcURI = "pvc://" + pvcName + "/models/" + storageKey + subPath
+			srcURI = localmodelcache.BuildCachedPVCURI(sourceUri, pvcName, srcURI)
 		} else {
 			return fmt.Errorf("Annotation %s not found", constants.LocalModelPVCNameAnnotationKey)
 		}

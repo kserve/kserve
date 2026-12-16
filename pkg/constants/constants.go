@@ -182,6 +182,7 @@ var (
 	LoggerModeInternalAnnotationKey                  = InferenceServiceInternalAnnotationsPrefix + "/logger-mode"
 	LoggerMetadataHeadersInternalAnnotationKey       = InferenceServiceInternalAnnotationsPrefix + "/logger-metadata-headers"
 	LoggerMetadataAnnotationsInternalAnnotationKey   = InferenceServiceInternalAnnotationsPrefix + "/logger-metadata-annotations"
+	LoggerLogAllResponsesInternalAnnotationKey       = InferenceServiceInternalAnnotationsPrefix + "/logger-log-all-responses"
 	BatcherInternalAnnotationKey                     = InferenceServiceInternalAnnotationsPrefix + "/batcher"
 	BatcherMaxBatchSizeInternalAnnotationKey         = InferenceServiceInternalAnnotationsPrefix + "/batcher-max-batchsize"
 	BatcherMaxLatencyInternalAnnotationKey           = InferenceServiceInternalAnnotationsPrefix + "/batcher-max-latency"
@@ -935,6 +936,16 @@ func FallbackPrefix() string {
 
 func PathBasedExplainPrefix() string {
 	return "(/v1/models/[\\w-]+:explain)$"
+}
+
+// PathBasedExplainPath returns the explain endpoint path served by the explainer for the given model name.
+func PathBasedExplainPath(modelName string) string {
+	return "/v1/models/" + modelName + ":explain"
+}
+
+// PathBasedHTTPRouteName returns the name of the HTTPRoute holding the path based routing rules for the shared ingress domain.
+func PathBasedHTTPRouteName(name string) string {
+	return name + "-path"
 }
 
 func VirtualServiceHostname(name string, predictorHostName string) string {

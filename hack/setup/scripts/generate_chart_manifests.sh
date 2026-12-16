@@ -50,10 +50,12 @@ yq eval-all '. as $item ireduce ({}; . * $item)' \
 
 echo "✅ Generated values.yaml files"
 
-# Sync the shared ClusterStorageContainer CRD template and values to the CRD charts that ship it
+# Only the shared section is generated. Keep chart-specific settings such as webhookNamespace.
+crd_dir="${REPO_ROOT}/charts/_common/crd"
 for chart in kserve-crd kserve-crd-minimal kserve-llmisvc-crd kserve-llmisvc-crd-minimal; do
-  cp ${REPO_ROOT}/charts/_common/crd/values.yaml ${REPO_ROOT}/charts/${chart}/values.yaml
-  cp ${REPO_ROOT}/charts/_common/crd/serving.kserve.io_clusterstoragecontainers.yaml ${REPO_ROOT}/charts/${chart}/templates/
+  chart_dir="${REPO_ROOT}/charts/${chart}"
+  yq eval-all -i 'select(fileIndex == 0) + select(fileIndex == 1)' "$chart_dir/values.yaml" "$crd_dir/values.yaml"
+  cp "$crd_dir/serving.kserve.io_clusterstoragecontainers.yaml" "$chart_dir/templates/"
 done
 
 # Sync common patch files to charts that need them

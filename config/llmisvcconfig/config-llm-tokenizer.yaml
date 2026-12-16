@@ -10,7 +10,7 @@ spec:
           automountServiceAccountToken: false
           containers:
             - name: main
-              image: docker.io/vllm/vllm-openai-cpu:v0.23.0@sha256:89e1fbe829038b1a560601990c8ec89625c622a969fcbc8f10ce48b6139795be
+              image: docker.io/vllm/vllm-openai-cpu:v0.31.0
               imagePullPolicy: IfNotPresent
               command:
                 - "/bin/bash"
