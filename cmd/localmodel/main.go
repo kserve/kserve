@@ -39,6 +39,7 @@ import (
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
 	"github.com/kserve/kserve/pkg/constants"
+	"github.com/kserve/kserve/pkg/controller/manageropts"
 	kernelcachecontroller "github.com/kserve/kserve/pkg/controller/v1alpha1/kernelcache"
 	localmodelcontroller "github.com/kserve/kserve/pkg/controller/v1alpha1/localmodel"
 	kservemetrics "github.com/kserve/kserve/pkg/metrics"
@@ -147,7 +148,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	mgr, err := manager.New(cfg, manager.Options{
+	mgrOpts := manager.Options{
 		Scheme:  scheme,
 		Metrics: metricsServerOptions,
 		WebhookServer: webhook.NewServer(webhook.Options{
@@ -159,7 +160,12 @@ func main() {
 		HealthProbeBindAddress: options.probeAddr,
 		Cache:                  localmodelcontroller.NewCacheOptions(),
 		Client:                 localmodelcontroller.NewClientOptions(),
-	})
+	}
+	if err := manageropts.Apply(&mgrOpts, localmodelcontroller.PlatformOptions(cfg)...); err != nil {
+		setupLog.Error(err, "unable to apply platform manager options")
+		os.Exit(1)
+	}
+	mgr, err := manager.New(cfg, mgrOpts)
 	if err != nil {
 		setupLog.Error(err, "unable to set up overall controller manager")
 		os.Exit(1)
