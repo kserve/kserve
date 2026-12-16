@@ -712,3 +712,20 @@ class TestInferenceGRPCClientRetries:
             "127.0.0.1:1", retries=None, channel_args=channel_args
         )
         await client.close()
+
+    @pytest.mark.parametrize("retries", [0, None])
+    async def test_no_retries_calls_once(self, retries):
+        servicer = FlakyLiveServicer(failures=1)
+        with pytest.raises(grpc.RpcError) as exc_info:
+            await self.call_server_live(servicer, retries)
+        assert exc_info.value.code() == grpc.StatusCode.UNAVAILABLE
+        assert servicer.calls == 1
+
+    @pytest.mark.parametrize("retries", [0, None])
+    async def test_no_retries_adds_no_retry_policy(self, retries):
+        channel_args = []
+        client = InferenceGRPCClient(
+            "127.0.0.1:1", retries=retries, channel_args=channel_args
+        )
+        await client.close()
+        assert "grpc.service_config" not in [key for key, _ in channel_args]
