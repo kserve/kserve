@@ -448,11 +448,33 @@ func (l *LLMInferenceServiceValidator) validateSchedulerConfig(svc *LLMInference
 }
 
 func (l *LLMInferenceServiceValidator) validateLoRAAdapters(llmSvc *LLMInferenceService) field.ErrorList {
-	return ValidateLoRAAdapters(llmSvc.Spec.Model.LoRA, ptr.Deref(llmSvc.Spec.Model.Name, llmSvc.Name), field.NewPath("spec", "model", "lora"))
+	return slices.Concat(
+		ValidateLoRAAdapters(llmSvc.Spec.Model.LoRA, ptr.Deref(llmSvc.Spec.Model.Name, llmSvc.Name), field.NewPath("spec", "model", "lora")),
+		ValidateLoRACachePolicy(llmSvc.Spec.Model.LoRA, llmSvc.Annotations),
+	)
 }
 
-// ValidateLoRAAdapters validates a LoRA spec: numeric bounds, adapter name
-// uniqueness, path traversal, and base-model collision. It is exported so
+// ValidateLoRACachePolicy checks the service's policy against direct and inherited adapters.
+func ValidateLoRACachePolicy(lora *LoRASpec, annotations map[string]string) field.ErrorList {
+	if lora == nil {
+		return nil
+	}
+	if required, _ := kservevalidation.LocalModelCachePolicyRequired(annotations); !required {
+		return nil
+	}
+	for _, adapter := range lora.Adapters {
+		if kservevalidation.IsOCIAdapterURI(adapter.URI.String()) {
+			return field.ErrorList{field.Invalid(
+				field.NewPath("metadata", "annotations").Key(constants.LocalModelCachePolicyAnnotationKey),
+				annotations[constants.LocalModelCachePolicyAnnotationKey],
+				fmt.Sprintf("OCI LoRA adapter %q uses an ImageVolume and cannot honor CacheRequired. Use a PVC or a cache-backed HF or S3 adapter", ptr.Deref(adapter.Name, "")),
+			)}
+		}
+	}
+	return nil
+}
+
+// ValidateLoRAAdapters checks tuning bounds, adapter names and OCI image references. It is exported so
 // v1alpha1 can convert its spoke type and call the same logic.
 func ValidateLoRAAdapters(loraSpec *LoRASpec, baseModelName string, loraPath *field.Path) field.ErrorList {
 	var allErrs field.ErrorList
@@ -479,6 +501,9 @@ func ValidateLoRAAdapters(loraSpec *LoRASpec, baseModelName string, loraPath *fi
 	seen := make(map[string]int, len(loraSpec.Adapters))
 
 	for i, adapter := range loraSpec.Adapters {
+		if err := kservevalidation.ValidateOCIAdapterURI(adapter.URI.String()); err != nil {
+			allErrs = append(allErrs, field.Invalid(adaptersPath.Index(i).Child("uri"), adapter.URI.String(), err.Error()))
+		}
 		namePath := adaptersPath.Index(i).Child("name")
 
 		if adapter.Name == nil || *adapter.Name == "" {

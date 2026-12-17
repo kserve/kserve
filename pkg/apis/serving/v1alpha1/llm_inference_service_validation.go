@@ -491,7 +491,10 @@ func (l *LLMInferenceServiceValidator) validateLoRAAdapters(llmSvc *LLMInference
 		return nil
 	}
 	hub := convertLoRASpecToV1Alpha2(llmSvc.Spec.Model.LoRA)
-	return v1alpha2.ValidateLoRAAdapters(hub, ptr.Deref(llmSvc.Spec.Model.Name, llmSvc.Name), field.NewPath("spec", "model", "lora"))
+	return slices.Concat(
+		v1alpha2.ValidateLoRAAdapters(hub, ptr.Deref(llmSvc.Spec.Model.Name, llmSvc.Name), field.NewPath("spec", "model", "lora")),
+		v1alpha2.ValidateLoRACachePolicy(hub, llmSvc.Annotations),
+	)
 }
 
 // immutable returns a *Error indicating "unsupported mutation".

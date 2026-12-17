@@ -398,6 +398,18 @@ func TestValidateLoRAAdapters(t *testing.T) {
 		assert.Empty(t, errs)
 	})
 
+	t.Run("OCI adapters cannot honor CacheRequired", func(t *testing.T) {
+		uri, err := apis.ParseURL("oci+native://registry.example.com/finance@sha256:" + strings.Repeat("a", 64))
+		require.NoError(t, err)
+		svc := makeSvc("base", &LoRASpec{Adapters: []LLMModelSpec{{Name: ptr.To("finance"), URI: *uri}}})
+		assert.Empty(t, validator.validateLoRAAdapters(svc))
+		svc.Annotations = map[string]string{constants.LocalModelCachePolicyAnnotationKey: constants.LocalModelCachePolicyCacheRequired}
+		errs := validator.validateLoRAAdapters(svc)
+		require.Len(t, errs, 1)
+		assert.Contains(t, errs[0].Field, constants.LocalModelCachePolicyAnnotationKey)
+		assert.Contains(t, errs[0].Detail, "finance")
+	})
+
 	t.Run("adapter name missing", func(t *testing.T) {
 		svc := makeSvc("base", &LoRASpec{
 			Adapters: []LLMModelSpec{{URI: apis.URL{Scheme: "hf", Host: "adapter-1"}}},

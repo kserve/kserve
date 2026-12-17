@@ -161,6 +161,15 @@ func TestLLMWarnIfImageVolumeUnsupportedForLoRA(t *testing.T) {
 			require.NotNil(t, cond)
 			assert.Equal(t, "ImageVolumeAlpha", cond.Reason)
 
+			for _, minor := range []string{"30", "32"} {
+				sv.v.Minor = minor
+				warnIfImageVolumeUnsupported(t.Context(), sv, svc, config)
+				cond = svc.GetStatus().GetCondition(ociImageVolumeCompatible)
+				require.NotNil(t, cond)
+				assert.Contains(t, cond.Message, "non-OCI")
+				assert.NotContains(t, cond.Message, "modelcar")
+			}
+
 			config.ResolvedLoRAAdapters = adapters[:1]
 			warnIfImageVolumeUnsupported(t.Context(), sv, svc, config)
 			assert.Nil(t, svc.GetStatus().GetCondition(ociImageVolumeCompatible))
