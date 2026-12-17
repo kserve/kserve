@@ -143,6 +143,12 @@ func TestMatcherMatch(t *testing.T) {
 			wantPools: []string{"cpu"},
 		},
 		{
+			name:      "a fractional CPU request",
+			req:       placement.NodeRequirement{Resources: resources("cpu", "500m")},
+			wantFit:   placement.FitCompatible,
+			wantPools: []string{"cpu", "h100", "mi300x", "mi300x"},
+		},
+		{
 			name:             "a label no node publishes is unknown, not a mismatch",
 			req:              placement.NodeRequirement{NodeSelector: map[string]string{"amd.com/gpu.vram": "192G"}},
 			wantFit:          placement.FitUnknown,
@@ -164,6 +170,25 @@ func TestMatcherMatch(t *testing.T) {
 			},
 			wantFit:          placement.FitUnknown,
 			wantMissingLabel: []string{"amd.com/gpu.vram"},
+		},
+		{
+			name: "a published label with another value is a mismatch, even with a label no node publishes",
+			req: placement.NodeRequirement{
+				NodeSelector: map[string]string{"amd.com/gpu.product-name": "MI325X", "amd.com/gpu.vram": "256G"},
+				Resources:    resources("amd.com/gpu", "8"),
+			},
+			wantFit: placement.FitNoMatchingNodes,
+		},
+		{
+			name: "labels and resources on different shapes are a mismatch, even with a label no node publishes",
+			req: placement.NodeRequirement{
+				NodeSelector: map[string]string{"pool": "h100"},
+				MatchExpressions: []corev1.NodeSelectorRequirement{
+					{Key: "feature.node.kubernetes.io/rdma.available", Operator: corev1.NodeSelectorOpExists},
+				},
+				Resources: resources("amd.com/gpu", "1"),
+			},
+			wantFit: placement.FitNoMatchingNodes,
 		},
 		{
 			name:    "a resource no node has is a mismatch, not unknown",
@@ -246,6 +271,16 @@ func TestMatcherRejectsInvalidRequirements(t *testing.T) {
 			name:    "a negative resource",
 			req:     placement.NodeRequirement{Resources: resources("amd.com/gpu", "-1")},
 			wantErr: "amd.com/gpu must not be negative",
+		},
+		{
+			name:    "a fractional GPU request",
+			req:     placement.NodeRequirement{Resources: resources("amd.com/gpu", "500m")},
+			wantErr: "amd.com/gpu must be a whole number",
+		},
+		{
+			name:    "a resource name that isn't a qualified name",
+			req:     placement.NodeRequirement{Resources: resources("amd.com/gpu count", "1")},
+			wantErr: "not a valid resource name",
 		},
 		{
 			name:    "a nodeSelector on the hostname",
