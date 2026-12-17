@@ -27,6 +27,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	metav1validation "k8s.io/apimachinery/pkg/apis/meta/v1/validation"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/component-helpers/scheduling/corev1/nodeaffinity"
 )
@@ -52,10 +53,10 @@ const (
 	// is a mismatch, since pods that request it can't schedule either.
 	FitNoMatchingNodes Fit = "NoMatchingNodes"
 	// FitUnknown means no node shape matches and the nodes can't tell whether
-	// one would: there are no nodes, or nodes have the requested resources but
-	// none publishes a label the requirement needs. A missing label is never a
-	// match, except that NotIn and DoesNotExist hold where a label is missing,
-	// as in the scheduler.
+	// one would: there are no nodes, or a shape with the requested resources
+	// meets everything else and fails only on labels no node publishes. A
+	// missing label is never a match, except that NotIn and DoesNotExist hold
+	// where a label is missing, as in the scheduler.
 	FitUnknown Fit = "Unknown"
 )
 
@@ -149,14 +150,47 @@ func validate(req NodeRequirement) error {
 		return fmt.Errorf("a requirement can't select on %s: it names one node, not a kind of node", corev1.LabelHostname)
 	}
 	for _, name := range slices.Sorted(maps.Keys(req.Resources)) {
-		if q := req.Resources[name]; q.Sign() < 0 {
+		if msgs := validation.IsQualifiedName(string(name)); len(msgs) > 0 {
+			return fmt.Errorf("invalid resources: %q is not a valid resource name: %s", name, strings.Join(msgs, "; "))
+		}
+		q := req.Resources[name]
+		if q.Sign() < 0 {
 			return fmt.Errorf("invalid resources: %s must not be negative, got %s", name, q.String())
+		}
+		if isExtendedResource(name) && q.MilliValue()%1000 != 0 {
+			return fmt.Errorf("invalid resources: %s must be a whole number, got %s", name, q.String())
 		}
 	}
 	return nil
 }
 
+// isExtendedResource follows the API server: a name with a domain other than
+// kubernetes.io, such as amd.com/gpu, that isn't a quota "requests." name.
+// Pods must request these in whole units.
+func isExtendedResource(name corev1.ResourceName) bool {
+	s := string(name)
+	native := !strings.Contains(s, "/") || strings.Contains(s, corev1.ResourceDefaultNamespacePrefix)
+	return !native && !strings.HasPrefix(s, corev1.DefaultResourceRequestsPrefix)
+}
+
 func (m *Matcher) match(req NodeRequirement) Result {
+	result := Result{Fit: FitNoMatchingNodes, Shapes: m.matchingShapes(req)}
+	if len(result.Shapes) > 0 {
+		result.Fit = FitCompatible
+		return result
+	}
+
+	missing := m.missingLabels(req)
+	if len(m.shapes) == 0 || (len(missing) > 0 && len(m.matchingShapes(withoutLabels(req, missing))) > 0) {
+		result.Fit = FitUnknown
+		result.MissingLabels = missing
+	}
+	return result
+}
+
+// matchingShapes indexes the shapes that have req's resources and match its
+// labels and expressions.
+func (m *Matcher) matchingShapes(req NodeRequirement) []int {
 	var affinity *corev1.Affinity
 	if len(req.MatchExpressions) > 0 {
 		affinity = &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
@@ -167,30 +201,39 @@ func (m *Matcher) match(req NodeRequirement) Result {
 	}
 	required := nodeaffinity.NewRequiredNodeAffinity(req.NodeSelector, affinity)
 
-	result := Result{Fit: FitNoMatchingNodes}
-	resourcesFound := false
+	var shapes []int
 	for i, shape := range m.shapes {
 		if !hasResources(shape.Allocatable, req.Resources) {
 			continue
 		}
-		resourcesFound = true
 		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Labels: shape.Labels}}
 		// Match validated the requirement, so matching can't fail.
 		if matches, _ := required.Match(node); matches {
-			result.Shapes = append(result.Shapes, i)
+			shapes = append(shapes, i)
 		}
 	}
-	if len(result.Shapes) > 0 {
-		result.Fit = FitCompatible
-		return result
-	}
+	return shapes
+}
 
-	missing := m.missingLabels(req)
-	if len(m.shapes) == 0 || (resourcesFound && len(missing) > 0) {
-		result.Fit = FitUnknown
-		result.MissingLabels = missing
+// withoutLabels drops the selector entries and expressions on the given label
+// keys, leaving what the nodes can answer.
+func withoutLabels(req NodeRequirement, keys []string) NodeRequirement {
+	known := NodeRequirement{Resources: req.Resources}
+	for k, v := range req.NodeSelector {
+		if slices.Contains(keys, k) {
+			continue
+		}
+		if known.NodeSelector == nil {
+			known.NodeSelector = map[string]string{}
+		}
+		known.NodeSelector[k] = v
 	}
-	return result
+	for _, expr := range req.MatchExpressions {
+		if !slices.Contains(keys, expr.Key) {
+			known.MatchExpressions = append(known.MatchExpressions, expr)
+		}
+	}
+	return known
 }
 
 // missingLabels lists the label keys req needs that no node publishes. NotIn
