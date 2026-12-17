@@ -20,7 +20,6 @@ import (
 	"context"
 	"fmt"
 	"reflect"
-	"slices"
 	"strconv"
 
 	"google.golang.org/protobuf/proto"
@@ -31,12 +30,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/config"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/controller-runtime/pkg/webhook"
-
-	"k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
 	"github.com/kserve/kserve/pkg/constants"
+	"github.com/kserve/kserve/pkg/localmodelcache"
 	"github.com/kserve/kserve/pkg/utils"
 )
 
@@ -54,7 +52,7 @@ var mutatorLogger = logf.Log.WithName("inferenceservice-v1beta1-mutating-webhook
 type InferenceServiceDefaulter struct{}
 
 // +kubebuilder:webhook:path=/mutate-inferenceservices,mutating=true,failurePolicy=fail,groups=serving.kserve.io,resources=inferenceservices,verbs=create;update,versions=v1beta1,name=inferenceservice.kserve-webhook-server.defaulter
-var _ webhook.CustomDefaulter = &InferenceServiceDefaulter{}
+var _ admission.Defaulter[*InferenceService] = &InferenceServiceDefaulter{}
 
 func setResourceRequirementDefaults(config *InferenceServicesConfig, requirements *corev1.ResourceRequirements) {
 	defaultResourceRequests := corev1.ResourceList{}
@@ -95,12 +93,7 @@ func setResourceRequirementDefaults(config *InferenceServicesConfig, requirement
 	logf.Log.Info("Setting default resource requirements ", "requests", requirements.Requests, "limits", requirements.Limits)
 }
 
-func (d *InferenceServiceDefaulter) Default(ctx context.Context, obj runtime.Object) error {
-	isvc, err := utils.Convert[*InferenceService](obj)
-	if err != nil {
-		validatorLogger.Error(err, "Unable to convert object to InferenceService")
-		return err
-	}
+func (d *InferenceServiceDefaulter) Default(ctx context.Context, isvc *InferenceService) error {
 	mutatorLogger.Info("Defaulting InferenceService", "namespace", isvc.Namespace, "isvc", isvc.Spec.Predictor)
 	cfg, err := config.GetConfig()
 	if err != nil {
@@ -138,8 +131,12 @@ func (d *InferenceServiceDefaulter) Default(ctx context.Context, obj runtime.Obj
 	var models *v1alpha1.LocalModelCacheList
 	var nsModels *v1alpha1.LocalModelNamespaceCacheList
 	if !localModelDisabledForIsvc && localModelConfig.Enabled {
+		modelScheme := runtime.NewScheme()
+		if err := v1alpha1.AddToScheme(modelScheme); err != nil {
+			return err
+		}
 		var c client.Client
-		if c, err = client.New(cfg, client.Options{Scheme: scheme.Scheme}); err != nil {
+		if c, err = client.New(cfg, client.Options{Scheme: modelScheme}); err != nil {
 			mutatorLogger.Error(err, "Failed to start client")
 			return err
 		}
@@ -161,6 +158,10 @@ func (d *InferenceServiceDefaulter) Default(ctx context.Context, obj runtime.Obj
 }
 
 func (isvc *InferenceService) DefaultInferenceService(config *InferenceServicesConfig, deployConfig *DeployConfig, securityConfig *SecurityConfig, models *v1alpha1.LocalModelCacheList, nsModels *v1alpha1.LocalModelNamespaceCacheList) {
+	if isvc.Spec.Tracing != nil {
+		isvc.Spec.Tracing.Default()
+	}
+
 	deploymentMode, ok := isvc.Annotations[constants.DeploymentMode]
 
 	// Normalize deprecated annotation values
@@ -514,80 +515,40 @@ func (isvc *InferenceService) setLocalModelLabel(models *v1alpha1.LocalModelCach
 	isvcStorageUri := *isvc.Spec.Predictor.GetImplementation().GetStorageUri()
 	isvcNodeGroup, isvcNodeGroupExists := isvc.Annotations[constants.NodeGroupAnnotationKey]
 
-	// Check namespace-scoped LocalModelNamespaceCache first (higher priority)
-	if nsModels != nil {
-		for i, nsModel := range nsModels.Items {
-			if nsModel.Spec.MatchStorageURI(isvcStorageUri) {
-				var localModelPVCName string
-				if isvcNodeGroupExists {
-					if slices.Contains(nsModel.Spec.NodeGroups, isvcNodeGroup) {
-						localModelPVCName = nsModel.Name + "-" + isvcNodeGroup
-					} else {
-						continue
-					}
-				} else {
-					localModelPVCName = nsModel.Name + "-" + nsModel.Spec.NodeGroups[0]
-				}
-				if isvc.Labels == nil {
-					isvc.Labels = make(map[string]string)
-				}
-				if isvc.Annotations == nil {
-					isvc.Annotations = make(map[string]string)
-				}
-				isvc.Labels[constants.LocalModelLabel] = nsModels.Items[i].Name
-				isvc.Labels[constants.LocalModelNamespaceLabel] = nsModels.Items[i].Namespace
-				isvc.Annotations[constants.LocalModelSourceUriAnnotationKey] = nsModels.Items[i].Spec.SourceModelUri
-				isvc.Annotations[constants.LocalModelPVCNameAnnotationKey] = localModelPVCName
-
-				mutatorLogger.Info("LocalModelNamespaceCache found", "model", nsModels.Items[i].Name, "modelNamespace", nsModels.Items[i].Namespace, "isvcNamespace", isvc.Namespace, "isvc", isvc.Name)
-				return
-			}
-		}
-	}
-
-	// Fall back to cluster-scoped LocalModelCache
-	if models == nil {
+	// Selection is deterministic and binding-aware (see
+	// localmodelcache.MatchCacheForURI): a cache the ISVC is already bound to
+	// keeps winning while it still matches the storage URI and its import
+	// record still attests usable data, otherwise ready shared-PVC caches are
+	// preferred over node-local caches, and the oldest cache breaks ties
+	// (independent of API list order). An unbound ISVC is never routed to a
+	// not-ready shared-PVC cache.
+	match := localmodelcache.MatchCacheForURI(v1alpha1.LocalModelCacheSelection{
+		StorageURI:      isvcStorageUri,
+		NodeGroup:       isvcNodeGroup,
+		NodeGroupExists: isvcNodeGroupExists,
+		BoundCache:      isvc.Labels[constants.LocalModelLabel],
+		BoundNamespace:  isvc.Labels[constants.LocalModelNamespaceLabel],
+	}, models, nsModels)
+	if match == nil {
 		deleteLocalModelMetadata(isvc)
 		return
 	}
-	var localModel *v1alpha1.LocalModelCache
-	var localModelPVCName string
-	for i, model := range models.Items {
-		// both storage URI and node group have to match for the isvc to be considered cached
-		if model.Spec.MatchStorageURI(isvcStorageUri) {
-			if isvcNodeGroupExists {
-				if slices.Contains(model.Spec.NodeGroups, isvcNodeGroup) {
-					// isvc has the nodegroup annotation and it's in the node groups this model is cached on
-					localModelPVCName = model.Name + "-" + isvcNodeGroup
-				} else {
-					// isvc has the nodegroup annotation, but it's not in node groups this model is cached on
-					// isvc is not considered cached in this case
-					continue
-				}
-			} else {
-				// isvc doesn't have the nodegroup annotation. Use the first node group from model cache
-				localModelPVCName = model.Name + "-" + model.Spec.NodeGroups[0]
-			}
-			// found matched local model cache for isvc
-			localModel = &models.Items[i]
-			break
-		}
-	}
-	if localModel == nil {
-		deleteLocalModelMetadata(isvc)
-		return
-	}
+
 	if isvc.Labels == nil {
 		isvc.Labels = make(map[string]string)
 	}
 	if isvc.Annotations == nil {
 		isvc.Annotations = make(map[string]string)
 	}
-	isvc.Labels[constants.LocalModelLabel] = localModel.Name
-	// Remove namespace label for cluster-scoped model (in case it was previously set)
-	delete(isvc.Labels, constants.LocalModelNamespaceLabel)
-	isvc.Annotations[constants.LocalModelSourceUriAnnotationKey] = localModel.Spec.SourceModelUri
-	isvc.Annotations[constants.LocalModelPVCNameAnnotationKey] = localModelPVCName
+	isvc.Labels[constants.LocalModelLabel] = match.Cache
+	if match.Namespace != "" {
+		isvc.Labels[constants.LocalModelNamespaceLabel] = match.Namespace
+	} else {
+		// Cluster-scoped bindings must not carry the namespace label.
+		delete(isvc.Labels, constants.LocalModelNamespaceLabel)
+	}
+	isvc.Annotations[constants.LocalModelSourceUriAnnotationKey] = match.SourceURI
+	isvc.Annotations[constants.LocalModelPVCNameAnnotationKey] = match.PVCName
 
-	mutatorLogger.Info("LocalModelCache found", "model", localModel.Name, "namespace", isvc.Namespace, "isvc", isvc.Name)
+	mutatorLogger.Info("LocalModelCache found", "model", match.Cache, "modelNamespace", match.Namespace, "isvcNamespace", isvc.Namespace, "isvc", isvc.Name)
 }

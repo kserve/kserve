@@ -37,6 +37,17 @@ from kserve.protocol.rest.v2_datamodels import (
 )
 
 
+@pytest.mark.parametrize("tensor_cls", [InferInput, InferOutput])
+def test_json_tensor_preserves_row_order_and_precision(tensor_cls):
+    values = np.array([[0.1, 2, 3], [4, 5, 6]], dtype=np.float32).T
+    tensor = tensor_cls("x", list(values.shape), "FP32")
+
+    tensor.set_data_from_numpy(values, binary_data=False)
+
+    assert tensor.data == [float(np.float32(0.1)), 4.0, 2.0, 5.0, 3.0, 6.0]
+    assert all(isinstance(value, float) for value in tensor.data)
+
+
 class TestInferRequest:
     def test_to_grpc(self):
         infer_req = InferRequest(
@@ -997,7 +1008,8 @@ class TestInferResponse:
 
     def test_infer_response_from_bytes_happy_path(self):
         model_name = "test_model"
-        response_bytes = b'{"id": "1", "model_name": "test_model", "outputs": [{"name": "output1", "shape": [1], "datatype": "INT32", "data": [1]}]}'
+        model_version = "v1"
+        response_bytes = b'{"id": "1", "model_name": "test_model", "model_version": "v1", "outputs": [{"name": "output1", "shape": [1], "datatype": "INT32", "data": [1]}]}'
         json_length = len(response_bytes)
 
         infer_response = InferResponse.from_bytes(
@@ -1007,6 +1019,7 @@ class TestInferResponse:
 
         assert infer_response.id == "1"
         assert infer_response.model_name == model_name
+        assert infer_response.model_version == model_version
         assert len(infer_response.outputs) == 1
         assert infer_response.outputs[0].name == "output1"
         assert infer_response.outputs[0].shape == [1]

@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"reflect"
 	"regexp"
 	"slices"
@@ -30,11 +31,9 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"knative.dev/serving/pkg/apis/autoscaling"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	"github.com/kserve/kserve/pkg/constants"
 	"github.com/kserve/kserve/pkg/utils"
@@ -66,37 +65,21 @@ var (
 type InferenceServiceValidator struct{}
 
 // +kubebuilder:webhook:verbs=create;update,path=/validate-inferenceservices,mutating=false,failurePolicy=fail,groups=serving.kserve.io,resources=inferenceservices,versions=v1beta1,name=inferenceservice.kserve-webhook-server.validator
-var _ webhook.CustomValidator = &InferenceServiceValidator{}
+var _ admission.Validator[*InferenceService] = &InferenceServiceValidator{}
 
 // ValidateCreate implements webhook.Validator so a webhook will be registered for the type
-func (v *InferenceServiceValidator) ValidateCreate(ctx context.Context, obj runtime.Object) (admission.Warnings, error) {
-	isvc, err := utils.Convert[*InferenceService](obj)
-	if err != nil {
-		validatorLogger.Error(err, "Unable to convert object to InferenceService")
-		return nil, err
-	}
+func (v *InferenceServiceValidator) ValidateCreate(ctx context.Context, isvc *InferenceService) (admission.Warnings, error) {
 	validatorLogger.Info("validate create", "name", isvc.Name)
 	return validateInferenceService(isvc)
 }
 
 // ValidateUpdate implements webhook.Validator so a webhook will be registered for the type
-func (v *InferenceServiceValidator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.Object) (admission.Warnings, error) {
-	isvc, err := utils.Convert[*InferenceService](newObj)
-	if err != nil {
-		validatorLogger.Error(err, "Unable to convert object to InferenceService")
-		return nil, err
-	}
-	oldIsvc, err := utils.Convert[*InferenceService](oldObj)
-	if err != nil {
-		validatorLogger.Error(err, "Unable to convert object to InferenceService")
-		return nil, err
-	}
+func (v *InferenceServiceValidator) ValidateUpdate(ctx context.Context, oldIsvc, isvc *InferenceService) (admission.Warnings, error) {
 	if isvc.GetDeletionTimestamp() != nil {
 		return nil, nil
 	}
 	validatorLogger.Info("validate update", "name", isvc.Name)
-	err = validateDeploymentMode(isvc, oldIsvc)
-	if err != nil {
+	if err := validateDeploymentMode(isvc, oldIsvc); err != nil {
 		return nil, err
 	}
 	if err := validatePredictorNameChange(isvc, oldIsvc); err != nil {
@@ -106,49 +89,48 @@ func (v *InferenceServiceValidator) ValidateUpdate(ctx context.Context, oldObj, 
 }
 
 // ValidateDelete implements webhook.Validator so a webhook will be registered for the type
-func (v *InferenceServiceValidator) ValidateDelete(ctx context.Context, obj runtime.Object) (admission.Warnings, error) {
-	isvc, err := utils.Convert[*InferenceService](obj)
-	if err != nil {
-		validatorLogger.Error(err, "Unable to convert object to InferenceService")
-		return nil, err
-	}
+func (v *InferenceServiceValidator) ValidateDelete(ctx context.Context, isvc *InferenceService) (admission.Warnings, error) {
 	validatorLogger.Info("validate delete", "name", isvc.Name)
 	return nil, nil
 }
 
 func validateInferenceService(isvc *InferenceService) (admission.Warnings, error) {
-	var allWarnings admission.Warnings
 	annotations := isvc.Annotations
 
 	if err := validateInferenceServiceName(isvc); err != nil {
-		return allWarnings, err
+		return nil, err
+	}
+
+	if err := validateTracing(isvc.Spec.Tracing); err != nil {
+		return nil, err
 	}
 
 	if err := validateInferenceServiceAutoscaler(isvc); err != nil {
-		return allWarnings, err
+		return nil, err
 	}
 
 	if err := validateBlockedEnvVars(isvc); err != nil {
-		return allWarnings, err
+		return nil, err
 	}
 
 	if err := validateMultiNodeVariables(isvc); err != nil {
-		return allWarnings, err
+		return nil, err
 	}
 
 	if err := validateCollocationStorageURI(isvc.Spec.Predictor); err != nil {
-		return allWarnings, err
+		return nil, err
 	}
 
 	if err := validatePredictor(isvc); err != nil {
-		return allWarnings, err
+		return nil, err
 	}
 
 	if err := validateMultipleStorageURIs(isvc); err != nil {
-		return allWarnings, err
+		return nil, err
 	}
 
 	confidentialWarnings, err := validateConfidential(isvc)
+	allWarnings := make(admission.Warnings, 0, len(confidentialWarnings))
 	allWarnings = append(allWarnings, confidentialWarnings...)
 	if err != nil {
 		return allWarnings, err
@@ -178,6 +160,40 @@ func validateInferenceService(isvc *InferenceService) (admission.Warnings, error
 	}
 
 	return allWarnings, nil
+}
+
+func validateTracing(tracing *TracingSpec) error {
+	if tracing == nil {
+		return nil
+	}
+
+	tracingPath := field.NewPath("spec", "tracing")
+	if tracing.Sampler != nil {
+		supportedSamplers := []string{
+			"always_on",
+			"always_off",
+			"traceidratio",
+			"parentbased_always_on",
+			"parentbased_always_off",
+			"parentbased_traceidratio",
+		}
+		if !slices.Contains(supportedSamplers, *tracing.Sampler) {
+			return field.NotSupported(tracingPath.Child("sampler"), *tracing.Sampler, supportedSamplers)
+		}
+	}
+
+	if tracing.ExporterEndpoint != nil {
+		endpoint, err := url.Parse(*tracing.ExporterEndpoint)
+		if err != nil || endpoint.Host == "" || (endpoint.Scheme != "http" && endpoint.Scheme != "https") {
+			return field.Invalid(
+				tracingPath.Child("exporterEndpoint"),
+				*tracing.ExporterEndpoint,
+				"must be an absolute HTTP or HTTPS URL with a host",
+			)
+		}
+	}
+
+	return nil
 }
 
 func validateCanarySpecs(isvc *InferenceService) error {
@@ -544,6 +560,16 @@ func validateScaleTarget(target MetricTarget) error {
 	return nil
 }
 
+func validateKedaScaleTarget(target MetricTarget) error {
+	if target.Type == UtilizationMetricType {
+		return errors.New("the target type Utilization is not supported for KEDA external or pod metrics")
+	}
+	if target.Type == "" && target.Value == nil {
+		return errors.New("the target threshold value should not be empty")
+	}
+	return validateScaleTarget(target)
+}
+
 func validateScalingHPACompExtension(compExtSpec *ComponentExtensionSpec) error {
 	metric := MetricCPU
 	if compExtSpec.ScaleMetric != nil {
@@ -556,13 +582,8 @@ func validateScalingHPACompExtension(compExtSpec *ComponentExtensionSpec) error 
 	}
 
 	if compExtSpec.ScaleTarget != nil {
-		target := *compExtSpec.ScaleTarget
-		if metric == MetricCPU && target < 1 || target > 100 {
-			return errors.New("the target utilization percentage should be a [1-100] integer")
-		}
-
-		if metric == MetricMemory && target < 1 {
-			return errors.New("the target memory should be greater than 1 MiB")
+		if err := validateTargetUtilization(*compExtSpec.ScaleTarget); err != nil {
+			return err
 		}
 	}
 
@@ -573,6 +594,12 @@ func validateScalingHPACompExtension(compExtSpec *ComponentExtensionSpec) error 
 			case ResourceMetricSourceType:
 				if metricSpec.Resource == nil {
 					return errors.New("metricSpec.Resource is not set for resource metric source type")
+				}
+				// CPU utilization can use a default, but an explicit AverageValue needs a quantity.
+				if metricSpec.Resource.Name == ResourceMetricCPU && metricSpec.Resource.Target.Type == AverageValueMetricType {
+					if err := validateScaleTarget(metricSpec.Resource.Target); err != nil {
+						return err
+					}
 				}
 			default:
 				return fmt.Errorf("invalid HPA metric source type with value [%s],"+
@@ -625,10 +652,7 @@ func validateScalingKedaCompExtension(compExtSpec *ComponentExtensionSpec) error
 				if metric.External.Metric.Query == "" {
 					return errors.New("the query should not be empty")
 				}
-				if metric.External.Target.Value == nil {
-					return errors.New("the target threshold value should not be empty")
-				}
-				if err := validateScaleTarget(metric.External.Target); err != nil {
+				if err := validateKedaScaleTarget(metric.External.Target); err != nil {
 					return err
 				}
 			case PodMetricSourceType:
@@ -638,10 +662,7 @@ func validateScalingKedaCompExtension(compExtSpec *ComponentExtensionSpec) error
 				if metric.PodMetric.Metric.Query == "" {
 					return errors.New("the query should not be empty")
 				}
-				if metric.PodMetric.Target.Value == nil {
-					return errors.New("the target threshold value should not be empty")
-				}
-				if err := validateScaleTarget(metric.PodMetric.Target); err != nil {
+				if err := validateKedaScaleTarget(metric.PodMetric.Target); err != nil {
 					return err
 				}
 			default:
@@ -713,9 +734,13 @@ func validateDeploymentMode(newIsvc *InferenceService, oldIsvc *InferenceService
 		return nil
 	}
 	statusDeploymentMode := string(constants.ParseDeploymentMode(oldIsvc.Status.DeploymentMode))
-	annotationDeploymentMode, ok := newIsvc.Annotations[constants.DeploymentMode]
+	rawAnnotationDeploymentMode, ok := newIsvc.Annotations[constants.DeploymentMode]
+	// Normalize the annotation the same way the status side is normalized, so a legacy
+	// alias annotation ("Serverless"/"RawDeployment") that hasn't actually changed doesn't
+	// get compared against its own normalized form and rejected. See issue #5885.
+	annotationDeploymentMode := string(constants.ParseDeploymentMode(rawAnnotationDeploymentMode))
 	if ok && annotationDeploymentMode != statusDeploymentMode {
-		return fmt.Errorf("update rejected: deploymentMode cannot be changed from '%s' to '%s'", statusDeploymentMode, annotationDeploymentMode)
+		return fmt.Errorf("update rejected: deploymentMode cannot be changed from '%s' to '%s'", statusDeploymentMode, rawAnnotationDeploymentMode)
 	}
 	return nil
 }
@@ -749,6 +774,9 @@ func validateStorageURISpec(storageUri *StorageUri) error {
 	// Validate individual storage URI specification
 	if storageUri.Uri == "" {
 		return errors.New("storage URI cannot be empty")
+	}
+	if err := utils.CheckHTTPStorageURI(storageUri.Uri); err != nil {
+		return err
 	}
 
 	if storageUri.MountPath == "/" {
@@ -833,6 +861,11 @@ func validateMultipleStorageURIs(isvc *InferenceService) error {
 		if storageURI != nil && storageURIs != nil {
 			return errors.New(InvalidStorageUriConfigError)
 		}
+		if storageURI != nil {
+			if err := utils.CheckHTTPStorageURI(*storageURI); err != nil {
+				return err
+			}
+		}
 
 		if err := validateMultipleStorageURIsSpec(storageURIs); err != nil {
 			return err
@@ -847,6 +880,11 @@ func validateMultipleStorageURIs(isvc *InferenceService) error {
 		}
 		if storageURI != nil && storageURIs != nil {
 			return errors.New(InvalidStorageUriConfigError)
+		}
+		if storageURI != nil {
+			if err := utils.CheckHTTPStorageURI(*storageURI); err != nil {
+				return err
+			}
 		}
 
 		if err := validateMultipleStorageURIsSpec(storageURIs); err != nil {
@@ -863,6 +901,11 @@ func validateMultipleStorageURIs(isvc *InferenceService) error {
 	if storageURI != nil && storageURIs != nil {
 		return errors.New(InvalidStorageUriConfigError)
 	}
+	if storageURI != nil {
+		if err := utils.CheckHTTPStorageURI(*storageURI); err != nil {
+			return err
+		}
+	}
 
 	if err := validateMultipleStorageURIsSpec(storageURIs); err != nil {
 		return err
@@ -873,22 +916,20 @@ func validateMultipleStorageURIs(isvc *InferenceService) error {
 
 // validateConfidential validates the confidential spec on the predictor's implementation.
 func validateConfidential(isvc *InferenceService) (admission.Warnings, error) {
-	var warnings admission.Warnings
-
 	// Find the confidential spec from whichever predictor implementation is set
 	confidential := GetConfidentialSpecFromPredictor(&isvc.Spec.Predictor)
 	if confidential == nil || !confidential.Enabled {
-		return warnings, nil
+		return nil, nil
 	}
 
 	// Confidential requires a storageUri to be set
 	implementations := isvc.Spec.Predictor.GetImplementations()
 	if len(implementations) == 0 {
-		return warnings, errors.New("confidential model serving requires storageUri to be set")
+		return nil, errors.New("confidential model serving requires storageUri to be set")
 	}
 	storageUri := implementations[0].GetStorageUri()
 	if storageUri == nil || *storageUri == "" {
-		return warnings, errors.New("confidential model serving requires storageUri to be set")
+		return nil, errors.New("confidential model serving requires storageUri to be set")
 	}
 
 	// Delegate OCI warning and resourceId validation to the shared helper
@@ -898,6 +939,7 @@ func validateConfidential(isvc *InferenceService) (admission.Warnings, error) {
 		*storageUri,
 		field.NewPath("spec", "predictor"),
 	)
+	warnings := make(admission.Warnings, 0, len(w))
 	warnings = append(warnings, w...)
 	if len(errs) > 0 {
 		return warnings, errs.ToAggregate()

@@ -88,6 +88,20 @@ type LLMInferenceServiceSpec struct {
 	// +optional
 	Model LLMModelSpec `json:"model"`
 
+	// Runtime is the name of a ServingRuntime (namespaced) or ClusterServingRuntime
+	// that supplies the base container spec — primarily the container image — for the
+	// inference workload. The controller resolves this name against ServingRuntime in
+	// the LLMInferenceService's namespace first, then falls back to
+	// ClusterServingRuntime. The resolved container spec is prepended as the
+	// lowest-priority layer in the merge chain, so LLMInferenceServiceConfig
+	// baseRefs and spec.template still override it.
+	//
+	// When omitted, the controller uses the default vLLM template
+	// (kserve-config-llm-template) which ships its own image.
+	//
+	// +optional
+	Runtime *string `json:"runtime,omitempty"`
+
 	// StorageInitializer configuration for model artifact fetching.
 	// +optional
 	StorageInitializer *StorageInitializerSpec `json:"storageInitializer,omitempty"`
@@ -136,7 +150,7 @@ type WorkloadSpec struct {
 
 	// Scaling configuration for autoscaling this workload.
 	// When specified, the controller creates and manages autoscaling resources
-	// (ServiceMonitor and the selected actuator — HPA or KEDA ScaledObject, annotated for WVA discovery)
+	// (ServiceMonitor and the selected actuator — HPA or KEDA ScaledObject)
 	// targeting this workload.
 	// Mutually exclusive with the static 'replicas' field.
 	// In a disaggregated setup, each workload (decode and prefill) can have its own independent scaling configuration,
@@ -215,6 +229,11 @@ type KVCacheOffloadingSpec struct {
 	// CPU is the amount of CPU RAM to allocate as the primary KV cache tier
 	// (maps to vLLM kv_connector_extra_config.cpu_bytes_to_use). Accepts standard
 	// Kubernetes quantity notation, e.g. "10Gi".
+	//
+	// This sizes one engine's tier. Tensor parallelism divides it across the
+	// engine's ranks, but a pod running parallelism.dataLocal local engines holds
+	// one copy each, so both the shared-memory volume and the container's memory
+	// limit have to cover the product rather than this value alone.
 	CPU resource.Quantity `json:"cpu"`
 
 	// EvictionPolicy for the primary CPU KV cache tier. Defaults to "lru".
@@ -359,7 +378,7 @@ type LoRASpec struct {
 
 // StorageInitializerSpec defines the configuration for the storage initializer.
 // The storage initializer is an initContainer responsible for downloading model artifacts
-// from remote storage (s3://, hf://) before the main container starts.
+// from remote storage (s3://, hf://, modelscope://) before the main container starts.
 //
 // Example - Disable storage initializer:
 //
@@ -372,7 +391,7 @@ type LoRASpec struct {
 //	  enabled: true
 type StorageInitializerSpec struct {
 	// Enabled controls whether the storage-initializer initContainer is created.
-	// When nil or true, storage-initializer is created for applicable URIs (s3://, hf://).
+	// When nil or true, storage-initializer is created for applicable URIs (s3://, hf://, modelscope://).
 	// When explicitly set to false, storage-initializer creation is skipped.
 	// This is useful when models are pre-loaded via alternative mechanisms (e.g., custom init containers, modelcars).
 	// Default: true (nil is treated as true for backward compatibility)
@@ -535,9 +554,8 @@ type InferencePoolSpec struct {
 // ScalingSpec configures autoscaling for the LLM inference deployment.
 // When scaling is configured, the controller creates and manages autoscaling resources
 // (ServiceMonitor and the selected actuator — HPA or KEDA ScaledObject).
-// Use WVA for metric-driven scaling (actuators annotated for WVA discovery), or KEDA for direct
-// scaling with user-defined triggers (no WVA required).
-// +kubebuilder:validation:XValidation:rule="has(self.wva) || has(self.keda)",message="either wva or keda must be specified when scaling is configured"
+// Direct KEDA scaling uses user-defined triggers. The deprecated WVA fields are retained only
+// so existing resources can be decoded during upgrades; new WVA configuration is rejected.
 // +kubebuilder:validation:XValidation:rule="!(has(self.wva) && has(self.keda))",message="wva and keda are mutually exclusive"
 // +kubebuilder:validation:XValidation:rule="!has(self.keda) || size(self.keda.triggers) > 0",message="at least one trigger is required when using direct KEDA scaling"
 // +kubebuilder:validation:XValidation:rule="!has(self.minReplicas) || self.minReplicas <= self.maxReplicas",message="minReplicas cannot exceed maxReplicas"
@@ -559,33 +577,28 @@ type ScalingSpec struct {
 	// +kubebuilder:validation:Minimum=1
 	MaxReplicas int32 `json:"maxReplicas"`
 
-	// WVA configures the Workload Variant Autoscaler (WVA) for scaling.
-	// WVA scales based on a variety of inference metrics (KV cache utilization, queue depth, etc.)
-	// rather than traditional CPU/memory metrics.
+	// WVA is deprecated and retained only for decoding existing resources during upgrades.
+	// Existing WVA configuration is not reconciled and new WVA configuration is rejected.
 	// +optional
 	WVA *WVASpec `json:"wva,omitempty"`
 
 	// KEDA configures direct KEDA scaling without WVA.
 	// Users specify their own triggers (CPU, Prometheus, queue depth, etc.) and the controller
-	// creates a ScaledObject with those triggers. Mutually exclusive with WVA.
+	// creates a ScaledObject with those triggers.
 	// +optional
 	KEDA *DirectKEDAScalingSpec `json:"keda,omitempty"`
 }
 
-// WVASpec configures the Workload Variant Autoscaler.
-// scalingModifiers under wva.keda.advanced are forbidden because WVA owns the metric formula.
+// WVASpec is the deprecated Workload Variant Autoscaler configuration retained for upgrade compatibility.
+// New WVA configuration is rejected and existing WVA configuration is not reconciled.
 // +kubebuilder:validation:XValidation:rule="!has(self.keda) || !has(self.keda.advanced) || (size(self.keda.advanced.scalingModifiers.formula) == 0 && size(self.keda.advanced.scalingModifiers.target) == 0 && size(self.keda.advanced.scalingModifiers.activationTarget) == 0 && size(self.keda.advanced.scalingModifiers.metricType) == 0)",message="scalingModifiers must not be set; WVA controls the scaling metric formula and logic"
 type WVASpec struct {
 	// VariantCost specifies the cost per replica for this variant (used in saturation analysis).
-	// Must be a non-negative numeric string (e.g., "10", "10.0", "0.5").
-	// Defaults to "10.0" if not specified.
 	// +optional
 	// +kubebuilder:validation:Pattern=`^\d+(\.\d+)?$`
 	// +kubebuilder:default="10.0"
 	VariantCost string `json:"variantCost,omitempty"`
 
-	// ActuatorSpec defines the autoscaling actuator backend (HPA or KEDA).
-	// Exactly one of HPA or KEDA must be specified.
 	ActuatorSpec `json:",inline"`
 }
 
@@ -594,46 +607,20 @@ type WVASpec struct {
 // +kubebuilder:validation:XValidation:rule="!(has(self.hpa) && has(self.keda))",message="hpa and keda are mutually exclusive; choose one actuator backend"
 // +kubebuilder:validation:XValidation:rule="has(self.hpa) || has(self.keda)",message="either hpa or keda must be specified as the actuator backend"
 type ActuatorSpec struct {
-	// HPA configures the HorizontalPodAutoscaler as the actuator backend.
-	// When specified, HPA reads the wva_desired_replicas metric via the Kubernetes external
-	// metrics API (external.metrics.k8s.io) and scales the deployment accordingly.
-	// Prerequisite: a Prometheus Adapter must be installed and configured in the cluster to
-	// bridge wva_desired_replicas from Prometheus into the Kubernetes external metrics API.
-	// Without it, the HPA will fail to read the metric and stop scaling silently.
-	// Mutually exclusive with KEDA.
 	// +optional
 	HPA *HPAScalingSpec `json:"hpa,omitempty"`
-
-	// KEDA configures a KEDA ScaledObject as the actuator backend.
-	// When specified, KEDA queries Prometheus directly for the wva_desired_replicas metric
-	// and scales the deployment accordingly. Unlike HPA, KEDA does not require a Prometheus
-	// Adapter — it connects to Prometheus directly using the URL configured in the
-	// autoscaling-wva-controller-config key of the inferenceservice-config ConfigMap.
-	// Mutually exclusive with HPA.
 	// +optional
 	KEDA *KEDAScalingSpec `json:"keda,omitempty"`
 }
 
 // HPAScalingSpec configures the HorizontalPodAutoscaler behavior.
-// The fields are directly from the upstream Kubernetes autoscaling/v2 API.
-//
-// Note: HPA-based autoscaling requires a Prometheus Adapter to be pre-installed and
-// configured in the cluster. The Prometheus Adapter exposes the wva_desired_replicas
-// metric published by WVA into the Kubernetes external metrics API (external.metrics.k8s.io),
-// which the HPA reads to make scaling decisions. If the Prometheus Adapter is absent or
-// misconfigured, the HPA will enter an Unknown state and scaling will silently stop.
-// Consider using KEDA instead, which queries Prometheus directly without an adapter.
 type HPAScalingSpec struct {
-	// Behavior configures the scaling behavior of the target in both Up and Down directions
-	// (scaleUp and scaleDown fields respectively).
 	// +optional
 	Behavior *autoscalingv2.HorizontalPodAutoscalerBehavior `json:"behavior,omitempty"`
 }
 
 // KEDAScalingSpec configures the KEDA ScaledObject for autoscaling.
 // The fields are directly from the upstream KEDA ScaledObject API.
-// Note: WVA-only restrictions on scalingModifiers live on WVASpec so direct KEDA
-// (DirectKEDAScalingSpec) can use scalingModifiers when users define their own triggers.
 // +kubebuilder:validation:XValidation:rule="!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig) || size(self.advanced.horizontalPodAutoscalerConfig.name) == 0",message="horizontalPodAutoscalerConfig.name must not be set; the controller manages the HPA name"
 type KEDAScalingSpec struct {
 	// PollingInterval is the interval in seconds to check each trigger on.
@@ -666,7 +653,7 @@ type KEDAScalingSpec struct {
 	IdleReplicaCount *int32 `json:"idleReplicaCount,omitempty"`
 
 	// Fallback defines the replica count to maintain when the scaler is in a fallback state
-	// (e.g., when Prometheus or WVA metrics are unavailable). This allows the deployment to
+	// (e.g., when metrics are unavailable). This allows the deployment to
 	// hold a safe replica count during metric outages rather than scaling to zero.
 	// +optional
 	Fallback *kedav1alpha1.Fallback `json:"fallback,omitempty"`
@@ -677,7 +664,7 @@ type KEDAScalingSpec struct {
 	Advanced *kedav1alpha1.AdvancedConfig `json:"advanced,omitempty"`
 }
 
-// DirectKEDAScalingSpec configures direct KEDA scaling without WVA.
+// DirectKEDAScalingSpec configures direct KEDA scaling.
 // It embeds KEDAScalingSpec for shared ScaledObject settings and adds user-defined triggers.
 type DirectKEDAScalingSpec struct {
 	KEDAScalingSpec `json:",inline"`
@@ -780,20 +767,22 @@ type GatewayObjectReference struct {
 	SectionName *gwapiv1.SectionName `json:"sectionName,omitempty"`
 }
 
-// ObservedGateway is a Gateway reference with the listeners and HTTPRoutes
-// bound to this service through it. Used in status to record observed routing topology.
+// ObservedGateway is a Gateway this service is configured to use, with the
+// listeners it targets and the HTTPRoutes of the service that name the Gateway as
+// a parent. Used in status to record observed routing topology.
 type ObservedGateway struct {
 	// Embedded ObjectReference carries group, kind, name, namespace of the Gateway.
 	gwapiv1.ObjectReference `json:",inline"`
 
-	// Listeners lists the SectionNames of the Gateway listeners that accepted
-	// routes from this service. Nil means the route targets all listeners
-	// (no SectionName was specified on the parentRef).
+	// Listeners lists the SectionNames of the Gateway listeners this service
+	// targets, whether or not they accepted its routes. Nil means all listeners
+	// (no SectionName was specified on the parentRef or gateway ref).
 	// +optional
 	// +listType=atomic
 	Listeners []gwapiv1.SectionName `json:"listeners,omitempty"`
 
-	// HTTPRoutes lists the HTTPRoutes bound to this service through this Gateway.
+	// HTTPRoutes lists the HTTPRoutes of this service that name this Gateway as a
+	// parent, whether or not the Gateway accepted them.
 	// +optional
 	// +listType=atomic
 	HTTPRoutes []gwapiv1.ObjectReference `json:"httpRoutes,omitempty"`
@@ -809,14 +798,63 @@ type ObservedSchedulerStatus struct {
 	// Service is the EPP Service observed for this service.
 	// +optional
 	Service *gwapiv1.ObjectReference `json:"service,omitempty"`
+
+	// Features reports EPP features as configured in the scheduler Deployment
+	// the controller manages. Unset when the service references an
+	// InferencePool instead of managing one.
+	// +optional
+	Features *SchedulerFeatures `json:"features,omitempty"`
 }
 
+// SchedulerFeatures reports EPP features as configured in the scheduler
+// Deployment, not as running: the SchedulerWorkloadReady condition says
+// whether the EPP runs. Like the rest of ObservedSchedulerStatus, it reflects
+// the last successful routing reconciliation and can lag the Deployment while
+// the Ready condition is False.
+type SchedulerFeatures struct {
+	// FlowControl reports whether the EPP starts with the flowControl feature
+	// gate. Only then does it queue requests and serve them by
+	// InferenceObjective priority; without it, priorities of 0 and above are
+	// treated the same. Read from featureGates in the scheduler config, then
+	// --feature-gates on the "main" container, the last entry naming the gate
+	// deciding. Absent until a controller that reports it reconciles the
+	// service; older controllers do not maintain it.
+	// +optional
+	FlowControl FlowControlState `json:"flowControl,omitempty"`
+}
+
+// FlowControlState is the state of the EPP flowControl feature gate. Treat a
+// value this list does not name as Unknown.
+// +kubebuilder:validation:Enum=Enabled;Disabled;Unknown
+type FlowControlState string
+
+const (
+	// FlowControlEnabled indicates the last setting of the gate turns it on.
+	FlowControlEnabled FlowControlState = "Enabled"
+	// FlowControlDisabled indicates nothing sets the gate, which the EPP
+	// versions KServe ships leave off, or the last setting turns it off.
+	FlowControlDisabled FlowControlState = "Disabled"
+	// FlowControlUnknown indicates the controller cannot determine the setting
+	// from the Deployment, for example when the config comes from
+	// --config-file, a value is a $(VAR) reference, the EPP runs from a shell
+	// script, or a value is one the EPP rejects at start-up.
+	FlowControlUnknown FlowControlState = "Unknown"
+)
+
 // RouterStatus records the networking resources observed during the last
-// successful routing reconciliation. Nil when routing is not configured or
-// the service is stopped.
+// successful routing reconciliation.
+// Nil when the service is stopped or has no route, no gateway refs and no scheduler.
 type RouterStatus struct {
-	// Gateways lists the Gateway resources observed as attached to this service,
-	// each with the listeners and HTTPRoutes bound through them.
+	// Gateways lists the Gateways this service is configured to use: the parents
+	// of its HTTPRoutes or, without spec.router.route, the Gateways in
+	// spec.router.gateway.refs. Being listed does not mean that a Gateway accepted
+	// the service: after it rejects a route, the Gateway and the route stay listed.
+	// The HTTPRoutesReady condition is True only when every listed Gateway has
+	// accepted its routes. Without a route, httpRoutes is empty and HTTPRoutesReady
+	// does not apply. InferencePoolReady is then True only when the listed Gateways
+	// that report on the InferencePool, at least one, have all accepted it; it does
+	// not say which ones did. Empty when the service has neither a route nor gateway
+	// refs.
 	// +optional
 	// +listType=atomic
 	Gateways []ObservedGateway `json:"gateways,omitempty"`
@@ -883,11 +921,15 @@ type WorkloadStatus struct {
 	// Primary is the main inference workload (Deployment or LeaderWorkerSet).
 	// When disaggregated serving is configured, this workload handles
 	// the decode phase; otherwise it handles both prefill and decode.
+	// A service on the DisaggregatedSet backend references its
+	// DisaggregatedSet here, with the ready replicas of the decode role.
 	// +optional
 	Primary *ObservedWorkloadStatus `json:"primary,omitempty"`
 
 	// Prefill is the prefill workload in disaggregated serving mode.
 	// Nil when disaggregated serving is not configured.
+	// A service on the DisaggregatedSet backend references the same
+	// DisaggregatedSet as Primary, with the ready replicas of the prefill role.
 	// +optional
 	Prefill *ObservedWorkloadStatus `json:"prefill,omitempty"`
 
@@ -906,41 +948,63 @@ type WorkloadStatus struct {
 type SourcedAddress struct {
 	duckv1.Addressable `json:",inline"`
 
-	// Origin identifies the networking resource (e.g., Gateway) that
-	// produced this address. Nil when the origin is unknown or when
-	// the address was converted from an older API version.
+	// Origin identifies the networking resource that produced this address,
+	// usually a Gateway. Other kinds are possible, so match on group, kind,
+	// namespace and name. An origin does not mean that the Gateway accepted the
+	// route (see status.router.gateways). Nil for the in-cluster address of a
+	// service without a route, which points at the workload Service, and when the
+	// address was converted from an older API version.
 	// +optional
 	Origin *gwapiv1.ObjectReference `json:"origin,omitempty"`
 
+	// Models lists the model names to use in requests to this address: the base
+	// model first, then each named LoRA adapter. Each is listed by its qualified
+	// name, publishers/<namespace>/models/<name>, so the first entry is the
+	// qualified name of the base model. An address with a path also lists the plain
+	// <name> after each qualified one; an address at the root path does not. The
+	// names come from the spec and are not checked against the model server: a
+	// server that registers only the plain name can reject a qualified one. Empty
+	// whenever origin is nil.
 	Models []ModelSourcedAddressStatus `json:"models,omitempty"`
 }
 
 // AppliedConfigSource identifies how a configuration was selected for merging.
-// +kubebuilder:validation:Enum=Preset;UserRef
+// +kubebuilder:validation:Enum=Preset;UserRef;ServingRuntime
 type AppliedConfigSource string
 
 const (
-	// AppliedConfigSourcePreset indicates the config was automatically injected
-	// by the controller based on the deployment pattern (single-node, multi-node,
-	// disaggregated, scheduler, router).
+	// AppliedConfigSourcePreset indicates the config is one KServe both selected
+	// and ships: chosen by the controller from the deployment pattern (single-node,
+	// multi-node, disaggregated, scheduler, router) and resolved from the KServe
+	// namespace.
 	AppliedConfigSourcePreset AppliedConfigSource = "Preset"
-	// AppliedConfigSourceUserRef indicates the config was explicitly referenced
-	// by the user via spec.baseRefs.
+	// AppliedConfigSourceUserRef indicates the config is not one KServe ships. That
+	// covers a config referenced via spec.baseRefs, and also one resolved from the
+	// service's own namespace under a well-known preset name - answering to the
+	// name is not evidence of provenance, and such a copy is not trusted with the
+	// settings a shipped preset contributes to the controller.
 	AppliedConfigSourceUserRef AppliedConfigSource = "UserRef"
+	// AppliedConfigSourceServingRuntime indicates the container spec was
+	// contributed by a ServingRuntime or ClusterServingRuntime resolved from
+	// spec.runtime, applied as the lowest-priority layer.
+	AppliedConfigSourceServingRuntime AppliedConfigSource = "ServingRuntime"
 )
 
-// AppliedConfigRef identifies an LLMInferenceServiceConfig resource that contributed
-// to the final merged configuration during reconciliation.
+// AppliedConfigRef identifies a resource that contributed to the final merged
+// configuration during reconciliation.
 type AppliedConfigRef struct {
-	// Name of the LLMInferenceServiceConfig resource that was applied.
+	// Name of the LLMInferenceServiceConfig, ServingRuntime, or ClusterServingRuntime
+	// resource that was applied.
 	// +required
 	Name gwapiv1.ObjectName `json:"name"`
-	// Namespace where the LLMInferenceServiceConfig was resolved from.
-	// +required
-	Namespace gwapiv1.Namespace `json:"namespace"`
-	// Source indicates how this config was selected - either automatically injected
-	// as a well-known default based on the deployment pattern, or explicitly
-	// referenced via spec.baseRefs.
+	// Namespace where the LLMInferenceServiceConfig or ServingRuntime was resolved
+	// from. Omitted for cluster-scoped resources such as ClusterServingRuntime.
+	// +optional
+	Namespace gwapiv1.Namespace `json:"namespace,omitempty"`
+	// Source indicates where this config came from: one KServe ships and selected
+	// itself, one the service referenced, or a container spec contributed by a
+	// ServingRuntime. A config resolved outside the KServe namespace reports
+	// UserRef even when it answers to a well-known preset name.
 	// +required
 	Source AppliedConfigSource `json:"source"`
 }
@@ -970,7 +1034,7 @@ type LLMInferenceServiceStatus struct {
 	Addresses []SourcedAddress `json:"addresses,omitempty"`
 
 	// Router records the observed networking topology for this service.
-	// Nil when routing is not configured or the service is stopped.
+	// Nil when the service is stopped or has no route, no gateway refs and no scheduler.
 	// +optional
 	Router *RouterStatus `json:"router,omitempty"`
 
@@ -978,8 +1042,8 @@ type LLMInferenceServiceStatus struct {
 	// +optional
 	Workloads *WorkloadStatus `json:"workloads,omitempty"`
 
-	// AppliedConfigRefs records which LLMInferenceServiceConfig resources were applied
-	// during the last successful reconciliation, in merge precedence order.
+	// AppliedConfigRefs records which resources were applied during the last
+	// successful reconciliation, in merge precedence order.
 	// Well-known configs (determined by the deployment pattern) appear first with
 	// lower precedence, followed by explicitly referenced baseRefs with higher
 	// precedence. The service's own spec always takes the highest precedence but

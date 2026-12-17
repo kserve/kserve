@@ -74,6 +74,9 @@ func createInferenceGraphPodSpec(graph *v1alpha1.InferenceGraph, config *RouterC
 					Capabilities: &corev1.Capabilities{
 						Drop: []corev1.Capability{corev1.Capability("ALL")},
 					},
+					SeccompProfile: &corev1.SeccompProfile{
+						Type: corev1.SeccompProfileTypeRuntimeDefault,
+					},
 				},
 			},
 		},
@@ -149,6 +152,7 @@ func handleInferenceGraphRawDeployment(ctx context.Context, cl client.Client, cl
 ) (*appsv1.Deployment, *knapis.URL, error) {
 	// create desired service object.
 	desiredSvc := createInferenceGraphPodSpec(graph, routerConfig)
+	customizeRouterPodSpec(graph, desiredSvc)
 
 	objectMeta, componentExtSpec := constructForRawDeployment(graph)
 

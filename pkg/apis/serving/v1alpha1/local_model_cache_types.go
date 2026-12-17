@@ -20,6 +20,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -47,16 +48,28 @@ type LocalModelStorageSpec struct {
 type LocalModelCacheSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="StorageUri is immutable"
 	// Original StorageUri
-	SourceModelUri string `json:"sourceModelUri" validate:"required"`
+	SourceModelUri string `json:"sourceModelUri"`
 	// Model size to make sure it does not exceed the disk space reserved for local models. The limit is defined on the NodeGroup.
-	ModelSize resource.Quantity `json:"modelSize" validate:"required"`
+	ModelSize resource.Quantity `json:"modelSize"`
 	// group of nodes to cache the model on.
 	// Todo: support more than 1 node groups
 	// +kubebuilder:validation:MinItems=1
-	NodeGroups []string `json:"nodeGroups" validate:"required"`
+	NodeGroups []string `json:"nodeGroups"`
 	// ServiceAccountName specifies the service account to use for credential lookup.
+	// The service account must exist in the download job namespace (localModel.jobNamespace).
 	// +optional
 	ServiceAccountName string `json:"serviceAccountName,omitempty"`
+	// ImagePullSecrets is a single kubernetes.io/dockerconfigjson secret in the download
+	// job namespace used to authenticate OCI (oci://) imports. The list shape matches
+	// PodSpec.imagePullSecrets; MaxItems=1 because credential merging is not supported.
+	// Combine credentials for multiple registries into one secret.
+	// Credentials from serviceAccountName and storage are not used for oci:// sources.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=1
+	// +kubebuilder:validation:XValidation:rule="self.all(s, s.name != '')",message="imagePullSecrets.name must be non-empty"
+	ImagePullSecrets []corev1.LocalObjectReference `json:"imagePullSecrets,omitempty"`
 	// +optional
 	Storage *LocalModelStorageSpec `json:"storage,omitempty"`
 }
@@ -81,11 +94,7 @@ type LocalModelCache struct {
 type LocalModelCacheList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
-	Items           []LocalModelCache `json:"items" validate:"required"`
-}
-
-func init() {
-	SchemeBuilder.Register(&LocalModelCache{}, &LocalModelCacheList{})
+	Items           []LocalModelCache `json:"items"`
 }
 
 // MatchStorageURI checks if storageUri matches the sourceModelUri or is a subdirectory of it

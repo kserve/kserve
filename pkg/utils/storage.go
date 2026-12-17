@@ -19,6 +19,7 @@ package utils
 import (
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -35,6 +36,15 @@ type StorageMountParams struct {
 	VolumeName string
 	PVCName    string
 	ReadOnly   bool
+	// DefaultVolumeSource overrides the emptyDir used when PVCName is empty.
+	// When nil, emptyDir is used (backward-compatible default).
+	DefaultVolumeSource *corev1.VolumeSource
+	// MountsPerPath identifies an existing mount by (VolumeName, MountPath, SubPath) rather
+	// than by VolumeName alone, so one volume can be mounted at several paths in the same
+	// container. Leave it unset unless the caller owns every mount on the volume: with the
+	// default, a mount that already carries the volume name suppresses this one, which is
+	// how a workload overrides an injected volume by declaring its own.
+	MountsPerPath bool
 }
 
 // ParsePvcURI parses a PVC URI of the form "pvc://<name>[/path]" into its components.
@@ -72,11 +82,19 @@ func ParsePvcURI(srcURI string) (pvcName string, pvcPath string, err error) {
 	return pvcName, pvcPath, nil
 }
 
-// addVolumeMountToContainer adds a volume mount to a specific container
+// addVolumeMountToContainer adds a volume mount to a specific container.
+//
+// By default a mount is identified by its volume name alone, so an existing mount with that
+// name suppresses this one. StorageMountParams.MountsPerPath widens the identity to the
+// mount path and sub path, allowing several mounts of one volume in the same container.
 func addVolumeMountToContainer(container *corev1.Container, storageMountParams StorageMountParams) bool {
 	// Check if mount already exists
 	for _, mount := range container.VolumeMounts {
-		if mount.Name == storageMountParams.VolumeName {
+		if mount.Name != storageMountParams.VolumeName {
+			continue
+		}
+		if !storageMountParams.MountsPerPath ||
+			(mount.MountPath == storageMountParams.MountPath && mount.SubPath == storageMountParams.SubPath) {
 			return false // Mount already exists
 		}
 	}
@@ -94,7 +112,9 @@ func addVolumeMountToContainer(container *corev1.Container, storageMountParams S
 }
 
 // AddModelMount adds a mount to the specified container in the given PodSpec based on the provided modelUri.
-// If the mount or volume already exists, it will not be duplicated.
+// The volume is added at most once per name. A mount already carrying that volume name
+// suppresses this one, unless StorageMountParams.MountsPerPath is set, in which case only a
+// mount at the same path and sub path does.
 //
 // Parameters:
 //   - modelUri: The URI specifying the PVC and optional sub-path to mount.
@@ -106,14 +126,16 @@ func addVolumeMountToContainer(container *corev1.Container, storageMountParams S
 //   - error: An error if the modelUri is invalid or if any other issue occurs; otherwise, nil.
 func AddModelMount(storageMountParams StorageMountParams, containerName string, podSpec *corev1.PodSpec) error {
 	var volumeSource corev1.VolumeSource
-
-	if storageMountParams.PVCName != "" {
+	switch {
+	case storageMountParams.PVCName != "":
 		volumeSource = corev1.VolumeSource{
 			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
 				ClaimName: storageMountParams.PVCName,
 			},
 		}
-	} else {
+	case storageMountParams.DefaultVolumeSource != nil:
+		volumeSource = *storageMountParams.DefaultVolumeSource
+	default:
 		volumeSource = corev1.VolumeSource{
 			EmptyDir: &corev1.EmptyDirVolumeSource{},
 		}
@@ -244,26 +266,50 @@ func GetVolumeNameFromPath(path string) string {
 	return SafeObjectName(strings.ReplaceAll(strings.Trim(path, "/"), "/", "-"))
 }
 
+// defaultHuggingFaceEnvVars are the download settings AddDefaultHuggingFaceEnvVars
+// puts on a storage-initializer.
+var defaultHuggingFaceEnvVars = []corev1.EnvVar{
+	{
+		Name:  "HF_HUB_ENABLE_HF_TRANSFER",
+		Value: "1",
+	},
+	{
+		Name:  "HF_XET_HIGH_PERFORMANCE",
+		Value: "1",
+	},
+	{
+		Name:  "HF_XET_NUM_CONCURRENT_RANGE_GETS",
+		Value: "8",
+	},
+}
+
 // AddDefaultHuggingFaceEnvVars adds default HuggingFace optimization environment variables
 // to the container if they are not already present. This prevents conflicts when merging
 // container specs where users may have defined these variables with different configurations.
 func AddDefaultHuggingFaceEnvVars(container *corev1.Container) {
-	defaultHFEnvVars := []corev1.EnvVar{
-		{
-			Name:  "HF_HUB_ENABLE_HF_TRANSFER",
-			Value: "1",
-		},
-		{
-			Name:  "HF_XET_HIGH_PERFORMANCE",
-			Value: "1",
-		},
-		{
-			Name:  "HF_XET_NUM_CONCURRENT_RANGE_GETS",
-			Value: "8",
-		},
-	}
+	AddEnvVars(container, defaultHuggingFaceEnvVars)
+}
 
-	AddEnvVars(container, defaultHFEnvVars)
+// HasDefaultHuggingFaceEnvVar reports whether the container carries any of the
+// environment variables that AddDefaultHuggingFaceEnvVars sets, under any value.
+// Names listed in ignore do not count.
+func HasDefaultHuggingFaceEnvVar(container *corev1.Container, ignore []corev1.EnvVar) bool {
+	if container == nil {
+		return false
+	}
+	for _, envVar := range container.Env {
+		if !isDefaultHuggingFaceEnvVar(envVar.Name) {
+			continue
+		}
+		if !slices.ContainsFunc(ignore, func(e corev1.EnvVar) bool { return e.Name == envVar.Name }) {
+			return true
+		}
+	}
+	return false
+}
+
+func isDefaultHuggingFaceEnvVar(name string) bool {
+	return slices.ContainsFunc(defaultHuggingFaceEnvVars, func(e corev1.EnvVar) bool { return e.Name == name })
 }
 
 func AddEnvVars(container *corev1.Container, vars []corev1.EnvVar) {
@@ -350,12 +396,19 @@ func ShellQuote(s string) string {
 		return "''"
 	}
 	for _, c := range s {
-		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-			c == '/' || c == '.' || c == '_' || c == '-') {
+		if !isShellSafe(c) {
 			return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
 		}
 	}
 	return s
+}
+
+// isShellSafe reports whether c can appear unquoted in a sh -c command string.
+// Kept as a named predicate: inlined into ShellQuote it makes staticcheck QF1001
+// emit two conflicting fixes, and golangci-lint --fix then skips the whole file.
+func isShellSafe(c rune) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+		c == '/' || c == '.' || c == '_' || c == '-'
 }
 
 // modelcarCommand returns the shell command for the modelcar container.

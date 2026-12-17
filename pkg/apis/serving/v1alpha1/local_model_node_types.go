@@ -16,13 +16,16 @@ limitations under the License.
 
 package v1alpha1
 
-import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+import (
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
 
 type LocalModelInfo struct {
 	// Original StorageUri
-	SourceModelUri string `json:"sourceModelUri" validate:"required"`
+	SourceModelUri string `json:"sourceModelUri"`
 	// Model name. Used as the subdirectory name to store this model on local file system
-	ModelName string `json:"modelName" validate:"required"`
+	ModelName string `json:"modelName"`
 	// Namespace of the LocalModelNamespaceCache CR (empty for cluster-scoped LocalModelCache)
 	// +optional
 	Namespace string `json:"namespace,omitempty"`
@@ -34,6 +37,16 @@ type LocalModelInfo struct {
 	// ServiceAccountName specifies the service account to use for credential lookup.
 	// +optional
 	ServiceAccountName string `json:"serviceAccountName,omitempty"`
+	// ImagePullSecrets is a single kubernetes.io/dockerconfigjson secret in the
+	// download job namespace used to authenticate OCI (oci://) imports. Copied from
+	// LocalModelCache / LocalModelNamespaceCache (which already enforce MaxItems=1).
+	// The list shape matches those APIs. Combine credentials for multiple registries
+	// into one secret.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=1
+	ImagePullSecrets []corev1.LocalObjectReference `json:"imagePullSecrets,omitempty"`
 	// +optional
 	Storage *LocalModelStorageSpec `json:"storage,omitempty"`
 }
@@ -51,7 +64,7 @@ func (info *LocalModelInfo) GetStatusKey() string {
 // +k8s:openapi-gen=true
 type LocalModelNodeSpec struct {
 	// List of model source URI and their names
-	LocalModels []LocalModelInfo `json:"localModels" validate:"required"`
+	LocalModels []LocalModelInfo `json:"localModels"`
 }
 
 // +k8s:openapi-gen=true
@@ -72,9 +85,5 @@ type LocalModelNode struct {
 type LocalModelNodeList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
-	Items           []LocalModelNode `json:"items" validate:"required"`
-}
-
-func init() {
-	SchemeBuilder.Register(&LocalModelNode{}, &LocalModelNodeList{})
+	Items           []LocalModelNode `json:"items"`
 }

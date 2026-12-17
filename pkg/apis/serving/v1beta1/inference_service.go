@@ -22,6 +22,11 @@ import (
 
 // InferenceServiceSpec is the top level type for this resource
 type InferenceServiceSpec struct {
+	// Tracing configures distributed tracing across InferenceService components.
+	// When present, even as an empty object, tracing is enabled with defaults.
+	// When omitted, tracing is disabled.
+	// +optional
+	Tracing *TracingSpec `json:"tracing,omitempty"`
 	// Predictor defines the model serving spec
 	// +required
 	Predictor PredictorSpec `json:"predictor"`
@@ -122,6 +127,12 @@ type LoggerSpec struct {
 	// Only used when BatchSize > 1. Defaults to "0" (no time-based flushing).
 	// +optional
 	BatchInterval *string `json:"batchInterval,omitempty"`
+	// Log responses regardless of their status code, and add a statuscode extension
+	// attribute to the response cloud event. Only 200 responses are logged when this
+	// is unset. Defaults to false. Applies only to the "all" and "response" modes.
+	// The "request" mode ignores it.
+	// +optional
+	LogAllResponses *bool `json:"logAllResponses,omitempty"`
 }
 
 // MetricsBackend enum
@@ -186,8 +197,4 @@ type InferenceServiceList struct {
 	metav1.ListMeta `json:"metadata,omitempty"`
 	// +listType=set
 	Items []InferenceService `json:"items"`
-}
-
-func init() {
-	SchemeBuilder.Register(&InferenceService{}, &InferenceServiceList{})
 }

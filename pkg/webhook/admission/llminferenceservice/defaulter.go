@@ -24,13 +24,14 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/controller-runtime/pkg/webhook"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
 	"github.com/kserve/kserve/pkg/constants"
 	"github.com/kserve/kserve/pkg/localmodelcache"
+	kservevalidation "github.com/kserve/kserve/pkg/validation"
 )
 
 var defaulterLogger = logf.Log.WithName("llminferenceservice-defaulter")
@@ -46,16 +47,9 @@ type LLMInferenceServiceDefaulterV1Alpha1 struct {
 	Clientset kubernetes.Interface
 }
 
-var _ webhook.CustomDefaulter = &LLMInferenceServiceDefaulterV1Alpha1{}
+var _ admission.Defaulter[*v1alpha1.LLMInferenceService] = &LLMInferenceServiceDefaulterV1Alpha1{}
 
-func (d *LLMInferenceServiceDefaulterV1Alpha1) Default(ctx context.Context, obj runtime.Object) error {
-	typedObj, ok := obj.(*v1alpha1.LLMInferenceService)
-	if !ok {
-		err := fmt.Errorf("unsupported object type %T for LLMInferenceService v1alpha1 defaulter", obj)
-		defaulterLogger.Error(err, "Unable to convert object to LLMInferenceService v1alpha1")
-		return err
-	}
-
+func (d *LLMInferenceServiceDefaulterV1Alpha1) Default(ctx context.Context, typedObj *v1alpha1.LLMInferenceService) error {
 	llmSvcV2 := &v1alpha2.LLMInferenceService{}
 	if err := typedObj.ConvertTo(llmSvcV2); err != nil {
 		defaulterLogger.Error(err, "Unable to convert v1alpha1 object to LLMInferenceService v1alpha2")
@@ -79,15 +73,9 @@ type LLMInferenceServiceDefaulterV1Alpha2 struct {
 	Clientset kubernetes.Interface
 }
 
-var _ webhook.CustomDefaulter = &LLMInferenceServiceDefaulterV1Alpha2{}
+var _ admission.Defaulter[*v1alpha2.LLMInferenceService] = &LLMInferenceServiceDefaulterV1Alpha2{}
 
-func (d *LLMInferenceServiceDefaulterV1Alpha2) Default(ctx context.Context, obj runtime.Object) error {
-	typedObj, ok := obj.(*v1alpha2.LLMInferenceService)
-	if !ok {
-		err := fmt.Errorf("unsupported object type %T for LLMInferenceService v1alpha2 defaulter", obj)
-		defaulterLogger.Error(err, "Unable to convert object to LLMInferenceService v1alpha2")
-		return err
-	}
+func (d *LLMInferenceServiceDefaulterV1Alpha2) Default(ctx context.Context, typedObj *v1alpha2.LLMInferenceService) error {
 	return d.applyDefaults(ctx, typedObj)
 }
 
@@ -98,7 +86,7 @@ type LLMInferenceServiceDefaulter struct {
 	Clientset kubernetes.Interface
 }
 
-var _ webhook.CustomDefaulter = &LLMInferenceServiceDefaulter{}
+var _ admission.Defaulter[runtime.Object] = &LLMInferenceServiceDefaulter{}
 
 func (d *LLMInferenceServiceDefaulter) Default(ctx context.Context, obj runtime.Object) error {
 	switch typedObj := obj.(type) {
@@ -174,11 +162,28 @@ func applyDefaults(
 // SetLocalModelLabel sets local model labels on the LLMInferenceService if a matching cache exists.
 // Namespace-scoped LocalModelNamespaceCache takes precedence over cluster-scoped LocalModelCache.
 // LoRA adapter URIs are matched independently and recorded in the LoRA JSON annotation.
+//
+// Selection is deterministic and binding-aware (see
+// v1alpha1.SelectLocalModelNamespaceCache): a cache the LLMInferenceService is
+// already bound to keeps winning while it still matches and its import record
+// still attests usable data, so a transient cache readiness change never
+// reverts the workload to its original source URI. An unbound workload is
+// never routed to a not-ready shared-PVC cache.
 func SetLocalModelLabel(llmSvc *v1alpha2.LLMInferenceService, models *v1alpha1.LocalModelCacheList, nsModels *v1alpha1.LocalModelNamespaceCacheList) {
 	isvcNodeGroup, isvcNodeGroupExists := llmSvc.Annotations[constants.NodeGroupAnnotationKey]
 
 	modelUri := llmSvc.Spec.Model.URI.String()
-	if match := localmodelcache.MatchCacheForURI(modelUri, isvcNodeGroup, isvcNodeGroupExists, models, nsModels); match != nil {
+	mode, _ := llmSvc.ModelExpressMode()
+	baseSelection := v1alpha1.LocalModelCacheSelection{
+		StorageURI:      modelUri,
+		NodeGroup:       isvcNodeGroup,
+		NodeGroupExists: isvcNodeGroupExists,
+		BoundCache:      llmSvc.Labels[constants.LocalModelLabel],
+		BoundNamespace:  llmSvc.Labels[constants.LocalModelNamespaceLabel],
+	}
+	if mode == kservevalidation.ModelExpressModeNative {
+		clearBaseLocalModelMetadata(llmSvc)
+	} else if match := localmodelcache.MatchCacheForURI(baseSelection, models, nsModels); match != nil {
 		applyBaseLocalModelCache(llmSvc, match)
 	} else {
 		clearBaseLocalModelMetadata(llmSvc)
@@ -219,13 +224,30 @@ func setLoRALocalModelMetadata(
 		return
 	}
 
+	// The current LoRA annotation carries each adapter's binding, so adapters stay
+	// bound to their cache across transient readiness changes. A malformed
+	// annotation is recomputed from scratch.
+	boundEntries, err := localmodelcache.ParseLoRACacheAnnotation(llmSvc.Annotations[constants.LocalModelLoRAAnnotationKey])
+	if err != nil {
+		boundEntries = nil
+	}
+
 	entries := make(map[string]localmodelcache.CacheEntry)
 	for _, adapter := range llmSvc.Spec.Model.LoRA.Adapters {
 		if adapter.Name == nil {
 			continue
 		}
 		adapterURI := adapter.URI.String()
-		if match := localmodelcache.MatchCacheForURI(adapterURI, nodeGroup, nodeGroupExists, models, nsModels); match != nil {
+		adapterSelection := v1alpha1.LocalModelCacheSelection{
+			StorageURI:      adapterURI,
+			NodeGroup:       nodeGroup,
+			NodeGroupExists: nodeGroupExists,
+		}
+		if bound, ok := boundEntries[*adapter.Name]; ok {
+			adapterSelection.BoundCache = bound.Cache
+			adapterSelection.BoundNamespace = bound.Namespace
+		}
+		if match := localmodelcache.MatchCacheForURI(adapterSelection, models, nsModels); match != nil {
 			// json:"-" omits sourceUri/PVC from the annotation; reconcile-time Get derives them.
 			entries[*adapter.Name] = *match
 			defaulterLogger.Info("LocalModelCache found for LoRA adapter", "adapter", *adapter.Name,

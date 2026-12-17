@@ -23,6 +23,7 @@ import (
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
@@ -38,6 +39,7 @@ import (
 	. "github.com/kserve/kserve/pkg/controller/v1alpha2/llmisvc/fixture"
 	"github.com/kserve/kserve/pkg/credentials"
 	"github.com/kserve/kserve/pkg/credentials/hf"
+	"github.com/kserve/kserve/pkg/credentials/ms"
 	"github.com/kserve/kserve/pkg/credentials/s3"
 	"github.com/kserve/kserve/pkg/utils"
 )
@@ -53,6 +55,10 @@ var (
 			"enableModelcar": true,
 			"caBundleConfigMapName": "global-s3-custom-certs",
 			"caBundleVolumeMountPath": "/path/to/globalcerts"
+		}`
+	isvcConfigPatchLocalModelEnabled = `{
+			"enabled": true,
+			"jobNamespace": "kserve-localmodel-jobs"
 		}`
 	isvcConfigPatchCredentials = `{
        		"s3": {
@@ -176,12 +182,12 @@ var _ = Describe("LLMInferenceService Controller - Storage configuration", func(
 			validateOciStorageIsConfigured(expectedPrefillDeployment)
 		})
 
-		It("should use storage-initializer to download model when uri starts with hf://", func(ctx SpecContext) {
+		DescribeTable("should use storage-initializer to download model from a model hub URI", func(ctx SpecContext, modelURI string) {
 			// given
 			svcName := "test-llm-storage-hf"
 			testNs := NewTestNamespace(ctx, envTest)
 
-			modelURL, err := apis.ParseURL("hf://user-id/repo-id:tag")
+			modelURL, err := apis.ParseURL(modelURI)
 			Expect(err).ToNot(HaveOccurred())
 
 			llmSvc := &v1alpha2.LLMInferenceService{
@@ -227,9 +233,12 @@ var _ = Describe("LLMInferenceService Controller - Storage configuration", func(
 				}, expectedPrefillDeployment)
 			}).WithContext(ctx).Should(Succeed())
 
-			validateStorageInitializerIsConfigured(expectedMainDeployment, "hf://user-id/repo-id:tag")
-			validateStorageInitializerIsConfigured(expectedPrefillDeployment, "hf://user-id/repo-id:tag")
-		})
+			validateStorageInitializerIsConfigured(expectedMainDeployment, modelURI)
+			validateStorageInitializerIsConfigured(expectedPrefillDeployment, modelURI)
+		},
+			Entry("Hugging Face", "hf://user-id/repo-id:tag"),
+			Entry("ModelScope", "modelscope://user-id/repo-id:tag"),
+		)
 
 		It("should merge user-provided env vars into storage-initializer for hf:// URI", func(ctx SpecContext) {
 			svcName := "test-llm-storage-hf-user-envs"
@@ -316,7 +325,7 @@ var _ = Describe("LLMInferenceService Controller - Storage configuration", func(
 			validateStorageInitializerCredentials(expectedPrefillDeployment, userEnvVars)
 		})
 
-		It("should use storage-initializer and set proper env variables when uri starts with hf:// and credentials are configured", func(ctx SpecContext) {
+		DescribeTable("should use storage-initializer and set proper env variables from a model hub URI and credentials are configured", func(ctx SpecContext, modelURI string, tokenKey string) {
 			// setup test dependencies
 			svcName := "test-llm-storage-hf-with-credentials"
 			testNs := NewTestNamespace(ctx, envTest)
@@ -329,7 +338,7 @@ var _ = Describe("LLMInferenceService Controller - Storage configuration", func(
 					Namespace: testNs.Name,
 				},
 				StringData: map[string]string{
-					hf.HFTokenKey: hfTokenValue,
+					tokenKey: hfTokenValue,
 				},
 			}
 			Expect(envTest.Client.Create(ctx, credentialSecret)).To(Succeed())
@@ -349,7 +358,7 @@ var _ = Describe("LLMInferenceService Controller - Storage configuration", func(
 			}
 			Expect(envTest.Client.Create(ctx, serviceAccount)).To(Succeed())
 
-			modelURL, err := apis.ParseURL("hf://user-id/repo-id:tag")
+			modelURL, err := apis.ParseURL(modelURI)
 			Expect(err).ToNot(HaveOccurred())
 
 			llmSvc := &v1alpha2.LLMInferenceService{
@@ -403,26 +412,29 @@ var _ = Describe("LLMInferenceService Controller - Storage configuration", func(
 			}).WithContext(ctx).Should(Succeed())
 
 			// validate the storage initializer configuration in the deployments
-			validateStorageInitializerIsConfigured(expectedMainDeployment, "hf://user-id/repo-id:tag")
-			validateStorageInitializerIsConfigured(expectedPrefillDeployment, "hf://user-id/repo-id:tag")
+			validateStorageInitializerIsConfigured(expectedMainDeployment, modelURI)
+			validateStorageInitializerIsConfigured(expectedPrefillDeployment, modelURI)
 
 			// validate the storage initializer credentials are properly set
 			expectedEnvVars := []corev1.EnvVar{
 				{
-					Name: hf.HFTokenKey,
+					Name: tokenKey,
 					ValueFrom: &corev1.EnvVarSource{
 						SecretKeyRef: &corev1.SecretKeySelector{
 							LocalObjectReference: corev1.LocalObjectReference{
 								Name: secretName,
 							},
-							Key: "HF_TOKEN",
+							Key: tokenKey,
 						},
 					},
 				},
 			}
 			validateStorageInitializerCredentials(expectedMainDeployment, expectedEnvVars)
 			validateStorageInitializerCredentials(expectedPrefillDeployment, expectedEnvVars)
-		})
+		},
+			Entry("Hugging Face", "hf://user-id/repo-id:tag", hf.HFTokenKey),
+			Entry("ModelScope", "modelscope://user-id/repo-id:tag", ms.MSTokenKey),
+		)
 
 		It("should use storage-initializer to download model when uri starts with s3://", func(ctx SpecContext) {
 			// create the global s3 ca bundle configmap
@@ -1292,6 +1304,9 @@ var _ = Describe("LLMInferenceService Controller - Storage configuration", func(
 
 		It("should rewrite model URI to PVC when local model cache labels are present", func(ctx SpecContext) {
 			// given
+			patchInferenceServiceConfig(ctx, "localModel", isvcConfigPatchLocalModelEnabled)
+			defer restoreInferenceServiceConfig(ctx)
+
 			svcName := "test-llm-storage-local-cache"
 			testNs := NewTestNamespace(ctx, envTest)
 
@@ -1300,19 +1315,31 @@ var _ = Describe("LLMInferenceService Controller - Storage configuration", func(
 			Expect(err).ToNot(HaveOccurred())
 
 			storageKey := v1alpha1.GetStorageKey(sourceUri)
-			pvcName := "test-cache-gpu1"
+			nodeGroup := "gpu1"
+
+			// The defaulting webhook, not the test, owns the local model cache labels and
+			// annotations the controller reads - it derives them from a matching cache.
+			localModelCache := &v1alpha1.LocalModelCache{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "test-cache",
+				},
+				Spec: v1alpha1.LocalModelCacheSpec{
+					SourceModelUri: sourceUri,
+					ModelSize:      resource.MustParse("10Gi"),
+					NodeGroups:     []string{nodeGroup},
+				},
+			}
+			Expect(envTest.Create(ctx, localModelCache)).To(Succeed())
+			defer func() {
+				Expect(envTest.Delete(ctx, localModelCache)).To(Succeed())
+			}()
+
+			pvcName := localModelCache.Name + "-" + nodeGroup
 
 			llmSvc := &v1alpha2.LLMInferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      svcName,
 					Namespace: testNs.Name,
-					Labels: map[string]string{
-						constants.LocalModelLabel: "test-cache",
-					},
-					Annotations: map[string]string{
-						constants.LocalModelSourceUriAnnotationKey: sourceUri,
-						constants.LocalModelPVCNameAnnotationKey:   pvcName,
-					},
 				},
 				Spec: v1alpha2.LLMInferenceServiceSpec{
 					Model: v1alpha2.LLMModelSpec{
@@ -1335,7 +1362,19 @@ var _ = Describe("LLMInferenceService Controller - Storage configuration", func(
 				testNs.DeleteAndWait(ctx, llmSvc)
 			}()
 
-			// then - verify main deployment uses PVC mount with rewritten URI
+			// then - the defaulter resolved the cache onto the resource
+			Eventually(func(g Gomega, ctx context.Context) error {
+				defaulted := &v1alpha2.LLMInferenceService{}
+				if err := envTest.Get(ctx, client.ObjectKeyFromObject(llmSvc), defaulted); err != nil {
+					return err
+				}
+				g.Expect(defaulted.Labels).To(HaveKeyWithValue(constants.LocalModelLabel, localModelCache.Name))
+				g.Expect(defaulted.Annotations).To(HaveKeyWithValue(constants.LocalModelSourceUriAnnotationKey, sourceUri))
+				g.Expect(defaulted.Annotations).To(HaveKeyWithValue(constants.LocalModelPVCNameAnnotationKey, pvcName))
+				return nil
+			}).WithContext(ctx).Should(Succeed())
+
+			// and - main deployment uses PVC mount with rewritten URI
 			expectedMainDeployment := &appsv1.Deployment{}
 			Eventually(func(g Gomega, ctx context.Context) error {
 				return envTest.Get(ctx, types.NamespacedName{
@@ -1501,12 +1540,12 @@ var _ = Describe("LLMInferenceService Controller - Storage configuration", func(
 			validateOciStorageIsConfiguredForLWS(expectedPrefillLWS)
 		})
 
-		It("should use storage-initializer to download model when uri starts with hf://", func(ctx SpecContext) {
+		DescribeTable("should use storage-initializer to download model from a model hub URI", func(ctx SpecContext, modelURI string) {
 			// given
 			svcName := "test-llm-storage-hf-mn"
 			testNs := NewTestNamespace(ctx, envTest)
 
-			modelURL, err := apis.ParseURL("hf://user-id/repo-id:tag")
+			modelURL, err := apis.ParseURL(modelURI)
 			Expect(err).ToNot(HaveOccurred())
 
 			llmSvc := &v1alpha2.LLMInferenceService{
@@ -1566,11 +1605,14 @@ var _ = Describe("LLMInferenceService Controller - Storage configuration", func(
 				}, expectedPrefillLWS)
 			}).WithContext(ctx).Should(Succeed())
 
-			validateStorageInitializerIsConfiguredForLWS(expectedMainLWS, "hf://user-id/repo-id:tag")
-			validateStorageInitializerIsConfiguredForLWS(expectedPrefillLWS, "hf://user-id/repo-id:tag")
-		})
+			validateStorageInitializerIsConfiguredForLWS(expectedMainLWS, modelURI)
+			validateStorageInitializerIsConfiguredForLWS(expectedPrefillLWS, modelURI)
+		},
+			Entry("Hugging Face", "hf://user-id/repo-id:tag"),
+			Entry("ModelScope", "modelscope://user-id/repo-id:tag"),
+		)
 
-		It("multi node should use storage-initializer and set proper env variables when uri starts with hf:// and credentials are configured", func(ctx SpecContext) {
+		DescribeTable("multi node should use storage-initializer and set proper env variables from a model hub URI and credentials are configured", func(ctx SpecContext, modelURI string, tokenKey string) {
 			// setup test dependencies
 			svcName := "test-llm-storage-hf-mn-with-credentials"
 			testNs := NewTestNamespace(ctx, envTest)
@@ -1583,7 +1625,7 @@ var _ = Describe("LLMInferenceService Controller - Storage configuration", func(
 					Namespace: testNs.Name,
 				},
 				StringData: map[string]string{
-					hf.HFTokenKey: hfTokenValue,
+					tokenKey: hfTokenValue,
 				},
 			}
 			Expect(envTest.Client.Create(ctx, credentialSecret)).To(Succeed())
@@ -1603,7 +1645,7 @@ var _ = Describe("LLMInferenceService Controller - Storage configuration", func(
 			}
 			Expect(envTest.Client.Create(ctx, serviceAccount)).To(Succeed())
 
-			modelURL, err := apis.ParseURL("hf://user-id/repo-id:tag")
+			modelURL, err := apis.ParseURL(modelURI)
 			Expect(err).ToNot(HaveOccurred())
 
 			llmSvc := &v1alpha2.LLMInferenceService{
@@ -1675,26 +1717,29 @@ var _ = Describe("LLMInferenceService Controller - Storage configuration", func(
 			}).WithContext(ctx).Should(Succeed())
 
 			// validate the storage initializer configuration in the leader worker sets
-			validateStorageInitializerIsConfiguredForLWS(expectedMainLWS, "hf://user-id/repo-id:tag")
-			validateStorageInitializerIsConfiguredForLWS(expectedPrefillLWS, "hf://user-id/repo-id:tag")
+			validateStorageInitializerIsConfiguredForLWS(expectedMainLWS, modelURI)
+			validateStorageInitializerIsConfiguredForLWS(expectedPrefillLWS, modelURI)
 
 			// validate the storage initializer credentials in the leader worker sets
 			expectedEnvVars := []corev1.EnvVar{
 				{
-					Name: hf.HFTokenKey,
+					Name: tokenKey,
 					ValueFrom: &corev1.EnvVarSource{
 						SecretKeyRef: &corev1.SecretKeySelector{
 							LocalObjectReference: corev1.LocalObjectReference{
 								Name: secretName,
 							},
-							Key: "HF_TOKEN",
+							Key: tokenKey,
 						},
 					},
 				},
 			}
 			validateStorageInitializerCredentialsForLWS(expectedMainLWS, expectedEnvVars)
 			validateStorageInitializerCredentialsForLWS(expectedPrefillLWS, expectedEnvVars)
-		})
+		},
+			Entry("Hugging Face", "hf://user-id/repo-id:tag", hf.HFTokenKey),
+			Entry("ModelScope", "modelscope://user-id/repo-id:tag", ms.MSTokenKey),
+		)
 
 		It("should use storage-initializer to download model when uri starts with s3://", func(ctx SpecContext) {
 			// create the global s3 ca bundle configmap

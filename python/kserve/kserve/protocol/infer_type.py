@@ -321,7 +321,7 @@ class InferInput:
                         " you want to pass a byte array."
                     )
             else:
-                self._data = [val.item() for val in input_tensor.flatten()]
+                self._data = input_tensor.ravel().tolist()
         else:
             self._data = None
             if self._datatype == "BYTES":
@@ -1104,7 +1104,7 @@ class InferOutput:
                         " you want to pass a byte array."
                     )
             else:
-                self._data = [val.item() for val in output_tensor.flatten()]
+                self._data = output_tensor.ravel().tolist()
         else:
             self._data = None
             if self._datatype == "BYTES":
@@ -1291,6 +1291,7 @@ class InferResponse:
         except orjson.JSONDecodeError as e:
             raise InvalidInput(f"Unrecognized request format: {e}")
         model_name = infer_res_dict["model_name"]
+        model_version = infer_res_dict.get("model_version", None)
         infer_outputs = []
         # Read the raw binary outputs appended after json
         start_index = json_length
@@ -1320,6 +1321,7 @@ class InferResponse:
             infer_outputs.append(infer_output)
         return cls(
             model_name=model_name,
+            model_version=model_version,
             response_id=infer_res_dict.get("id", None),
             parameters=infer_res_dict.get("parameters", None),
             infer_outputs=infer_outputs,

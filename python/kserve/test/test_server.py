@@ -32,9 +32,8 @@ import pytest_asyncio
 from cloudevents.conversion import to_binary, to_structured
 from cloudevents.http import CloudEvent
 from fastapi.testclient import TestClient
-from ray import serve
-
 from kserve import Model, ModelRepository, ModelServer, model_server
+from kserve import context as kserve_context
 from kserve.constants.constants import (
     FASTAPI_APP_IMPORT_STRING,
     INFERENCE_CONTENT_LENGTH_HEADER,
@@ -42,7 +41,8 @@ from kserve.constants.constants import (
 from kserve.errors import InvalidInput, NoModelReady
 from kserve.model import PredictorProtocol
 from kserve.model_server import app as kserve_app
-from kserve.ray import RayModel
+from kserve.predictor_config import PredictorConfig
+from kserve.protocol.dataplane import DataPlane
 from kserve.protocol.infer_type import (
     InferInput,
     InferOutput,
@@ -50,12 +50,12 @@ from kserve.protocol.infer_type import (
     InferResponse,
     RequestedOutput,
 )
-from kserve.utils.utils import generate_uuid, get_predict_input, get_predict_response
-from kserve.protocol.dataplane import DataPlane
 from kserve.protocol.model_repository_extension import ModelRepositoryExtension
+from kserve.protocol.rest.middleware import TRACE_RESPONSE_HEADER_NAME
 from kserve.protocol.rest.multiprocess.server import RESTServerMultiProcess
-from kserve.predictor_config import PredictorConfig
-from kserve import context as kserve_context
+from kserve.ray import RayModel
+from kserve.utils.utils import generate_uuid, get_predict_input, get_predict_response
+from ray import serve
 
 test_avsc_schema = """
         {
@@ -451,6 +451,15 @@ class TestV1Endpoints:
         assert resp.status_code == 200
         assert resp.content == b'{"predictions":[[1,2]]}'
         assert resp.headers["content-type"] == "application/json"
+
+    def test_trace_id_header_absent_when_tracing_is_not_configured(
+        self, http_server_client
+    ):
+        resp = http_server_client.post(
+            "/v1/models/TestModel:predict", content=b'{"instances":[[3,4]]}'
+        )
+        header_name = TRACE_RESPONSE_HEADER_NAME or "traceparent"
+        assert header_name not in resp.headers
 
     def test_explain_v1(self, http_server_client):
         resp = http_server_client.post(
@@ -968,6 +977,28 @@ class TestTFHttpServerCloudEvent:
         assert body["source"] == "io.kserve.inference.TestModel"
         assert body["type"] == "io.kserve.inference.response"
         assert body["time"] > "2021-01-28T21:04:43.144141+00:00"
+
+    def test_predict_ce_structured_without_time(self, http_server_client):
+        # "time" is an optional CloudEvents attribute.
+        event = {
+            "specversion": "1.0",
+            "id": "36077800-0c23-4f38-a0b4-01f4369f670a",
+            "source": "https://example.com/event-producer",
+            "type": "com.example.sampletype1",
+            "datacontenttype": "application/json",
+            "data": {"instances": [[1, 2]]},
+        }
+
+        resp = http_server_client.post(
+            "/v1/models/TestModel:predict",
+            headers={"content-type": "application/cloudevents+json"},
+            content=json.dumps(event),
+        )
+        body = json.loads(resp.content)
+
+        assert resp.status_code == 200
+        assert resp.headers["content-type"] == "application/cloudevents+json"
+        assert body["data"] == {"predictions": [[1, 2]]}
 
     def test_predict_custom_ce_attributes(self, http_server_client):
         with mock.patch.dict(

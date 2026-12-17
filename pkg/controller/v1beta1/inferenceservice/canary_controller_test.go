@@ -499,4 +499,139 @@ var _ = Describe("Canary deployment controller", func() {
 			}, timeout, interval).Should(BeTrue())
 		})
 	})
+
+	Context("When removing a canary with orphaned HPAs", func() {
+		It("Should clean up HPAs that no longer match expected deployment names", func() {
+			configMap := createInferenceServiceConfigMap(configs)
+			Expect(k8sClient.Create(context.TODO(), configMap)).NotTo(HaveOccurred())
+			defer k8sClient.Delete(context.TODO(), configMap)
+
+			servingRuntime := getServingRuntime("tf-canary-hpa-orphan", "default")
+			Expect(k8sClient.Create(context.TODO(), &servingRuntime)).NotTo(HaveOccurred())
+			defer k8sClient.Delete(context.TODO(), &servingRuntime)
+
+			serviceName := "canary-hpa-orphan-test"
+			serviceKey := types.NamespacedName{Name: serviceName, Namespace: "default"}
+			ctx := context.Background()
+
+			isvc := makeCanaryISVC(serviceName, "default", "s3://test/model-v1", 4,
+				[]v1beta1.CanarySpec{makeCanary("v2", 25, "s3://test/model-v2")})
+			// With the HPA class the controller creates the canary HPA and keeps it while
+			// the canary exists. Orphan cleanup runs on every reconcile, so a hand-made HPA
+			// with an unexpected name can be gone before the canary is removed.
+			isvc.Annotations = getDefaultAnnotations(constants.AutoscalerClassHPA)
+			isvc.DefaultInferenceService(nil, nil, &v1beta1.SecurityConfig{AutoMountServiceAccountToken: false}, nil, nil)
+			Expect(k8sClient.Create(ctx, isvc)).Should(Succeed())
+			defer k8sClient.Delete(ctx, isvc)
+
+			stableKey := types.NamespacedName{Name: constants.PredictorServiceName(serviceName), Namespace: "default"}
+			canaryKey := types.NamespacedName{Name: constants.PredictorServiceName(serviceName, "v2"), Namespace: "default"}
+
+			stableHPA := &autoscalingv2.HorizontalPodAutoscaler{}
+			Eventually(func() error {
+				return k8sClient.Get(ctx, stableKey, stableHPA)
+			}, timeout, interval).Should(Succeed())
+			Eventually(func() error {
+				return k8sClient.Get(ctx, canaryKey, &autoscalingv2.HorizontalPodAutoscaler{})
+			}, timeout, interval).Should(Succeed())
+
+			// Remove canary to trigger reconcile with cleanup
+			Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				updatedISVC := &v1beta1.InferenceService{}
+				if err := k8sClient.Get(ctx, serviceKey, updatedISVC); err != nil {
+					return err
+				}
+				updatedISVC.Spec.Canary = nil
+				return k8sClient.Update(ctx, updatedISVC)
+			})).Should(Succeed())
+
+			// envtest runs no garbage collector, so only orphan cleanup deletes the canary HPA.
+			Eventually(func() bool {
+				err := k8sClient.Get(ctx, canaryKey, &autoscalingv2.HorizontalPodAutoscaler{})
+				return apierr.IsNotFound(err)
+			}, timeout, interval).Should(BeTrue())
+
+			// The stable HPA is retained, not deleted and recreated.
+			currentStableHPA := &autoscalingv2.HorizontalPodAutoscaler{}
+			Expect(k8sClient.Get(ctx, stableKey, currentStableHPA)).To(Succeed())
+			Expect(currentStableHPA.UID).To(Equal(stableHPA.UID))
+
+			// Stable deployment should still exist
+			Eventually(func() error {
+				return k8sClient.Get(ctx, stableKey, &appsv1.Deployment{})
+			}, timeout, interval).Should(Succeed())
+		})
+	})
+
+	Context("When promoting a canary with orphaned HPAs", func() {
+		It("Should clean up HPAs from the old stable deployment name", func() {
+			configMap := createInferenceServiceConfigMap(configs)
+			Expect(k8sClient.Create(context.TODO(), configMap)).NotTo(HaveOccurred())
+			defer k8sClient.Delete(context.TODO(), configMap)
+
+			servingRuntime := getServingRuntime("tf-canary-hpa-promote", "default")
+			Expect(k8sClient.Create(context.TODO(), &servingRuntime)).NotTo(HaveOccurred())
+			defer k8sClient.Delete(context.TODO(), &servingRuntime)
+
+			serviceName := "canary-hpa-promote-test"
+			serviceKey := types.NamespacedName{Name: serviceName, Namespace: "default"}
+			ctx := context.Background()
+
+			isvc := makeCanaryISVC(serviceName, "default", "s3://test/model-v1", 4,
+				[]v1beta1.CanarySpec{makeCanary("v2", 25, "s3://test/model-v2")})
+			// With the HPA class the controller creates the stable HPA and keeps it until
+			// the promotion renames the stable predictor. Under the "none" class the HPA
+			// reconciler adopts a hand-made HPA with that name and then deletes it.
+			isvc.Annotations = getDefaultAnnotations(constants.AutoscalerClassHPA)
+			isvc.DefaultInferenceService(nil, nil, &v1beta1.SecurityConfig{AutoMountServiceAccountToken: false}, nil, nil)
+			Expect(k8sClient.Create(ctx, isvc)).Should(Succeed())
+			defer k8sClient.Delete(ctx, isvc)
+
+			stableKey := types.NamespacedName{Name: constants.PredictorServiceName(serviceName), Namespace: "default"}
+			canaryKey := types.NamespacedName{Name: constants.PredictorServiceName(serviceName, "v2"), Namespace: "default"}
+
+			Eventually(func() error {
+				return k8sClient.Get(ctx, stableKey, &autoscalingv2.HorizontalPodAutoscaler{})
+			}, timeout, interval).Should(Succeed())
+			canaryHPA := &autoscalingv2.HorizontalPodAutoscaler{}
+			Eventually(func() error {
+				return k8sClient.Get(ctx, canaryKey, canaryHPA)
+			}, timeout, interval).Should(Succeed())
+
+			// Promote: set stable name to v2, update model, remove canary
+			Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				updatedISVC := &v1beta1.InferenceService{}
+				if err := k8sClient.Get(ctx, serviceKey, updatedISVC); err != nil {
+					return err
+				}
+				updatedISVC.Spec.Predictor.Name = "v2"
+				updatedISVC.Spec.Predictor.Model.StorageURI = proto.String("s3://test/model-v2")
+				updatedISVC.Spec.Canary = nil
+				return k8sClient.Update(ctx, updatedISVC)
+			})).Should(Succeed())
+
+			// Old stable HPA should be cleaned up (name no longer in expectedNames)
+			Eventually(func() bool {
+				err := k8sClient.Get(ctx, stableKey, &autoscalingv2.HorizontalPodAutoscaler{})
+				return apierr.IsNotFound(err)
+			}, timeout, interval).Should(BeTrue())
+
+			// The canary HPA now backs the stable predictor and is retained, not
+			// deleted and recreated.
+			promotedHPA := &autoscalingv2.HorizontalPodAutoscaler{}
+			Expect(k8sClient.Get(ctx, canaryKey, promotedHPA)).To(Succeed())
+			Expect(promotedHPA.UID).To(Equal(canaryHPA.UID))
+
+			// The promoted deployment should still exist
+			Eventually(func() error {
+				return k8sClient.Get(ctx, canaryKey, &appsv1.Deployment{})
+			}, timeout, interval).Should(Succeed())
+
+			// Old stable deployment should be cleaned up
+			Eventually(func() bool {
+				err := k8sClient.Get(ctx, stableKey, &appsv1.Deployment{})
+				return apierr.IsNotFound(err)
+			}, timeout, interval).Should(BeTrue())
+		})
+	})
 })

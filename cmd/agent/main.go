@@ -62,6 +62,7 @@ var (
 	// logger flags
 	logUrl              = flag.String("log-url", "", "The URL to send request/response logs to")
 	workers             = flag.Int("workers", 5, "Number of workers")
+	logWorkQueueSize    = flag.Int("log-work-queue-size", kfslogger.LoggerWorkerQueueSize, "Size of the logger work queue; once full, new log events are dropped instead of blocking the request path")
 	sourceUri           = flag.String("source-uri", "", "The source URI to use when publishing cloudevents")
 	logMode             = flag.String("log-mode", string(v1beta1.LogAll), "Whether to log 'request', 'response' or 'all'")
 	logStorePath        = flag.String("log-store-path", "", "The path to the log output")
@@ -76,6 +77,7 @@ var (
 	component           = flag.String("component", "", "The component name (predictor, explainer, transformer) to add as header to log events")
 	metadataHeaders     = flag.StringSlice("metadata-headers", nil, "Allow list of headers that will be passed down as metadata")
 	metadataAnnotations = flag.StringSlice("metadata-annotations", nil, "Allow list of metadata annotation to be passed with payload logging")
+	logAllResponses     = flag.Bool("log-all-responses", false, "Log response payloads regardless of status code, and stamp events with the status code")
 	// batcher flags
 	enableBatcher = flag.Bool("enable-batcher", false, "Enable request batcher")
 	maxBatchSize  = flag.String("max-batchsize", "32", "Max Batch Size")
@@ -128,6 +130,7 @@ type loggerArgs struct {
 	annotations      map[string]string
 	certName         string
 	tlsSkipVerify    bool
+	logAllResponses  bool
 }
 
 type batcherArgs struct {
@@ -160,7 +163,7 @@ func main() {
 	var loggerArgs *loggerArgs
 	if *logUrl != "" {
 		logger.Info("Starting logger")
-		loggerArgs = startLogger(*workers, logStorePath, *logMarshallerUrl, *logMarshallerPort,
+		loggerArgs = startLogger(*workers, *logWorkQueueSize, logStorePath, *logMarshallerUrl, *logMarshallerPort,
 			*logBatchSize, *logBatchInterval, logger)
 	}
 
@@ -272,7 +275,7 @@ func startBatcher(logger *zap.SugaredLogger) *batcherArgs {
 	}
 }
 
-func startLogger(workers int, logStorePath *string, marshallerUrl string, marshallerPort int,
+func startLogger(workers int, workQueueSize int, logStorePath *string, marshallerUrl string, marshallerPort int,
 	batchSize int, batchInterval time.Duration, log *zap.SugaredLogger,
 ) *loggerArgs {
 	loggingMode := v1beta1.LoggerType(*logMode)
@@ -361,7 +364,7 @@ func startLogger(workers int, logStorePath *string, marshallerUrl string, marsha
 	}
 
 	log.Info("Starting the log dispatcher")
-	kfslogger.StartDispatcher(workers, store, batchStrategy, log)
+	kfslogger.StartDispatcher(workers, workQueueSize, store, batchStrategy, log)
 	return &loggerArgs{
 		loggerType:       loggingMode,
 		logUrl:           logUrlParsed,
@@ -374,6 +377,7 @@ func startLogger(workers int, logStorePath *string, marshallerUrl string, marsha
 		annotations:      annotationKVPair,
 		certName:         *CaCertFile,
 		tlsSkipVerify:    *TlsSkipVerify,
+		logAllResponses:  *logAllResponses,
 	}
 }
 
@@ -434,7 +438,8 @@ func buildServer(port string, userPort int, loggerArgs *loggerArgs, batcherArgs 
 	if loggerArgs != nil {
 		composedHandler = kfslogger.New(loggerArgs.logUrl, loggerArgs.sourceUrl, loggerArgs.loggerType,
 			loggerArgs.inferenceService, loggerArgs.namespace, loggerArgs.endpoint, loggerArgs.component, composedHandler,
-			loggerArgs.metadataHeaders, loggerArgs.certName, loggerArgs.annotations, loggerArgs.tlsSkipVerify)
+			loggerArgs.metadataHeaders, loggerArgs.certName, loggerArgs.annotations, loggerArgs.tlsSkipVerify,
+			loggerArgs.logAllResponses)
 	}
 
 	composedHandler = queue.ForwardedShimHandler(composedHandler)

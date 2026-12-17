@@ -23,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -36,7 +37,50 @@ import (
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
 	"github.com/kserve/kserve/pkg/constants"
+	isvcutils "github.com/kserve/kserve/pkg/controller/v1beta1/inferenceservice/utils"
 )
+
+func TestNewHPAReconcilerCPUAverageValue(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		averageValue *v1beta1.MetricQuantity
+		wantError    bool
+	}{
+		{name: "missing quantity", wantError: true},
+		{name: "valid quantity", averageValue: v1beta1.NewMetricQuantity("500m")},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			componentExt := &v1beta1.ComponentExtensionSpec{
+				AutoScaling: &v1beta1.AutoScalingSpec{
+					Metrics: []v1beta1.MetricsSpec{{
+						Type: v1beta1.ResourceMetricSourceType,
+						Resource: &v1beta1.ResourceMetricSource{
+							Name: v1beta1.ResourceMetricCPU,
+							Target: v1beta1.MetricTarget{
+								Type:         v1beta1.AverageValueMetricType,
+								AverageValue: tt.averageValue,
+							},
+						},
+					}},
+				},
+			}
+			reconciler, err := NewHPAReconciler(nil, nil, metav1.ObjectMeta{}, componentExt)
+			if tt.wantError {
+				require.ErrorContains(t, err, "averageValue must be set for cpu metric with AverageValue target")
+				require.Nil(t, reconciler)
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, reconciler)
+			require.Len(t, reconciler.HPA.Spec.Metrics, 1)
+			target := reconciler.HPA.Spec.Metrics[0].Resource.Target
+			require.Equal(t, autoscalingv2.AverageValueMetricType, target.Type)
+			require.NotNil(t, target.AverageValue)
+			require.True(t, target.AverageValue.Equal(resource.MustParse("500m")))
+			require.Nil(t, target.AverageUtilization)
+		})
+	}
+}
 
 func TestCreateHPA(t *testing.T) {
 	type args struct {
@@ -413,7 +457,8 @@ func TestCreateHPA(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := createHPA(tt.args.objectMeta, tt.args.componentExt)
+			got, err := createHPA(tt.args.objectMeta, tt.args.componentExt)
+			require.NoError(t, err)
 			if diff := cmp.Diff(tt.expected, got); diff != "" {
 				t.Errorf("Test %q unexpected hpa (-want +got): %v", tt.name, diff)
 			}
@@ -640,7 +685,7 @@ func TestCheckHPAExist(t *testing.T) {
 					MaxReplicas: 3,
 				},
 			},
-			expectedResult: constants.CheckResultUpdate,
+			expectedResult: constants.CheckResultSkipped,
 		},
 	}
 
@@ -774,6 +819,33 @@ func TestGetHPAMetrics(t *testing.T) {
 					},
 				},
 			},
+		},
+		{
+			name: "autoscaling with CPU average value metric",
+			componentExt: &v1beta1.ComponentExtensionSpec{
+				AutoScaling: &v1beta1.AutoScalingSpec{
+					Metrics: []v1beta1.MetricsSpec{{
+						Type: v1beta1.ResourceMetricSourceType,
+						Resource: &v1beta1.ResourceMetricSource{
+							Name: v1beta1.ResourceMetricCPU,
+							Target: v1beta1.MetricTarget{
+								Type:         v1beta1.AverageValueMetricType,
+								AverageValue: v1beta1.NewMetricQuantity("500m"),
+							},
+						},
+					}},
+				},
+			},
+			expectedSpecs: []autoscalingv2.MetricSpec{{
+				Type: autoscalingv2.ResourceMetricSourceType,
+				Resource: &autoscalingv2.ResourceMetricSource{
+					Name: corev1.ResourceCPU,
+					Target: autoscalingv2.MetricTarget{
+						Type:         autoscalingv2.AverageValueMetricType,
+						AverageValue: ptr.To(resource.MustParse("500m")),
+					},
+				},
+			}},
 		},
 		{
 			name: "autoscaling with CPU metric without utilization",
@@ -1023,7 +1095,8 @@ func TestGetHPAMetrics(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			metrics := getHPAMetrics(tt.componentExt)
+			metrics, err := getHPAMetrics(tt.componentExt)
+			require.NoError(t, err)
 			if diff := cmp.Diff(tt.expectedSpecs, metrics); diff != "" {
 				t.Errorf("Test %q unexpected metrics (-want +got): %v", tt.name, diff)
 			}
@@ -1158,7 +1231,7 @@ func TestReconcile(t *testing.T) {
 			expectedAction: "delete",
 		},
 		{
-			name: "do not delete hpa with external autoscaler and not owned by kserve",
+			name: "leave externally owned hpa unchanged with external autoscaler",
 			existingHPA: &autoscalingv2.HorizontalPodAutoscaler{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "test-hpa",
@@ -1194,7 +1267,7 @@ func TestReconcile(t *testing.T) {
 				MaxReplicas: 3,
 			},
 			expectedResult: nil,
-			expectedAction: "update",
+			expectedAction: "skip",
 		},
 		{
 			name: "skip when hpa exists and is equivalent",
@@ -1332,4 +1405,51 @@ func TestSetControllerReferences(t *testing.T) {
 	assert.Equal(t, "owner-service", hpa.OwnerReferences[0].Name)
 	assert.Equal(t, "owner-uid", string(hpa.OwnerReferences[0].UID))
 	assert.True(t, *hpa.OwnerReferences[0].Controller)
+}
+
+func TestCleanupOrphans(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = autoscalingv2.AddToScheme(scheme)
+
+	labels := map[string]string{
+		constants.InferenceServicePodLabelKey: "my-isvc",
+		constants.KServiceComponentLabel:      "predictor",
+	}
+
+	expected := &autoscalingv2.HorizontalPodAutoscaler{
+		ObjectMeta: metav1.ObjectMeta{Name: "my-isvc-predictor", Namespace: "default", Labels: labels},
+		Spec:       autoscalingv2.HorizontalPodAutoscalerSpec{MaxReplicas: 3},
+	}
+	orphan := &autoscalingv2.HorizontalPodAutoscaler{
+		ObjectMeta: metav1.ObjectMeta{Name: "my-isvc-old-predictor", Namespace: "default", Labels: labels},
+		Spec:       autoscalingv2.HorizontalPodAutoscalerSpec{MaxReplicas: 3},
+	}
+	unrelated := &autoscalingv2.HorizontalPodAutoscaler{
+		ObjectMeta: metav1.ObjectMeta{Name: "other-isvc-predictor", Namespace: "default", Labels: map[string]string{
+			constants.InferenceServicePodLabelKey: "other-isvc",
+			constants.KServiceComponentLabel:      "predictor",
+		}},
+		Spec: autoscalingv2.HorizontalPodAutoscalerSpec{MaxReplicas: 3},
+	}
+
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(expected, orphan, unrelated).Build()
+	reconciler := &HPAReconciler{client: fakeClient, scheme: scheme}
+
+	expectedNames := sets.New("my-isvc-predictor")
+	err := reconciler.CleanupOrphans(t.Context(), isvcutils.OrphanScope{
+		Namespace: "default", Labels: client.MatchingLabels(labels), RetainNames: expectedNames,
+	})
+	require.NoError(t, err)
+
+	// Orphan should be deleted
+	err = fakeClient.Get(t.Context(), types.NamespacedName{Name: "my-isvc-old-predictor", Namespace: "default"}, &autoscalingv2.HorizontalPodAutoscaler{})
+	assert.True(t, apierr.IsNotFound(err))
+
+	// Expected should be kept
+	err = fakeClient.Get(t.Context(), types.NamespacedName{Name: "my-isvc-predictor", Namespace: "default"}, &autoscalingv2.HorizontalPodAutoscaler{})
+	assert.NoError(t, err)
+
+	// Unrelated (different labels) should be untouched
+	err = fakeClient.Get(t.Context(), types.NamespacedName{Name: "other-isvc-predictor", Namespace: "default"}, &autoscalingv2.HorizontalPodAutoscaler{})
+	assert.NoError(t, err)
 }

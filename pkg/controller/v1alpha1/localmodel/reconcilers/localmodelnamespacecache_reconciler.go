@@ -18,9 +18,11 @@ package reconcilers
 
 import (
 	"context"
+	"errors"
 	"reflect"
 
 	"github.com/go-logr/logr"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -38,7 +40,7 @@ import (
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
 	"github.com/kserve/kserve/pkg/constants"
-	controllerutils "github.com/kserve/kserve/pkg/controller/v1alpha1/utils"
+	"github.com/kserve/kserve/pkg/credentials"
 	"github.com/kserve/kserve/pkg/localmodelcache"
 	"github.com/kserve/kserve/pkg/utils"
 )
@@ -46,9 +48,11 @@ import (
 // LocalModelNamespaceCacheReconciler reconciles namespace-scoped LocalModelNamespaceCache resources
 type LocalModelNamespaceCacheReconciler struct {
 	client.Client
+	APIReader                client.Reader
 	Clientset                *kubernetes.Clientset
 	Log                      logr.Logger
 	Scheme                   *runtime.Scheme
+	CredentialBuilder        *credentials.CredentialBuilder
 	llmInferenceServiceCRDUp bool
 }
 
@@ -74,6 +78,19 @@ func (c *LocalModelNamespaceCacheReconciler) Reconcile(ctx context.Context, req 
 	if err := c.Get(ctx, req.NamespacedName, localModel); err != nil {
 		// Ignore not-found errors, we can get them on deleted requests.
 		return reconcile.Result{}, client.IgnoreNotFound(err)
+	}
+
+	// Shared-PVC mode takes a dedicated branch before any node-group resolution or per-node
+	// PV/PVC/LocalModelNode fan-out.
+	if localModel.Spec.SharedPVCMode() {
+		var consumers cacheConsumers
+		if localModel.DeletionTimestamp.IsZero() {
+			consumers, err = collectCacheConsumers(ctx, c.Client, c.Log, nil, localModel, c.llmInferenceServiceCRDUp)
+			if err != nil {
+				return reconcile.Result{}, err
+			}
+		}
+		return c.reconcileSharedPVC(ctx, localModel, isvcConfigMap, localModelConfig, consumers)
 	}
 
 	defaultNodeGroup := &v1alpha1.LocalModelNodeGroup{}
@@ -105,9 +122,18 @@ func (c *LocalModelNamespaceCacheReconciler) Reconcile(ctx context.Context, req 
 		return DeleteModelFromNodes(ctx, c.Client, c.Clientset, c.Log, nil, localModel, nodeGroups)
 	}
 
+	consumers, err := collectCacheConsumers(ctx, c.Client, c.Log, nil, localModel, c.llmInferenceServiceCRDUp)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+	previousNamespaces := consumerNamespaces(localModel.Status)
+
 	// Step 2 - Adds this model to LocalModelNode resources in the node group
-	if err := ReconcileLocalModelNode(ctx, c.Client, c.Log, nil, localModel, nodeGroups); err != nil {
-		c.Log.Error(err, "failed to reconcile LocalModelNode for namespace cache")
+	// Kept from failing the whole reconcile, but returned at the end so a failed cleanup of a
+	// deleted node's LocalModelNodes is retried instead of waiting for the next event.
+	localModelNodeErr := ReconcileLocalModelNode(ctx, c.Client, c.Log, nil, localModel, nodeGroups, consumers)
+	if localModelNodeErr != nil {
+		c.Log.Error(localModelNodeErr, "failed to reconcile LocalModelNode for namespace cache")
 	}
 
 	// Step 3 - Creates PV & PVC for model download (in jobNamespace, same as cluster-scoped)
@@ -134,12 +160,12 @@ func (c *LocalModelNamespaceCacheReconciler) Reconcile(ctx context.Context, req 
 	}
 
 	if localModelConfig.DisableVolumeManagement {
-		return ctrl.Result{}, nil
+		return ctrl.Result{}, localModelNodeErr
 	}
 
 	// Step 4 - Creates PV & PVCs for ISVCs in the same namespace using this model
-	err = ReconcileForIsvcs(ctx, c.Client, c.Clientset, c.Scheme, c.Log, nil, localModel, nodeGroups, defaultNodeGroup, c.llmInferenceServiceCRDUp)
-	return ctrl.Result{}, err
+	err = ReconcileForIsvcs(ctx, c.Client, c.Clientset, c.Scheme, c.Log, nil, localModel, nodeGroups, defaultNodeGroup, consumers, previousNamespaces)
+	return ctrl.Result{}, errors.Join(err, localModelNodeErr)
 }
 
 // Reconciles corresponding namespace model cache CR when we found an update on an isvc
@@ -201,36 +227,87 @@ func (c *LocalModelNamespaceCacheReconciler) llmIsvcFuncNamespaceCache(ctx conte
 	return requests
 }
 
-// Given a node object, checks if it matches any node group CR, then reconcile all namespace local models that has this node group.
+// nodeFuncNamespaceCache maps a node object to every namespace cache that has to reconcile it.
 func (c *LocalModelNamespaceCacheReconciler) nodeFuncNamespaceCache(ctx context.Context, obj client.Object) []reconcile.Request {
 	node := obj.(*corev1.Node)
-	requests := []reconcile.Request{}
 	models := &v1alpha1.LocalModelNamespaceCacheList{}
 	if err := c.List(ctx, models); err != nil {
 		c.Log.Error(err, "list namespace models error when reconciling nodes")
 		return []reconcile.Request{}
 	}
 
+	// See nodeFunc: a cache still holding this node's record is reconciled even when the node
+	// matches none of its node groups, so a de-labelled node's record and Jobs are pruned too.
+	nodeRecord := modelsOfNodeRecord(ctx, c.Client, c.Log, node.Name)
+	requests := make([]reconcile.Request, 0, len(models.Items))
 	for _, model := range models.Items {
-		nodeGroup := &v1alpha1.LocalModelNodeGroup{}
-		nodeGroupNamespacedName := types.NamespacedName{Name: model.Spec.NodeGroups[0]}
-		if err := c.Get(ctx, nodeGroupNamespacedName, nodeGroup); err != nil {
-			c.Log.Info("get nodegroup failed", "name", model.Spec.NodeGroups[0])
+		// Shared-PVC caches have no node groups and ignore node events.
+		if model.Spec.SharedPVCMode() || len(model.Spec.NodeGroups) == 0 {
 			continue
 		}
-		matches, err := controllerutils.CheckNodeAffinity(&nodeGroup.Spec.PersistentVolumeSpec, *node)
-		if err != nil {
-			c.Log.Error(err, "checkNodeAffinity error", "node", node.Name)
+		key := types.NamespacedName{Name: model.Name, Namespace: model.Namespace}
+		if _, recorded := nodeRecord[key]; !recorded &&
+			!nodeMatchesAnyNodeGroup(ctx, c.Client, c.Log, model.Spec.NodeGroups, node) {
+			continue
 		}
-		if matches {
-			c.Log.Info("new node for namespace model", "name", model.Name, "namespace", model.Namespace)
+		c.Log.Info("new node for namespace model", "name", model.Name, "namespace", model.Namespace)
+		requests = append(requests, reconcile.Request{NamespacedName: key})
+	}
+	return requests
+}
+
+// Given a PVC, reconcile shared-PVC caches in the same namespace that reference it by name.
+// PVCs are watched via a map (never owned), so their creation, binding, expansion, and capacity
+// changes trigger reconciliation without the controller taking ownership of user-provided claims.
+func (c *LocalModelNamespaceCacheReconciler) pvcFuncNamespaceCache(ctx context.Context, obj client.Object) []reconcile.Request {
+	models := &v1alpha1.LocalModelNamespaceCacheList{}
+	if err := c.List(ctx, models, client.InNamespace(obj.GetNamespace())); err != nil {
+		c.Log.Error(err, "list namespace models error when reconciling PVCs")
+		return []reconcile.Request{}
+	}
+	requests := []reconcile.Request{}
+	for i := range models.Items {
+		model := &models.Items[i]
+		if model.Spec.SharedPVCMode() && *model.Spec.PVCRef == obj.GetName() {
 			requests = append(requests, reconcile.Request{
-				NamespacedName: types.NamespacedName{
-					Name:      model.Name,
-					Namespace: model.Namespace,
-				},
+				NamespacedName: types.NamespacedName{Name: model.Name, Namespace: model.Namespace},
 			})
 		}
+	}
+	return requests
+}
+
+// Given a deleted shared-PVC cache, reconcile caches that were contending for the same
+// destination so the next deterministic owner can start its import.
+func (c *LocalModelNamespaceCacheReconciler) deletedCacheFuncNamespaceCache(ctx context.Context, obj client.Object) []reconcile.Request {
+	deleted := obj.(*v1alpha1.LocalModelNamespaceCache)
+	if !deleted.Spec.SharedPVCMode() {
+		return nil
+	}
+
+	reader := c.APIReader
+	if reader == nil {
+		reader = c.Client
+	}
+	caches := &v1alpha1.LocalModelNamespaceCacheList{}
+	if err := reader.List(ctx, caches, client.InNamespace(deleted.Namespace)); err != nil {
+		c.Log.Error(err, "list namespace models error when reconciling deleted cache")
+		return nil
+	}
+
+	storageKey := v1alpha1.GetStorageKey(deleted.Spec.SourceModelUri)
+	requests := []reconcile.Request{}
+	for i := range caches.Items {
+		cache := &caches.Items[i]
+		if !cache.Spec.SharedPVCMode() || *cache.Spec.PVCRef != *deleted.Spec.PVCRef {
+			continue
+		}
+		if v1alpha1.GetStorageKey(cache.Spec.SourceModelUri) != storageKey {
+			continue
+		}
+		requests = append(requests, reconcile.Request{
+			NamespacedName: types.NamespacedName{Name: cache.Name, Namespace: cache.Namespace},
+		})
 	}
 	return requests
 }
@@ -254,6 +331,9 @@ func (c *LocalModelNamespaceCacheReconciler) localmodelNodeFuncNamespaceCache(ct
 }
 
 func (c *LocalModelNamespaceCacheReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if c.APIReader == nil {
+		c.APIReader = mgr.GetAPIReader()
+	}
 	isvcConfigMap, err := v1beta1.GetInferenceServiceConfigMap(context.Background(), c.Clientset)
 	if err != nil {
 		c.Log.Error(err, "unable to get configmap", "name", constants.InferenceServiceConfigMapName, "namespace", constants.KServeNamespace)
@@ -333,9 +413,18 @@ func (c *LocalModelNamespaceCacheReconciler) SetupWithManager(mgr ctrl.Manager) 
 		},
 	}
 
+	cacheDeletePredicates := predicate.Funcs{
+		CreateFunc:  func(event.CreateEvent) bool { return false },
+		UpdateFunc:  func(event.UpdateEvent) bool { return false },
+		DeleteFunc:  func(event.DeleteEvent) bool { return true },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+	}
+
 	controllerBuilder := ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha1.LocalModelNamespaceCache{}).
-		Owns(&corev1.PersistentVolumeClaim{})
+		Owns(&corev1.PersistentVolumeClaim{}, builder.OnlyMetadata).
+		// Shared-PVC import Jobs are owned by the cache, so their status changes trigger reconciliation.
+		Owns(&batchv1.Job{})
 
 	llmIsvcPredicates := predicate.Funcs{
 		UpdateFunc: func(e event.UpdateEvent) bool {
@@ -363,8 +452,17 @@ func (c *LocalModelNamespaceCacheReconciler) SetupWithManager(mgr ctrl.Manager) 
 		}
 	}
 
+	// nodeFuncNamespaceCache reads node groups on every Node event (once per
+	// cache, per node). Register the shared informer explicitly so those reads
+	// hit the cache instead of the API server under Node churn at scale.
+	if _, err := mgr.GetCache().GetInformer(context.Background(), &v1alpha1.LocalModelNodeGroup{}); err != nil {
+		return err
+	}
+
 	return controllerBuilder.
+		Watches(&v1alpha1.LocalModelNamespaceCache{}, handler.EnqueueRequestsFromMapFunc(c.deletedCacheFuncNamespaceCache), builder.WithPredicates(cacheDeletePredicates)).
 		Watches(&corev1.Node{}, handler.EnqueueRequestsFromMapFunc(c.nodeFuncNamespaceCache), builder.WithPredicates(nodePredicates)).
 		Watches(&v1alpha1.LocalModelNode{}, handler.EnqueueRequestsFromMapFunc(c.localmodelNodeFuncNamespaceCache), builder.WithPredicates(localModelNodePredicates)).
+		WatchesMetadata(&corev1.PersistentVolumeClaim{}, handler.EnqueueRequestsFromMapFunc(c.pvcFuncNamespaceCache)).
 		Complete(c)
 }

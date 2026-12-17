@@ -18,7 +18,9 @@ package reconcilers
 
 import (
 	"context"
+	"errors"
 	"maps"
+	"reflect"
 	"slices"
 
 	"github.com/go-logr/logr"
@@ -81,6 +83,7 @@ type LocalModelParams struct {
 	SourceModelUri     string
 	NodeGroups         []string
 	ServiceAccountName string
+	ImagePullSecrets   []corev1.LocalObjectReference
 	Storage            *v1alpha1.LocalModelStorageSpec
 	Finalizers         []string
 	FinalizerName      string
@@ -97,6 +100,7 @@ func ExtractLocalModelParams(localModelCache *v1alpha1.LocalModelCache, localMod
 			SourceModelUri:     localModelCache.Spec.SourceModelUri,
 			NodeGroups:         localModelCache.Spec.NodeGroups,
 			ServiceAccountName: localModelCache.Spec.ServiceAccountName,
+			ImagePullSecrets:   localModelCache.Spec.ImagePullSecrets,
 			Storage:            localModelCache.Spec.Storage,
 			Finalizers:         localModelCache.Finalizers,
 			FinalizerName:      FinalizerName,
@@ -110,6 +114,7 @@ func ExtractLocalModelParams(localModelCache *v1alpha1.LocalModelCache, localMod
 			SourceModelUri:     localModelNamespaceCache.Spec.SourceModelUri,
 			NodeGroups:         localModelNamespaceCache.Spec.NodeGroups,
 			ServiceAccountName: localModelNamespaceCache.Spec.ServiceAccountName,
+			ImagePullSecrets:   localModelNamespaceCache.Spec.ImagePullSecrets,
 			Storage:            localModelNamespaceCache.Spec.Storage,
 			Finalizers:         localModelNamespaceCache.Finalizers,
 			FinalizerName:      NamespaceCacheFinalizerName,
@@ -130,6 +135,7 @@ func CreateLocalModelInfo(localModelCache *v1alpha1.LocalModelCache, localModelN
 		Namespace:          params.Namespace,
 		NodeGroup:          nodeGroupName,
 		ServiceAccountName: params.ServiceAccountName,
+		ImagePullSecrets:   params.ImagePullSecrets,
 		Storage:            params.Storage,
 	}
 }
@@ -166,6 +172,13 @@ func GetNodesFromNodeGroup(ctx context.Context, nodeGroup *v1alpha1.LocalModelNo
 		}
 	}
 	return readyNodes, notReadyNodes, nil
+}
+
+// ImagePullSecretsEqual compares two imagePullSecrets slices by secret name order.
+func ImagePullSecretsEqual(a, b []corev1.LocalObjectReference) bool {
+	return slices.EqualFunc(a, b, func(x, y corev1.LocalObjectReference) bool {
+		return x.Name == y.Name
+	})
 }
 
 // StorageSpecEqual compares two LocalModelStorageSpec for equality
@@ -443,11 +456,99 @@ func CreatePVC(
 	return nil
 }
 
-// ReconcileForIsvcs reconciles PVs and PVCs for InferenceServices using this cached model
-// Only one of localModelCache or localModelNamespaceCache should be non-nil
-// For LocalModelCache: lists all ISVCs matching the model globally
-// For LocalModelNamespaceCache: lists ISVCs only in the same namespace
-// Also cleans up unused serving PVs/PVCs when ISVCs are removed
+type cacheConsumers struct {
+	isvcs   []v1beta1.InferenceService
+	llmSvcs []v1alpha2.LLMInferenceService
+}
+
+// collectCacheConsumers returns the current InferenceService and LLMInferenceService
+// consumers for a cache. MatchingFields deliberately uses the same indexes as the watches,
+// including LoRA-only LLMInferenceService references.
+func collectCacheConsumers(
+	ctx context.Context,
+	c client.Client,
+	log logr.Logger,
+	localModelCache *v1alpha1.LocalModelCache,
+	localModelNamespaceCache *v1alpha1.LocalModelNamespaceCache,
+	llmInferenceServiceEnabled bool,
+) (cacheConsumers, error) {
+	params := ExtractLocalModelParams(localModelCache, localModelNamespaceCache)
+	consumers := cacheConsumers{}
+
+	if params.IsNamespaceScoped {
+		isvcs := &v1beta1.InferenceServiceList{}
+		if err := c.List(ctx, isvcs,
+			client.InNamespace(params.Namespace),
+			client.MatchingFields{LocalModelNamespaceKey: params.Name}); err != nil {
+			log.Error(err, "List isvc error")
+			return cacheConsumers{}, err
+		}
+		consumers.isvcs = isvcs.Items
+	} else {
+		isvcs := &v1beta1.InferenceServiceList{}
+		if err := c.List(ctx, isvcs, client.MatchingFields{LocalModelKey: params.Name}); err != nil {
+			log.Error(err, "List isvc error")
+			return cacheConsumers{}, err
+		}
+		consumers.isvcs = isvcs.Items
+	}
+
+	if !llmInferenceServiceEnabled {
+		log.V(1).Info("LLMInferenceService CRD not installed; skipping LLMInferenceService consumer discovery", "name", params.Name, "namespace", params.Namespace)
+		return consumers, nil
+	}
+
+	llmSvcs := &v1alpha2.LLMInferenceServiceList{}
+	if params.IsNamespaceScoped {
+		if err := c.List(ctx, llmSvcs,
+			client.InNamespace(params.Namespace),
+			client.MatchingFields{LocalModelNamespaceKey: params.Name}); err != nil {
+			log.Error(err, "List llm inference service error")
+			return cacheConsumers{}, err
+		}
+	} else if err := c.List(ctx, llmSvcs, client.MatchingFields{LocalModelKey: params.Name}); err != nil {
+		log.Error(err, "List llm inference service error")
+		return cacheConsumers{}, err
+	}
+	consumers.llmSvcs = llmSvcs.Items
+	return consumers, nil
+}
+
+func setConsumerReferences(status *v1alpha1.LocalModelCacheStatus, consumers cacheConsumers) {
+	status.InferenceServices = nil
+	for i := range consumers.isvcs {
+		isvc := &consumers.isvcs[i]
+		status.InferenceServices = append(status.InferenceServices, v1alpha1.NamespacedName{
+			Name:      isvc.Name,
+			Namespace: isvc.Namespace,
+		})
+	}
+
+	status.LLMInferenceServices = nil
+	for i := range consumers.llmSvcs {
+		llmSvc := &consumers.llmSvcs[i]
+		status.LLMInferenceServices = append(status.LLMInferenceServices, v1alpha1.NamespacedName{
+			Name:      llmSvc.Name,
+			Namespace: llmSvc.Namespace,
+		})
+	}
+}
+
+func consumerNamespaces(status v1alpha1.LocalModelCacheStatus) map[string]bool {
+	namespaces := make(map[string]bool)
+	for _, isvc := range status.InferenceServices {
+		namespaces[isvc.Namespace] = true
+	}
+	for _, llmSvc := range status.LLMInferenceServices {
+		namespaces[llmSvc.Namespace] = true
+	}
+	return namespaces
+}
+
+// ReconcileForIsvcs reconciles PVs and PVCs for InferenceServices using this cached model.
+// Consumer discovery and status updates happen before this node-local-only fan-out.
+// Only one of localModelCache or localModelNamespaceCache should be non-nil.
+// Also cleans up unused serving PVs/PVCs when consumers are removed.
 func ReconcileForIsvcs(
 	ctx context.Context,
 	c client.Client,
@@ -458,30 +559,13 @@ func ReconcileForIsvcs(
 	localModelNamespaceCache *v1alpha1.LocalModelNamespaceCache,
 	localModelNodeGroups map[string]*v1alpha1.LocalModelNodeGroup,
 	defaultNodeGroup *v1alpha1.LocalModelNodeGroup,
-	llmInferenceServiceEnabled bool,
+	consumers cacheConsumers,
+	previousNamespaces map[string]bool,
 ) error {
 	params := ExtractLocalModelParams(localModelCache, localModelNamespaceCache)
 
-	isvcs := &v1beta1.InferenceServiceList{}
-
-	if params.IsNamespaceScoped {
-		if err := c.List(ctx, isvcs,
-			client.InNamespace(params.Namespace),
-			client.MatchingFields{LocalModelNamespaceKey: params.Name}); err != nil {
-			log.Error(err, "List isvc error")
-			return err
-		}
-	} else {
-		if err := c.List(ctx, isvcs, client.MatchingFields{LocalModelKey: params.Name}); err != nil {
-			log.Error(err, "List isvc error")
-			return err
-		}
-	}
-
-	isvcNames := []v1alpha1.NamespacedName{}
 	namespaceToNodeGroups := make(map[string]map[string]*v1alpha1.LocalModelNodeGroup)
-	for _, isvc := range isvcs.Items {
-		isvcNames = append(isvcNames, v1alpha1.NamespacedName{Name: isvc.Name, Namespace: isvc.Namespace})
+	for _, isvc := range consumers.isvcs {
 		if isvcNodeGroup, ok := isvc.Annotations[constants.NodeGroupAnnotationKey]; ok {
 			if nodeGroup, ok := localModelNodeGroups[isvcNodeGroup]; ok {
 				if _, ok := namespaceToNodeGroups[isvc.Namespace]; !ok {
@@ -500,77 +584,21 @@ func ReconcileForIsvcs(
 		}
 	}
 
-	llmSvcNames := []v1alpha1.NamespacedName{}
-	if llmInferenceServiceEnabled {
-		// List LLMInferenceServices using this cached model
-		llmSvcs := &v1alpha2.LLMInferenceServiceList{}
-		if params.IsNamespaceScoped {
-			if err := c.List(ctx, llmSvcs,
-				client.InNamespace(params.Namespace),
-				client.MatchingFields{LocalModelNamespaceKey: params.Name}); err != nil {
-				log.Error(err, "List llm inference service error")
-				return err
-			}
-		} else {
-			if err := c.List(ctx, llmSvcs, client.MatchingFields{LocalModelKey: params.Name}); err != nil {
-				log.Error(err, "List llm inference service error")
-				return err
-			}
-		}
-
-		for _, llmSvc := range llmSvcs.Items {
-			llmSvcNames = append(llmSvcNames, v1alpha1.NamespacedName{Name: llmSvc.Name, Namespace: llmSvc.Namespace})
-			if llmSvcNodeGroup, ok := llmSvc.Annotations[constants.NodeGroupAnnotationKey]; ok {
-				if nodeGroup, ok := localModelNodeGroups[llmSvcNodeGroup]; ok {
-					if _, ok := namespaceToNodeGroups[llmSvc.Namespace]; !ok {
-						namespaceToNodeGroups[llmSvc.Namespace] = map[string]*v1alpha1.LocalModelNodeGroup{}
-					}
-					namespaceToNodeGroups[llmSvc.Namespace][nodeGroup.Name] = nodeGroup
-				} else {
-					log.Info("Didn't find llmisvc node group in model cache node groups", "llmisvc name", llmSvc.Name, "llmisvc node group", llmSvcNodeGroup, "model cache node groups", slices.Collect(maps.Keys(localModelNodeGroups)))
+	for _, llmSvc := range consumers.llmSvcs {
+		if llmSvcNodeGroup, ok := llmSvc.Annotations[constants.NodeGroupAnnotationKey]; ok {
+			if nodeGroup, ok := localModelNodeGroups[llmSvcNodeGroup]; ok {
+				if _, ok := namespaceToNodeGroups[llmSvc.Namespace]; !ok {
+					namespaceToNodeGroups[llmSvc.Namespace] = map[string]*v1alpha1.LocalModelNodeGroup{}
 				}
-			} else if _, ok := namespaceToNodeGroups[llmSvc.Namespace]; !ok {
-				log.Info("LLMIsvc does not have node group annotation", "llmisvc name", llmSvc.Name, "nodegroup annotation", constants.NodeGroupAnnotationKey)
-				namespaceToNodeGroups[llmSvc.Namespace] = map[string]*v1alpha1.LocalModelNodeGroup{defaultNodeGroup.Name: defaultNodeGroup}
+				namespaceToNodeGroups[llmSvc.Namespace][nodeGroup.Name] = nodeGroup
 			} else {
-				namespaceToNodeGroups[llmSvc.Namespace][defaultNodeGroup.Name] = defaultNodeGroup
+				log.Info("Didn't find llmisvc node group in model cache node groups", "llmisvc name", llmSvc.Name, "llmisvc node group", llmSvcNodeGroup, "model cache node groups", slices.Collect(maps.Keys(localModelNodeGroups)))
 			}
-		}
-	} else {
-		log.V(1).Info("LLMInferenceService CRD not installed; skipping LLMInferenceService reconcile path", "name", params.Name, "namespace", params.Namespace)
-	}
-
-	// Get the previous list of namespaces from status to detect removed ISVCs/LLMIsvcs
-	var previousNamespaces map[string]bool
-	if localModelCache != nil {
-		previousNamespaces = make(map[string]bool)
-		for _, isvc := range localModelCache.Status.InferenceServices {
-			previousNamespaces[isvc.Namespace] = true
-		}
-		for _, llmSvc := range localModelCache.Status.LLMInferenceServices {
-			previousNamespaces[llmSvc.Namespace] = true
-		}
-	} else if localModelNamespaceCache != nil {
-		previousNamespaces = make(map[string]bool)
-		for _, isvc := range localModelNamespaceCache.Status.InferenceServices {
-			previousNamespaces[isvc.Namespace] = true
-		}
-		for _, llmSvc := range localModelNamespaceCache.Status.LLMInferenceServices {
-			previousNamespaces[llmSvc.Namespace] = true
-		}
-	}
-
-	if localModelCache != nil {
-		localModelCache.Status.InferenceServices = isvcNames
-		localModelCache.Status.LLMInferenceServices = llmSvcNames
-		if err := c.Status().Update(ctx, localModelCache); err != nil {
-			log.Error(err, "cannot update status", "name", params.Name)
-		}
-	} else if localModelNamespaceCache != nil {
-		localModelNamespaceCache.Status.InferenceServices = isvcNames
-		localModelNamespaceCache.Status.LLMInferenceServices = llmSvcNames
-		if err := c.Status().Update(ctx, localModelNamespaceCache); err != nil {
-			log.Error(err, "cannot update status", "name", params.Name)
+		} else if _, ok := namespaceToNodeGroups[llmSvc.Namespace]; !ok {
+			log.Info("LLMIsvc does not have node group annotation", "llmisvc name", llmSvc.Name, "nodegroup annotation", constants.NodeGroupAnnotationKey)
+			namespaceToNodeGroups[llmSvc.Namespace] = map[string]*v1alpha1.LocalModelNodeGroup{defaultNodeGroup.Name: defaultNodeGroup}
+		} else {
+			namespaceToNodeGroups[llmSvc.Namespace][defaultNodeGroup.Name] = defaultNodeGroup
 		}
 	}
 
@@ -651,6 +679,7 @@ func UpdateLocalModelNode(
 			needsUpdate := modelInfo.SourceModelUri != params.SourceModelUri ||
 				modelInfo.ServiceAccountName != params.ServiceAccountName ||
 				modelInfo.NodeGroup != nodeGroupName ||
+				!ImagePullSecretsEqual(modelInfo.ImagePullSecrets, params.ImagePullSecrets) ||
 				!StorageSpecEqual(modelInfo.Storage, params.Storage)
 			if !needsUpdate {
 				return nil
@@ -673,6 +702,77 @@ func UpdateLocalModelNode(
 	return nil
 }
 
+// DeleteLocalModelNodesOfDeletedNodes removes the LocalModelNode of every Kubernetes node that no
+// longer exists. Nothing else reacts to node deletion, so the node's download Jobs stay pinned to
+// the hostname of the node that is gone and their pods never leave Pending. The Jobs and their pods
+// are owned by the LocalModelNode and are deleted with it.
+func DeleteLocalModelNodesOfDeletedNodes(ctx context.Context, c client.Client, log logr.Logger) error {
+	// Read the LocalModelNodes first. A node that appears while this runs gets a LocalModelNode from
+	// another reconcile, and it must not appear in the node snapshot taken after this read.
+	localModelNodes := &v1alpha1.LocalModelNodeList{}
+	if err := c.List(ctx, localModelNodes); err != nil {
+		return err
+	}
+
+	nodes := &corev1.NodeList{}
+	if err := c.List(ctx, nodes); err != nil {
+		return err
+	}
+	existingNodes := make(map[string]struct{}, len(nodes.Items))
+	for _, node := range nodes.Items {
+		existingNodes[node.Name] = struct{}{}
+	}
+	for _, localModelNode := range localModelNodes.Items {
+		if _, ok := existingNodes[localModelNode.Name]; ok {
+			continue
+		}
+		log.Info("deleting localmodelnode of deleted node", "node", localModelNode.Name)
+		if err := c.Delete(ctx, &localModelNode); err != nil && !apierr.IsNotFound(err) {
+			return err
+		}
+	}
+	return nil
+}
+
+// nodeMatchesAnyNodeGroup reports whether the node belongs to any of the named node groups. A group
+// that cannot be read counts as no match; the next node event retries it.
+func nodeMatchesAnyNodeGroup(ctx context.Context, c client.Client, log logr.Logger, nodeGroupNames []string, node *corev1.Node) bool {
+	for _, nodeGroupName := range nodeGroupNames {
+		nodeGroup := &v1alpha1.LocalModelNodeGroup{}
+		if err := c.Get(ctx, types.NamespacedName{Name: nodeGroupName}, nodeGroup); err != nil {
+			log.Info("get nodegroup failed", "name", nodeGroupName)
+			continue
+		}
+		matches, err := controllerutils.CheckNodeAffinity(&nodeGroup.Spec.PersistentVolumeSpec, *node)
+		if err != nil {
+			log.Error(err, "checkNodeAffinity error", "node", node.Name)
+		}
+		if matches {
+			return true
+		}
+	}
+	return false
+}
+
+// modelsOfNodeRecord returns the caches referenced by the LocalModelNode of the named node. A node
+// can lose the labels that put it in a node group before it is deleted, and then no configured group
+// matches it any more; the record is the only remaining link to the caches whose cleanup has to
+// prune it and the download Jobs it owns.
+func modelsOfNodeRecord(ctx context.Context, c client.Client, log logr.Logger, nodeName string) map[types.NamespacedName]struct{} {
+	localModelNode := &v1alpha1.LocalModelNode{}
+	if err := c.Get(ctx, types.NamespacedName{Name: nodeName}, localModelNode); err != nil {
+		if !apierr.IsNotFound(err) {
+			log.Error(err, "get localmodelnode of node failed", "node", nodeName)
+		}
+		return nil
+	}
+	models := make(map[types.NamespacedName]struct{}, len(localModelNode.Spec.LocalModels))
+	for _, modelInfo := range localModelNode.Spec.LocalModels {
+		models[types.NamespacedName{Name: modelInfo.ModelName, Namespace: modelInfo.Namespace}] = struct{}{}
+	}
+	return models
+}
+
 // ReconcileLocalModelNode creates/updates LocalModelNode for each node in the node groups
 // Only one of localModelCache or localModelNamespaceCache should be non-nil
 func ReconcileLocalModelNode(
@@ -682,6 +782,7 @@ func ReconcileLocalModelNode(
 	localModelCache *v1alpha1.LocalModelCache,
 	localModelNamespaceCache *v1alpha1.LocalModelNamespaceCache,
 	nodeGroups map[string]*v1alpha1.LocalModelNodeGroup,
+	consumers cacheConsumers,
 ) error {
 	params := ExtractLocalModelParams(localModelCache, localModelNamespaceCache)
 
@@ -697,7 +798,50 @@ func ReconcileLocalModelNode(
 		}
 		nodeStatus = localModelNamespaceCache.Status.NodeStatus
 	}
+	var status *v1alpha1.LocalModelCacheStatus
+	if localModelCache != nil {
+		status = &localModelCache.Status
+	} else if localModelNamespaceCache != nil {
+		status = &localModelNamespaceCache.Status
+	}
 
+	// Record consumers before the node fan-out so that a transient node-group error or an
+	// empty node-group set never leaves the consumer list stale. ValidateDelete relies on
+	// Status.InferenceServices/LLMInferenceServices to block deletion of an in-use cache.
+	statusBefore := status.DeepCopy()
+	setConsumerReferences(status, consumers)
+
+	reconcileErr := reconcileNodeGroupStatus(ctx, c, log, localModelCache, localModelNamespaceCache, nodeGroups, nodeStatus, status)
+
+	if !reflect.DeepEqual(statusBefore, status) {
+		if localModelCache != nil {
+			if err := c.Status().Update(ctx, localModelCache); err != nil {
+				log.Error(err, "cannot update model status from node", "name", params.Name)
+			}
+		} else if localModelNamespaceCache != nil {
+			if err := c.Status().Update(ctx, localModelNamespaceCache); err != nil {
+				log.Error(err, "cannot update model status from node", "name", params.Name, "namespace", params.Namespace)
+			}
+		}
+	}
+	// Runs after the status write so a node list error cannot also drop the consumer references.
+	return errors.Join(reconcileErr, DeleteLocalModelNodesOfDeletedNodes(ctx, c, log))
+}
+
+// reconcileNodeGroupStatus fans the model out to the LocalModelNode of every ready node in the
+// node groups and folds the per-node download state into nodeStatus and status.ModelCopies.
+// It mutates status in place and never writes it; the caller persists the result once, even
+// when this returns an error, so partial progress and consumer references are not lost.
+func reconcileNodeGroupStatus(
+	ctx context.Context,
+	c client.Client,
+	log logr.Logger,
+	localModelCache *v1alpha1.LocalModelCache,
+	localModelNamespaceCache *v1alpha1.LocalModelNamespaceCache,
+	nodeGroups map[string]*v1alpha1.LocalModelNodeGroup,
+	nodeStatus map[string]v1alpha1.NodeStatus,
+	status *v1alpha1.LocalModelCacheStatus,
+) error {
 	for nodeGroupName, nodeGroup := range nodeGroups {
 		modelInfo := CreateLocalModelInfo(localModelCache, localModelNamespaceCache, nodeGroupName)
 		statusKey := modelInfo.GetStatusKey()
@@ -757,18 +901,7 @@ func ReconcileLocalModelNode(
 			}
 		}
 
-		modelCopies := &v1alpha1.ModelCopies{Total: len(nodeStatus), Available: successfulNodes, Failed: failedNodes}
-		if localModelCache != nil {
-			localModelCache.Status.ModelCopies = modelCopies
-			if err := c.Status().Update(ctx, localModelCache); err != nil {
-				log.Error(err, "cannot update model status from node", "name", params.Name)
-			}
-		} else if localModelNamespaceCache != nil {
-			localModelNamespaceCache.Status.ModelCopies = modelCopies
-			if err := c.Status().Update(ctx, localModelNamespaceCache); err != nil {
-				log.Error(err, "cannot update model status from node", "name", params.Name, "namespace", params.Namespace)
-			}
-		}
+		status.ModelCopies = &v1alpha1.ModelCopies{Total: len(nodeStatus), Available: successfulNodes, Failed: failedNodes}
 	}
 	return nil
 }

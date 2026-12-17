@@ -58,13 +58,14 @@ func (src *LLMInferenceService) ConvertTo(dstRaw conversion.Hub) error {
 	dst.Status = v1alpha2.LLMInferenceServiceStatus{
 		URL:     src.Status.URL,
 		Status:  src.Status.Status,
-		Address: src.Status.Address,
+		Address: src.Status.Address, //nolint:staticcheck // SA1019: conversion keeps the deprecated field round-tripping
 	}
 	for _, addr := range src.Status.Addresses {
 		dst.Status.Addresses = append(dst.Status.Addresses, v1alpha2.SourcedAddress{
 			Addressable: addr,
 		})
 	}
+	dst.Status.Router = convertRouterStatusToV1Alpha2(src.Status.Router)
 
 	return nil
 }
@@ -82,8 +83,7 @@ func (dst *LLMInferenceService) ConvertFrom(srcRaw conversion.Hub) error {
 	// Restore criticality values from annotations
 	restoreCriticalityFromAnnotations(&dst.ObjectMeta, &dst.Spec.Model)
 
-	// Status conversion - Origin is lost on this path (v1alpha1 doesn't have it),
-	// but status is controller-produced and gets re-populated on next reconcile.
+	// Status fields that v1alpha1 does not declare are lost until the next successful reconcile.
 	dst.Status = LLMInferenceServiceStatus{
 		URL:    src.Status.URL,
 		Status: src.Status.Status,
@@ -92,6 +92,7 @@ func (dst *LLMInferenceService) ConvertFrom(srcRaw conversion.Hub) error {
 	for _, sa := range src.Status.Addresses {
 		dst.Status.Addresses = append(dst.Status.Addresses, sa.Addressable)
 	}
+	dst.Status.Router = convertRouterStatusFromV1Alpha2(src.Status.Router)
 
 	return nil
 }
@@ -142,6 +143,7 @@ func (dst *LLMInferenceServiceConfig) ConvertFrom(srcRaw conversion.Hub) error {
 func convertSpecToV1Alpha2(src *LLMInferenceServiceSpec) v1alpha2.LLMInferenceServiceSpec {
 	dst := v1alpha2.LLMInferenceServiceSpec{
 		Model:    convertModelSpecToV1Alpha2(&src.Model),
+		Runtime:  src.Runtime,
 		BaseRefs: src.BaseRefs,
 	}
 
@@ -182,6 +184,7 @@ func convertSpecToV1Alpha2(src *LLMInferenceServiceSpec) v1alpha2.LLMInferenceSe
 func convertSpecFromV1Alpha2(src *v1alpha2.LLMInferenceServiceSpec) LLMInferenceServiceSpec {
 	dst := LLMInferenceServiceSpec{
 		Model:    convertModelSpecFromV1Alpha2(&src.Model),
+		Runtime:  src.Runtime,
 		BaseRefs: src.BaseRefs,
 	}
 
@@ -340,6 +343,13 @@ func convertModelSpecToV1Alpha2(src *LLMModelSpec) v1alpha2.LLMModelSpec {
 		dst.LoRA = convertLoRASpecToV1Alpha2(src.LoRA)
 	}
 
+	if src.Confidential != nil {
+		dst.Confidential = &v1alpha2.ConfidentialSpec{
+			Enabled:    src.Confidential.Enabled,
+			ResourceId: src.Confidential.ResourceId,
+		}
+	}
+
 	return dst
 }
 
@@ -352,6 +362,13 @@ func convertModelSpecFromV1Alpha2(src *v1alpha2.LLMModelSpec) LLMModelSpec {
 
 	if src.LoRA != nil {
 		dst.LoRA = convertLoRASpecFromV1Alpha2(src.LoRA)
+	}
+
+	if src.Confidential != nil {
+		dst.Confidential = &ConfidentialSpec{
+			Enabled:    src.Confidential.Enabled,
+			ResourceId: src.Confidential.ResourceId,
+		}
 	}
 
 	return dst
@@ -415,6 +432,10 @@ func convertWorkloadSpecToV1Alpha2(src *WorkloadSpec) v1alpha2.WorkloadSpec {
 		dst.Scaling = convertScalingSpecToV1Alpha2(src.Scaling)
 	}
 
+	if src.KVCacheOffloading != nil {
+		dst.KVCacheOffloading = convertKVCacheOffloadingToV1Alpha2(src.KVCacheOffloading)
+	}
+
 	if src.RolloutStrategy != nil {
 		dst.RolloutStrategy = &v1alpha2.RolloutStrategy{
 			MaxUnavailable: src.RolloutStrategy.MaxUnavailable,
@@ -449,6 +470,10 @@ func convertWorkloadSpecFromV1Alpha2(src *v1alpha2.WorkloadSpec) WorkloadSpec {
 		dst.Scaling = convertScalingSpecFromV1Alpha2(src.Scaling)
 	}
 
+	if src.KVCacheOffloading != nil {
+		dst.KVCacheOffloading = convertKVCacheOffloadingFromV1Alpha2(src.KVCacheOffloading)
+	}
+
 	if src.RolloutStrategy != nil {
 		dst.RolloutStrategy = &RolloutStrategy{
 			MaxUnavailable: src.RolloutStrategy.MaxUnavailable,
@@ -456,6 +481,76 @@ func convertWorkloadSpecFromV1Alpha2(src *v1alpha2.WorkloadSpec) WorkloadSpec {
 		}
 	}
 
+	return dst
+}
+
+func convertKVCacheOffloadingToV1Alpha2(src *KVCacheOffloadingSpec) *v1alpha2.KVCacheOffloadingSpec {
+	dst := &v1alpha2.KVCacheOffloadingSpec{
+		CPU:            src.CPU,
+		EvictionPolicy: src.EvictionPolicy,
+	}
+	for _, s := range src.Secondary {
+		dst.Secondary = append(dst.Secondary, convertSecondaryTierToV1Alpha2(&s))
+	}
+	return dst
+}
+
+func convertKVCacheOffloadingFromV1Alpha2(src *v1alpha2.KVCacheOffloadingSpec) *KVCacheOffloadingSpec {
+	dst := &KVCacheOffloadingSpec{
+		CPU:            src.CPU,
+		EvictionPolicy: src.EvictionPolicy,
+	}
+	for _, s := range src.Secondary {
+		dst.Secondary = append(dst.Secondary, convertSecondaryTierFromV1Alpha2(&s))
+	}
+	return dst
+}
+
+func convertSecondaryTierToV1Alpha2(src *SecondaryTierSpec) v1alpha2.SecondaryTierSpec {
+	dst := v1alpha2.SecondaryTierSpec{}
+	if src.FileSystem != nil {
+		dst.FileSystem = &v1alpha2.FileSystemTierSpec{}
+		if src.FileSystem.EmptyDir != nil {
+			dst.FileSystem.EmptyDir = &v1alpha2.EmptyDirTierSpec{
+				Size: src.FileSystem.EmptyDir.Size,
+			}
+		}
+		if src.FileSystem.PVC != nil {
+			dst.FileSystem.PVC = &v1alpha2.PVCTierSpec{
+				Spec: src.FileSystem.PVC.Spec,
+			}
+			if src.FileSystem.PVC.Ref != nil {
+				dst.FileSystem.PVC.Ref = &v1alpha2.PVCRefTierSpec{
+					Name: src.FileSystem.PVC.Ref.Name,
+					Path: src.FileSystem.PVC.Ref.Path,
+				}
+			}
+		}
+	}
+	return dst
+}
+
+func convertSecondaryTierFromV1Alpha2(src *v1alpha2.SecondaryTierSpec) SecondaryTierSpec {
+	dst := SecondaryTierSpec{}
+	if src.FileSystem != nil {
+		dst.FileSystem = &FileSystemTierSpec{}
+		if src.FileSystem.EmptyDir != nil {
+			dst.FileSystem.EmptyDir = &EmptyDirTierSpec{
+				Size: src.FileSystem.EmptyDir.Size,
+			}
+		}
+		if src.FileSystem.PVC != nil {
+			dst.FileSystem.PVC = &PVCTierSpec{
+				Spec: src.FileSystem.PVC.Spec,
+			}
+			if src.FileSystem.PVC.Ref != nil {
+				dst.FileSystem.PVC.Ref = &PVCRefTierSpec{
+					Name: src.FileSystem.PVC.Ref.Name,
+					Path: src.FileSystem.PVC.Ref.Path,
+				}
+			}
+		}
+	}
 	return dst
 }
 
@@ -639,6 +734,44 @@ func convertInferencePoolSpecFromV1(src *igwapiv1.InferencePoolSpec) *igwapiv1al
 	}
 
 	return &dstPool.Spec
+}
+
+func convertRouterStatusToV1Alpha2(src *RouterStatus) *v1alpha2.RouterStatus {
+	if src == nil {
+		return nil
+	}
+
+	dst := &v1alpha2.RouterStatus{}
+	for _, gw := range src.Gateways {
+		dst.Gateways = append(dst.Gateways, v1alpha2.ObservedGateway(gw))
+	}
+	if src.Scheduler != nil {
+		dst.Scheduler = &v1alpha2.ObservedSchedulerStatus{
+			InferencePool: src.Scheduler.InferencePool,
+			Service:       src.Scheduler.Service,
+		}
+	}
+
+	return dst
+}
+
+func convertRouterStatusFromV1Alpha2(src *v1alpha2.RouterStatus) *RouterStatus {
+	if src == nil {
+		return nil
+	}
+
+	dst := &RouterStatus{}
+	for _, gw := range src.Gateways {
+		dst.Gateways = append(dst.Gateways, ObservedGateway(gw))
+	}
+	if src.Scheduler != nil {
+		dst.Scheduler = &ObservedSchedulerStatus{
+			InferencePool: src.Scheduler.InferencePool,
+			Service:       src.Scheduler.Service,
+		}
+	}
+
+	return dst
 }
 
 // saveCriticalityToAnnotations stores criticality values in annotations to prevent data loss

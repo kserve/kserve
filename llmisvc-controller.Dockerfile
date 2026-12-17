@@ -1,22 +1,25 @@
 # Build the manager binary
-FROM golang:1.25 AS deps
+FROM golang:1.27.4 AS deps
 
 WORKDIR /go/src/github.com/kserve/kserve
 COPY go.mod  go.mod
 COPY go.sum  go.sum
 RUN --mount=type=cache,target=/go/pkg/mod \
-    go mod download
+    # Retry once: the module proxy resets streams mid-download, and go sets no timeout of its own.
+    timeout -v 300 go mod download || timeout -v 300 go mod download
 
 # ---- Build stage (parallel with license on BuildKit) ----
 FROM deps AS builder
 
 ARG CMD=llmisvc
 ARG GOTAGS=""
+# go build runs up to GOMAXPROCS compiles at once; lower it on memory-limited builders.
+ARG GOMAXPROCS
 COPY cmd/${CMD}/ cmd/${CMD}/
 COPY pkg/    pkg/
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 GOOS=linux GOFLAGS=-mod=readonly go build -a -tags "${GOTAGS}" -o manager ./cmd/${CMD}
+    CGO_ENABLED=0 GOOS=linux GOFLAGS=-mod=readonly go build -tags "${GOTAGS}" -o manager ./cmd/${CMD}
 
 # ---- License stage (parallel with build on BuildKit) ----
 FROM deps AS license
