@@ -64,7 +64,7 @@ func NewHPAReconciler(client client.Client,
 
 // resolveMemoryTargetType picks the target type to render for a memory resource metric.
 // target.type is optional in the CRD, so infer it when exactly one target value says which
-// type was meant. Anything else stays unresolved and renders as it did before.
+// type was meant. Anything else stays unresolved.
 func resolveMemoryTargetType(target v1beta1.MetricTarget) v1beta1.MetricTargetType {
 	if target.Type != "" {
 		return target.Type
