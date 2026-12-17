@@ -30,9 +30,6 @@ type InferenceServiceSpec struct {
 	// that admit an InferenceService against a quota. Suspension is all-or-nothing: a single
 	// value covers every workload the service manages, including the transformer, explainer
 	// and any canaries.
-	//
-	// Note: this field is not yet honored by the KServe controller; the reconciliation behavior
-	// lands in a follow-up change.
 	// +optional
 	Suspend *bool `json:"suspend,omitempty"`
 	// Tracing configures distributed tracing across InferenceService components.

@@ -161,7 +161,7 @@ class V1beta1InferenceServiceSpec(object):
     def suspend(self):
         """Gets the suspend of this V1beta1InferenceServiceSpec.  # noqa: E501
 
-        Suspend controls whether KServe creates serving workloads for this InferenceService. When true, the controller does not create child workloads and removes any that already exist. When false or unset, the InferenceService reconciles normally.  This field is the suspension point used by external queueing systems (for example Kueue) that admit an InferenceService against a quota. Suspension is all-or-nothing: a single value covers every workload the service manages, including the transformer, explainer and any canaries.  Note: this field is not yet honored by the KServe controller; the reconciliation behavior lands in a follow-up change.  # noqa: E501
+        Suspend controls whether KServe creates serving workloads for this InferenceService. When true, the controller does not create child workloads and removes any that already exist. When false or unset, the InferenceService reconciles normally.  This field is the suspension point used by external queueing systems (for example Kueue) that admit an InferenceService against a quota. Suspension is all-or-nothing: a single value covers every workload the service manages, including the transformer, explainer and any canaries.  # noqa: E501
 
         :return: The suspend of this V1beta1InferenceServiceSpec.  # noqa: E501
         :rtype: bool
@@ -172,7 +172,7 @@ class V1beta1InferenceServiceSpec(object):
     def suspend(self, suspend):
         """Sets the suspend of this V1beta1InferenceServiceSpec.
 
-        Suspend controls whether KServe creates serving workloads for this InferenceService. When true, the controller does not create child workloads and removes any that already exist. When false or unset, the InferenceService reconciles normally.  This field is the suspension point used by external queueing systems (for example Kueue) that admit an InferenceService against a quota. Suspension is all-or-nothing: a single value covers every workload the service manages, including the transformer, explainer and any canaries.  Note: this field is not yet honored by the KServe controller; the reconciliation behavior lands in a follow-up change.  # noqa: E501
+        Suspend controls whether KServe creates serving workloads for this InferenceService. When true, the controller does not create child workloads and removes any that already exist. When false or unset, the InferenceService reconciles normally.  This field is the suspension point used by external queueing systems (for example Kueue) that admit an InferenceService against a quota. Suspension is all-or-nothing: a single value covers every workload the service manages, including the transformer, explainer and any canaries.  # noqa: E501
 
         :param suspend: The suspend of this V1beta1InferenceServiceSpec.  # noqa: E501
         :type: bool

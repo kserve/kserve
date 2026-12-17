@@ -8095,7 +8095,7 @@ func schema_pkg_apis_serving_v1beta1_InferenceServiceSpec(ref common.ReferenceCa
 				Properties: map[string]spec.Schema{
 					"suspend": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Suspend controls whether KServe creates serving workloads for this InferenceService. When true, the controller does not create child workloads and removes any that already exist. When false or unset, the InferenceService reconciles normally.\n\nThis field is the suspension point used by external queueing systems (for example Kueue) that admit an InferenceService against a quota. Suspension is all-or-nothing: a single value covers every workload the service manages, including the transformer, explainer and any canaries.\n\nNote: this field is not yet honored by the KServe controller; the reconciliation behavior lands in a follow-up change.",
+							Description: "Suspend controls whether KServe creates serving workloads for this InferenceService. When true, the controller does not create child workloads and removes any that already exist. When false or unset, the InferenceService reconciles normally.\n\nThis field is the suspension point used by external queueing systems (for example Kueue) that admit an InferenceService against a quota. Suspension is all-or-nothing: a single value covers every workload the service manages, including the transformer, explainer and any canaries.",
 							Type:        []string{"boolean"},
 							Format:      "",
 						},
