@@ -134,6 +134,11 @@ func (r *LLMISVCReconciler) attachModelArtifacts(ctx context.Context, serviceAcc
 		loraPairs = collectLoRADownloadPairs(resolvedLoRAAdapters)
 	}
 
+	attachDownloads := func(pairs []storageDownloadPair) error {
+		return r.attachMultiStorageDownloads(ctx, serviceAccount, llmSvc, curr, podSpec,
+			config.StorageConfig, config.CredentialConfig, containerName, pairs, hasOCIAdapter(resolvedLoRAAdapters))
+	}
+
 	// Handle model artifact downloads based on URI scheme
 	switch schema + "://" {
 	case constants.PvcURIPrefix:
@@ -141,7 +146,7 @@ func (r *LLMISVCReconciler) attachModelArtifacts(ctx context.Context, serviceAcc
 			return err
 		}
 		if len(loraPairs) > 0 {
-			if err := r.attachMultiStorageDownloads(ctx, serviceAccount, llmSvc, curr, podSpec, config.StorageConfig, config.CredentialConfig, containerName, loraPairs); err != nil {
+			if err := attachDownloads(loraPairs); err != nil {
 				return err
 			}
 		} else {
@@ -154,7 +159,7 @@ func (r *LLMISVCReconciler) attachModelArtifacts(ctx context.Context, serviceAcc
 			return err
 		}
 		if len(loraPairs) > 0 {
-			if err := r.attachMultiStorageDownloads(ctx, serviceAccount, llmSvc, curr, podSpec, config.StorageConfig, config.CredentialConfig, containerName, loraPairs); err != nil {
+			if err := attachDownloads(loraPairs); err != nil {
 				return err
 			}
 		}
@@ -175,7 +180,7 @@ func (r *LLMISVCReconciler) attachModelArtifacts(ctx context.Context, serviceAcc
 			}
 		}
 		if len(loraPairs) > 0 {
-			if err := r.attachMultiStorageDownloads(ctx, serviceAccount, llmSvc, curr, podSpec, config.StorageConfig, config.CredentialConfig, containerName, loraPairs); err != nil {
+			if err := attachDownloads(loraPairs); err != nil {
 				return err
 			}
 		} else {
@@ -186,7 +191,7 @@ func (r *LLMISVCReconciler) attachModelArtifacts(ctx context.Context, serviceAcc
 		nativeHF := nativeModelExpress && strings.HasPrefix(modelUri, constants.HfURIPrefix)
 		switch {
 		case nativeHF && len(loraPairs) > 0:
-			if err := r.attachMultiStorageDownloads(ctx, serviceAccount, llmSvc, curr, podSpec, config.StorageConfig, config.CredentialConfig, containerName, loraPairs); err != nil {
+			if err := attachDownloads(loraPairs); err != nil {
 				return err
 			}
 		case nativeHF:
@@ -197,7 +202,7 @@ func (r *LLMISVCReconciler) attachModelArtifacts(ctx context.Context, serviceAcc
 			}
 		default:
 			pairs := append([]storageDownloadPair{{uri: modelUri, path: constants.DefaultModelLocalMountPath}}, loraPairs...)
-			if err := r.attachMultiStorageDownloads(ctx, serviceAccount, llmSvc, curr, podSpec, config.StorageConfig, config.CredentialConfig, containerName, pairs); err != nil {
+			if err := attachDownloads(pairs); err != nil {
 				return err
 			}
 		}
@@ -214,7 +219,7 @@ func (r *LLMISVCReconciler) attachModelArtifacts(ctx context.Context, serviceAcc
 			}
 		} else {
 			pairs := append([]storageDownloadPair{{uri: modelUri, path: constants.DefaultModelLocalMountPath}}, loraPairs...)
-			if err := r.attachMultiStorageDownloads(ctx, serviceAccount, llmSvc, curr, podSpec, config.StorageConfig, config.CredentialConfig, containerName, pairs); err != nil {
+			if err := attachDownloads(pairs); err != nil {
 				return err
 			}
 		}
@@ -491,9 +496,8 @@ func (r *LLMISVCReconciler) attachStorageInitializer(llmSvc *v1alpha2.LLMInferen
 	return nil
 }
 
-// attachMultiStorageDownloads adds one storage-initializer init container with multiple
-// src_uri dest_path pairs (see storage-initializer entrypoint) and mounts the shared
-// emptyDir at the common parent of all destination paths.
+// attachMultiStorageDownloads stages all downloads in one init container.
+// With separateMounts the serving container sees only the individual destinations.
 func (r *LLMISVCReconciler) attachMultiStorageDownloads(
 	ctx context.Context,
 	serviceAccount *corev1.ServiceAccount,
@@ -504,6 +508,7 @@ func (r *LLMISVCReconciler) attachMultiStorageDownloads(
 	credentialConfig *credentials.CredentialConfig,
 	containerName string,
 	pairs []storageDownloadPair,
+	separateMounts bool,
 ) error {
 	if len(pairs) == 0 {
 		return nil
@@ -548,20 +553,33 @@ func (r *LLMISVCReconciler) attachMultiStorageDownloads(
 	podSpec.InitContainers = append(podSpec.InitContainers, *initC)
 	iname := initC.Name
 
-	if err := utils.AddModelMount(utils.StorageMountParams{
+	volumeName := constants.StorageInitializerVolumeName
+	if separateMounts && utils.GetContainerWithName(podSpec, constants.ModelcarContainerName) != nil {
+		// The modelcar already uses the default volume for its symlink.
+		volumeName += "-lora"
+	}
+	mount := utils.StorageMountParams{
 		MountPath:           parent,
-		VolumeName:          constants.StorageInitializerVolumeName,
-		ReadOnly:            false,
+		VolumeName:          volumeName,
 		DefaultVolumeSource: storageConfig.ModelVolumeSource,
-	}, iname, podSpec); err != nil {
+	}
+	if err := utils.AddModelMount(mount, iname, podSpec); err != nil {
 		return err
 	}
-	if err := utils.AddModelMount(utils.StorageMountParams{
-		MountPath:           parent,
-		VolumeName:          constants.StorageInitializerVolumeName,
-		ReadOnly:            true,
-		DefaultVolumeSource: storageConfig.ModelVolumeSource,
-	}, containerName, podSpec); err != nil {
+
+	// A read-only parent would hide the mount points for sibling ImageVolumes
+	// on a fresh staging volume. Expose only the directories the initializer wrote.
+	mount.ReadOnly = true
+	if separateMounts && len(paths) > 1 {
+		mount.MountsPerPath = true
+		for _, path := range paths {
+			mount.MountPath = path
+			mount.SubPath = strings.TrimPrefix(path, parent+"/")
+			if err := utils.AddModelMount(mount, containerName, podSpec); err != nil {
+				return err
+			}
+		}
+	} else if err := utils.AddModelMount(mount, containerName, podSpec); err != nil {
 		return err
 	}
 

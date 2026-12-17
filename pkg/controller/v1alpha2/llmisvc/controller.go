@@ -1059,15 +1059,24 @@ func warnIfImageVolumeUnsupported(ctx context.Context, sv serverVersioner, llmSv
 	mgr := llmSvc.GetConditionSet().Manage(llmSvc.GetStatus())
 
 	nativeMode := config.StorageConfig != nil && kserveTypes.ResolveOciModelMode(config.StorageConfig) == kserveTypes.OciModelModeNative
-	hasOCIAdapter := slices.ContainsFunc(config.ResolvedLoRAAdapters, func(adapter resolvedLoRAAdapter) bool {
-		return adapter.scheme == constants.OciURIPrefix
-	})
-	if !nativeMode && !hasOCIAdapter {
+	ociAdapters := hasOCIAdapter(config.ResolvedLoRAAdapters)
+	if !nativeMode && !ociAdapters {
 		_ = mgr.ClearCondition(ociImageVolumeCompatible)
 		return
 	}
 
 	result := utils.CheckImageVolumeCompatibility(ctx, sv)
+
+	if ociAdapters && (result.Status == utils.ImageVolumeUnsupported || result.Status == utils.ImageVolumeSubPathUnsupported) {
+		reason := "ImageVolumeUnsupported"
+		if result.Status == utils.ImageVolumeSubPathUnsupported {
+			reason = "ImageVolumeSubPathUnsupported"
+		}
+		mgr.MarkFalse(ociImageVolumeCompatible, reason,
+			"Cluster K8s %s.%s cannot mount OCI LoRA adapters. Use a cluster and runtime with ImageVolume subPath support or a non-OCI adapter source.",
+			result.Major, result.Minor)
+		return
+	}
 
 	switch result.Status {
 	case utils.ImageVolumeUnsupported:

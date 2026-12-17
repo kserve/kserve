@@ -19,6 +19,7 @@ package llminferenceservice
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -698,4 +699,24 @@ func TestSetLocalModelLabel_ModelExpress(t *testing.T) {
 
 		assert.Equal(t, "base-cache", llmSvc.Labels[constants.LocalModelLabel])
 	})
+}
+
+func TestSetLocalModelLabelSkipsOCIAdapters(t *testing.T) {
+	for _, scheme := range []string{constants.OciURIPrefix, constants.OciNativeURIPrefix} {
+		t.Run(scheme, func(t *testing.T) {
+			uri := scheme + "registry.example.com/finance@sha256:" + strings.Repeat("a", 64)
+			remote := newLoRAAdapter("hf://org/adapter")
+			remote.Name = ptr.To("download")
+			svc := newLLMSvcWithLoRA("s3://bucket/base", newLoRAAdapter(uri), remote)
+			svc.Annotations = map[string]string{constants.LocalModelLoRAAnnotationKey: `{"my-adapter":{"cache":"oci-cache"}}`}
+			models := &v1alpha1.LocalModelCacheList{Items: []v1alpha1.LocalModelCache{
+				{ObjectMeta: metav1.ObjectMeta{Name: "oci-cache"}, Spec: v1alpha1.LocalModelCacheSpec{SourceModelUri: uri, NodeGroups: []string{"gpu1"}}},
+				{ObjectMeta: metav1.ObjectMeta{Name: "hf-cache"}, Spec: v1alpha1.LocalModelCacheSpec{SourceModelUri: "hf://org/adapter", NodeGroups: []string{"gpu1"}}},
+			}}
+			SetLocalModelLabel(svc, models, nil)
+			entries := parseLoRAAnnotation(t, svc)
+			assert.NotContains(t, entries, testLoRAAdapterName)
+			assert.Equal(t, "hf-cache", entries["download"].Cache)
+		})
+	}
 }

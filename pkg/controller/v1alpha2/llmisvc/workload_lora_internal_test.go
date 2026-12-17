@@ -44,6 +44,7 @@ import (
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/constants"
 	"github.com/kserve/kserve/pkg/localmodelcache"
+	kserveTypes "github.com/kserve/kserve/pkg/types"
 	"github.com/kserve/kserve/pkg/utils"
 )
 
@@ -1326,4 +1327,121 @@ func TestAttachModelArtifactsOCIAdaptersWithoutStorageInitializer(t *testing.T) 
 			assert.Contains(t, pod.Containers[0].Args, "--lora-modules")
 		})
 	}
+}
+
+func TestLoRAOCIReferenceValidation(t *testing.T) {
+	digest := "@sha256:" + strings.Repeat("a", 64)
+	for _, scheme := range []string{constants.OciURIPrefix, constants.OciNativeURIPrefix} {
+		for _, tc := range []struct {
+			ref   string
+			valid bool
+		}{
+			{"registry.example.com:5000/org/finance" + digest, true},
+			{"registry.example.com/finance:v1" + digest, true},
+			{"registry.example.com/finance?ref=" + digest, false},
+			{"registry.example.com/finance#ref=" + digest, false},
+			{"registry.example.com/finance" + digest + "?download=true", false},
+			{"registry.example.com/a//b" + digest, false},
+			{"registry.example.com/finance@sha256:abc", false},
+			{"registry.example.com/finance@sha512:" + strings.Repeat("b", 128), false},
+			{"registry.example.com/finance:v1", false},
+		} {
+			t.Run(scheme+tc.ref, func(t *testing.T) {
+				spec := loRASpec(t, "finance", scheme+tc.ref)
+				errs := v1alpha2.ValidateLoRAAdapters(spec.Model.LoRA, "base", field.NewPath("spec", "model", "lora"))
+				_, err := enumerateLoRAAdapters(spec)
+				if tc.valid {
+					require.Empty(t, errs)
+					require.NoError(t, err)
+					return
+				}
+				require.Len(t, errs, 1)
+				assert.Equal(t, "spec.model.lora.adapters[0].uri", errs[0].Field)
+				require.ErrorContains(t, err, "immutable sha256 digest")
+			})
+		}
+	}
+}
+
+func TestLoRAOCIRejectsPresetCollisions(t *testing.T) {
+	spec := loRASpec(t, "finance", "oci://registry.example.com/finance@sha256:"+strings.Repeat("a", 64))
+	svc := &v1alpha2.LLMInferenceService{Spec: spec}
+	adapters, err := enumerateLoRAAdapters(spec)
+	require.NoError(t, err)
+	attach := func(pod *corev1.PodSpec) error {
+		return (&LLMISVCReconciler{}).attachLoRAAdapters(t.Context(), svc, pod, adapters)
+	}
+	template := mainPodSpec()
+	require.NoError(t, attach(template))
+	template.Containers[0].Args = nil
+	for _, tc := range []struct {
+		name   string
+		change func(*corev1.Volume, *corev1.VolumeMount)
+	}{
+		{"different image", func(v *corev1.Volume, _ *corev1.VolumeMount) { v.Image.Reference = "registry.example.com/other:v1" }},
+		{"different volume type", func(v *corev1.Volume, _ *corev1.VolumeMount) {
+			v.VolumeSource = corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}
+		}},
+		{"different pull policy", func(v *corev1.Volume, _ *corev1.VolumeMount) { v.Image.PullPolicy = corev1.PullAlways }},
+		{"different path", func(_ *corev1.Volume, m *corev1.VolumeMount) { m.MountPath = "/somewhere-else" }},
+		{"different subpath", func(_ *corev1.Volume, m *corev1.VolumeMount) { m.SubPath = "other" }},
+		{"writable mount", func(_ *corev1.Volume, m *corev1.VolumeMount) { m.ReadOnly = false }},
+		{"path already claimed", func(_ *corev1.Volume, m *corev1.VolumeMount) { m.Name = "other" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := template.DeepCopy()
+			tc.change(&pod.Volumes[0], &pod.Containers[0].VolumeMounts[0])
+			require.ErrorContains(t, attach(pod), "finance")
+		})
+	}
+	require.NoError(t, attach(template))
+	assert.Len(t, template.Volumes, 1)
+	assert.Len(t, template.Containers[0].VolumeMounts, 1)
+}
+
+func TestLoRAOCIStaleCacheBinding(t *testing.T) {
+	spec := loRASpec(t, "finance", "oci+native://registry.example.com/finance@sha256:"+strings.Repeat("a", 64), "download", "hf://org/adapter")
+	adapters, err := enumerateLoRAAdapters(spec)
+	require.NoError(t, err)
+	cache := &v1alpha1.LocalModelCache{ObjectMeta: metav1.ObjectMeta{Name: "hf-cache"}, Spec: v1alpha1.LocalModelCacheSpec{SourceModelUri: "hf://org/adapter", NodeGroups: []string{"gpu1"}}}
+	c := fake.NewClientBuilder().WithScheme(newLoRARewriteScheme(t)).WithObjects(cache).Build()
+	svc := &v1alpha2.LLMInferenceService{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
+		constants.LocalModelLoRAAnnotationKey: `{"finance":{"cache":"gone"},"download":{"cache":"hf-cache"}}`,
+	}}}
+	got, err := rewriteLoRAAdaptersFromLocalModelCache(t.Context(), c, svc, adapters)
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	assert.Equal(t, constants.PvcURIPrefix, got[0].scheme)
+	assert.Equal(t, adapters[1], got[1])
+}
+
+func TestLoRAOCIWithModelcarBase(t *testing.T) {
+	ref := "registry.example.com/finance@sha256:" + strings.Repeat("a", 64)
+	spec := loRASpec(t, "finance", "oci://"+ref)
+	base, err := apis.ParseURL("oci://registry.example.com/base:v1")
+	require.NoError(t, err)
+	spec.Model.URI = *base
+	spec.Template = mainPodSpec()
+	svc := &v1alpha2.LLMInferenceService{ObjectMeta: metav1.ObjectMeta{Name: "modelcar-lora", Namespace: "default"}, Spec: spec}
+	adapters, err := enumerateLoRAAdapters(spec)
+	require.NoError(t, err)
+	r := &LLMISVCReconciler{Client: selectorTestClient(t), Clientset: k8sfake.NewSimpleClientset()}
+	config := &Config{ResolvedLoRAAdapters: adapters, StorageConfig: &kserveTypes.StorageInitializerConfig{OciModelMode: kserveTypes.OciModelModeModelcar}}
+	d, err := r.expectedSingleNodeMainDeployment(t.Context(), svc, config)
+	require.NoError(t, err)
+	pod := &d.Spec.Template.Spec
+	require.Len(t, pod.Containers, 2)
+	sidecar := utils.GetContainerWithName(pod, constants.ModelcarContainerName)
+	require.NotNil(t, sidecar)
+	assert.Equal(t, "registry.example.com/base:v1", sidecar.Image)
+	main := utils.GetContainerWithName(pod, "main")
+	require.NotNil(t, main)
+	baseMount := corev1.VolumeMount{Name: constants.StorageInitializerVolumeName, MountPath: "/mnt"}
+	assert.Contains(t, main.VolumeMounts, baseMount)
+	assert.Contains(t, sidecar.VolumeMounts, baseMount)
+	require.Len(t, pod.Volumes, 2)
+	assert.NotNil(t, pod.Volumes[0].EmptyDir)
+	require.NotNil(t, pod.Volumes[1].Image)
+	assert.Equal(t, ref, pod.Volumes[1].Image.Reference)
+	assert.Contains(t, main.VolumeMounts, corev1.VolumeMount{Name: pod.Volumes[1].Name, MountPath: "/mnt/lora/finance", SubPath: "models", ReadOnly: true})
 }

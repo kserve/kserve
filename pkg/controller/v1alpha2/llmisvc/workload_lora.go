@@ -26,6 +26,7 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"knative.dev/pkg/kmeta"
@@ -37,6 +38,7 @@ import (
 	"github.com/kserve/kserve/pkg/constants"
 	"github.com/kserve/kserve/pkg/localmodelcache"
 	"github.com/kserve/kserve/pkg/utils"
+	kservevalidation "github.com/kserve/kserve/pkg/validation"
 )
 
 const (
@@ -73,8 +75,6 @@ func (e *loRAMountPathCollisionError) Error() string {
 // loraPathInvalidCharsRe matches characters that are invalid in filesystem paths.
 // Replaces anything that is not alphanumeric, dash, underscore, or dot.
 var loraPathInvalidCharsRe = regexp.MustCompile(`[^a-zA-Z0-9._-]`)
-
-var ociDigestRe = regexp.MustCompile(`@sha256:[a-fA-F0-9]{64}$`)
 
 // resolvedLoRAAdapter is one adapter after URI validation. HF/S3 downloads are
 // handled in attachModelArtifacts; OCI adapters are mounted as ImageVolumes.
@@ -129,12 +129,9 @@ func enumerateLoRAAdapters(spec v1alpha2.LLMInferenceServiceSpec) ([]resolvedLoR
 				return nil, fmt.Errorf("LoRA adapter %q: pvc:// requires a mounted volume - do not set storageInitializer.enabled to false (see %s)", adapterName, loraAdapterDocsURL)
 			}
 		case constants.OciURIPrefix, constants.OciNativeURIPrefix:
-			// Both OCI schemes use ImageVolumes for adapters, independently of the
-			// base model's OCI mode and without the storage initializer.
-			if !ociDigestRe.MatchString(uri) {
-				return nil, fmt.Errorf("LoRA adapter %q: OCI URI must use an immutable sha256 digest (see %s)", adapterName, loraAdapterDocsURL)
+			if err := kservevalidation.ValidateOCIAdapterURI(uri); err != nil {
+				return nil, fmt.Errorf("LoRA adapter %q: %w (see %s)", adapterName, err, loraAdapterDocsURL)
 			}
-			// Normalize the explicit native scheme for downstream storage handling.
 			_, uri, _ = utils.ParseOciScheme(uri)
 			scheme = constants.OciURIPrefix
 		default:
@@ -189,6 +186,10 @@ func rewriteLoRAAdaptersFromLocalModelCache(
 	out := make([]resolvedLoRAAdapter, len(adapters))
 	copy(out, adapters)
 	for i := range out {
+		// A stale binding can survive a change of adapter source or preset.
+		if out[i].scheme == constants.OciURIPrefix {
+			continue
+		}
 		entry, ok := entries[out[i].name]
 		if !ok || entry.Cache == "" {
 			continue
@@ -407,6 +408,37 @@ func loRAMountOverride(podSpec *corev1.PodSpec, containerName, mountPath string)
 	return nil
 }
 
+func hasOCIAdapter(adapters []resolvedLoRAAdapter) bool {
+	return slices.ContainsFunc(adapters, func(a resolvedLoRAAdapter) bool {
+		return a.scheme == constants.OciURIPrefix
+	})
+}
+
+// A preset must not replace a digest-pinned adapter by claiming its volume name or path.
+func attachLoRAOCIAdapter(pod *corev1.PodSpec, containerName string, a resolvedLoRAAdapter) error {
+	container := utils.GetContainerWithName(pod, containerName)
+	if container == nil {
+		return fmt.Errorf("no container found with name %s", containerName)
+	}
+	name := utils.GetVolumeNameFromPath(a.mountPath)
+	source := corev1.VolumeSource{Image: &corev1.ImageVolumeSource{
+		Reference:  strings.TrimPrefix(a.uri, constants.OciURIPrefix),
+		PullPolicy: corev1.PullIfNotPresent,
+	}}
+	mount := corev1.VolumeMount{Name: name, MountPath: a.mountPath, SubPath: "models", ReadOnly: true}
+	for _, v := range pod.Volumes {
+		if v.Name == name && !equality.Semantic.DeepEqual(v.VolumeSource, source) {
+			return fmt.Errorf("volume %q conflicts with the requested OCI image", name)
+		}
+	}
+	for _, m := range container.VolumeMounts {
+		if (m.Name == name || m.MountPath == a.mountPath) && !equality.Semantic.DeepEqual(m, mount) {
+			return fmt.Errorf("volume mount %q at %q conflicts with OCI mount %q at %q", m.Name, m.MountPath, name, a.mountPath)
+		}
+	}
+	return utils.ConfigureOciNativeToContainer(a.uri, pod, containerName, a.mountPath, nil)
+}
+
 // collectLoRADownloadPairs filters pre-resolved adapters to hf:// and s3:// uri/path pairs
 // for a single storage-initializer run.
 func collectLoRADownloadPairs(adapters []resolvedLoRAAdapter) []storageDownloadPair {
@@ -443,7 +475,7 @@ func (r *LLMISVCReconciler) attachLoRAAdapters(
 	for i, a := range adapters {
 		switch a.scheme {
 		case constants.OciURIPrefix:
-			if err := utils.ConfigureOciNativeToContainer(a.uri, podSpec, containerName, a.mountPath, nil); err != nil {
+			if err := attachLoRAOCIAdapter(podSpec, containerName, a); err != nil {
 				return fmt.Errorf("LoRA adapter %q: %w", a.name, err)
 			}
 		case constants.PvcURIPrefix:
