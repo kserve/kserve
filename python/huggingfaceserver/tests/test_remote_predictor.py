@@ -25,6 +25,7 @@ from kserve import context as kserve_context
 from kserve.predictor_config import PredictorConfig
 from kserve.protocol.infer_type import InferOutput, InferRequest, InferResponse
 from huggingfaceserver.encoder_model import HuggingfaceEncoderModel
+from huggingfaceserver.task import MLTask
 
 VOCAB = ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]", "hello", "world", "the", "cat"]
 
@@ -62,6 +63,19 @@ def remote_encoder(tiny_bert_dir):
     kserve_context._predictor_config_var.reset(token)
 
 
+@pytest.fixture
+def remote_embedder(tiny_bert_dir):
+    token = kserve_context._predictor_config_var.set(
+        PredictorConfig("predictor:8081", "grpc-v2")
+    )
+    model = HuggingfaceEncoderModel(
+        "tiny-bert", model_id_or_path=tiny_bert_dir, task=MLTask.text_embedding
+    )
+    model.load()
+    yield model
+    kserve_context._predictor_config_var.reset(token)
+
+
 def _predictor_response(logits: np.ndarray, grpc: bool):
     output = InferOutput("logits", list(logits.shape), "FP32")
     if grpc:
@@ -86,3 +100,21 @@ def test_postprocess_decodes_remote_predictor_response(remote_encoder, grpc):
 
     got = [[row[j] for j in range(3)] for row in result["predictions"]]
     np.testing.assert_allclose(got, logits)
+
+
+@pytest.mark.parametrize("grpc", [True, False], ids=["grpc", "rest"])
+def test_postprocess_pools_remote_embeddings(remote_embedder, grpc):
+    ctx = {}
+    request = remote_embedder.preprocess({"instances": ["hello world", "cat"]}, ctx)
+    assert isinstance(request, InferRequest)
+    mask = next(i for i in request.inputs if i.name == "attention_mask").as_numpy()
+    assert mask.tolist() == [[1, 1, 1, 1], [1, 1, 1, 0]]
+    rng = np.random.default_rng(0)
+    hidden = rng.standard_normal((2, 4, 8)).astype(np.float32)
+
+    result = remote_embedder.postprocess(_predictor_response(hidden, grpc), ctx)
+
+    lengths = mask.sum(axis=1)
+    expected = np.stack([hidden[i, : lengths[i]].mean(axis=0) for i in range(2)])
+    expected /= np.linalg.norm(expected, axis=1, keepdims=True)
+    np.testing.assert_allclose(result["predictions"], expected, rtol=1e-5)

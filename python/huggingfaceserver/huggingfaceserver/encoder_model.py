@@ -253,7 +253,8 @@ class HuggingfaceEncoderModel(Model, OpenAIEncoderModel):  # pylint:disable=c-ex
             context["payload"] = payload
             context["input_ids"] = inputs["input_ids"]
             if self.task == MLTask.text_embedding:
-                context["attention_mask"] = inputs["attention_mask"]
+                # _mean_pooling needs a tensor; the predictor inputs stay NumPy.
+                context["attention_mask"] = torch.from_numpy(inputs["attention_mask"])
             infer_inputs = []
             for key, input_tensor in inputs.items():
                 if (not self.tensor_input_names) or (key in self.tensor_input_names):
