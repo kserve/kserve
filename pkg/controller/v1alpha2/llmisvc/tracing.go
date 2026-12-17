@@ -123,11 +123,9 @@ func injectServerTracing(t *v1alpha2.TracingSpec, namespace, llmisvcName, roleSu
 		return false
 	}
 
-	// The vLLM Rust frontend exits at startup on both tracing args
-	// (rust/src/cmd/src/cli/unsupported.rs — still unsupported on main, so
-	// unlike the launch-script gating this has no version floor to grow into).
-	// Such a container gets the OTEL_* env vars only: the frontend ignores
-	// them and the managed Python engine behind it still reads them.
+	// The Rust frontend exits at startup on both tracing args
+	// (rust/src/cmd/src/cli/unsupported.rs), so a container that selects it
+	// gets the OTEL_* env vars only; the engine behind it still reads them.
 	if rustFrontendSelected(container) {
 		return true
 	}
@@ -140,11 +138,10 @@ func injectServerTracing(t *v1alpha2.TracingSpec, namespace, llmisvcName, roleSu
 	return true
 }
 
-// injectTokenizerTracing injects tracing args and env vars into the tokenizer
-// deployment's container. The tokenizer runs `vllm launch render`, an
-// engine-free rendering server, so it takes --otlp-traces-endpoint but not the
-// engine-only --collect-detailed-traces. It is a Python entrypoint that never
-// dispatches to the Rust frontend, so no frontend gating applies.
+// injectTokenizerTracing injects tracing into the tokenizer's container. The
+// tokenizer runs `vllm launch render`, an engine-free rendering server that
+// never selects the Rust frontend: it takes --otlp-traces-endpoint but not the
+// engine-only --collect-detailed-traces, and no frontend gating applies.
 func injectTokenizerTracing(t *v1alpha2.TracingSpec, namespace, llmisvcName string, container *corev1.Container) bool {
 	if !injectVLLMTracingEnv(t, namespace, llmisvcName, defaultTokenizerServiceName, container) {
 		return false

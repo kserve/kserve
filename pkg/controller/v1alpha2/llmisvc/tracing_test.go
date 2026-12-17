@@ -219,6 +219,22 @@ func TestInjectServerTracing_RustFrontendSkipsCLIArgs(t *testing.T) {
 	})
 }
 
+func TestInjectTokenizerTracing_RustFrontendEnvKeepsTracingArgs(t *testing.T) {
+	g := NewGomegaWithT(t)
+	spec := &v1alpha2.TracingSpec{ExporterEndpoint: ptr.To("http://collector:4317")}
+	container := &corev1.Container{
+		Name: "main",
+		Env:  []corev1.EnvVar{{Name: vllmRustFrontendEnv, Value: "1"}},
+	}
+
+	g.Expect(injectTokenizerTracing(spec, "test-ns", "my-llm", container)).To(BeTrue())
+
+	g.Expect(container.Args).To(ContainElements("--otlp-traces-endpoint", "http://collector:4317"))
+	g.Expect(container.Args).ToNot(ContainElement("--collect-detailed-traces"))
+	envMap := envToMap(container.Env)
+	g.Expect(envMap).To(HaveKeyWithValue("OTEL_SERVICE_NAME", defaultTokenizerServiceName))
+}
+
 func TestInjectServerTracing_CustomEndpoint(t *testing.T) {
 	g := NewGomegaWithT(t)
 	container := &corev1.Container{Name: "main"}
