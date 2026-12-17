@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -43,6 +44,24 @@ import (
 	"github.com/kserve/kserve/pkg/constants"
 	pkgtesting "github.com/kserve/kserve/pkg/testing"
 )
+
+func TestEPPGOMEMLIMITLeavesHeadroom(t *testing.T) {
+	podSpec := &corev1.PodSpec{
+		Containers: []corev1.Container{{
+			Name: "main",
+			Resources: corev1.ResourceRequirements{
+				Limits: corev1.ResourceList{
+					corev1.ResourceMemory: resource.MustParse("16Gi"),
+				},
+			},
+		}},
+	}
+
+	router := &v1alpha2.RouterSpec{
+		Scheduler: &v1alpha2.SchedulerSpec{Template: podSpec},
+	}
+	assert.Equal(t, "15461882266", eppGOMEMLIMIT(router))
+}
 
 func managedPoolService() *v1alpha2.LLMInferenceService {
 	return &v1alpha2.LLMInferenceService{
@@ -1707,7 +1726,9 @@ plugins:
           tokenizersCacheDir: /mnt/tokenizers
     kvEventsConfig:
       topicFilter: kv
-      zmqEndpoint: tcp://*:5557
+      discoverPods: true
+      podDiscoveryConfig:
+        socketPort: 5557
   type: precise-prefix-cache-scorer
 - type: load-aware-scorer
 - type: max-score-picker
@@ -1741,7 +1762,7 @@ schedulingProfiles:
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{
 					Annotations: map[string]string{
-						"app.kubernetes.io/version": "0.10.0",
+						"app.kubernetes.io/version": "1.1.0",
 					},
 				},
 				Spec: corev1.PodSpec{
@@ -1809,10 +1830,175 @@ schedulingProfiles:
 
 	params, _ := producerPlugin["parameters"].(map[string]interface{})
 	g.Expect(params).To(HaveKey("tokenProcessorConfig"), "tokenProcessorConfig must be promoted to top-level parameters")
+	kvEventsConfig, ok := params["kvEventsConfig"].(map[string]interface{})
+	g.Expect(ok).To(BeTrue(), "expected kvEventsConfig on the decomposed producer")
+	g.Expect(kvEventsConfig).NotTo(HaveKey("zmqEndpoint"), "router v1.1.0 rejects a non-loopback EPP bind")
+	g.Expect(kvEventsConfig).To(HaveKeyWithValue("discoverPods", true), "the producer must discover engine sockets")
+	podDiscoveryConfig, ok := kvEventsConfig["podDiscoveryConfig"].(map[string]interface{})
+	g.Expect(ok).To(BeTrue(), "expected podDiscoveryConfig on the decomposed producer")
+	g.Expect(podDiscoveryConfig).To(HaveKeyWithValue("socketPort", int64(5557)))
 
 	if indexerConfig, ok := params["indexerConfig"].(map[string]interface{}); ok {
 		g.Expect(indexerConfig).NotTo(HaveKey("tokenProcessorConfig"), "tokenProcessorConfig must no longer be nested inside indexerConfig")
 		g.Expect(indexerConfig).NotTo(HaveKey("tokenizersPoolConfig"), "tokenizersPoolConfig is replaced by the standalone token-producer")
+	}
+}
+
+func TestSchedulerTransformRejectsUnsafeKVEventsZMQEndpoint(t *testing.T) {
+	configTemplate := `apiVersion: llm-d.ai/v1
+kind: EndpointPickerConfig
+plugins:
+- type: precise-prefix-cache-producer
+  parameters:
+    kvEventsConfig:
+      zmqEndpoint: %s
+      %s
+`
+
+	tests := []struct {
+		name        string
+		version     string
+		endpoint    string
+		allow       string
+		wantErr     bool
+		errContains string
+	}{
+		{
+			name:        "rejects a non-loopback endpoint for v1.1.0",
+			version:     "1.1.0",
+			endpoint:    "tcp://*:5557",
+			wantErr:     true,
+			errContains: "the workload publisher must change with it",
+		},
+		{
+			name:     "allows an explicit unsafe publisher opt-in",
+			version:  "1.1.0",
+			endpoint: "tcp://*:5557",
+			allow:    "allowUntrustedPublishers: true",
+		},
+		{
+			name:     "allows a loopback endpoint",
+			version:  "1.1.0",
+			endpoint: "tcp://127.0.0.1:5557",
+		},
+		{
+			name:     "allows any loopback IP",
+			version:  "1.1.0",
+			endpoint: "tcp://127.0.0.2:5557",
+		},
+		{
+			name:     "keeps the old endpoint for v1.0.0",
+			version:  "1.0.0",
+			endpoint: "tcp://*:5557",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			config := fmt.Sprintf(configTemplate, tt.endpoint, tt.allow)
+			d := &appsv1.Deployment{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-scheduler", Namespace: "test-ns"},
+				Spec: appsv1.DeploymentSpec{
+					Template: corev1.PodTemplateSpec{
+						ObjectMeta: metav1.ObjectMeta{
+							Annotations: map[string]string{"app.kubernetes.io/version": tt.version},
+						},
+						Spec: corev1.PodSpec{
+							Containers: []corev1.Container{{Name: "main", Args: []string{"--config-text", config}}},
+						},
+					},
+				},
+			}
+
+			err := schedulerTransform(t.Context(), d, &v1alpha2.LLMInferenceService{}, false)
+			if tt.wantErr {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.errContains)
+				assert.Equal(t, config, d.Spec.Template.Spec.Containers[0].Args[1],
+					"the controller must not rewrite only the scheduler side")
+
+				llmSvc := &v1alpha2.LLMInferenceService{}
+				r := &LLMISVCReconciler{EventRecorder: record.NewFakeRecorder(1)}
+				terminalErr := r.schedulerReconcileError(llmSvc, fmt.Errorf("wrapped: %w", err))
+				require.ErrorIs(t, terminalErr, reconcile.TerminalError(nil))
+				condition := llmSvc.Status.GetCondition(v1alpha2.SchedulerWorkloadReady)
+				require.NotNil(t, condition)
+				assert.True(t, condition.IsFalse())
+				assert.Equal(t, "UnsafeKVEventsZMQEndpoint", condition.Reason)
+				select {
+				case event := <-r.EventRecorder.(*record.FakeRecorder).Events:
+					assert.Contains(t, event, "UnsafeKVEventsZMQEndpoint")
+				default:
+					t.Fatal("expected an UnsafeKVEventsZMQEndpoint event")
+				}
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestSchedulerTransformMaxRequestBodySizeFlag(t *testing.T) {
+	sidecar := corev1.Container{Name: "sidecar", Args: []string{"--max-request-body-size=1"}}
+	presetCommand := []string{"/app/epp", "--pool-name", "p", "--max-request-body-size=0"}
+	strippedCommand := []string{"/app/epp", "--pool-name", "p"}
+
+	tests := []struct {
+		name    string
+		version string
+		main    corev1.Container
+		want    corev1.Container
+	}{
+		{
+			name:    "drops the flag below v1.1.0",
+			version: "1.0.0",
+			main:    corev1.Container{Name: "main", Command: presetCommand},
+			want:    corev1.Container{Name: "main", Command: strippedCommand},
+		},
+		{
+			name:    "drops the flag and its value from args",
+			version: "1.0.0",
+			main:    corev1.Container{Name: "main", Command: []string{"/app/epp"}, Args: []string{"--max-request-body-size", "64Mi", "--zap-encoder", "json"}},
+			want:    corev1.Container{Name: "main", Command: []string{"/app/epp"}, Args: []string{"--zap-encoder", "json"}},
+		},
+		{
+			name:    "drops the flag below the versions that get migrations",
+			version: "0.6.0",
+			main:    corev1.Container{Name: "main", Command: presetCommand},
+			want:    corev1.Container{Name: "main", Command: strippedCommand},
+		},
+		{
+			name:    "drops the flag without a version annotation",
+			version: "",
+			main:    corev1.Container{Name: "main", Command: presetCommand},
+			want:    corev1.Container{Name: "main", Command: strippedCommand},
+		},
+		{
+			name:    "keeps the flag from v1.1.0",
+			version: "1.1.0",
+			main:    corev1.Container{Name: "main", Command: presetCommand},
+			want:    corev1.Container{Name: "main", Command: presetCommand},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d := &appsv1.Deployment{
+				Spec: appsv1.DeploymentSpec{
+					Template: corev1.PodTemplateSpec{
+						ObjectMeta: metav1.ObjectMeta{
+							Annotations: map[string]string{"app.kubernetes.io/version": tt.version},
+						},
+						Spec: corev1.PodSpec{
+							Containers: []corev1.Container{*tt.main.DeepCopy(), *sidecar.DeepCopy()},
+						},
+					},
+				},
+			}
+
+			require.NoError(t, schedulerTransform(t.Context(), d, &v1alpha2.LLMInferenceService{}, false))
+			assert.Equal(t, []corev1.Container{tt.want, sidecar}, d.Spec.Template.Spec.Containers)
+		})
 	}
 }
 
