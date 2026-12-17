@@ -1573,31 +1573,3 @@ func TestLLMInferenceServiceConversion_SuspendFromHub(t *testing.T) {
 	require.NotNil(t, roundtripped.Spec.Suspend)
 	assert.True(t, *roundtripped.Spec.Suspend)
 }
-
-func TestLLMInferenceServiceConfigConversion_PreservesSuspend(t *testing.T) {
-	// LLMInferenceServiceConfig shares LLMInferenceServiceSpec with LLMInferenceService,
-	// so it goes through the same conversion helpers. The field is rejected by the config
-	// validator, but conversion must still be lossless for any object already stored.
-	src := &LLMInferenceServiceConfig{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-llm-config-suspend",
-			Namespace: "default",
-		},
-		Spec: LLMInferenceServiceSpec{
-			Suspend: ptr.To(true),
-			Model: LLMModelSpec{
-				URI: apis.URL{Scheme: "hf", Host: "meta-llama/Llama-2-7b"},
-			},
-		},
-	}
-
-	dst := &v1alpha2.LLMInferenceServiceConfig{}
-	require.NoError(t, src.ConvertTo(dst))
-	require.NotNil(t, dst.Spec.Suspend)
-	assert.True(t, *dst.Spec.Suspend)
-
-	restored := &LLMInferenceServiceConfig{}
-	require.NoError(t, restored.ConvertFrom(dst))
-	require.NotNil(t, restored.Spec.Suspend)
-	assert.True(t, *restored.Spec.Suspend)
-}

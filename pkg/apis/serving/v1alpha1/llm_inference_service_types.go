@@ -95,10 +95,7 @@ type LLMInferenceServiceSpec struct {
 	// value covers every workload the service manages, including the prefill workload in a
 	// disaggregated setup.
 	//
-	// Must not be set on an `LLMInferenceServiceConfig`: the config webhook rejects any value.
-	//
-	// Note: this field is not yet honored by the KServe controller; the reconciliation behavior
-	// lands in a follow-up change.
+	// Not part of the `LLMInferenceServiceConfig` schema.
 	// +optional
 	Suspend *bool `json:"suspend,omitempty"`
 
