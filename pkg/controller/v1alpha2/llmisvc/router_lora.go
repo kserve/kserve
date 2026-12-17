@@ -66,10 +66,11 @@ func applyLoRAModelRouting(rules []gwapiv1.HTTPRouteRule, llmSvc *v1alpha2.LLMIn
 	}
 
 	strategy, source := loraRoutingStrategyFor(llmSvc, cfg)
+	omni := isOmniRuntime(llmSvc.Spec.Runtime)
 	switch strategy {
 	case LoRAModelRoutingStrategyRegex:
 		baseModel := ptr.Deref(llmSvc.Spec.Model.Name, llmSvc.GetName())
-		if err := applyLoRARegexMatches(rules, llmSvc.Namespace, baseModel, adapterNames, cfg.ModelBasedRoutingHeaderName); err != nil {
+		if err := applyLoRARegexMatches(rules, llmSvc.Namespace, baseModel, adapterNames, cfg.ModelBasedRoutingHeaderName, omni); err != nil {
 			// After a cluster-wide switch to regex, whoever reads this condition may
 			// never have chosen the strategy: point at the per-service annotation
 			// that opts back into Exact, whichever source set regex.
@@ -81,7 +82,7 @@ func applyLoRAModelRouting(rules []gwapiv1.HTTPRouteRule, llmSvc *v1alpha2.LLMIn
 		// A loaded Config is never empty (NewIngressConfig defaults it); the
 		// zero value keeps directly constructed Configs byte-compatible with
 		// the pre-strategy behavior.
-		expandLoRAAdapterMatches(rules, llmSvc.Namespace, llmSvc.Spec.Model.LoRA.Adapters, cfg.ModelBasedRoutingHeaderName)
+		expandLoRAAdapterMatches(rules, llmSvc.Namespace, llmSvc.Spec.Model.LoRA.Adapters, cfg.ModelBasedRoutingHeaderName, omni)
 		return nil
 	default:
 		// Unreachable for values that passed admission (annotation) or config
@@ -167,10 +168,10 @@ func loraAdapterNames(adapters []v1alpha2.LLMModelSpec) []string {
 // instead of being silently overwritten; validation runs over the whole rule
 // set before any header is rewritten, so a failure never leaves a partially
 // transformed spec. Path rules and unrelated headers are never touched.
-// Modality-path matches are skipped like in expandLoRAAdapterMatches: their
-// endpoints never resolve an adapter by model name, so adapter identities
-// fall to the catch-all Service route under both strategies.
-func applyLoRARegexMatches(rules []gwapiv1.HTTPRouteRule, namespace, baseModel string, adapterNames []string, headerName string) error {
+// Matches on adapter-unservable endpoints are skipped like in
+// expandLoRAAdapterMatches, so both strategies route adapter identities to the
+// same place.
+func applyLoRARegexMatches(rules []gwapiv1.HTTPRouteRule, namespace, baseModel string, adapterNames []string, headerName string, omni bool) error {
 	if len(adapterNames) == 0 {
 		return nil // nothing to collapse; a base-only pattern would be misleading
 	}
@@ -183,7 +184,7 @@ func applyLoRARegexMatches(rules []gwapiv1.HTTPRouteRule, namespace, baseModel s
 	for i := range rules {
 		for j := range rules[i].Matches {
 			match := rules[i].Matches[j] //nolint:gosec // G602: j ranges over rules[i].Matches
-			if match.Path != nil && isModalityRoutingMatchPath(ptr.Deref(match.Path.Value, "")) {
+			if match.Path != nil && isAdapterUnservableRoutingMatchPath(ptr.Deref(match.Path.Value, ""), omni) {
 				continue
 			}
 			header, err := recognizeBaseModelHeader(&rules[i].Matches[j], headerName, baseValue) //nolint:gosec // G602: i and j range over rules and their Matches

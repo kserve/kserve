@@ -115,7 +115,7 @@ func TestApplyLoRARegexMatches(t *testing.T) {
 			ruleWithMatches(headerOnlyMatch(base)),
 		}
 
-		require.NoError(t, applyLoRARegexMatches(rules, "ns", "base-model", adapterNames, headerName))
+		require.NoError(t, applyLoRARegexMatches(rules, "ns", "base-model", adapterNames, headerName, false))
 
 		assert.Equal(t, wantPattern, regexHeaderMatchValue(t, rules[0].Matches[0]))
 		assert.Equal(t, wantPattern, regexHeaderMatchValue(t, rules[0].Matches[1]))
@@ -129,7 +129,7 @@ func TestApplyLoRARegexMatches(t *testing.T) {
 		assert.Equal(t, wantPattern, regexHeaderMatchValue(t, rules[2].Matches[0]))
 	})
 
-	t.Run("modality-path matches keep the Exact base header", func(t *testing.T) {
+	t.Run("omni modality matches keep the Exact base header", func(t *testing.T) {
 		rules := []gwapiv1.HTTPRouteRule{
 			ruleWithMatches(
 				exactPathWithHeaderMatch("/v1/completions", base),
@@ -138,14 +138,32 @@ func TestApplyLoRARegexMatches(t *testing.T) {
 			),
 		}
 
-		require.NoError(t, applyLoRARegexMatches(rules, "ns", "base-model", adapterNames, headerName))
+		require.NoError(t, applyLoRARegexMatches(rules, "ns", "base-model", adapterNames, headerName, true))
 
 		assert.Equal(t, wantPattern, regexHeaderMatchValue(t, rules[0].Matches[0]))
-		// The modality match stays Exact: adapter identities can never be
-		// served there and fall to the catch-all, as in exact expansion.
+		// The omni modality match stays Exact: its runtime never applies an
+		// adapter by model name, so adapter identities fall to the catch-all,
+		// as in exact expansion.
 		assert.Equal(t, gwapiv1.HeaderMatchExact, *rules[0].Matches[1].Headers[0].Type)
 		assert.Equal(t, base, rules[0].Matches[1].Headers[0].Value)
 		assert.Equal(t, wantPattern, regexHeaderMatchValue(t, rules[0].Matches[2]))
+	})
+
+	t.Run("non-omni audio matches join the regex, images stay Exact", func(t *testing.T) {
+		rules := []gwapiv1.HTTPRouteRule{
+			ruleWithMatches(
+				exactPathWithHeaderMatch("/v1/audio/transcriptions", base),
+				exactPathWithHeaderMatch("/v1/images/generations", base),
+			),
+		}
+
+		require.NoError(t, applyLoRARegexMatches(rules, "ns", "base-model", adapterNames, headerName, false))
+
+		// Mainline vLLM resolves Whisper adapters on the audio endpoints.
+		assert.Equal(t, wantPattern, regexHeaderMatchValue(t, rules[0].Matches[0]))
+		// No runtime resolves adapters on the images endpoints.
+		assert.Equal(t, gwapiv1.HeaderMatchExact, *rules[0].Matches[1].Headers[0].Type)
+		assert.Equal(t, base, rules[0].Matches[1].Headers[0].Value)
 	})
 
 	t.Run("unrelated headers are never rewritten", func(t *testing.T) {
@@ -157,7 +175,7 @@ func TestApplyLoRARegexMatches(t *testing.T) {
 			}}},
 		}
 
-		require.NoError(t, applyLoRARegexMatches(rules, "ns", "base-model", adapterNames, headerName))
+		require.NoError(t, applyLoRARegexMatches(rules, "ns", "base-model", adapterNames, headerName, false))
 
 		assert.Equal(t, "unrelated", rules[0].Matches[0].Headers[0].Value)
 		assert.Equal(t, gwapiv1.HeaderMatchExact, *rules[0].Matches[0].Headers[0].Type)
@@ -173,7 +191,7 @@ func TestApplyLoRARegexMatches(t *testing.T) {
 			}}},
 		}
 
-		require.NoError(t, applyLoRARegexMatches(rules, "ns", "base-model", adapterNames, headerName))
+		require.NoError(t, applyLoRARegexMatches(rules, "ns", "base-model", adapterNames, headerName, false))
 
 		assert.Equal(t, wantPattern, rules[0].Matches[0].Headers[0].Value)
 		assert.Equal(t, gwapiv1.HeaderMatchRegularExpression, *rules[0].Matches[0].Headers[0].Type)
@@ -190,7 +208,7 @@ func TestApplyLoRARegexMatches(t *testing.T) {
 			}}},
 		}
 
-		require.NoError(t, applyLoRARegexMatches(rules, "ns", "base-model", adapterNames, headerName))
+		require.NoError(t, applyLoRARegexMatches(rules, "ns", "base-model", adapterNames, headerName, false))
 		assert.Equal(t, wantPattern, rules[0].Matches[0].Headers[0].Value)
 	})
 
@@ -205,7 +223,7 @@ func TestApplyLoRARegexMatches(t *testing.T) {
 			}}},
 		}
 
-		require.NoError(t, applyLoRARegexMatches(rules, "ns", "base-model", adapterNames, headerName))
+		require.NoError(t, applyLoRARegexMatches(rules, "ns", "base-model", adapterNames, headerName, false))
 		assert.Equal(t, wantPattern, rules[0].Matches[0].Headers[0].Value)
 		assert.Equal(t, gwapiv1.HeaderMatchRegularExpression, *rules[0].Matches[0].Headers[0].Type)
 		// The author's spelling of the name is preserved.
@@ -223,7 +241,7 @@ func TestApplyLoRARegexMatches(t *testing.T) {
 			}}},
 		}
 
-		err := applyLoRARegexMatches(rules, "ns", "base-model", adapterNames, headerName)
+		err := applyLoRARegexMatches(rules, "ns", "base-model", adapterNames, headerName, false)
 		assert.ErrorContains(t, err, "cannot be applied")
 	})
 
@@ -239,7 +257,7 @@ func TestApplyLoRARegexMatches(t *testing.T) {
 			}}},
 		}
 
-		err := applyLoRARegexMatches(rules, "ns", "base-model", adapterNames, headerName)
+		err := applyLoRARegexMatches(rules, "ns", "base-model", adapterNames, headerName, false)
 		require.ErrorContains(t, err, "case-equivalent")
 	})
 
@@ -251,7 +269,7 @@ func TestApplyLoRARegexMatches(t *testing.T) {
 			),
 		}
 
-		err := applyLoRARegexMatches(rules, "ns", "base-model", adapterNames, headerName)
+		err := applyLoRARegexMatches(rules, "ns", "base-model", adapterNames, headerName, false)
 		require.Error(t, err)
 		// The valid first match must not have been rewritten before the
 		// invalid second match was discovered.
@@ -266,7 +284,7 @@ func TestApplyLoRARegexMatches(t *testing.T) {
 			}},
 		}
 
-		err := applyLoRARegexMatches(rules, "ns", "base-model", adapterNames, headerName)
+		err := applyLoRARegexMatches(rules, "ns", "base-model", adapterNames, headerName, false)
 		require.Error(t, err)
 		assert.ErrorContains(t, err, "cannot be applied")
 		// The unrecognized match is not silently overwritten.
@@ -284,7 +302,7 @@ func TestApplyLoRARegexMatches(t *testing.T) {
 			}}},
 		}
 
-		err := applyLoRARegexMatches(rules, "ns", "base-model", adapterNames, headerName)
+		err := applyLoRARegexMatches(rules, "ns", "base-model", adapterNames, headerName, false)
 		assert.ErrorContains(t, err, "cannot be applied")
 	})
 
@@ -293,7 +311,7 @@ func TestApplyLoRARegexMatches(t *testing.T) {
 			ruleWithMatches(exactPathWithHeaderMatch("/v1/completions", base)),
 		}
 
-		require.NoError(t, applyLoRARegexMatches(rules, "ns", "base-model", nil, headerName))
+		require.NoError(t, applyLoRARegexMatches(rules, "ns", "base-model", nil, headerName, false))
 
 		assert.Equal(t, base, rules[0].Matches[0].Headers[0].Value)
 		assert.Equal(t, gwapiv1.HeaderMatchExact, *rules[0].Matches[0].Headers[0].Type)
@@ -304,7 +322,7 @@ func TestApplyLoRARegexMatches(t *testing.T) {
 			ruleWithMatches(exactPathWithHeaderMatch("/v1/completions", base)),
 		}
 
-		require.NoError(t, applyLoRARegexMatches(rules, "ns", "base-model", adapterNames, ""))
+		require.NoError(t, applyLoRARegexMatches(rules, "ns", "base-model", adapterNames, "", false))
 		assert.Equal(t, base, rules[0].Matches[0].Headers[0].Value)
 	})
 }

@@ -129,15 +129,15 @@ spec:
               timeouts:
                 backendRequest: 0s
                 request: 0s
-            # Modality endpoints (audio/image) served by vLLM-Omni.
-            # Mirrors the llm-d diffusion-serving multi-endpoint HTTPRoute paths.
+            # Audio endpoints are served by every runtime: mainline vLLM
+            # exposes transcriptions and translations (Whisper-family ASR),
+            # vLLM-Omni adds speech. Image endpoints are omni-only; the
+            # controller strips the image rules for every other runtime.
             # Rules are grouped by rewrite target (/v1/audio, /v1/images)
-            # instead of per-endpoint: a rule carries a single
-            # ReplacePrefixMatch, and the preset must stay within the Gateway
-            # API caps (16 rules, 8 matches per rule). Grouping also
-            # forward-covers sibling paths (e.g. /v1/audio/speech/batch).
-            # Publisher-qualified modality paths get their own grouped rules
-            # below for the same reason.
+            # because a ReplacePrefixMatch rule admits exactly one match; the
+            # grouping also forward-covers sibling paths
+            # (e.g. /v1/audio/speech/batch) within the Gateway API caps
+            # (16 rules, 64 matches per rule).
             - name: v1-audio-path
               backendRefs:
                 - group: inference.networking.k8s.io

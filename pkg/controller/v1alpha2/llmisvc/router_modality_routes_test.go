@@ -32,13 +32,13 @@ import (
 	kservetesting "github.com/kserve/kserve/pkg/testing"
 )
 
-// The default router route preset must expose the modality endpoints served by
-// vLLM-Omni (TTS + image generation) through the InferencePool, mirroring the
-// llm-d diffusion-serving multi-endpoint HTTPRoute paths.
-// Without these rules audio/image requests fall through to the catch-all
-// Service rule and bypass EPP scheduling entirely. The exact model-routing
-// matches also cover the OpenAI sibling endpoints (audio/translations,
-// images/edits) so shared-gateway header routing cannot bypass the pool.
+// The default router route preset must expose the modality endpoints through
+// the InferencePool: audio for every runtime (mainline vLLM ASR, vLLM-Omni
+// TTS), images for the omni runtime. Without these rules modality requests
+// fall through to the catch-all Service rule and bypass EPP scheduling. The
+// exact model-routing matches cover the OpenAI sibling endpoints
+// (audio/translations, images/edits) so shared-gateway header routing
+// cannot bypass the pool either.
 func TestRouterRoutePresetExposesModalityEndpoints(t *testing.T) {
 	path := filepath.Join(kservetesting.ProjectRoot(), "config", "llmisvcconfig", "config-llm-router-route.yaml")
 	data, err := os.ReadFile(filepath.Clean(path))
@@ -70,12 +70,10 @@ func TestRouterRoutePresetExposesModalityEndpoints(t *testing.T) {
 	require.LessOrEqual(t, total, 128, "HTTPRoute total matches exceed Gateway API max")
 }
 
-// Non-omni services must not carry the modality rules their runtime can never
-// serve: the rules spend Gateway API rule and match budget that LoRA adapter
-// expansion needs (each adapter duplicates every model-routing match), and
-// text services get no benefit from them. The controller strips them at render
-// time until the route preset itself is restructured (kserve/kserve#6360).
-func TestStripModalityRouteRules(t *testing.T) {
+// Non-omni services drop the images rules (omni-exclusive, and their budget
+// is spent by LoRA adapter expansion) but keep the audio rules: mainline vLLM
+// serves transcriptions and translations (Whisper-family ASR).
+func TestStripOmniExclusiveRouteRules(t *testing.T) {
 	poolRule := func(name string, matches ...gwapiv1.HTTPRouteMatch) gwapiv1.HTTPRouteRule {
 		return gwapiv1.HTTPRouteRule{
 			Name: ptr.To(gwapiv1.SectionName(name)),
@@ -110,7 +108,7 @@ func TestStripModalityRouteRules(t *testing.T) {
 		wantMatches map[string]int
 	}{
 		{
-			name: "namespaced and publisher modality prefix rules are dropped",
+			name: "images prefix rules are dropped, audio prefix rules survive",
 			rules: []gwapiv1.HTTPRouteRule{
 				poolRule("v1-completions-path", prefix("/ns/svc/v1/completions")),
 				poolRule("v1-audio-path", prefix("/ns/svc/v1/audio")),
@@ -118,10 +116,10 @@ func TestStripModalityRouteRules(t *testing.T) {
 				poolRule("v1-audio-publisher-path", prefix("/publishers/ns/models/m/v1/audio")),
 				poolRule("v1-images-publisher-path", prefix("/publishers/ns/models/m/v1/images")),
 			},
-			want: []string{"v1-completions-path"},
+			want: []string{"v1-completions-path", "v1-audio-path", "v1-audio-publisher-path"},
 		},
 		{
-			name: "modality matches are pruned from the mixed model-routing rule",
+			name: "images matches are pruned from the mixed model-routing rule, audio matches stay",
 			rules: []gwapiv1.HTTPRouteRule{
 				poolRule("v1-model-routing",
 					exact("/v1/completions"),
@@ -135,7 +133,7 @@ func TestStripModalityRouteRules(t *testing.T) {
 				),
 			},
 			want:        []string{"v1-model-routing"},
-			wantMatches: map[string]int{"v1-model-routing": 2},
+			wantMatches: map[string]int{"v1-model-routing": 6},
 		},
 		{
 			name: "catch-all and header-only rules survive untouched",
@@ -153,20 +151,21 @@ func TestStripModalityRouteRules(t *testing.T) {
 			want: []string{"v1-catch-all-path", "v1-publisher-path-catch-all", "v1-catch-all-model-routing"},
 		},
 		{
-			name: "lookalike paths are not modality paths",
+			name: "lookalike paths are not omni-exclusive paths",
 			rules: []gwapiv1.HTTPRouteRule{
 				poolRule("v1-completions-path", prefix("/ns/svc/v1/completions")),
 				poolRule("custom", prefix("/ns/svc/v1/audiovisual")),
 				poolRule("custom2", exact("/v1/audiostream")),
+				poolRule("custom3", prefix("/ns/svc/v1/imagesque")),
 			},
-			want:        []string{"v1-completions-path", "custom", "custom2"},
+			want:        []string{"v1-completions-path", "custom", "custom2", "custom3"},
 			wantMatches: nil,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := llmisvc.StripModalityRouteRules(tt.rules)
+			got := llmisvc.StripOmniExclusiveRouteRules(tt.rules)
 
 			var gotNames []string
 			for _, r := range got {
@@ -176,8 +175,8 @@ func TestStripModalityRouteRules(t *testing.T) {
 				}
 				for _, m := range r.Matches {
 					if m.Path != nil {
-						require.False(t, llmisvc.IsModalityEndpointPathForTest(ptr.Deref(m.Path.Value, "")),
-							"modality path %q survived the strip", ptr.Deref(m.Path.Value, ""))
+						require.False(t, llmisvc.IsOmniExclusiveEndpointPathForTest(ptr.Deref(m.Path.Value, "")),
+							"omni-exclusive path %q survived the strip", ptr.Deref(m.Path.Value, ""))
 					}
 				}
 			}
