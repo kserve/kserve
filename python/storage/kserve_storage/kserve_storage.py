@@ -1394,16 +1394,37 @@ class Storage(object):
                 file_name = path.rsplit("/", 1)[-1]
                 dest_file_path = f"{out_dir}/{file_name}"
             else:
-                files = client.list(path)
-                for f in files:
-                    if not _should_download(f, allow_patterns, ignore_patterns):
-                        logger.info("Skipping %s due to file pattern filter", f)
-                        continue
-                    client.download(
-                        f"{path}/{f}", out_dir, n_threads=int(config["N_THREADS"])
-                    )
-                    file_count += 1
-                    dest_file_path = f"{out_dir}/{f}"
+                # A model directory holds subdirectories - Triton's
+                # models/<name>/<version>/ layout is the normal shape - and
+                # hdfscli lists a directory entry with a trailing slash. Passing
+                # one to client.download raises, which failed the whole download
+                # even when every model file sat beside it, and a flat listing
+                # never descended into the version directory at all. Walk the
+                # tree, skip the directory entries, and keep each file's path
+                # relative to the requested prefix.
+                for dir_path, _, file_names in client.walk(path):
+                    for file_name in sorted(file_names):
+                        full_path = f"{dir_path.rstrip('/')}/{file_name}"
+                        relative_path = os.path.relpath(full_path, path)
+                        if not _should_download(
+                            relative_path, allow_patterns, ignore_patterns
+                        ):
+                            logger.info(
+                                "Skipping %s due to file pattern filter", full_path
+                            )
+                            continue
+                        local_dir = os.path.join(
+                            out_dir, os.path.dirname(relative_path)
+                        )
+                        if local_dir and not os.path.isdir(local_dir):
+                            os.makedirs(local_dir, exist_ok=True)
+                        client.download(
+                            full_path,
+                            local_dir or out_dir,
+                            n_threads=int(config["N_THREADS"]),
+                        )
+                        file_count += 1
+                        dest_file_path = os.path.join(out_dir, relative_path)
         except (HdfsError, requests.exceptions.ConnectionError) as e:
             raise_storage_error("HDFS", uri, e, config["HDFS_NAMENODE"])
 
