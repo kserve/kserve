@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
@@ -395,12 +396,16 @@ func applyRolloutStrategyFromConfigmap(spec *appsv1.DeploymentSpec, deployConfig
 		spec.Strategy.RollingUpdate = &appsv1.RollingUpdateDeployment{}
 	}
 
-	// Apply rollout strategy directly from configmap values
+	// The configmap holds both absolute numbers ("1") and percentages ("25%") as strings.
+	// intstr.Parse turns a number into an Int value: the API server rejects a String
+	// value that is not a percentage, which would make every Deployment create fail.
 	if rollout.MaxSurge != "" {
-		spec.Strategy.RollingUpdate.MaxSurge = &intstr.IntOrString{Type: intstr.String, StrVal: rollout.MaxSurge}
+		maxSurge := intstr.Parse(strings.TrimSpace(rollout.MaxSurge))
+		spec.Strategy.RollingUpdate.MaxSurge = &maxSurge
 	}
 	if rollout.MaxUnavailable != "" {
-		spec.Strategy.RollingUpdate.MaxUnavailable = &intstr.IntOrString{Type: intstr.String, StrVal: rollout.MaxUnavailable}
+		maxUnavailable := intstr.Parse(strings.TrimSpace(rollout.MaxUnavailable))
+		spec.Strategy.RollingUpdate.MaxUnavailable = &maxUnavailable
 	}
 }
 
