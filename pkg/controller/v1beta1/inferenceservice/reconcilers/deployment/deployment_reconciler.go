@@ -48,6 +48,9 @@ import (
 
 var log = logf.Log.WithName("DeploymentReconciler")
 
+// defaultProgressDeadlineSeconds is the Deployment progress deadline KServe sets when the user does not.
+const defaultProgressDeadlineSeconds int32 = 600
+
 // DeploymentReconciler reconciles the raw kubernetes deployment resource
 type DeploymentReconciler struct {
 	client         kclient.Client
@@ -185,8 +188,27 @@ func createRawDefaultDeployment(componentMeta metav1.ObjectMeta,
 	if componentExt != nil && componentExt.MinReplicas != nil && deployment.Annotations[constants.AutoscalerClass] == string(constants.AutoscalerClassNone) {
 		deployment.Spec.Replicas = ptr.To(*componentExt.MinReplicas)
 	}
+	applyMinReadySeconds(deployment, componentExt)
 
 	return deployment
+}
+
+// applyMinReadySeconds copies the component's minReadySeconds onto the deployment and keeps the progress
+// deadline valid: the API server rejects a Deployment whose progressDeadlineSeconds is not greater.
+func applyMinReadySeconds(deployment *appsv1.Deployment, componentExt *v1beta1.ComponentExtensionSpec) {
+	if componentExt == nil || componentExt.MinReadySeconds == nil {
+		return
+	}
+	deployment.Spec.MinReadySeconds = *componentExt.MinReadySeconds
+
+	progressDeadline := defaultProgressDeadlineSeconds
+	if deployment.Spec.ProgressDeadlineSeconds != nil {
+		progressDeadline = *deployment.Spec.ProgressDeadlineSeconds
+	}
+	if progressDeadline <= deployment.Spec.MinReadySeconds {
+		adjusted := deployment.Spec.MinReadySeconds + defaultProgressDeadlineSeconds
+		deployment.Spec.ProgressDeadlineSeconds = &adjusted
+	}
 }
 
 func createRawWorkerDeployment(componentMeta metav1.ObjectMeta,
@@ -220,6 +242,8 @@ func createRawWorkerDeployment(componentMeta metav1.ObjectMeta,
 		setDefaultDeploymentSpec(&deployment.Spec)
 		applyRolloutStrategyFromConfigmap(&deployment.Spec, deployConfig)
 	}
+
+	applyMinReadySeconds(deployment, componentExt)
 
 	// For multinode, it needs to keep original pods until new pods are ready with rollingUpdate strategy
 	// This overrides any rollout strategy for multinode deployments
@@ -366,7 +390,7 @@ func setDefaultDeploymentSpec(spec *appsv1.DeploymentSpec) {
 		spec.RevisionHistoryLimit = &revisionHistoryLimit
 	}
 	if spec.ProgressDeadlineSeconds == nil {
-		progressDeadlineSeconds := int32(600)
+		progressDeadlineSeconds := defaultProgressDeadlineSeconds
 		spec.ProgressDeadlineSeconds = &progressDeadlineSeconds
 	}
 }

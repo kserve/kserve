@@ -33,6 +33,7 @@ Name | Type | Description | Notes
 **lightgbm** | [**V1beta1LightGBMSpec**](V1beta1LightGBMSpec.md) |  | [optional] 
 **logger** | [**V1beta1LoggerSpec**](V1beta1LoggerSpec.md) |  | [optional] 
 **max_replicas** | **int** | Maximum number of replicas for autoscaling. | [optional] 
+**min_ready_seconds** | **int** | Minimum number of seconds a newly created pod must be ready without any of its containers crashing before it is considered available, so a rollout keeps the old pod until then. Only applicable for raw deployment mode. | [optional] 
 **min_replicas** | **int** | Minimum number of replicas, defaults to 1 but can be set to 0 to enable scale-to-zero. | [optional] 
 **model** | [**V1beta1ModelSpec**](V1beta1ModelSpec.md) |  | [optional] 
 **name** | **str** | Name optionally identifies this predictor variant. When set, the Deployment and Service are named {isvc}-{name}-predictor instead of the default {isvc}-predictor. Required when used in a canary entry. | [optional] 

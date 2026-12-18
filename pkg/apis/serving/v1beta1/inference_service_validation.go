@@ -473,6 +473,10 @@ func validateAutoScalingCompExtension(annotations map[string]string, compExtSpec
 			return validateScalingKedaCompExtension(compExtSpec)
 		}
 	default:
+		// Serverless revisions have no readiness delay, so the field would be silently ignored.
+		if compExtSpec.MinReadySeconds != nil {
+			return errors.New("customizing minReadySeconds is only supported for raw deployment mode")
+		}
 		if annotationClass == autoscaling.HPA {
 			return validateScalingHPACompExtension(compExtSpec)
 		}

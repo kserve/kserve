@@ -18961,6 +18961,10 @@ spec:
                         maxReplicas:
                           format: int32
                           type: integer
+                        minReadySeconds:
+                          format: int32
+                          minimum: 0
+                          type: integer
                         minReplicas:
                           format: int32
                           type: integer
@@ -34103,6 +34107,10 @@ spec:
                   maxReplicas:
                     format: int32
                     type: integer
+                  minReadySeconds:
+                    format: int32
+                    minimum: 0
+                    type: integer
                   minReplicas:
                     format: int32
                     type: integer
@@ -39119,6 +39127,10 @@ spec:
                     type: object
                   maxReplicas:
                     format: int32
+                    type: integer
+                  minReadySeconds:
+                    format: int32
+                    minimum: 0
                     type: integer
                   minReplicas:
                     format: int32
@@ -53411,6 +53423,10 @@ spec:
                     type: object
                   maxReplicas:
                     format: int32
+                    type: integer
+                  minReadySeconds:
+                    format: int32
+                    minimum: 0
                     type: integer
                   minReplicas:
                     format: int32
