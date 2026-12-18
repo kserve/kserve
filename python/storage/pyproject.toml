@@ -8,7 +8,8 @@ requires-python = ">=3.11,<3.14"
 dependencies = [
     # GHSA-6mq8-rvhq-8wgg, CVE-2025-69223 aiohttp HTTP parser auto_decompress zip bomb DoS
     "aiohttp<4.0.0,>=3.13.3",
-    "certifi>=2024.7.4",
+    # GHSA-6q48-6c7w-9gw2, CVE-2026-144304 certifi bundles emSign root CAs with compromised intermediate CA keys
+    "certifi>=2026.10.19",
     "requests<3.0.0,>=2.32.2",
     "google-cloud-storage<3.0.0,>=2.14.0",
     "azure-storage-blob<13.0.0,>=12.20.0",
