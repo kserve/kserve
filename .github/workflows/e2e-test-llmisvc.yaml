@@ -34,6 +34,7 @@ env:
   KO_DOCKER_REPO: "kserve"
   ENABLE_LLMISVC: "true"
   VLLM_CPU_IMAGE: "vllm/vllm-openai-cpu:v0.31.0"
+  VLLM_NIXL_CPU_IMAGE: "vllm/vllm-openai-cpu-nixl:0.10.1"
 
 jobs:
 
@@ -197,6 +198,19 @@ jobs:
         with:
           name: vllm-cpu-image-${{ env.TAG }}
           path: /tmp/vllm-cpu.tar
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Build and save vLLM NIXL CPU image
+        run: |
+          docker build -f docs/samples/llmisvc/pd-nixl-cpu/Dockerfile -t ${{ env.VLLM_NIXL_CPU_IMAGE }} --build-arg VLLM_CPU_IMAGE=${{ env.VLLM_CPU_IMAGE }} .
+          docker save ${{ env.VLLM_NIXL_CPU_IMAGE }} -o /tmp/vllm-nixl-cpu.tar
+
+      - name: Upload vLLM NIXL CPU image artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: vllm-nixl-cpu-image-${{ env.TAG }}
+          path: /tmp/vllm-nixl-cpu.tar
           compression-level: 0
           if-no-files-found: error
 
