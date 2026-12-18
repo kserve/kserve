@@ -2819,10 +2819,11 @@ func TestMetricsDataSourceParameters(t *testing.T) {
 
 func TestWithMetricsDataSourceParams(t *testing.T) {
 	tests := []struct {
-		name       string
-		configYAML string
-		parameters map[string]interface{}
-		validate   func(g Gomega, obj map[string]interface{})
+		name            string
+		configYAML      string
+		parameters      map[string]interface{}
+		portFollowsFlag bool
+		validate        func(g Gomega, obj map[string]interface{})
 	}{
 		{
 			name: "injects plugin with the given parameters",
@@ -2877,6 +2878,50 @@ plugins:
 				g.Expect(pluginMap["parameters"]).To(Equal(map[string]interface{}{"port": int64(8002)}))
 			},
 		},
+		{
+			name: "replaces the port when it follows the flag",
+			configYAML: `
+plugins:
+- type: metrics-data-source
+  parameters:
+    scheme: https
+    port: 8002
+`,
+			parameters:      map[string]interface{}{"port": int64(8003)},
+			portFollowsFlag: true,
+			validate: func(g Gomega, obj map[string]interface{}) {
+				pluginMap := obj["plugins"].([]interface{})[0].(map[string]interface{})
+				g.Expect(pluginMap["parameters"]).To(Equal(map[string]interface{}{"scheme": "https", "port": int64(8003)}))
+			},
+		},
+		{
+			name: "removes the port when it follows the flag and none is set",
+			configYAML: `
+plugins:
+- type: metrics-data-source
+  parameters:
+    scheme: https
+    port: 8002
+`,
+			parameters:      map[string]interface{}{},
+			portFollowsFlag: true,
+			validate: func(g Gomega, obj map[string]interface{}) {
+				pluginMap := obj["plugins"].([]interface{})[0].(map[string]interface{})
+				g.Expect(pluginMap["parameters"]).To(Equal(map[string]interface{}{"scheme": "https"}))
+			},
+		},
+		{
+			name: "injects nothing without parameters",
+			configYAML: `
+plugins:
+- type: queue-scorer
+`,
+			parameters:      map[string]interface{}{},
+			portFollowsFlag: true,
+			validate: func(g Gomega, obj map[string]interface{}) {
+				g.Expect(obj["plugins"].([]interface{})).To(HaveLen(1))
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -2885,7 +2930,7 @@ plugins:
 			var obj map[string]interface{}
 			g.Expect(yaml.Unmarshal([]byte(tt.configYAML), &obj)).To(Succeed())
 			u := unstructured.Unstructured{Object: obj}
-			fn := withMetricsDataSourceParams(tt.parameters)
+			fn := withMetricsDataSourceParams(tt.parameters, tt.portFollowsFlag)
 			g.Expect(fn(context.Background(), &u)).To(Succeed())
 			tt.validate(g, u.Object)
 		})
@@ -2982,6 +3027,7 @@ plugins:
 		command      []string
 		args         []string
 		targetPorts  []igwapi.Port // InferencePool target ports
+		specConfig   bool          // the service declares the scheduler config itself
 		expectErr    bool
 		errSubstring string
 		flag         string                 // the deprecated flag literal to check on Command/Args
@@ -3079,13 +3125,59 @@ plugins:
 			expectParams: map[string]interface{}{"scheme": "https", "port": float64(8002)},
 		},
 		{
-			name:         "0.10.0 keeps the port of a declared plugin",
+			name:         "0.10.0 adds port to a plugin the service declares without one",
+			version:      "0.10.0",
+			command:      []string{"/app/epp", "--model-server-metrics-port=8002"},
+			args:         []string{"--config-text", configWithSchemeYAML},
+			targetPorts:  []igwapi.Port{{Number: 8000}},
+			specConfig:   true,
+			flag:         "--model-server-metrics-port=8002",
+			expectParams: map[string]interface{}{"scheme": "https", "port": float64(8002)},
+		},
+		{
+			name:         "0.10.0 keeps the port of a plugin the service declares",
+			version:      "0.10.0",
+			command:      []string{"/app/epp", "--model-server-metrics-port=8002"},
+			args:         []string{"--config-text", configWithPortYAML},
+			targetPorts:  []igwapi.Port{{Number: 8000}},
+			specConfig:   true,
+			flag:         "--model-server-metrics-port=8002",
+			expectParams: map[string]interface{}{"scheme": "https", "port": float64(8003)},
+		},
+		{
+			name:         "0.10.0 keeps the port the service declares when the flag is gone",
+			version:      "0.10.0",
+			command:      []string{"/app/epp"},
+			args:         []string{"--config-text", configWithPortYAML},
+			targetPorts:  []igwapi.Port{{Number: 8000}},
+			specConfig:   true,
+			expectParams: map[string]interface{}{"scheme": "https", "port": float64(8003)},
+		},
+		{
+			name:         "0.10.0 replaces a port carried forward from the Deployment",
 			version:      "0.10.0",
 			command:      []string{"/app/epp", "--model-server-metrics-port=8002"},
 			args:         []string{"--config-text", configWithPortYAML},
 			targetPorts:  []igwapi.Port{{Number: 8000}},
 			flag:         "--model-server-metrics-port=8002",
-			expectParams: map[string]interface{}{"scheme": "https", "port": float64(8003)},
+			expectParams: map[string]interface{}{"scheme": "https", "port": float64(8002)},
+		},
+		{
+			name:         "0.10.0 removes a carried-forward port when the flag equals the target port",
+			version:      "0.10.0",
+			command:      []string{"/app/epp", "--model-server-metrics-port=8000"},
+			args:         []string{"--config-text", configWithPortYAML},
+			targetPorts:  []igwapi.Port{{Number: 8000}},
+			flag:         "--model-server-metrics-port=8000",
+			expectParams: map[string]interface{}{"scheme": "https"},
+		},
+		{
+			name:         "0.10.0 removes a carried-forward port when the flag is gone",
+			version:      "0.10.0",
+			command:      []string{"/app/epp"},
+			args:         []string{"--config-text", configWithPortYAML},
+			targetPorts:  []igwapi.Port{{Number: 8000}},
+			expectParams: map[string]interface{}{"scheme": "https"},
 		},
 		{
 			name:         "0.10.0 strips port equal to the target port without injecting a plugin",
@@ -3224,6 +3316,12 @@ plugins:
 				},
 			}
 
+			if tt.specConfig {
+				llmSvc.Spec.Router.Scheduler.Config = &v1alpha2.SchedulerConfigSpec{
+					Inline: &runtime.RawExtension{Raw: []byte(configYAML)},
+				}
+			}
+
 			err := schedulerTransform(context.Background(), d, llmSvc, true)
 			if tt.expectErr {
 				g.Expect(err).To(HaveOccurred())
@@ -3260,14 +3358,82 @@ plugins:
 
 			if tt.expectParams != nil {
 				g.Expect(metricsPlugin).NotTo(BeNil(), "expected a metrics-data-source plugin to be injected")
-				params, ok := metricsPlugin["parameters"].(map[string]interface{})
-				g.Expect(ok).To(BeTrue(), "metrics-data-source plugin must carry parameters")
-				for k, v := range tt.expectParams {
-					g.Expect(params).To(HaveKeyWithValue(k, v))
-				}
+				g.Expect(metricsPlugin["parameters"]).To(Equal(tt.expectParams))
 			} else {
 				g.Expect(metricsPlugin).To(BeNil(), "did not expect a metrics-data-source plugin")
 			}
+		})
+	}
+}
+
+// Below llm-d-router v1.0.0 a service without its own scheduler config keeps
+// the config of the current Deployment, so the port written by one reconcile
+// is what the next one starts from.
+func TestSchedulerTransformMetricsPortFollowsFlagAcrossReconciles(t *testing.T) {
+	llmSvc := &v1alpha2.LLMInferenceService{
+		Spec: v1alpha2.LLMInferenceServiceSpec{
+			Router: &v1alpha2.RouterSpec{
+				Scheduler: &v1alpha2.SchedulerSpec{
+					Pool: &v1alpha2.InferencePoolSpec{
+						Spec: &igwapi.InferencePoolSpec{TargetPorts: []igwapi.Port{{Number: 8000}}},
+					},
+				},
+			},
+		},
+	}
+	// reconcile renders the scheduler the way expectedSchedulerDeployment does
+	// and returns it with the parameters of its metrics-data-source plugin.
+	reconcile := func(g Gomega, version string, curr *appsv1.Deployment, flags ...string) (*appsv1.Deployment, interface{}) {
+		d := &appsv1.Deployment{
+			Spec: appsv1.DeploymentSpec{
+				Template: corev1.PodTemplateSpec{
+					ObjectMeta: metav1.ObjectMeta{
+						Annotations: map[string]string{"app.kubernetes.io/version": version},
+					},
+					Spec: corev1.PodSpec{
+						Containers: []corev1.Container{
+							{
+								Name:    "main",
+								Command: append([]string{"/app/epp"}, flags...),
+								Args:    preserveSchedulerConfig(llmSvc, curr),
+							},
+						},
+					},
+				},
+			},
+		}
+		g.Expect(schedulerTransform(context.Background(), d, llmSvc, true)).To(Succeed())
+
+		args := d.Spec.Template.Spec.Containers[0].Args
+		var cfg map[string]interface{}
+		g.Expect(yaml.Unmarshal([]byte(args[len(args)-1]), &cfg)).To(Succeed())
+		plugins, _ := cfg["plugins"].([]interface{})
+		for _, p := range plugins {
+			if pm, ok := p.(map[string]interface{}); ok && pm["type"] == metricsDataSourcePlugin {
+				return d, pm["parameters"]
+			}
+		}
+		return d, nil
+	}
+
+	for _, version := range []string{"0.10.0", "0.11.0"} {
+		t.Run(version, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+
+			first, params := reconcile(g, version, &appsv1.Deployment{}, "--model-server-metrics-port=8002")
+			g.Expect(params).To(Equal(map[string]interface{}{"port": float64(8002)}))
+
+			_, params = reconcile(g, version, first, "--model-server-metrics-port=8002")
+			g.Expect(params).To(Equal(map[string]interface{}{"port": float64(8002)}), "unchanged flag")
+
+			_, params = reconcile(g, version, first, "--model-server-metrics-port=8003")
+			g.Expect(params).To(Equal(map[string]interface{}{"port": float64(8003)}), "changed flag")
+
+			_, params = reconcile(g, version, first, "--model-server-metrics-port=8000")
+			g.Expect(params).To(BeEmpty(), "flag set to the target port")
+
+			_, params = reconcile(g, version, first)
+			g.Expect(params).To(BeEmpty(), "flag removed")
 		})
 	}
 }

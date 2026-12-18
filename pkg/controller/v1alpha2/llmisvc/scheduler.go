@@ -1791,6 +1791,11 @@ func schedulerTransform(ctx context.Context, d *appsv1.Deployment, llmSvc *v1alp
 	// Re-injecting the remaining values requires a writable inline config-text;
 	// abort only in that case so their values are not silently lost.
 	// On the error path d is discarded, so the early mutation is safe.
+	//
+	// When the service declares no scheduler config, the config is the
+	// controller default or the one carried forward from the Deployment, so a
+	// port in it was written by an earlier reconcile. It then follows the flag,
+	// including when the flag changes or goes away.
 	if v.Compare(*metricsDataSourceMinVersion) >= 0 {
 		params := extractModelServerMetricsFlags(d)
 		if port, ok := params[modelServerMetricsPortFlag]; ok && !metricsPortFlagHasEffect(port, llmSvc) {
@@ -1800,6 +1805,8 @@ func schedulerTransform(ctx context.Context, d *appsv1.Deployment, llmSvc *v1alp
 			)
 			delete(params, modelServerMetricsPortFlag)
 		}
+		portFollowsFlag := !hasSchedulerEPPConfig(llmSvc.Spec)
+		parameters := map[string]interface{}{}
 		if len(params) > 0 {
 			if !writable {
 				flags := make([]string, 0, len(params))
@@ -1815,13 +1822,13 @@ func schedulerTransform(ctx context.Context, d *appsv1.Deployment, llmSvc *v1alp
 					d.GetNamespace(), d.GetName(), strings.Join(flags, ", "),
 				)
 			}
-			parameters, err := metricsDataSourceParameters(params)
+			parameters, err = metricsDataSourceParameters(params)
 			if err != nil {
 				return err
 			}
-			if len(parameters) > 0 {
-				opts = append(opts, withMetricsDataSourceParams(parameters))
-			}
+		}
+		if len(parameters) > 0 || portFollowsFlag {
+			opts = append(opts, withMetricsDataSourceParams(parameters, portFollowsFlag))
 		}
 	}
 
@@ -2693,11 +2700,13 @@ func metricsDataSourceParameters(extracted map[string]string) (map[string]interf
 // withMetricsDataSourceParams returns a mutateSchedulerConfigFunc that injects a
 // metrics-data-source plugin carrying the given parameters (scheme, path, port, and
 // insecureSkipVerify) previously passed via the --model-server-metrics-* CLI flags.
-// Callers pass a non-empty, already-validated parameter map (see
-// metricsDataSourceParameters). A metrics-data-source plugin that is already declared
-// is kept and only gains the port, if it has none: llm-d-router v0.9.0 applied the
-// port flag on top of a declared plugin, while the plugin overrode the other flags.
-func withMetricsDataSourceParams(parameters map[string]interface{}) mutateSchedulerConfigFunc {
+// Callers pass an already-validated parameter map (see metricsDataSourceParameters);
+// nothing is injected when it is empty. A metrics-data-source plugin that is already
+// declared is kept and only gains the port, if it has none: llm-d-router v0.9.0 applied
+// the port flag on top of a declared plugin, while the plugin overrode the other flags.
+// With portFollowsFlag the declared plugin is not the service's own, so its port is
+// replaced by the one in parameters, or removed when parameters has none.
+func withMetricsDataSourceParams(parameters map[string]interface{}, portFollowsFlag bool) mutateSchedulerConfigFunc {
 	return func(_ context.Context, u *unstructured.Unstructured) error {
 		val, _, err := unstructured.NestedFieldNoCopy(u.Object, "plugins")
 		if err != nil {
@@ -2705,6 +2714,7 @@ func withMetricsDataSourceParams(parameters map[string]interface{}) mutateSchedu
 		}
 		plugins, _ := val.([]interface{})
 
+		port, hasPort := parameters["port"]
 		declared := false
 		for _, plugin := range plugins {
 			pluginMap, ok := plugin.(map[string]interface{})
@@ -2712,18 +2722,21 @@ func withMetricsDataSourceParams(parameters map[string]interface{}) mutateSchedu
 				continue
 			}
 			declared = true
-			port, ok := parameters["port"]
+			if pluginMap["parameters"] == nil && hasPort {
+				pluginMap["parameters"] = map[string]interface{}{}
+			}
+			declaredParams, ok := pluginMap["parameters"].(map[string]interface{})
 			if !ok {
 				continue
 			}
-			if pluginMap["parameters"] == nil {
-				pluginMap["parameters"] = map[string]interface{}{}
-			}
-			if declaredParams, ok := pluginMap["parameters"].(map[string]interface{}); ok && declaredParams["port"] == nil {
+			switch {
+			case hasPort && (portFollowsFlag || declaredParams["port"] == nil):
 				declaredParams["port"] = port
+			case !hasPort && portFollowsFlag:
+				delete(declaredParams, "port")
 			}
 		}
-		if declared {
+		if declared || len(parameters) == 0 {
 			return nil
 		}
 
