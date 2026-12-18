@@ -227,6 +227,7 @@ func extractAndStripStorageInitializer(podSpec *corev1.PodSpec) *corev1.Containe
 func (r *LLMISVCReconciler) attachModelArtifacts(ctx context.Context, serviceAccount *corev1.ServiceAccount, llmSvc *v1alpha2.LLMInferenceService, curr corev1.PodSpec, podSpec *corev1.PodSpec, config *Config, containerName string, modelPath string, attachLoRA bool) error {
 	modelUri := llmSvc.Spec.Model.URI.String()
 	schema, _, sepFound := strings.Cut(modelUri, "://")
+	_, _, ociModel := utils.ParseOciScheme(modelUri)
 
 	if !sepFound {
 		return fmt.Errorf("invalid model URI: %s", modelUri)
@@ -281,12 +282,16 @@ func (r *LLMISVCReconciler) attachModelArtifacts(ctx context.Context, serviceAcc
 		degradedCacheMsg = binding.degradedMsg
 		modelUri = localmodelcache.BuildCachedPVCURI(binding.sourceURI, binding.pvcName, modelUri)
 		schema = "pvc"
-	} else if cacheRequired && !nativeModelExpress && (schema == "hf" || schema == "s3" || schema == "modelscope") {
+	} else if cacheRequired && !nativeModelExpress && (schema == "hf" || schema == "s3" || schema == "modelscope" || ociModel) {
 		// CacheRequired with no cache bound to the base model (no cache matched
 		// the URI, or the binding was released): fail closed rather than
-		// downloading the model from its original source URI. pvc:// and oci://
-		// base models are exempt: they mount or pull an image rather than
-		// download, so there is nothing the cache would save the workload from.
+		// downloading the model from its original source URI. Only pvc:// base
+		// models are exempt: they mount a claim, so there is nothing the cache
+		// would save the workload from. oci:// (and its oci+native/modelcar
+		// modes) is not exempt: a node without the image pulls the whole model
+		// onto its root disk — exactly what CacheRequired exists to prevent
+		// (#6280), and the pod mutator enforces the same rule for
+		// InferenceServices.
 		err := fmt.Errorf("%w: the base model of LLMInferenceService %s/%s (%s) requires a local model cache but is not bound to one; waiting for a matching cache",
 			errLocalModelCacheNotReady, llmSvc.Namespace, llmSvc.Name, modelUri)
 		llmSvc.MarkLocalModelCacheNotReady(v1alpha2.SharedPVCImportIncompleteReason, "%s", err)

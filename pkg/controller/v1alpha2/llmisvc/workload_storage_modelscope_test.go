@@ -220,6 +220,60 @@ func TestAttachModelScopeArtifacts_CacheRequiredUnboundFailsClosed(t *testing.T)
 	require.Nil(t, utils.GetInitContainerWithName(pod, constants.StorageInitializerContainerName))
 }
 
+// An unbound CacheRequired OCI base model fails closed like the downloadable
+// schemes: with no usable cache the node would pull the whole model image onto
+// its root disk, which is what CacheRequired exists to prevent (#6280). This
+// matches the pod mutator's rule for InferenceServices.
+func TestAttachOciArtifacts_CacheRequiredUnboundFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	r := &LLMISVCReconciler{
+		Clientset:     k8sfake.NewClientset(),
+		Client:        fake.NewClientBuilder().WithScheme(scheme).Build(),
+		EventRecorder: record.NewFakeRecorder(10),
+	}
+	for _, modelURI := range []string{
+		"oci://registry.local/model:tag",
+		"oci+native://registry.local/model:tag",
+		"oci+modelcar://registry.local/model:tag",
+	} {
+		u, err := apis.ParseURL(modelURI)
+		require.NoError(t, err)
+		svc := &v1alpha2.LLMInferenceService{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "test",
+				Namespace: "test",
+				// No LocalModelLabel: no cache is bound to the base model.
+				Annotations: map[string]string{
+					constants.LocalModelCachePolicyAnnotationKey: constants.LocalModelCachePolicyCacheRequired,
+				},
+			},
+			Spec: v1alpha2.LLMInferenceServiceSpec{Model: v1alpha2.LLMModelSpec{URI: *u}},
+		}
+		cfg := &Config{
+			StorageConfig: &kserveTypes.StorageInitializerConfig{
+				Image:         "storage-initializer:test",
+				CpuRequest:    "100m",
+				CpuLimit:      "1",
+				MemoryRequest: "100Mi",
+				MemoryLimit:   "1Gi",
+			},
+			CredentialConfig: &credentials.CredentialConfig{},
+		}
+		pod := &corev1.PodSpec{Containers: []corev1.Container{{Name: mainContainerName}}}
+
+		err = r.attachModelArtifacts(t.Context(), nil, svc, corev1.PodSpec{}, pod, cfg, mainContainerName, "/mnt/models", false)
+		require.Error(t, err)
+		require.ErrorIs(t, err, errLocalModelCacheNotReady)
+		require.Contains(t, err.Error(), "requires a local model cache")
+		require.Contains(t, err.Error(), modelURI)
+		// No modelcar container or ImageVolume is configured while the model waits.
+		require.Nil(t, utils.GetInitContainerWithName(pod, constants.StorageInitializerContainerName))
+	}
+}
+
 func TestExpectedTokenizerDeploymentModelScope(t *testing.T) {
 	t.Parallel()
 

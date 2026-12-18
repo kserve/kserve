@@ -1221,13 +1221,15 @@ func (mi *StorageInitializerInjector) gateLocalModelCacheWaiting(ctx context.Con
 	// storage URI at defaulting, or the binding was released): hold the pod
 	// until a matching cache appears and the local model cache reconciler binds
 	// the workload, instead of downloading the model from its original source
-	// URI. pvc:// and oci:// models are exempt: they mount a claim or pull an
-	// image rather than download, so there is nothing the cache would save the
-	// workload from.
+	// URI. Only pvc:// models are exempt: they mount a claim, so there is
+	// nothing the cache would save the workload from. oci:// (and its
+	// oci+native/modelcar modes) is not exempt: a node without the image pulls
+	// the whole model onto its root disk — exactly what CacheRequired exists
+	// to prevent (#6280).
 	if _, ok := pod.Labels[constants.LocalModelLabel]; !ok {
 		if srcURI, ok := pod.Annotations[constants.StorageInitializerSourceUriInternalAnnotationKey]; ok {
 			schema, _, found := strings.Cut(srcURI, "://")
-			if found && schema != "pvc" && schema != "oci" {
+			if found && schema != "pvc" {
 				return fmt.Errorf("pod %s/%s requires a local model cache (local-model-cache-policy: %s) but its workload is not bound to one; holding the pod until a matching cache for %s appears",
 					pod.Namespace, pod.Name, constants.LocalModelCachePolicyCacheRequired, srcURI)
 			}
