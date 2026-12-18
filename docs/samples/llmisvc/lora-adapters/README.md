@@ -12,29 +12,107 @@ LoRA adapters allow you to serve a base model with task-specific or domain-speci
 
 - **Storage Efficiency**: Adapters are typically 1-100 MB vs. multi-GB base models
 - **Multi-Tenancy**: Serve multiple adapted versions of a model from a single deployment
-- **Fast Switching**: Load and unload adapters dynamically without restarting the service
+- **Request-Level Selection**: Select among adapters already loaded by the service
 - **Task Specialization**: Different adapters for translation, summarization, coding, etc.
 
 ## Prerequisites
 
 - Kubernetes cluster with GPU nodes
-- Base model accessible via HuggingFace, S3, or PVC
+- Base model accessible via HuggingFace, S3, OCI, or PVC
 - LoRA adapter weights accessible via supported URI schemes
 - vLLM-compatible runtime (default for LLMInferenceService)
+- For OCI LoRA adapters: meet the [Kubernetes and container runtime requirements](#oci-lora-runtime-requirements) below and configure a registry `imagePullSecret` when required
+
+### OCI LoRA runtime requirements
+
+OCI LoRA adapters use read-only ImageVolumes with `subPath: models`. Both Kubernetes
+and the container runtime on every node that can run the inference Pod must support
+ImageVolume subpaths:
+
+| Component | Requirement for OCI LoRA adapters |
+|-----------|----------------------------------|
+| Kubernetes 1.33–1.34 | Enable `ImageVolume=true` in `--feature-gates` on the kube-apiserver and kubelets. |
+| Kubernetes 1.35 | ImageVolume is beta and enabled by default; it must not be explicitly disabled. |
+| Kubernetes 1.36+ | ImageVolume is stable and enabled by default. |
+| containerd | **2.2.0+**, which adds ImageVolume `subPath` support. containerd 2.1's initial ImageVolume support is insufficient for this mount layout. |
+| Other CRI runtimes | Must support ImageVolume with `subPath`, for example CRI-O 1.33+. |
+
+Kubernetes 1.31–1.32 cannot run this configuration even with `ImageVolume=true`,
+because ImageVolume subpaths require Kubernetes 1.33+. The image must contain the
+adapter files under `/models/`. Private registry credentials must be available to
+the kubelet through node credentials or ServiceAccount/Pod `imagePullSecrets`.
+
+These are feature requirements; also use a Kubernetes/runtime combination supported
+by your distribution. See the [Kubernetes ImageVolume documentation](https://kubernetes.io/docs/concepts/storage/volumes/#image),
+the [Kubernetes 1.33 ImageVolume announcement](https://kubernetes.io/blog/2025/04/29/kubernetes-v1-33-image-volume-beta/),
+and the [containerd 2.2.0 release notes](https://github.com/containerd/containerd/releases/tag/v2.2.0).
 
 ## Supported URI Schemes
 
-The controller supports three URI schemes for LoRA adapters:
+The controller supports the following URI schemes for LoRA adapters:
 
 | Scheme    | Description                          | Example                                      | Use Case                        |
 |-----------|--------------------------------------|----------------------------------------------|---------------------------------|
 | `hf://`   | HuggingFace Hub                      | `hf://my-org/my-lora-adapter`                | Public or authenticated HF repo |
 | `s3://`   | S3-compatible object storage         | `s3://my-bucket/adapters/lora-v1`            | Private storage, large adapters |
 | `pvc://`  | Kubernetes PersistentVolumeClaim     | `pvc://my-pvc/path/to/adapter`               | Pre-downloaded or shared PVC    |
+| `oci://`  | OCI image mounted as an ImageVolume  | `oci://registry.example.com/lora@sha256:...` | Immutable registry artifact    |
+| `oci+native://` | Explicit native OCI ImageVolume | `oci+native://registry.example.com/lora@sha256:...` | Immutable registry artifact |
 
-**Note**: `oci://` is not supported for LoRA adapters. OCI models run as sidecar containers with shared process namespaces, but only one OCI sidecar per pod is currently supported. Workaround: package adapters in a PVC and use `pvc://`.
+Both OCI schemes always use ImageVolumes for adapters, regardless of the base
+model's OCI mode. Pin each adapter to its registry digest using `@sha256:`
+followed by 64 lowercase hexadecimal characters. A tag alone, a query string
+or a fragment is invalid. KServe checks the entire reference at admission
+and again after merging presets.
 
-For the base model itself, KServe also supports `oci+native://` which mounts the model container image as a Kubernetes-native [ImageVolume](https://kubernetes.io/docs/concepts/storage/volumes/#image) (no sidecar, requires K8s ≥ 1.31 with the ImageVolume feature gate). See [docs/samples/storage/oci-image-volume/](../../storage/oci-image-volume/README.md) for details.
+For the base model itself, KServe also supports `oci+native://` which mounts the model container image as a Kubernetes-native [ImageVolume](https://kubernetes.io/docs/concepts/storage/volumes/#image) (no sidecar, requires a runtime with ImageVolume support; K8s ≥ 1.33 is required when using the `models` subPath). See [docs/samples/storage/oci-image-volume/](../../storage/oci-image-volume/README.md) for details.
+
+### OCI LoRA Adapter
+
+Before applying this example, verify the [runtime requirements](#oci-lora-runtime-requirements)
+on all nodes eligible to run the inference Pod.
+
+The OCI adapter image must use the KServe ModelCar layout:
+
+```text
+/models/
+├── adapter_config.json
+└── adapter_model.safetensors
+```
+
+Replace the example image and digest with your published adapter. This example
+also downloads a second adapter from Hugging Face. Replace its URI with a
+compatible adapter or omit the second entry to use only the registry adapter.
+
+```yaml
+spec:
+  model:
+    uri: hf://Qwen/Qwen2.5-7B-Instruct
+    name: Qwen/Qwen2.5-7B-Instruct
+    lora:
+      adapters:
+        - name: finance
+          uri: oci+native://harbor.example.com/lora/finance@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        - name: support
+          uri: hf://example-org/qwen-support-lora
+```
+
+The storage initializer downloads the base model and the `support` adapter to
+one staging volume. The serving container mounts the downloaded directories
+read-only at `/mnt/models` and `/mnt/lora/support`. This leaves
+`/mnt/lora/finance` available for the image's `models` subdirectory even
+when the staging PVC starts empty. Changing the digest rolls out a new Pod
+template.
+
+OCI adapters bypass LocalModelCache and the storage initializer. A ModelCar
+base model still runs its sidecar. Switching the base model to ModelCar does
+not remove the adapter's ImageVolume requirement. If the cluster or runtime
+lacks ImageVolume subpath support, use an HF, S3 or PVC adapter instead.
+
+If a preset already defines the generated volume name or adapter mount path,
+KServe requires an exact match. Check the image reference, `IfNotPresent`
+pull policy, volume name, mount path, `subPath: models` and `readOnly: true`.
+Remove conflicting volume or mount definitions from the preset.
 
 ## Examples
 
@@ -72,8 +150,8 @@ spec:
 ### 2. Multiple LoRA Adapters ([test-examples/02-lora-multi-hf-cpu.yaml](test-examples/02-lora-multi-hf-cpu.yaml))
 
 Deploy a base model with multiple LoRA adapters. Adapters are independent, so
-each `uri` can use any scheme from the table above - mix `hf://`, `s3://` and
-`pvc://` in one list if that is what your setup needs.
+each `uri` can use any scheme from the table above, including a mix of
+downloaded, PVC and OCI adapters.
 
 **Configuration:**
 - Base Model: facebook/opt-125m (CPU, small enough to run without a GPU)
@@ -227,10 +305,15 @@ When you specify `spec.model.lora.adapters`, the controller automatically:
    - Mounts to `/mnt/lora/<adapter-name>`
    - Read-only to prevent accidental modification
 
-3. **Configures vLLM Runtime**:
+3. **Mounts OCI Adapters** (for `oci://` and `oci+native://`):
+   - Creates one read-only ImageVolume per adapter
+   - Mounts the image's `/models` directory to `/mnt/lora/<adapter-name>`
+   - Does not create a LoRA storage-initializer or sidecar
+
+4. **Configures vLLM Runtime**:
    - Appends `--enable-lora` to vLLM CLI arguments
    - Sets `--max-lora-rank`, `--max-loras`, `--max-cpu-loras` only when explicitly set in `spec.model.lora`; vLLM's own defaults apply otherwise
-   - Passes `--lora-modules adapter-name=/mnt/lora/adapter-name` for each adapter
+   - Passes JSON `--lora-modules` entries for each adapter, preserving both `adapter-name` and `publishers/<namespace>/models/<adapter-name>` aliases
 
 ### Adapter Path Sanitization
 
@@ -243,12 +326,12 @@ Adapter names are sanitized to create valid filesystem paths:
 
 For `hf://` and `s3://` adapters:
 - **Enabled by default** (unless `spec.storageInitializer.enabled: false`)
-- Downloads all adapters in a single init container run
+- Downloads HF and S3 adapters in a single init container run
 - Uses parallel downloads for efficiency
-- Shares the same emptyDir volume with the main container
+- Shares the configured staging volume (an `emptyDir` by default) with the main container
 
 For `pvc://` adapters:
-- **No storage-initializer required**
+- Keep `storageInitializer.enabled` at its default. PVC adapters require no download.
 - PVC is mounted directly to the pod, once per claim however many adapters it backs
 - Faster startup (no download phase)
 
@@ -378,14 +461,13 @@ Expected output:
 
 ### Unsupported Features
 
-- **OCI adapters** (`oci://`): Not supported due to single-modelcar-per-pod limitation
-  - Workaround: Download OCI image contents to PVC, use `pvc://`
+- **Runtime LoRA loading/unloading**: Adapter changes require a Pod rollout
+- **OCI adapters on unsupported clusters**: ImageVolume support is required; use `hf://`, `s3://`, or `pvc://` when the cluster does not provide it
 
 ### Storage Initializer Dependency
 
-- `hf://` and `s3://` adapters require `spec.storageInitializer.enabled: true` (default)
-- Setting `storageInitializer.enabled: false` will cause validation errors for these schemes
-- `pvc://` adapters work without storage-initializer
+- Keep `spec.storageInitializer.enabled` enabled (the default) for `hf://`, `s3://`, and `pvc://` adapters. The controller mounts PVCs directly but rejects PVC adapters when this setting is false.
+- `oci://` and `oci+native://` adapters still mount as ImageVolumes when `spec.storageInitializer.enabled` is false.
 
 ### Runtime Constraints
 
@@ -400,8 +482,8 @@ Expected output:
 **Symptom**: vLLM starts but adapters are not listed in logs
 
 **Possible causes:**
-1. **Incorrect URI format**: Ensure URI has proper scheme (`hf://`, `s3://`, `pvc://`)
-2. **Storage-initializer disabled**: For `hf://` or `s3://`, ensure `storageInitializer.enabled` is not false
+1. **Incorrect URI format**: Check the [supported schemes](#supported-uri-schemes) and pin OCI references by digest
+2. **Storage-initializer disabled**: For `hf://`, `s3://` or `pvc://`, ensure `storageInitializer.enabled` is not false
 3. **PVC not mounted**: For `pvc://`, verify PVC exists and is bound
 
 **Debugging:**

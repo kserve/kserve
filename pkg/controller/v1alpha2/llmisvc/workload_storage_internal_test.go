@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
+	"knative.dev/pkg/apis"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/constants"
@@ -628,11 +629,67 @@ func TestAttachMultiStorageDownloadsDefaultEnv(t *testing.T) {
 			if tt.override != nil {
 				podSpec.InitContainers = []corev1.Container{{Name: constants.StorageInitializerContainerName, Env: tt.override}}
 			}
-			require.NoError(t, r.attachMultiStorageDownloads(t.Context(), tt.sa, llmSvc, tt.curr, podSpec, storageConfig, credentialConfig, "main", pairs))
+			require.NoError(t, r.attachMultiStorageDownloads(t.Context(), tt.sa, llmSvc, tt.curr, podSpec, storageConfig, credentialConfig, "main", pairs, false))
 
 			initContainer := utils.GetInitContainerWithName(podSpec, constants.StorageInitializerContainerName)
 			require.NotNil(t, initContainer)
 			require.Equal(t, tt.want, hfEnv(initContainer))
+		})
+	}
+}
+
+func TestMixedOCILoRAStagingMounts(t *testing.T) {
+	for _, base := range []string{"hf://org/base", "s3://bucket/base", "oci://registry.example.com/base:v1"} {
+		t.Run(base, func(t *testing.T) {
+			ref := "registry.example.com/finance@sha256:" + strings.Repeat("a", 64)
+			spec := loRASpec(t, "download", "hf://org/download", "finance", "oci+native://"+ref)
+			u, err := apis.ParseURL(base)
+			require.NoError(t, err)
+			spec.Model.URI = *u
+			svc := &v1alpha2.LLMInferenceService{ObjectMeta: metav1.ObjectMeta{Name: "mixed", Namespace: "default"}, Spec: spec}
+			adapters, err := enumerateLoRAAdapters(spec)
+			require.NoError(t, err)
+			config := &Config{
+				ResolvedLoRAAdapters: adapters,
+				CredentialConfig:     &credentials.CredentialConfig{},
+				StorageConfig: &kserveTypes.StorageInitializerConfig{
+					Image:      "kserve/storage-initializer:test",
+					CpuRequest: "100m", CpuLimit: "1", MemoryRequest: "200Mi", MemoryLimit: "1Gi",
+					OciModelMode: kserveTypes.OciModelModeModelcar,
+					ModelVolumeSource: &corev1.VolumeSource{
+						PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "stage"},
+					},
+				},
+			}
+			r := &LLMISVCReconciler{Client: selectorTestClient(t), Clientset: k8sfake.NewSimpleClientset()}
+			sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "default"}}
+			pod := mainPodSpec()
+			require.NoError(t, r.attachModelArtifacts(t.Context(), sa, svc, corev1.PodSpec{}, pod, config, "main", constants.DefaultModelLocalMountPath, true))
+			if strings.HasPrefix(base, constants.OciURIPrefix) {
+				// The modelcar owns the default emptyDir. The download needs its own staging PVC.
+				require.Len(t, pod.Volumes, 3)
+				require.NotNil(t, pod.Volumes[0].EmptyDir)
+				require.NotNil(t, pod.Volumes[1].PersistentVolumeClaim)
+				require.NotNil(t, pod.Volumes[2].Image)
+				require.NotEqual(t, pod.Volumes[0].Name, pod.Volumes[1].Name)
+				require.Contains(t, pod.Containers[0].VolumeMounts, corev1.VolumeMount{
+					Name: pod.Volumes[1].Name, MountPath: "/mnt/lora/download", ReadOnly: true,
+				})
+				return
+			}
+			require.Len(t, pod.Volumes, 2)
+			require.NotNil(t, pod.Volumes[0].PersistentVolumeClaim)
+			require.Equal(t, "stage", pod.Volumes[0].PersistentVolumeClaim.ClaimName)
+			require.NotNil(t, pod.Volumes[1].Image)
+			require.Equal(t, ref, pod.Volumes[1].Image.Reference)
+			require.Len(t, pod.InitContainers, 1)
+			require.Equal(t, []string{base, "/mnt/models", "hf://org/download", "/mnt/lora/download"}, pod.InitContainers[0].Args)
+			require.Contains(t, pod.InitContainers[0].VolumeMounts, corev1.VolumeMount{Name: constants.StorageInitializerVolumeName, MountPath: "/mnt"})
+			require.ElementsMatch(t, []corev1.VolumeMount{
+				{Name: constants.StorageInitializerVolumeName, MountPath: "/mnt/models", SubPath: "models", ReadOnly: true},
+				{Name: constants.StorageInitializerVolumeName, MountPath: "/mnt/lora/download", SubPath: "lora/download", ReadOnly: true},
+				{Name: pod.Volumes[1].Name, MountPath: "/mnt/lora/finance", SubPath: "models", ReadOnly: true},
+			}, pod.Containers[0].VolumeMounts)
 		})
 	}
 }

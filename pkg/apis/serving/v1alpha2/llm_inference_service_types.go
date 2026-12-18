@@ -347,9 +347,10 @@ type LLMModelSpec struct {
 
 // LoRASpec defines the configuration for LoRA adapters.
 type LoRASpec struct {
-	// Adapters is a list of LoRA (Low-Rank Adaptation) adapters to attach to the base model.
-	// Each adapter is specified by name and URI (supports hf://, s3://, and pvc:// schemes).
-	// The controller automatically downloads adapters and configures the runtime to use them.
+	// Adapters specifies LoRA adapters to load alongside the base model.
+	// Each adapter must have a unique name that differs from the base model name.
+	// Supported URI schemes are hf://, s3://, pvc://, oci://, and oci+native://.
+	// OCI adapters require an immutable SHA-256 digest and mount as read-only ImageVolumes.
 	// +optional
 	// This type is recursive https://github.com/kubernetes-sigs/controller-tools/issues/585
 	// +kubebuilder:pruning:PreserveUnknownFields

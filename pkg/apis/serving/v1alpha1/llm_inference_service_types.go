@@ -339,9 +339,10 @@ type ConfidentialSpec struct {
 
 // LoRASpec defines the configuration for LoRA adapters.
 type LoRASpec struct {
-	// Adapters specifies one or more LoRA adapters to load alongside the base model.
-	// Supported URI schemes: hf://, s3://, pvc://.
+	// Adapters specifies LoRA adapters to load alongside the base model.
 	// Each adapter must have a unique name that differs from the base model name.
+	// Supported URI schemes are hf://, s3://, pvc://, oci://, and oci+native://.
+	// OCI adapters require an immutable SHA-256 digest and mount as read-only ImageVolumes.
 	// +optional
 	// This type is recursive https://github.com/kubernetes-sigs/controller-tools/issues/585
 	// +kubebuilder:pruning:PreserveUnknownFields

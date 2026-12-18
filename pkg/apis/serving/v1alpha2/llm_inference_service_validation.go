@@ -450,8 +450,7 @@ func (l *LLMInferenceServiceValidator) validateLoRAAdapters(llmSvc *LLMInference
 	return ValidateLoRAAdapters(llmSvc.Spec.Model.LoRA, ptr.Deref(llmSvc.Spec.Model.Name, llmSvc.Name), field.NewPath("spec", "model", "lora"))
 }
 
-// ValidateLoRAAdapters validates a LoRA spec: numeric bounds, adapter name
-// uniqueness, path traversal, and base-model collision. It is exported so
+// ValidateLoRAAdapters checks tuning bounds, adapter names and OCI image references. It is exported so
 // v1alpha1 can convert its spoke type and call the same logic.
 func ValidateLoRAAdapters(loraSpec *LoRASpec, baseModelName string, loraPath *field.Path) field.ErrorList {
 	var allErrs field.ErrorList
@@ -478,6 +477,9 @@ func ValidateLoRAAdapters(loraSpec *LoRASpec, baseModelName string, loraPath *fi
 	seen := make(map[string]int, len(loraSpec.Adapters))
 
 	for i, adapter := range loraSpec.Adapters {
+		if err := kservevalidation.ValidateOCIAdapterURI(adapter.URI.String()); err != nil {
+			allErrs = append(allErrs, field.Invalid(adaptersPath.Index(i).Child("uri"), adapter.URI.String(), err.Error()))
+		}
 		namePath := adaptersPath.Index(i).Child("name")
 
 		if adapter.Name == nil || *adapter.Name == "" {
