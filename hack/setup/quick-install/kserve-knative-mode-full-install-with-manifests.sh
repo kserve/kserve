@@ -6518,7 +6518,7 @@ spec:
             name: v1-audio-path
             timeouts:
               backendRequest: 0s
-              request: 600s
+              request: 0s
           - backendRefs:
             - group: inference.networking.k8s.io
               kind: InferencePool
@@ -6538,7 +6538,7 @@ spec:
             name: v1-images-path
             timeouts:
               backendRequest: 0s
-              request: 600s
+              request: 0s
           - backendRefs:
             - group: inference.networking.k8s.io
               kind: InferencePool
@@ -6649,6 +6649,22 @@ spec:
                   }}
               path:
                 type: Exact
+                value: /v1/audio/translations
+            - headers:
+              - name: '{{ .GlobalConfig.ModelBasedRoutingHeaderName }}'
+                type: Exact
+                value: publishers/{{ .ObjectMeta.Namespace }}/models/{{ .Spec.Model.Name
+                  }}
+              path:
+                type: Exact
+                value: /v1/audio/translations/
+            - headers:
+              - name: '{{ .GlobalConfig.ModelBasedRoutingHeaderName }}'
+                type: Exact
+                value: publishers/{{ .ObjectMeta.Namespace }}/models/{{ .Spec.Model.Name
+                  }}
+              path:
+                type: Exact
                 value: /v1/images/generations
             - headers:
               - name: '{{ .GlobalConfig.ModelBasedRoutingHeaderName }}'
@@ -6658,6 +6674,22 @@ spec:
               path:
                 type: Exact
                 value: /v1/images/generations/
+            - headers:
+              - name: '{{ .GlobalConfig.ModelBasedRoutingHeaderName }}'
+                type: Exact
+                value: publishers/{{ .ObjectMeta.Namespace }}/models/{{ .Spec.Model.Name
+                  }}
+              path:
+                type: Exact
+                value: /v1/images/edits
+            - headers:
+              - name: '{{ .GlobalConfig.ModelBasedRoutingHeaderName }}'
+                type: Exact
+                value: publishers/{{ .ObjectMeta.Namespace }}/models/{{ .Spec.Model.Name
+                  }}
+              path:
+                type: Exact
+                value: /v1/images/edits/
             name: v1-model-routing
             timeouts:
               backendRequest: 0s
@@ -6766,7 +6798,7 @@ spec:
             name: v1-audio-publisher-path
             timeouts:
               backendRequest: 0s
-              request: 600s
+              request: 0s
           - backendRefs:
             - group: inference.networking.k8s.io
               kind: InferencePool
@@ -6787,7 +6819,7 @@ spec:
             name: v1-images-publisher-path
             timeouts:
               backendRequest: 0s
-              request: 600s
+              request: 0s
           - backendRefs:
             - kind: Service
               name: '{{ ChildName .ObjectMeta.Name `-kserve-workload-svc` }}'

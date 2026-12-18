@@ -1120,17 +1120,21 @@ func stripModelBasedRoutingRules(rules []gwapiv1.HTTPRouteRule, headerName strin
 	return filtered
 }
 
-// modalityEndpointPathPrefixes are the URL path prefixes of the omni TTS/TTI
-// endpoints exposed by the route preset.
+// omniExclusivePathPrefixes are the URL path prefixes of the endpoint families
+// only the omni runtime serves; every other runtime strips their rules.
+var omniExclusivePathPrefixes = []string{"/v1/images"}
+
+// modalityEndpointPathPrefixes are the URL path prefixes of the audio and
+// image endpoint families, none of which resolve a LoRA adapter by model name.
 var modalityEndpointPathPrefixes = []string{"/v1/audio", "/v1/images"}
 
-// isModalityEndpointPath reports whether a route match path targets an omni
-// modality endpoint: /v1/audio or /v1/images either as the rewritten tail of a
-// PathPrefix match (e.g. /{namespace}/{name}/v1/audio or the publisher-
-// qualified equivalent) or as the head of an Exact model-routing match
-// (e.g. /v1/audio/speech).
-func isModalityEndpointPath(path string) bool {
-	for _, prefix := range modalityEndpointPathPrefixes {
+// isOmniExclusiveEndpointPath reports whether a route match path targets an
+// endpoint family only the omni runtime serves: /v1/images either as the
+// rewritten tail of a PathPrefix match (e.g. /{namespace}/{name}/v1/images or
+// the publisher-qualified equivalent) or as the head of an Exact
+// model-routing match (e.g. /v1/images/generations).
+func isOmniExclusiveEndpointPath(path string) bool {
+	for _, prefix := range omniExclusivePathPrefixes {
 		if strings.HasSuffix(path, prefix) || strings.HasPrefix(path, prefix+"/") {
 			return true
 		}
@@ -1138,30 +1142,55 @@ func isModalityEndpointPath(path string) bool {
 	return false
 }
 
-// stripModalityRouteRules drops the omni TTS/TTI endpoint rules and matches
-// from a rendered route. The route preset ships them so one preset can serve
-// every runtime, but they consume the Gateway API rule and match caps that
-// LoRA adapter expansion also needs: every model-routing match is duplicated
-// once per adapter, so the six modality matches measurably shrink the adapter
-// budget of text services. Services not running the omni runtime can never
-// serve those endpoints, so the rules are dead weight for them. Removing them
-// here restores the pre-omni routing footprint until the route preset is
-// restructured (kserve/kserve#6360).
-func stripModalityRouteRules(rules []gwapiv1.HTTPRouteRule) []gwapiv1.HTTPRouteRule {
+// isModalityRoutingMatchPath reports whether a model-routing match path
+// (canonical /v1/audio/... or /v1/images/... form) targets a modality
+// endpoint. Used by the render-time transforms that handle those families
+// as a group.
+func isModalityRoutingMatchPath(path string) bool {
+	for _, prefix := range modalityEndpointPathPrefixes {
+		if strings.HasPrefix(path, prefix+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// isAdapterUnservableRoutingMatchPath reports whether a model-routing match
+// path targets an endpoint whose runtime never applies an adapter selected by
+// model name. Images match for every runtime: only vLLM-Omni serves /v1/images
+// and it rejects any model value other than the base. Audio matches only for
+// the omni runtime, whose handlers have no adapter resolution; mainline vLLM
+// resolves Whisper adapters on the transcriptions and translations endpoints,
+// so audio matches expand there.
+func isAdapterUnservableRoutingMatchPath(path string, omni bool) bool {
+	if strings.HasPrefix(path, "/v1/images/") {
+		return true
+	}
+	return omni && strings.HasPrefix(path, "/v1/audio/")
+}
+
+// stripOmniExclusiveRouteRules drops the rules and matches of the endpoint
+// families only the omni runtime serves (currently /v1/images) from a
+// rendered route. No other runtime can serve those endpoints, and the freed
+// rule and match caps are what LoRA adapter expansion spends. The audio
+// family stays: mainline vLLM serves /v1/audio/transcriptions and
+// /v1/audio/translations (Whisper-family ASR), which must reach the
+// InferencePool.
+func stripOmniExclusiveRouteRules(rules []gwapiv1.HTTPRouteRule) []gwapiv1.HTTPRouteRule {
 	filtered := make([]gwapiv1.HTTPRouteRule, 0, len(rules))
 	for i := range rules {
 		kept := make([]gwapiv1.HTTPRouteMatch, 0, len(rules[i].Matches))
 		for _, match := range rules[i].Matches {
-			if match.Path == nil || !isModalityEndpointPath(ptr.Deref(match.Path.Value, "")) {
+			if match.Path == nil || !isOmniExclusiveEndpointPath(ptr.Deref(match.Path.Value, "")) {
 				kept = append(kept, match)
 			}
 		}
 		switch {
 		case len(kept) == 0:
-			// Every match targeted a modality endpoint (v1-audio-path and
-			// friends): drop the whole rule.
+			// Every match targeted an omni-exclusive endpoint (v1-images-path
+			// and friends): drop the whole rule.
 		case len(kept) < len(rules[i].Matches):
-			// Mixed rule (v1-model-routing): keep the non-modality matches.
+			// Mixed rule (v1-model-routing): keep the other matches.
 			rules[i].Matches = kept
 			filtered = append(filtered, rules[i])
 		default:
@@ -1171,14 +1200,65 @@ func stripModalityRouteRules(rules []gwapiv1.HTTPRouteRule) []gwapiv1.HTTPRouteR
 	return filtered
 }
 
+// splitAudioModelRouting moves the audio matches out of the consolidated
+// model-routing rule into a rule of their own, keeping the consolidated rule
+// at its eight text matches: adapter expansion duplicates every match per
+// adapter under the 64-matches-per-rule cap, so a larger base shrinks the
+// adapter budget, and the audio rule carries its own. The split is a no-op
+// unless matches remain on both sides — a matchless rule would catch every
+// request — and the route has room for the extra rule within the 16-rule
+// cap. It runs for non-omni routes after the images strip, so only audio
+// matches move; omni routes have no room and their audio matches never
+// expand (see isAdapterUnservableRoutingMatchPath).
+func splitAudioModelRouting(rules []gwapiv1.HTTPRouteRule) []gwapiv1.HTTPRouteRule {
+	if len(rules) >= 16 {
+		return rules
+	}
+	out := make([]gwapiv1.HTTPRouteRule, 0, len(rules)+1)
+	for i := range rules {
+		if ptr.Deref(rules[i].Name, "") != "v1-model-routing" {
+			out = append(out, rules[i])
+			continue
+		}
+		var text, audio []gwapiv1.HTTPRouteMatch
+		for _, match := range rules[i].Matches {
+			if match.Path != nil && isModalityRoutingMatchPath(ptr.Deref(match.Path.Value, "")) {
+				audio = append(audio, match)
+			} else {
+				text = append(text, match)
+			}
+		}
+		if len(audio) == 0 || len(text) == 0 {
+			out = append(out, rules[i]) //nolint:gosec // G602: i ranges over rules
+			continue
+		}
+		rules[i].Matches = text           //nolint:gosec // G602: i ranges over rules
+		audioRule := *rules[i].DeepCopy() //nolint:gosec // G602: i ranges over rules
+		audioRule.Name = ptr.To(gwapiv1.SectionName("v1-audio-model-routing"))
+		audioRule.Matches = audio
+		out = append(out, rules[i], audioRule) //nolint:gosec // G602: i ranges over rules
+	}
+	return out
+}
+
+// gatewayAPIMaxMatchesPerRoute caps the total match count across every rule
+// of one HTTPRoute; the API server rejects a route above it. The consolidated
+// per-rule cap is 64.
+const gatewayAPIMaxMatchesPerRoute = 128
+
 // expandLoRAAdapterMatches duplicates model-routing header matches for each LoRA
 // adapter so that adapter requests are routed through the same backend as the base
 // model. Matches within a Gateway API rule are OR'd, so a rule ends up matching
 // "base model OR adapter-1 OR adapter-2 …" — all targeting the same InferencePool.
 //
 // Only matches naming headerName are duplicated; path-only rules and rules with
-// unrelated headers are left untouched.
-func expandLoRAAdapterMatches(rules []gwapiv1.HTTPRouteRule, namespace string, adapters []v1alpha2.LLMModelSpec, headerName string) {
+// unrelated headers are left untouched. Matches on adapter-unservable endpoints
+// (see isAdapterUnservableRoutingMatchPath) are skipped: their per-adapter copies
+// would be dead matches that only spend the per-rule budget. Audio matches are
+// duplicated only while the projected whole-route total stays within the
+// Gateway API cap; beyond it they stay base-only and adapter-named audio
+// requests fall to the catch-all Service route, which still serves them.
+func expandLoRAAdapterMatches(rules []gwapiv1.HTTPRouteRule, namespace string, adapters []v1alpha2.LLMModelSpec, headerName string, omni bool) {
 	if headerName == "" || len(adapters) == 0 {
 		return
 	}
@@ -1189,9 +1269,41 @@ func expandLoRAAdapterMatches(rules []gwapiv1.HTTPRouteRule, namespace string, a
 		return strings.Compare(ptr.Deref(a.Name, ""), ptr.Deref(b.Name, ""))
 	})
 
+	// Project the whole-route total before appending anything: text and
+	// header-only matches always expand, audio matches only when the
+	// projection still fits the route-wide match cap.
+	base, expandable, audioCandidates := 0, 0, 0
+	for i := range rules {
+		for _, match := range rules[i].Matches {
+			base++
+			if !isModelBasedRoutingMatch(match, headerName) {
+				continue
+			}
+			if match.Path == nil {
+				expandable++
+				continue
+			}
+			if isAdapterUnservableRoutingMatchPath(ptr.Deref(match.Path.Value, ""), omni) {
+				continue
+			}
+			if strings.HasPrefix(ptr.Deref(match.Path.Value, ""), "/v1/audio/") {
+				audioCandidates++
+			} else {
+				expandable++
+			}
+		}
+	}
+	expandAudio := base+(expandable+audioCandidates)*len(sorted) <= gatewayAPIMaxMatchesPerRoute
+
 	for i := range rules {
 		var adapterMatches []gwapiv1.HTTPRouteMatch
 		for _, match := range rules[i].Matches {
+			if match.Path != nil && isAdapterUnservableRoutingMatchPath(ptr.Deref(match.Path.Value, ""), omni) {
+				continue
+			}
+			if match.Path != nil && !expandAudio && strings.HasPrefix(ptr.Deref(match.Path.Value, ""), "/v1/audio/") {
+				continue
+			}
 			if !isModelBasedRoutingMatch(match, headerName) {
 				continue
 			}
