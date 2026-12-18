@@ -39,6 +39,10 @@ const (
 )
 
 type Puller struct {
+	// mu guards channelMap and opStats. Only processCommands writes them, but
+	// tests observe them from another goroutine, so the invariant the comment in
+	// processCommands describes is enforced with a lock rather than convention.
+	mu          sync.Mutex
 	channelMap  map[string]*ModelChannel
 	completions chan *ModelOp
 	opStats     map[string]map[OpType]int
@@ -79,7 +83,8 @@ func StartPullerAndProcessModels(downloader *Downloader, commands <-chan ModelOp
 }
 
 func (p *Puller) processCommands(commands <-chan ModelOp) {
-	// channelMap accessed only by this goroutine
+	// channelMap and opStats are written only by this goroutine; the mutex on
+	// Puller keeps concurrent readers (tests) from racing those writes.
 	for {
 		select {
 		case modelOp, ok := <-commands:
@@ -100,6 +105,7 @@ type ModelChannel struct {
 }
 
 func (p *Puller) enqueueModelOp(modelOp *ModelOp) {
+	p.mu.Lock()
 	modelChan, ok := p.channelMap[modelOp.ModelName]
 	if !ok {
 		modelChan = &ModelChannel{
@@ -109,7 +115,23 @@ func (p *Puller) enqueueModelOp(modelOp *ModelOp) {
 		p.channelMap[modelOp.ModelName] = modelChan
 	}
 	modelChan.opsInFlight += 1
+	p.mu.Unlock()
+
 	modelChan.modelOps <- modelOp
+}
+
+// channelCount reports how many models currently have an open op channel.
+func (p *Puller) channelCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.channelMap)
+}
+
+// opCount reports how many completed ops of the given type a model has.
+func (p *Puller) opCount(modelName string, op OpType) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.opStats[modelName][op]
 }
 
 func (p *Puller) modelOpComplete(modelOp *ModelOp, closed bool) {
@@ -117,6 +139,8 @@ func (p *Puller) modelOpComplete(modelOp *ModelOp, closed bool) {
 	if modelOp.OnStartup {
 		defer p.waitGroup.wg.Done()
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if opMap, ok := p.opStats[modelOp.ModelName]; ok {
 		opMap[modelOp.Op] += 1
 	} else {
