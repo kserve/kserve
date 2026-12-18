@@ -446,6 +446,18 @@ func propagatePodTemplateMetadata(llmSvc *v1alpha2.LLMInferenceService, template
 	utils.PropagatePrefixedMap(llmSvc.GetLabels(), &template.Labels, deploymentApprovedLabelPrefixes...)
 }
 
+// propagateLocalModelCacheMetadata propagates only the local-model-cache
+// annotations and labels from the LLMInferenceService to a pod template that
+// mounts the base-model cache (standalone tokenizer, and scheduler with a
+// tokenizer sidecar). The internal cache-policy and wait-intent annotations
+// plus the base-model cache labels let the pod mutator's shared-PVC cache
+// gate hold a replacement pod until the cache import completes, instead of
+// mounting an incomplete claim.
+func propagateLocalModelCacheMetadata(llmSvc *v1alpha2.LLMInferenceService, template *corev1.PodTemplateSpec) {
+	utils.PropagatePrefixedMap(llmSvc.GetAnnotations(), &template.Annotations, constants.LocalModelLabel)
+	utils.PropagatePrefixedMap(llmSvc.GetLabels(), &template.Labels, constants.LocalModelLabel)
+}
+
 // deployedDeploymentPodSpec returns the pod spec of the Deployment named key, or an
 // empty spec when it does not exist.
 func (r *LLMISVCReconciler) deployedDeploymentPodSpec(ctx context.Context, key types.NamespacedName) (corev1.PodSpec, error) {

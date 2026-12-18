@@ -547,6 +547,12 @@ func (r *LLMISVCReconciler) expectedSchedulerDeployment(ctx context.Context, llm
 		}
 
 		if isUsingTokenizerSidecar(llmSvc.Spec) {
+			// The tokenizer sidecar mounts the base-model cache exactly like
+			// the main workload, so the scheduler pod template must carry the
+			// same cache metadata to be gated by the pod mutator while the
+			// cache import is still in flight.
+			propagateLocalModelCacheMetadata(llmSvc, &d.Spec.Template)
+
 			var existingServiceAccount *corev1.ServiceAccount
 			if llmSvc.Spec.Router.Scheduler.Template.ServiceAccountName != "" {
 				existingServiceAccount = &corev1.ServiceAccount{}
