@@ -19,10 +19,16 @@ package v1alpha2
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1validation "k8s.io/apimachinery/pkg/apis/meta/v1/validation"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	"k8s.io/component-helpers/scheduling/corev1/nodeaffinity"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -113,6 +119,7 @@ func (l *LLMInferenceServiceConfigValidator) validate(ctx context.Context, confi
 	}
 
 	allErrs = append(allErrs, l.validateScheduler(config)...)
+	allErrs = append(allErrs, ValidateSelection(config.Spec.Selection, field.NewPath("spec", "selection"))...)
 
 	// A config's adapters are merged into the LLMInferenceService spec and reach the
 	// controller unchanged, but LLMInferenceServiceValidator only sees the unmerged
@@ -154,6 +161,83 @@ func (l *LLMInferenceServiceConfigValidator) validateScheduler(config *LLMInfere
 
 	if config.Spec.Router.Scheduler.Replicas != nil && *config.Spec.Router.Scheduler.Replicas <= 0 {
 		allErrs = append(allErrs, field.Invalid(schedulerPath.Child("replicas"), *config.Spec.Router.Scheduler.Replicas, "scheduler replicas must be greater than zero"))
+	}
+
+	return allErrs
+}
+
+// ValidateSelection validates the requirements in a config's selection. Role
+// overrides aren't checked against the roles the config sets: a config is often
+// a fragment, and the service's roles are known only after the merge.
+func ValidateSelection(selection *SelectionSpec, path *field.Path) field.ErrorList {
+	if selection == nil {
+		return nil
+	}
+	var allErrs field.ErrorList
+	for i, requirement := range selection.Requirements {
+		requirementPath := path.Child("requirements").Index(i)
+		allErrs = append(allErrs, metav1validation.ValidateLabels(requirement.Labels, requirementPath.Child("labels"))...)
+		allErrs = append(allErrs, validateRequirement(requirement.PlacementRequirement, requirementPath)...)
+	}
+	if selection.Roles != nil {
+		allErrs = append(allErrs, validateRoleRequirement(selection.Roles.Decode, path.Child("roles", "decode"))...)
+		allErrs = append(allErrs, validateRoleRequirement(selection.Roles.Prefill, path.Child("roles", "prefill"))...)
+	}
+	return allErrs
+}
+
+func validateRoleRequirement(role *RoleRequirement, path *field.Path) field.ErrorList {
+	if role == nil {
+		return nil
+	}
+	allErrs := validateRequirements(role.Requirements, path.Child("requirements"))
+	if role.Worker != nil {
+		allErrs = append(allErrs, validateRequirements(role.Worker.Requirements, path.Child("worker", "requirements"))...)
+	}
+	return allErrs
+}
+
+func validateRequirements(requirements []PlacementRequirement, path *field.Path) field.ErrorList {
+	allErrs := make(field.ErrorList, 0, len(requirements))
+	for i, requirement := range requirements {
+		allErrs = append(allErrs, validateRequirement(requirement, path.Index(i))...)
+	}
+	return allErrs
+}
+
+func validateRequirement(requirement PlacementRequirement, path *field.Path) field.ErrorList {
+	const hostnameDetail = "it names one node, not a kind of node"
+	var allErrs field.ErrorList
+
+	node := ptr.Deref(requirement.Node, NodeRequirement{})
+	nodeSelectorPath := path.Child("node", "nodeSelector")
+	allErrs = append(allErrs, metav1validation.ValidateLabels(node.NodeSelector, nodeSelectorPath)...)
+	if _, ok := node.NodeSelector[corev1.LabelHostname]; ok {
+		allErrs = append(allErrs, field.Forbidden(nodeSelectorPath.Key(corev1.LabelHostname), hostnameDetail))
+	}
+
+	resourcesPath := path.Child("node", "resources")
+	for _, name := range slices.Sorted(maps.Keys(node.Resources)) {
+		resourcePath := resourcesPath.Key(string(name))
+		for _, msg := range validation.IsQualifiedName(string(name)) {
+			allErrs = append(allErrs, field.Invalid(resourcePath, name, msg))
+		}
+		if quantity := node.Resources[name]; quantity.Sign() < 0 {
+			allErrs = append(allErrs, field.Invalid(resourcePath, quantity.String(), "must be greater than or equal to 0"))
+		}
+	}
+
+	expressionsPath := path.Child("node", "matchExpressions")
+	for i, expression := range node.MatchExpressions {
+		expressionPath := expressionsPath.Index(i)
+		if expression.Key == corev1.LabelHostname {
+			allErrs = append(allErrs, field.Forbidden(expressionPath.Child("key"), hostnameDetail))
+			continue
+		}
+		term := corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{expression}}
+		if _, err := nodeaffinity.NewNodeSelector(&corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{term}}); err != nil {
+			allErrs = append(allErrs, field.Invalid(expressionPath, expression, err.Error()))
+		}
 	}
 
 	return allErrs

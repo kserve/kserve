@@ -18,6 +18,7 @@ package v1alpha1
 
 import (
 	"cmp"
+	"encoding/json"
 	"testing"
 
 	kedav1alpha1 "github.com/kedacore/keda/v2/apis/keda/v1alpha1"
@@ -1483,4 +1484,69 @@ func TestLLMInferenceServiceConversion_NilConfidentialPreserved(t *testing.T) {
 	restored := &LLMInferenceService{}
 	require.NoError(t, restored.ConvertFrom(hub))
 	assert.Nil(t, restored.Spec.Model.Confidential)
+}
+
+// Selection is the same in both versions, so a config written or read as
+// v1alpha1 keeps it, including a role that is listed but sets no requirements
+// of its own.
+func TestLLMInferenceServiceConfigConversion_PreservesSelection(t *testing.T) {
+	fourMI300X := PlacementRequirement{
+		Node: &NodeRequirement{
+			Resources:    corev1.ResourceList{"amd.com/gpu": resource.MustParse("4")},
+			NodeSelector: map[string]string{"amd.com/gpu.product-name": "MI300X"},
+			MatchExpressions: []corev1.NodeSelectorRequirement{{
+				Key:      "amd.com/gpu.vram",
+				Operator: corev1.NodeSelectorOpGt,
+				Values:   []string{"190"},
+			}},
+		},
+	}
+	labeledMI300X := LabeledPlacementRequirement{
+		Labels:               map[string]string{"example.com/gpu.product": "mi300x"},
+		PlacementRequirement: fourMI300X,
+	}
+	labelsOnly := LabeledPlacementRequirement{Labels: map[string]string{"example.com/gpu.product": "mi355x"}}
+
+	for _, tt := range []struct {
+		name      string
+		selection *SelectionSpec
+	}{
+		{name: "no selection"},
+		{name: "empty selection", selection: &SelectionSpec{}},
+		{name: "alternatives for every role", selection: &SelectionSpec{Requirements: []LabeledPlacementRequirement{labeledMI300X, labelsOnly}}},
+		{
+			name: "role and worker overrides",
+			selection: &SelectionSpec{
+				Requirements: []LabeledPlacementRequirement{labeledMI300X},
+				Roles: &RoleRequirements{
+					Decode: &RoleRequirement{
+						Requirements: []PlacementRequirement{fourMI300X},
+						Worker:       &WorkerRequirement{Requirements: []PlacementRequirement{{}}},
+					},
+					Prefill: &RoleRequirement{Worker: &WorkerRequirement{}},
+				},
+			},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			src := &LLMInferenceServiceConfig{
+				ObjectMeta: metav1.ObjectMeta{Name: "mi300x-profile", Namespace: "default"},
+				Spec:       LLMInferenceServiceSpec{Selection: tt.selection},
+			}
+
+			hub := &v1alpha2.LLMInferenceServiceConfig{}
+			require.NoError(t, src.ConvertTo(hub))
+			restored := &LLMInferenceServiceConfig{}
+			require.NoError(t, restored.ConvertFrom(hub))
+
+			assert.Equal(t, tt.selection, restored.Spec.Selection)
+
+			// The two versions serialize it alike, so the hub holds what was written.
+			want, err := json.Marshal(tt.selection)
+			require.NoError(t, err)
+			got, err := json.Marshal(hub.Spec.Selection)
+			require.NoError(t, err)
+			assert.JSONEq(t, string(want), string(got))
+		})
+	}
 }
