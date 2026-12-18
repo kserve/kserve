@@ -17,6 +17,8 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"encoding/json"
+
 	kedav1alpha1 "github.com/kedacore/keda/v2/apis/keda/v1alpha1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
@@ -337,16 +339,53 @@ type ConfidentialSpec struct {
 	ResourceId *string `json:"resourceId,omitempty"`
 }
 
+// LoRAAdapterSpec defines a single LoRA adapter attached to a model.
+// Unknown adapter configuration fields are retained for compatibility.
+// +k8s:deepcopy-gen=true
+// +kubebuilder:pruning:PreserveUnknownFields
+type LoRAAdapterSpec struct {
+	// URI of the adapter, specifying its location, e.g., hf://org/adapter.
+	URI apis.URL `json:"uri"`
+
+	// Name is the adapter's name as it will be set in the "model" parameter for a request.
+	// +optional
+	Name *string `json:"name,omitempty"`
+
+	// Criticality defines how important it is to serve the adapter compared to other models.
+	// This is used by the Inference Gateway scheduler.
+	// +optional
+	Criticality *Criticality `json:"criticality,omitempty"`
+
+	// MinReplicas is the minimum number of pods that must have this adapter registered.
+	// Zero means no minimum is enforced.
+	// +optional
+	// +kubebuilder:default=0
+	// +kubebuilder:validation:Minimum=0
+	MinReplicas int32 `json:"minReplicas,omitempty"`
+
+	// LoRA config for adapters with nested adapter configuration.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	// +kubebuilder:validation:Schemaless
+	LoRA *LoRASpec `json:"lora,omitempty"`
+
+	// Confidential enables confidential adapter serving.
+	// +optional
+	Confidential *ConfidentialSpec `json:"confidential,omitempty"`
+}
+
 // LoRASpec defines the configuration for LoRA adapters.
 type LoRASpec struct {
+	// LifecycleEnabled opts in to dynamic adapter lifecycle management.
+	// When false or omitted, the existing static adapter behavior is used.
+	// +optional
+	LifecycleEnabled *bool `json:"lifecycleEnabled,omitempty"`
+
 	// Adapters specifies one or more LoRA adapters to load alongside the base model.
 	// Supported URI schemes: hf://, s3://, pvc://.
 	// Each adapter must have a unique name that differs from the base model name.
 	// +optional
-	// This type is recursive https://github.com/kubernetes-sigs/controller-tools/issues/585
-	// +kubebuilder:pruning:PreserveUnknownFields
-	// +kubebuilder:validation:Schemaless
-	Adapters []LLMModelSpec `json:"adapters,omitempty"`
+	Adapters []LoRAAdapterSpec `json:"adapters,omitempty"`
 
 	// MaxRank is the maximum LoRA rank supported by the runtime (maps to vLLM --max-lora-rank).
 	// Higher values allow adapters with higher rank but increase memory usage.
@@ -366,6 +405,51 @@ type LoRASpec struct {
 	// +optional
 	// +kubebuilder:validation:Minimum=1
 	MaxCpuAdapters *int32 `json:"maxCpuAdapters,omitempty"`
+
+	// Raw preserves the original JSON representation of a LoRASpec, including
+	// fields that are not represented by the typed fields above. It is not part
+	// of the serialized API and is used only for lossless Go round trips.
+	// +optional
+	Raw runtime.RawExtension `json:"-"`
+}
+
+// MarshalJSON merges the typed LoRASpec fields with any unknown fields
+// preserved in Raw. Typed fields take precedence over the original JSON.
+func (s *LoRASpec) MarshalJSON() ([]byte, error) {
+	type plain LoRASpec
+	typed, err := json.Marshal(plain(*s))
+	if err != nil {
+		return nil, err
+	}
+	if len(s.Raw.Raw) == 0 {
+		return typed, nil
+	}
+
+	var rawMap, typedMap map[string]interface{}
+	_ = json.Unmarshal(s.Raw.Raw, &rawMap)
+	if len(rawMap) == 0 {
+		return typed, nil
+	}
+	if err := json.Unmarshal(typed, &typedMap); err != nil {
+		return nil, err
+	}
+	for key, value := range typedMap {
+		rawMap[key] = value
+	}
+	return json.Marshal(rawMap)
+}
+
+// UnmarshalJSON decodes the typed LoRASpec fields and preserves the original
+// JSON in Raw so unknown fields survive a Go round trip.
+func (s *LoRASpec) UnmarshalJSON(data []byte) error {
+	type plain LoRASpec
+	var value plain
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	*s = LoRASpec(value)
+	s.Raw.Raw = append([]byte(nil), data...)
+	return nil
 }
 
 // StorageInitializerSpec defines the configuration for the storage initializer.

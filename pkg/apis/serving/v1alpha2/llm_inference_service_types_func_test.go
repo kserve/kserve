@@ -689,6 +689,50 @@ func TestDetermineWorkloadReadiness_ScalingConditions(t *testing.T) {
 	})
 }
 
+func TestLoRAAdaptersWarmConditionHelpers(t *testing.T) {
+	svc := newTestLLMISVC()
+
+	svc.MarkLoRAAdaptersWarm()
+	cond := svc.GetStatus().GetCondition(LoRAAdaptersWarm)
+	if assert.NotNil(t, cond) {
+		assert.Equal(t, corev1.ConditionTrue, cond.Status)
+		assert.Equal(t, "LoRAAdaptersWarm", cond.Reason)
+		assert.Equal(t, "All lifecycle-enabled LoRA adapters have reached their minReplicas warm-copy targets", cond.Message)
+	}
+
+	svc.MarkLoRAAdaptersNotWarm(
+		"LoRAAdaptersBelowTarget",
+		"LoRA adapters below their minReplicas warm-copy targets: %s",
+		"adapter-a 1/2",
+	)
+	cond = svc.GetStatus().GetCondition(LoRAAdaptersWarm)
+	if assert.NotNil(t, cond) {
+		assert.Equal(t, corev1.ConditionFalse, cond.Status)
+		assert.Equal(t, "LoRAAdaptersBelowTarget", cond.Reason)
+		assert.Equal(t, "LoRA adapters below their minReplicas warm-copy targets: adapter-a 1/2", cond.Message)
+	}
+
+	svc.MarkLoRAAdaptersUnset()
+	assert.Nil(t, svc.GetStatus().GetCondition(LoRAAdaptersWarm))
+}
+
+func TestLoRAAdaptersWarmDoesNotGateReady(t *testing.T) {
+	svc := newTestLLMISVC()
+	svc.MarkPresetsCombinedReady()
+	svc.MarkMainWorkloadReady()
+	svc.DetermineWorkloadReadiness()
+	svc.MarkGatewaysReady()
+	svc.DetermineRouterReadiness()
+	assert.Equal(t, "True", getConditionStatus(svc, apis.ConditionReady))
+
+	svc.MarkLoRAAdaptersNotWarm(
+		"LoRAAdaptersBelowTarget",
+		"LoRA adapters below their minReplicas warm-copy targets: %s",
+		"adapter-a 1/2",
+	)
+	assert.Equal(t, "True", getConditionStatus(svc, apis.ConditionReady))
+}
+
 func TestHasManagedDRA(t *testing.T) {
 	tests := []struct {
 		name        string
