@@ -589,13 +589,6 @@ spec:
           initialDelaySeconds: 30
           periodSeconds: 5
           timeoutSeconds: 5
-        resources:
-          limits:
-            cpu: 100m
-            memory: 300Mi
-          requests:
-            cpu: 100m
-            memory: 200Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -668,13 +661,6 @@ spec:
             port: 8081
           initialDelaySeconds: 5
           periodSeconds: 5
-        resources:
-          limits:
-            cpu: 100m
-            memory: 356Mi
-          requests:
-            cpu: 10m
-            memory: 128Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -729,13 +715,6 @@ spec:
         image: kserve/kserve-localmodelnode-agent:latest
         imagePullPolicy: Always
         name: manager
-        resources:
-          limits:
-            cpu: 100m
-            memory: 300Mi
-          requests:
-            cpu: 100m
-            memory: 200Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
