@@ -25,9 +25,6 @@ class LightGBMModelRepository(ModelRepository):
         self.nthread = nthread
         self.load_models()
 
-    async def load(self, name: str) -> bool:
-        return self.load_model(name)
-
     def load_model(self, name: str) -> bool:
         model = LightGBMModel(name, os.path.join(self.models_dir, name), self.nthread)
         if model.load():
