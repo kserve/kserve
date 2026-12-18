@@ -3355,3 +3355,43 @@ func TestValidateCreateRejectsUnsupportedLocalModelCachePolicyAnnotation(t *test
 		})
 	}
 }
+
+func TestValidateCreateRejectsCacheRequiredWithStorageUris(t *testing.T) {
+	g := gomega.NewGomegaWithT(t)
+
+	isvc := makeTestInferenceService()
+	isvc.Spec.Predictor.Tensorflow.StorageURI = nil
+	isvc.Spec.Predictor.StorageUris = []StorageUri{{Uri: "s3://bucket/model", MountPath: "/mnt/models"}}
+	isvc.Annotations = map[string]string{constants.LocalModelCachePolicyAnnotationKey: constants.LocalModelCachePolicyCacheRequired}
+
+	_, err := (&InferenceServiceValidator{}).ValidateCreate(t.Context(), &isvc)
+
+	g.Expect(err).To(gomega.HaveOccurred())
+	g.Expect(err.Error()).To(gomega.ContainSubstring("storageUris"))
+	g.Expect(err.Error()).To(gomega.ContainSubstring(constants.LocalModelCachePolicyCacheRequired))
+
+	// Without the CacheRequired opt-in the combination stays admitted.
+	isvc.Annotations = nil
+	_, err = (&InferenceServiceValidator{}).ValidateCreate(t.Context(), &isvc)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+}
+
+func TestValidateCreateRejectsCacheRequiredWithModelStorage(t *testing.T) {
+	g := gomega.NewGomegaWithT(t)
+
+	isvc := makeTestInferenceService()
+	isvc.Spec.Predictor.Tensorflow.StorageURI = proto.String("s3://testbucket/testmodel")
+	isvc.Spec.Predictor.Tensorflow.Storage = &ModelStorageSpec{StorageSpec: StorageSpec{Path: proto.String("/model")}}
+	isvc.Annotations = map[string]string{constants.LocalModelCachePolicyAnnotationKey: constants.LocalModelCachePolicyCacheRequired}
+
+	_, err := (&InferenceServiceValidator{}).ValidateCreate(t.Context(), &isvc)
+
+	g.Expect(err).To(gomega.HaveOccurred())
+	g.Expect(err.Error()).To(gomega.ContainSubstring("storage"))
+	g.Expect(err.Error()).To(gomega.ContainSubstring(constants.LocalModelCachePolicyCacheRequired))
+
+	// Without the CacheRequired opt-in the combination stays admitted.
+	isvc.Annotations = nil
+	_, err = (&InferenceServiceValidator{}).ValidateCreate(t.Context(), &isvc)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+}

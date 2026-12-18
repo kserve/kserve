@@ -101,3 +101,13 @@ func ValidateLocalModelCachePolicyAnnotation(annotations map[string]string, path
 		[]string{constants.LocalModelCachePolicyFallbackToSource, constants.LocalModelCachePolicyCacheRequired},
 	)}
 }
+
+// CachePolicyRequired reports whether annotations opt the workload into
+// fail-closed shared-PVC cache serving (CacheRequired, or a malformed
+// non-empty value, which fails closed). It discards the parse error: callers
+// that only need the effective policy rely on admission validation to have
+// rejected malformed values already.
+func CachePolicyRequired(annotations map[string]string) bool {
+	cacheRequired, _ := LocalModelCachePolicyRequired(annotations)
+	return cacheRequired
+}
