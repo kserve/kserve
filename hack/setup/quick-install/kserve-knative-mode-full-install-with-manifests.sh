@@ -13599,6 +13599,17 @@ spec:
                 required:
                 - name
                 type: object
+              podMetadata:
+                properties:
+                  annotations:
+                    additionalProperties:
+                      type: string
+                    type: object
+                  labels:
+                    additionalProperties:
+                      type: string
+                    type: object
+                type: object
               supportedUriFormats:
                 items:
                   properties:
