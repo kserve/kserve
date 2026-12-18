@@ -88,7 +88,10 @@ func (p *Puller) processCommands(commands <-chan ModelOp) {
 			} else {
 				commands = nil
 			}
-		case completed := <-p.completions:
+		case completed, ok := <-p.completions:
+			if !ok {
+				return
+			}
 			p.modelOpComplete(completed, commands == nil)
 		}
 	}
