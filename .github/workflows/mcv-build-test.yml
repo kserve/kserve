@@ -26,6 +26,8 @@ jobs:
   # Run tests.
   # See also https://docs.docker.com/docker-hub/builds/automated-testing/
   test:
+    # Skip push/schedule runs on forks; a fork opts in by setting repository variable ENABLE_FORK_CI to 'true'.
+    if: github.repository == 'kserve/kserve' || vars.ENABLE_FORK_CI == 'true' || (github.event_name != 'push' && github.event_name != 'schedule')
     runs-on: ubuntu-latest
 
     steps:
