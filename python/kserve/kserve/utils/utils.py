@@ -308,6 +308,22 @@ def strtobool(val: str) -> bool:
         raise ValueError("invalid truth value %r" % (val,))
 
 
+def non_negative_int(val: str) -> int:
+    """Convert a string to a non-negative integer.
+
+    Raises ValueError if 'val' is not a valid non-negative integer string.
+    """
+    if not isinstance(val, str):
+        raise ValueError(f"invalid non-negative int value {val!r}")
+    try:
+        parsed = int(val)
+    except ValueError:
+        raise ValueError(f"invalid non-negative int value {val!r}") from None
+    if parsed < 0:
+        raise ValueError(f"must be a non-negative integer, got {parsed}")
+    return parsed
+
+
 def is_v2(protocol: Union[str, PredictorProtocol]) -> bool:
     return protocol == PredictorProtocol.REST_V2 or (
         isinstance(protocol, str)
