@@ -93,6 +93,13 @@ func (c *LocalModelNamespaceCacheReconciler) Reconcile(ctx context.Context, req 
 		return c.reconcileSharedPVC(ctx, localModel, isvcConfigMap, localModelConfig, consumers)
 	}
 
+	// Handle the deletion before the node groups are resolved: a referenced
+	// group may already be deleted, and the deletion path only needs the group
+	// names. (Shared-PVC mode returned above.)
+	if !localModel.DeletionTimestamp.IsZero() {
+		return DeleteModelFromNodes(ctx, c.Client, c.APIReader, c.Clientset, c.Log, nil, localModel, localModel.Spec.NodeGroups, localModelConfig)
+	}
+
 	defaultNodeGroup := &v1alpha1.LocalModelNodeGroup{}
 	nodeGroups := map[string]*v1alpha1.LocalModelNodeGroup{}
 	for idx, nodeGroupName := range localModel.Spec.NodeGroups {
@@ -107,19 +114,14 @@ func (c *LocalModelNamespaceCacheReconciler) Reconcile(ctx context.Context, req 
 		}
 	}
 
-	// Step 1 - Checks if the CR is in the deletion process
-	if localModel.DeletionTimestamp.IsZero() {
-		// The object is not being deleted, so if it does not have our finalizer,
-		// then lets add the finalizer and update the object.
-		if !utils.Includes(localModel.Finalizers, NamespaceCacheFinalizerName) {
-			patch := client.MergeFrom(localModel.DeepCopy())
-			localModel.Finalizers = append(localModel.Finalizers, NamespaceCacheFinalizerName)
-			if err := c.Patch(ctx, localModel, patch); err != nil {
-				return ctrl.Result{}, err
-			}
+	// The object is not being deleted, so if it does not have our finalizer,
+	// then lets add the finalizer and update the object.
+	if !utils.Includes(localModel.Finalizers, NamespaceCacheFinalizerName) {
+		patch := client.MergeFrom(localModel.DeepCopy())
+		localModel.Finalizers = append(localModel.Finalizers, NamespaceCacheFinalizerName)
+		if err := c.Patch(ctx, localModel, patch); err != nil {
+			return ctrl.Result{}, err
 		}
-	} else {
-		return DeleteModelFromNodes(ctx, c.Client, c.Clientset, c.Log, nil, localModel, nodeGroups)
 	}
 
 	consumers, err := collectCacheConsumers(ctx, c.Client, c.Log, nil, localModel, c.llmInferenceServiceCRDUp)
