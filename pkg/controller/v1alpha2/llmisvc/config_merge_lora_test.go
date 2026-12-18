@@ -70,7 +70,7 @@ func ruleWithMatches(matches ...gwapiv1.HTTPRouteMatch) gwapiv1.HTTPRouteRule {
 }
 
 func TestExpandLoRAAdapterMatches(t *testing.T) {
-	adapters := []v1alpha2.LLMModelSpec{
+	adapters := []v1alpha2.LoRAAdapterSpec{
 		{Name: ptr.To("adapter-a")},
 		{Name: ptr.To("adapter-b")},
 	}
@@ -79,7 +79,7 @@ func TestExpandLoRAAdapterMatches(t *testing.T) {
 		name       string
 		rules      []gwapiv1.HTTPRouteRule
 		namespace  string
-		adapters   []v1alpha2.LLMModelSpec
+		adapters   []v1alpha2.LoRAAdapterSpec
 		headerName string
 		wantFn     func(t *testing.T, rules []gwapiv1.HTTPRouteRule)
 	}{
@@ -181,7 +181,7 @@ func TestExpandLoRAAdapterMatches(t *testing.T) {
 				),
 			},
 			namespace: "ns",
-			adapters: []v1alpha2.LLMModelSpec{
+			adapters: []v1alpha2.LoRAAdapterSpec{
 				{Name: nil},
 				{Name: ptr.To("valid-adapter")},
 			},
@@ -237,7 +237,7 @@ func TestExpandLoRAAdapterMatches(t *testing.T) {
 				),
 			},
 			namespace:  "prod",
-			adapters:   []v1alpha2.LLMModelSpec{{Name: ptr.To("lora-1")}},
+			adapters:   []v1alpha2.LoRAAdapterSpec{{Name: ptr.To("lora-1")}},
 			headerName: headerName,
 			wantFn: func(t *testing.T, rules []gwapiv1.HTTPRouteRule) {
 				assert.Equal(t, "publishers/prod/models/lora-1", rules[0].Matches[1].Headers[0].Value)
@@ -251,7 +251,7 @@ func TestExpandLoRAAdapterMatches(t *testing.T) {
 				),
 			},
 			namespace: "ns",
-			adapters: []v1alpha2.LLMModelSpec{
+			adapters: []v1alpha2.LoRAAdapterSpec{
 				{Name: ptr.To("zebra")},
 				{Name: ptr.To("alpha")},
 			},

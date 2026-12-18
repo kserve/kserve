@@ -1178,14 +1178,14 @@ func stripModalityRouteRules(rules []gwapiv1.HTTPRouteRule) []gwapiv1.HTTPRouteR
 //
 // Only matches naming headerName are duplicated; path-only rules and rules with
 // unrelated headers are left untouched.
-func expandLoRAAdapterMatches(rules []gwapiv1.HTTPRouteRule, namespace string, adapters []v1alpha2.LLMModelSpec, headerName string) {
+func expandLoRAAdapterMatches(rules []gwapiv1.HTTPRouteRule, namespace string, adapters []v1alpha2.LoRAAdapterSpec, headerName string) {
 	if headerName == "" || len(adapters) == 0 {
 		return
 	}
 
-	sorted := make([]v1alpha2.LLMModelSpec, len(adapters))
+	sorted := make([]v1alpha2.LoRAAdapterSpec, len(adapters))
 	copy(sorted, adapters)
-	slices.SortFunc(sorted, func(a, b v1alpha2.LLMModelSpec) int {
+	slices.SortFunc(sorted, func(a, b v1alpha2.LoRAAdapterSpec) int {
 		return strings.Compare(ptr.Deref(a.Name, ""), ptr.Deref(b.Name, ""))
 	})
 
