@@ -23,9 +23,9 @@ import (
 	"io"
 	"testing"
 
-	"github.com/containers/podman/v5/pkg/bindings/images"
 	"github.com/docker/docker/client"
 	"github.com/stretchr/testify/assert"
+	"go.podman.io/podman/v6/pkg/bindings/images"
 )
 
 // --- Mocks ---

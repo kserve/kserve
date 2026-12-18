@@ -20,8 +20,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/containers/buildah"
 	logging "github.com/sirupsen/logrus"
+	"go.podman.io/buildah"
 	"go.podman.io/common/pkg/config"
 	is "go.podman.io/image/v5/storage"
 	"go.podman.io/storage"
