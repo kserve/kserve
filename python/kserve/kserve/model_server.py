@@ -31,6 +31,9 @@ from .constants.constants import (
     DEFAULT_HTTP_PORT,
     DEFAULT_HTTPS_PORT,
     FASTAPI_APP_IMPORT_STRING,
+    KSERVE_GRPC_TLS_CA_CERT_FILE_ENV,
+    KSERVE_GRPC_TLS_CERT_FILE_ENV,
+    KSERVE_GRPC_TLS_KEY_FILE_ENV,
     KSERVE_TLS_CERT_FILE_ENV,
     KSERVE_TLS_KEY_FILE_ENV,
     MAX_GRPC_MESSAGE_LENGTH,
@@ -222,6 +225,27 @@ parser.add_argument(
     help="The path to the SSL private key file for serving HTTPS. "
     f"Falls back to {KSERVE_TLS_KEY_FILE_ENV} env var if not set.",
 )
+parser.add_argument(
+    "--grpc_ssl_certfile",
+    default=os.environ.get(KSERVE_GRPC_TLS_CERT_FILE_ENV),
+    type=str,
+    help="The path to the SSL certificate file for serving gRPC over TLS. "
+    f"Falls back to {KSERVE_GRPC_TLS_CERT_FILE_ENV} env var if not set.",
+)
+parser.add_argument(
+    "--grpc_ssl_keyfile",
+    default=os.environ.get(KSERVE_GRPC_TLS_KEY_FILE_ENV),
+    type=str,
+    help="The path to the SSL private key file for serving gRPC over TLS. "
+    f"Falls back to {KSERVE_GRPC_TLS_KEY_FILE_ENV} env var if not set.",
+)
+parser.add_argument(
+    "--grpc_ssl_ca_cert",
+    default=os.environ.get(KSERVE_GRPC_TLS_CA_CERT_FILE_ENV),
+    type=str,
+    help="The path to a CA certificate bundle that client certificates must "
+    "chain to. When set, gRPC requires a client certificate (mTLS).",
+)
 args, _ = parser.parse_known_args()
 
 app = FastAPI(
@@ -252,6 +276,9 @@ class ModelServer:
         predictor_config: Optional[PredictorConfig] = None,
         ssl_certfile: Optional[str] = args.ssl_certfile,
         ssl_keyfile: Optional[str] = args.ssl_keyfile,
+        grpc_ssl_certfile: Optional[str] = args.grpc_ssl_certfile,
+        grpc_ssl_keyfile: Optional[str] = args.grpc_ssl_keyfile,
+        grpc_ssl_ca_cert: Optional[str] = args.grpc_ssl_ca_cert,
     ):
         """KServe ModelServer Constructor
 
@@ -279,6 +306,15 @@ class ModelServer:
                           Falls back to KSERVE_TLS_CERT_FILE env var.
             ssl_keyfile: Path to the SSL private key file for serving HTTPS. Default: ``None``.
                          Falls back to KSERVE_TLS_KEY_FILE env var.
+            grpc_ssl_certfile: Path to the SSL certificate file for serving gRPC over TLS.
+                               Default: ``None`` (plaintext). Falls back to
+                               KSERVE_GRPC_TLS_CERT_FILE env var.
+            grpc_ssl_keyfile: Path to the SSL private key file for serving gRPC over TLS.
+                              Default: ``None``. Falls back to
+                              KSERVE_GRPC_TLS_KEY_FILE env var.
+            grpc_ssl_ca_cert: Path to a CA certificate bundle that client certificates
+                              must chain to. When set, gRPC requires a client
+                              certificate (mTLS). Default: ``None``.
         """
         self.registered_models = (
             ModelRepository() if registered_models is None else registered_models
@@ -287,6 +323,17 @@ class ModelServer:
         self.ssl_keyfile = ssl_keyfile
         if bool(self.ssl_certfile) != bool(self.ssl_keyfile):
             raise ValueError("ssl_certfile and ssl_keyfile must be configured together")
+        self.grpc_ssl_certfile = grpc_ssl_certfile
+        self.grpc_ssl_keyfile = grpc_ssl_keyfile
+        self.grpc_ssl_ca_cert = grpc_ssl_ca_cert
+        if bool(self.grpc_ssl_certfile) != bool(self.grpc_ssl_keyfile):
+            raise ValueError(
+                "grpc_ssl_certfile and grpc_ssl_keyfile must be configured together"
+            )
+        if self.grpc_ssl_ca_cert and not self.grpc_ssl_certfile:
+            raise ValueError(
+                "grpc_ssl_ca_cert requires grpc_ssl_certfile and grpc_ssl_keyfile"
+            )
         # None means neither the CLI nor the constructor explicitly selected a port.
         # This preserves an explicit 8080 while defaulting TLS servers to 8443.
         if http_port is None:
@@ -417,6 +464,9 @@ class ModelServer:
                 self.model_repository_extension,
                 kwargs=vars(args),
                 grace_period=self.grace_period,
+                ssl_certfile=self.grpc_ssl_certfile,
+                ssl_keyfile=self.grpc_ssl_keyfile,
+                ssl_ca_cert=self.grpc_ssl_ca_cert,
             )
             self.servers.append(self._grpc_server.start(self.max_threads))
         self.register_signal_handler()
