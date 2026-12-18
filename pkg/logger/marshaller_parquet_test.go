@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	. "github.com/onsi/gomega"
 	"github.com/parquet-go/parquet-go"
@@ -433,4 +434,38 @@ func TestParquetMarshallerHandlerSchemaColumns(t *testing.T) {
 	for i, expectedCol := range expectedColumns {
 		g.Expect(fields[i].Name()).To(Equal(expectedCol))
 	}
+}
+
+func TestParquetMarshallerHandlerKeepsOccurrenceTimeAndStatusCode(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	responseTime := time.Date(2026, 12, 17, 8, 30, 0, 123456789, time.UTC)
+	batch := []LogRequest{
+		{ReqType: CEInferenceResponse, Id: "id-1", OccurrenceTime: responseTime, StatusCode: http.StatusServiceUnavailable},
+	}
+	batchJSON, err := json.Marshal(batch)
+	g.Expect(err).ToNot(HaveOccurred())
+
+	rr := httptest.NewRecorder()
+	NewParquetMarshallerHandler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/marshal", bytes.NewReader(batchJSON)))
+	g.Expect(rr.Code).To(Equal(http.StatusOK))
+
+	body := rr.Body.Bytes()
+	file, err := parquet.OpenFile(bytes.NewReader(body), int64(len(body)))
+	g.Expect(err).ToNot(HaveOccurred())
+	timeColumn, ok := file.Schema().Lookup("occurrenceTime")
+	g.Expect(ok).To(BeTrue(), "parquet schema has no occurrenceTime column")
+	statusColumn, ok := file.Schema().Lookup("statusCode")
+	g.Expect(ok).To(BeTrue(), "parquet schema has no statusCode column")
+
+	rows := make([]parquet.Row, 1)
+	reader := parquet.NewReader(bytes.NewReader(body))
+	defer reader.Close()
+	n, err := reader.ReadRows(rows)
+	if err != nil && !errors.Is(err, io.EOF) {
+		g.Expect(err).ToNot(HaveOccurred())
+	}
+	g.Expect(n).To(Equal(1))
+	g.Expect(rows[0][timeColumn.ColumnIndex].String()).To(Equal("2026-12-17T08:30:00.123456789Z"))
+	g.Expect(rows[0][statusColumn.ColumnIndex].Int64()).To(Equal(int64(http.StatusServiceUnavailable)))
 }

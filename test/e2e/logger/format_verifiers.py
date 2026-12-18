@@ -47,6 +47,8 @@ LOG_RECORD_COLUMNS = [
     "annotations",
     "certName",
     "tlsSkipVerify",
+    "occurrenceTime",
+    "statusCode",
 ]
 
 
