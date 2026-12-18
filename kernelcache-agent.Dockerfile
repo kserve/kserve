@@ -12,6 +12,8 @@ FROM deps AS builder
 
 ARG CMD=kernelcachenode
 ARG GOTAGS=""
+# go build runs up to GOMAXPROCS compiles at once; lower it on memory-limited builders.
+ARG GOMAXPROCS
 COPY cmd/${CMD}/ cmd/${CMD}/
 COPY pkg/ pkg/
 RUN --mount=type=cache,target=/go/pkg/mod \

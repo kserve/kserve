@@ -21,6 +21,8 @@ from socket import socket
 from typing import List, Optional
 
 import fastapi
+import grpc
+import httpx
 import uvicorn
 from fastapi import Request, Response
 from fastapi.routing import APIRouter
@@ -47,6 +49,10 @@ from kserve.errors import (
     server_not_live_handler,
     server_not_ready_handler,
     unsupported_protocol_error_handler,
+    upstream_grpc_error_handler,
+    upstream_http_status_error_handler,
+    upstream_timeout_handler,
+    upstream_transport_error_handler,
 )
 from kserve.logging import logger, trace_logger
 from kserve.protocol.dataplane import DataPlane
@@ -231,6 +237,14 @@ class RESTServer:
         )
         app.add_exception_handler(ServerNotLive, server_not_live_handler)
         app.add_exception_handler(ServerNotReady, server_not_ready_handler)
+        app.add_exception_handler(
+            httpx.HTTPStatusError, upstream_http_status_error_handler
+        )
+        app.add_exception_handler(httpx.TimeoutException, upstream_timeout_handler)
+        app.add_exception_handler(
+            httpx.TransportError, upstream_transport_error_handler
+        )
+        app.add_exception_handler(grpc.RpcError, upstream_grpc_error_handler)
         app.add_exception_handler(Exception, generic_exception_handler)
 
     def _add_middlewares(self, app: fastapi.FastAPI):

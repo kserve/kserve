@@ -749,20 +749,22 @@ type GatewayObjectReference struct {
 	SectionName *gwapiv1.SectionName `json:"sectionName,omitempty"`
 }
 
-// ObservedGateway is a Gateway reference with the listeners and HTTPRoutes
-// bound to this service through it. Used in status to record observed routing topology.
+// ObservedGateway is a Gateway this service is configured to use, with the
+// listeners it targets and the HTTPRoutes of the service that name the Gateway as
+// a parent. Used in status to record observed routing topology.
 type ObservedGateway struct {
 	// Embedded ObjectReference carries group, kind, name, namespace of the Gateway.
 	gwapiv1.ObjectReference `json:",inline"`
 
-	// Listeners lists the SectionNames of the Gateway listeners that accepted
-	// routes from this service. Nil means the route targets all listeners
-	// (no SectionName was specified on the parentRef).
+	// Listeners lists the SectionNames of the Gateway listeners this service
+	// targets, whether or not they accepted its routes. Nil means all listeners
+	// (no SectionName was specified on the parentRef or gateway ref).
 	// +optional
 	// +listType=atomic
 	Listeners []gwapiv1.SectionName `json:"listeners,omitempty"`
 
-	// HTTPRoutes lists the HTTPRoutes bound to this service through this Gateway.
+	// HTTPRoutes lists the HTTPRoutes of this service that name this Gateway as a
+	// parent, whether or not the Gateway accepted them.
 	// +optional
 	// +listType=atomic
 	HTTPRoutes []gwapiv1.ObjectReference `json:"httpRoutes,omitempty"`
@@ -781,11 +783,18 @@ type ObservedSchedulerStatus struct {
 }
 
 // RouterStatus records the networking resources observed during the last
-// successful routing reconciliation. Nil when routing is not configured or
-// the service is stopped.
+// successful routing reconciliation.
+// Nil when the service is stopped or has no route, no gateway refs and no scheduler.
 type RouterStatus struct {
-	// Gateways lists the Gateway resources observed as attached to this service,
-	// each with the listeners and HTTPRoutes bound through them.
+	// Gateways lists the Gateways this service is configured to use: the parents
+	// of its HTTPRoutes or, without spec.router.route, the Gateways in
+	// spec.router.gateway.refs. Being listed does not mean that a Gateway accepted
+	// the service: after it rejects a route, the Gateway and the route stay listed.
+	// The HTTPRoutesReady condition is True only when every listed Gateway has
+	// accepted its routes. Without a route, httpRoutes is empty and HTTPRoutesReady
+	// does not apply. InferencePoolReady is then True only when the listed Gateways
+	// that report on the InferencePool, at least one, have all accepted it; it does
+	// not say which ones did.
 	// +optional
 	// +listType=atomic
 	Gateways []ObservedGateway `json:"gateways,omitempty"`
@@ -818,7 +827,7 @@ type LLMInferenceServiceStatus struct {
 	duckv1.AddressStatus `json:",inline,omitempty"`
 
 	// Router records the observed networking topology for this service.
-	// Nil when routing is not configured or the service is stopped.
+	// Nil when the service is stopped or has no route, no gateway refs and no scheduler.
 	// +optional
 	Router *RouterStatus `json:"router,omitempty"`
 }

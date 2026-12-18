@@ -1100,13 +1100,8 @@ func (mi *StorageInitializerInjector) InjectStorageInitializer(ctx context.Conte
 	// Not supported with multiple storage URIs
 	if _, ok := pod.Labels[constants.LocalModelLabel]; ok {
 		sourceUri := pod.Annotations[constants.LocalModelSourceUriAnnotationKey]
-		subPath, _ := strings.CutPrefix(srcURI, sourceUri)
-		if !strings.HasPrefix(subPath, "/") {
-			subPath = "/" + subPath
-		}
 		if pvcName, ok := pod.Annotations[constants.LocalModelPVCNameAnnotationKey]; ok {
-			storageKey := v1alpha1.GetStorageKey(sourceUri)
-			srcURI = "pvc://" + pvcName + "/models/" + storageKey + subPath
+			srcURI = localmodelcache.BuildCachedPVCURI(sourceUri, pvcName, srcURI)
 		} else {
 			return fmt.Errorf("Annotation %s not found", constants.LocalModelPVCNameAnnotationKey)
 		}
