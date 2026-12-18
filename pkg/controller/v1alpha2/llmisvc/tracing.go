@@ -31,6 +31,10 @@ const (
 	defaultRoutingSidecarServiceName = "routing-sidecar"
 	defaultTokenizerServiceName      = "tokenizer"
 	tracingConfigVersionEnvVar       = "KSERVE_TRACING_CONFIG_VERSION"
+	tracingCertificateVolumeName     = "kserve-tracing-certificate"
+	tracingCertificateMountPath      = "/var/run/kserve/tracing-certificate"
+	tracingCertificateFileName       = "ca.crt"
+	tracingCertificateFilePath       = tracingCertificateMountPath + "/" + tracingCertificateFileName
 )
 
 // New presets opt in to component tracing so controller upgrades leave old
@@ -105,6 +109,9 @@ func injectGoTracing(t *v1alpha2.TracingSpec, namespace, llmisvcName, serviceNam
 		corev1.EnvVar{Name: tracing.EnvOtelTracesSampler, Value: ptr.Deref(t.Sampler, "")},
 		corev1.EnvVar{Name: tracing.EnvOtelTracesSamplerArg, Value: ptr.Deref(t.SamplerArg, "")},
 	)
+	if certificate := tracingCertificatePath(t); certificate != "" {
+		tracingEnvVars = append(tracingEnvVars, corev1.EnvVar{Name: tracing.EnvOtelTracesCertificate, Value: certificate})
+	}
 	tracingEnvVars = append(tracingEnvVars, resourceAttrs...)
 
 	container.Env = utils.AppendEnvVarIfNotExists(container.Env, tracingEnvVars...)
@@ -182,6 +189,19 @@ func injectVLLMTracingEnv(t *v1alpha2.TracingSpec, namespace, llmisvcName, servi
 		corev1.EnvVar{Name: tracing.EnvOtelTracesSampler, Value: ptr.Deref(t.Sampler, "")},
 		corev1.EnvVar{Name: tracing.EnvOtelTracesSamplerArg, Value: ptr.Deref(t.SamplerArg, "")},
 	)
+	if certificate := tracingCertificatePath(t); certificate != "" {
+		tracesCert := corev1.EnvVar{Name: tracing.EnvOtelTracesCertificate, Value: certificate}
+		genericCert := *tracesCert.DeepCopy()
+		// Some vLLM exporters read the generic certificate variable even for traces.
+		for _, env := range container.Env {
+			if env.Name == tracing.EnvOtelTracesCertificate {
+				genericCert = *env.DeepCopy()
+				break
+			}
+		}
+		genericCert.Name = tracing.EnvOtelExporterCertificate
+		tracingEnvVars = append(tracingEnvVars, tracesCert, genericCert)
+	}
 	tracingEnvVars = append(tracingEnvVars, resourceAttrs...)
 
 	container.Env = utils.AppendEnvVarIfNotExists(container.Env, tracingEnvVars...)
@@ -193,11 +213,49 @@ func injectServerTracingIntoPodSpec(t *v1alpha2.TracingSpec, namespace, llmisvcN
 	mutated := false
 	if sidecar := routingSidecar(podSpec); sidecar != nil && supportsComponentTracing(sidecar) {
 		mutated = injectGoTracing(t, namespace, llmisvcName, defaultRoutingSidecarServiceName, sidecar)
+		if mutated {
+			injectTracingCertificateVolume(t, podSpec, sidecar)
+		}
 	}
 	for i := range podSpec.Containers {
 		if podSpec.Containers[i].Name == "main" {
-			return injectServerTracing(t, namespace, llmisvcName, roleSuffix, &podSpec.Containers[i]) || mutated
+			serverMutated := injectServerTracing(t, namespace, llmisvcName, roleSuffix, &podSpec.Containers[i])
+			if serverMutated {
+				injectTracingCertificateVolume(t, podSpec, &podSpec.Containers[i])
+			}
+			return serverMutated || mutated
 		}
 	}
 	return mutated
+}
+
+func tracingCertificatePath(t *v1alpha2.TracingSpec) string {
+	if t == nil || t.ExporterCertificate == nil || t.ExporterCertificate.Name == "" || t.ExporterCertificate.Key == "" {
+		return ""
+	}
+	return tracingCertificateFilePath
+}
+
+func injectTracingCertificateVolume(t *v1alpha2.TracingSpec, podSpec *corev1.PodSpec, containers ...*corev1.Container) {
+	if tracingCertificatePath(t) == "" || podSpec == nil {
+		return
+	}
+
+	certificate := t.ExporterCertificate
+	podSpec.Volumes = utils.AppendVolumeIfNotExists(podSpec.Volumes, corev1.Volume{
+		Name: tracingCertificateVolumeName,
+		VolumeSource: corev1.VolumeSource{
+			ConfigMap: &corev1.ConfigMapVolumeSource{
+				LocalObjectReference: certificate.LocalObjectReference,
+				Items:                []corev1.KeyToPath{{Key: certificate.Key, Path: tracingCertificateFileName}},
+				Optional:             certificate.Optional,
+			},
+		},
+	})
+
+	for _, container := range containers {
+		if container != nil {
+			utils.AddVolumeMountIfNotPresent(container, tracingCertificateVolumeName, tracingCertificateMountPath, true)
+		}
+	}
 }

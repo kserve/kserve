@@ -46,6 +46,7 @@ func LLMInferenceServiceSample() *v1alpha2.LLMInferenceService {
 			},
 			Annotations: map[string]string{
 				"serving.kserve.io/model-uri": modelURL.String(),
+				"collector":                   "https://collector:4317",
 			},
 		},
 		Spec: v1alpha2.LLMInferenceServiceSpec{
