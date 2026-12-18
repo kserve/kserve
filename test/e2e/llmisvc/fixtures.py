@@ -1977,6 +1977,73 @@ LLMINFERENCESERVICE_CONFIGS["workload-llmd-simulator-latency"]["template"][
     "containers"
 ][0]["args"] += ["--time-to-first-token", "400ms", "--inter-token-latency", "100ms"]
 
+# What a simulator reports once it is given fixed metrics. The queue stays below
+# the saturation thresholds, so requests are still served.
+SIMULATOR_FAKE_QUEUE_SIZE = 3
+SIMULATOR_FAKE_METRICS = json.dumps(
+    {
+        "running-requests": 1,
+        "waiting-requests": SIMULATOR_FAKE_QUEUE_SIZE,
+        "kv-cache-usage": 0.25,
+    }
+)
+
+# Reports the fixed metrics on the port that serves requests.
+LLMINFERENCESERVICE_CONFIGS["workload-llmd-simulator-fake-metrics"] = copy.deepcopy(
+    LLMINFERENCESERVICE_CONFIGS["workload-llmd-simulator"]
+)
+LLMINFERENCESERVICE_CONFIGS["workload-llmd-simulator-fake-metrics"]["template"][
+    "containers"
+][0]["args"] += ["--fake-metrics", SIMULATOR_FAKE_METRICS]
+
+# Serves requests on 8000 with its real metrics, an empty queue, and reports the
+# fixed metrics from a second simulator on another port. What the scheduler
+# reports then tells which port it scrapes.
+SIMULATOR_METRICS_PORT = 8002
+LLMINFERENCESERVICE_CONFIGS["workload-llmd-simulator-metrics-port"] = copy.deepcopy(
+    LLMINFERENCESERVICE_CONFIGS["workload-llmd-simulator"]
+)
+_metrics_simulator = copy.deepcopy(
+    LLMINFERENCESERVICE_CONFIGS["workload-llmd-simulator"]["template"]["containers"][0]
+)
+_metrics_simulator["name"] = "metrics"
+_metrics_simulator["args"] = [
+    str(SIMULATOR_METRICS_PORT) if arg == "8000" else arg
+    for arg in _metrics_simulator["args"]
+] + ["--fake-metrics", SIMULATOR_FAKE_METRICS]
+_metrics_simulator["resources"] = {
+    "limits": {"cpu": "500m", "memory": "512Mi"},
+    "requests": {"cpu": "50m", "memory": "256Mi"},
+}
+# The presets mount the serving certificate into the main container only.
+_metrics_simulator["volumeMounts"] = [
+    {"name": "tls-certs", "mountPath": "/var/run/kserve/tls", "readOnly": True}
+]
+LLMINFERENCESERVICE_CONFIGS["workload-llmd-simulator-metrics-port"]["template"][
+    "containers"
+].append(_metrics_simulator)
+
+LLMINFERENCESERVICE_CONFIGS["scheduler-model-server-metrics-port"] = {
+    "router": {
+        "scheduler": {
+            "template": {
+                "containers": [
+                    {
+                        "name": "main",
+                        "args": [
+                            # These replace the args scheduler-prometheus-scrape
+                            # sets, so they are repeated for epp_metrics.
+                            "--metrics-endpoint-auth=false",
+                            "--metrics-cert-dir=",
+                            f"--model-server-metrics-port={SIMULATOR_METRICS_PORT}",
+                        ],
+                    }
+                ],
+            },
+        },
+    },
+}
+
 
 def _setup_test_case_service(
     kserve_client, tc, test_node_name, namespace, peer_index=None
