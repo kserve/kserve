@@ -84,22 +84,20 @@ func LocalModelCachePolicyValue(raw string) (bool, error) {
 // serving.kserve.io/local-model-cache-policy at admission, so a typo fails the
 // create/update instead of parking the workload in fail-closed serving.
 func ValidateLocalModelCachePolicyAnnotation(annotations map[string]string, path *field.Path) field.ErrorList {
-	var allErrs field.ErrorList
-
 	raw, ok := annotations[constants.LocalModelCachePolicyAnnotationKey]
 	if !ok {
-		return allErrs
+		return nil
 	}
 
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" ||
 		strings.EqualFold(trimmed, constants.LocalModelCachePolicyFallbackToSource) ||
 		strings.EqualFold(trimmed, constants.LocalModelCachePolicyCacheRequired) {
-		return allErrs
+		return nil
 	}
-	return append(allErrs, field.NotSupported(
+	return field.ErrorList{field.NotSupported(
 		path.Key(constants.LocalModelCachePolicyAnnotationKey),
 		raw,
 		[]string{constants.LocalModelCachePolicyFallbackToSource, constants.LocalModelCachePolicyCacheRequired},
-	))
+	)}
 }
