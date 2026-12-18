@@ -25,11 +25,13 @@ import (
 	"github.com/stretchr/testify/require"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
+	controllerclient "sigs.k8s.io/controller-runtime/pkg/client"
 	controllerfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
@@ -133,4 +135,83 @@ func TestNoAuthDoesNotAccessKubernetes(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, secret)
 	require.Empty(t, client.Actions())
+}
+
+// extractAccessName is the access Secret name the webhook records on an
+// extract Pod.
+const extractAccessName = "mcv-registry-consumer"
+
+func TestExtractPodAccessIsSecretBoundAndPodScoped(t *testing.T) {
+	ctx := context.Background()
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "consumer", Namespace: "team", UID: types.UID("consumer-uid"),
+			Annotations: map[string]string{AccessSecretAnnotation: extractAccessName},
+		},
+		// The workload keeps its own ServiceAccount; the pull identity is separate.
+		Spec: corev1.PodSpec{ServiceAccountName: "default"},
+	}
+	client := fake.NewSimpleClientset(pod)
+	// The fake clientset does not assign UIDs on create.
+	client.PrependReactor("create", "secrets", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		action.(clienttesting.CreateAction).GetObject().(*corev1.Secret).UID = types.UID("extract-secret-uid")
+		return false, nil, nil
+	})
+	requests := 0
+	client.PrependReactor("create", "serviceaccounts", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		require.Equal(t, "token", action.GetSubresource())
+		req := action.(clienttesting.CreateAction).GetObject().(*authenticationv1.TokenRequest)
+		require.Equal(t, ExtractPullServiceAccountName, action.(clienttesting.CreateActionImpl).Name)
+		require.Equal(t, int64(600), *req.Spec.ExpirationSeconds)
+		// The API server rejects a token bound to a Pod that runs as a different
+		// ServiceAccount, so the token must be bound to the Pod-owned Secret.
+		require.NotNil(t, req.Spec.BoundObjectRef)
+		require.Equal(t, "Secret", req.Spec.BoundObjectRef.Kind)
+		require.Equal(t, extractAccessName, req.Spec.BoundObjectRef.Name)
+		require.Equal(t, types.UID("extract-secret-uid"), req.Spec.BoundObjectRef.UID)
+		requests++
+		return true, &authenticationv1.TokenRequest{Status: authenticationv1.TokenRequestStatus{
+			Token: "pull-token", ExpirationTimestamp: metav1.NewTime(time.Now().Add(10 * time.Minute)),
+		}}, nil
+	})
+	cfg := v1beta1.KernelCacheRegistryConfig{
+		Endpoint: "registry.example:5000",
+		Auth: v1beta1.KernelCacheRegistryAuth{
+			Type:        v1beta1.KernelCacheRegistryAuthTypeServiceAccountToken,
+			PushRoleRef: &v1beta1.KernelCacheRegistryRoleRef{Kind: "ClusterRole", Name: "registry-pusher"},
+			PullRoleRef: &v1beta1.KernelCacheRegistryRoleRef{Kind: "ClusterRole", Name: "registry-puller"},
+		},
+	}
+	manager := &Credentials{Client: client}
+
+	secret, err := manager.IssueForExtractPod(ctx, pod, cfg, 0)
+	require.NoError(t, err)
+	require.Equal(t, extractAccessName, secret.Name)
+	require.Equal(t, "true", secret.Labels[ExtractPullLabel])
+	owner := metav1.GetControllerOf(secret)
+	require.NotNil(t, owner)
+	require.Equal(t, "Pod", owner.Kind)
+	require.Equal(t, pod.UID, owner.UID)
+	var credential RegistryCredential
+	require.NoError(t, json.Unmarshal(secret.Data[AccessKey], &credential))
+	require.Equal(t, "pull-token", credential.Token)
+	require.Equal(t, cfg.Endpoint, credential.Registry)
+
+	_, err = manager.IssueForExtractPod(ctx, pod, cfg, 0)
+	require.NoError(t, err)
+	require.Equal(t, 1, requests)
+
+	// Half of the lifetime has passed once the refresh window covers it.
+	_, err = manager.IssueForExtractPod(ctx, pod, cfg, 11*time.Minute)
+	require.NoError(t, err)
+	require.Equal(t, 2, requests)
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	controllerClient := controllerfake.NewClientBuilder().WithScheme(scheme).WithObjects(secret).Build()
+	require.NoError(t, RevokeExtractPull(ctx, controllerClient, "team", pod.Name, "other-uid"))
+	require.NoError(t, controllerClient.Get(ctx, controllerclient.ObjectKeyFromObject(secret), &corev1.Secret{}))
+	require.NoError(t, RevokeExtractPull(ctx, controllerClient, "team", pod.Name, pod.UID))
+	require.True(t, apierrors.IsNotFound(controllerClient.Get(ctx, controllerclient.ObjectKeyFromObject(secret), &corev1.Secret{})))
+	require.NoError(t, RevokeExtractPull(ctx, controllerClient, "team", pod.Name, ""))
 }

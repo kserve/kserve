@@ -175,6 +175,16 @@ jobs:
       fail-fast: false
       matrix:
         install-method: ${{ fromJSON(needs.detect-changes.outputs.install_methods) }}
+        # oci consumes the cache through an ImageVolume; extract unpacks it in an
+        # init container into an emptyDir, so consumer pods carry no image volume.
+        mount-type: ["oci", "extract"]
+        exclude:
+          # The mount type does not depend on how KServe is installed, so run
+          # extract once (kustomize) instead of once per install method.
+          - install-method: helm
+            mount-type: extract
+    env:
+      KERNELCACHE_MOUNT_TYPE: ${{ matrix.mount-type }}
     steps:
       - name: Checkout source
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
@@ -352,4 +362,4 @@ jobs:
         if: always()
         uses: ./.github/actions/upload-test-results
         with:
-          name: test-results-kernelcache-${{ matrix.install-method }}
+          name: test-results-kernelcache-${{ matrix.install-method }}-${{ matrix.mount-type }}
