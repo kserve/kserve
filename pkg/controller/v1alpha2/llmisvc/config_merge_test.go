@@ -879,7 +879,7 @@ func TestMergeSpecs(t *testing.T) {
 			cfgs: []v1alpha2.LLMInferenceServiceSpec{
 				{
 					Router: &v1alpha2.RouterSpec{
-						Ingress: &v1alpha2.IngressSpec{
+						Ingress: &v1alpha2.IngressSpec{ //nolint:staticcheck // testing deprecated field
 							Refs: []v1alpha2.UntypedObjectReference{
 								{Name: "base-ingress", Namespace: "base-ns"},
 							},
@@ -888,7 +888,7 @@ func TestMergeSpecs(t *testing.T) {
 				},
 				{
 					Router: &v1alpha2.RouterSpec{
-						Ingress: &v1alpha2.IngressSpec{
+						Ingress: &v1alpha2.IngressSpec{ //nolint:staticcheck // testing deprecated field
 							Refs: []v1alpha2.UntypedObjectReference{
 								{Name: "override-ingress", Namespace: "override-ns"},
 							},
@@ -898,7 +898,7 @@ func TestMergeSpecs(t *testing.T) {
 			},
 			want: v1alpha2.LLMInferenceServiceSpec{
 				Router: &v1alpha2.RouterSpec{
-					Ingress: &v1alpha2.IngressSpec{
+					Ingress: &v1alpha2.IngressSpec{ //nolint:staticcheck // testing deprecated field
 						Refs: []v1alpha2.UntypedObjectReference{
 							{Name: "override-ingress", Namespace: "override-ns"},
 						},

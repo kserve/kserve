@@ -32,6 +32,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/utils/ptr"
 	"knative.dev/pkg/apis"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
@@ -1344,6 +1345,38 @@ func TestValidateModelExpress(t *testing.T) {
 			require.Len(t, errs, len(tt.wantFields), "errors: %v", errs)
 			for i, e := range errs {
 				assert.Equal(t, tt.wantFields[i], e.Field)
+			}
+		})
+	}
+}
+
+func TestValidateDeprecatedRouterIngress(t *testing.T) {
+	validator := &LLMInferenceServiceValidator{}
+	for _, tt := range []struct {
+		name        string
+		router      *RouterSpec
+		wantWarning bool
+	}{
+		{name: "no router does not warn", router: nil},
+		{name: "gateway routing does not warn", router: &RouterSpec{Route: &GatewayRoutesSpec{}, Gateway: &GatewaySpec{}}},
+		{name: "empty ingress warns", router: &RouterSpec{Ingress: &IngressSpec{}}, wantWarning: true},
+		{name: "ingress refs warn", router: &RouterSpec{Ingress: &IngressSpec{Refs: []UntypedObjectReference{{Name: "my-ingress"}}}}, wantWarning: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			svc := newBaseLLMInferenceServiceV1Alpha2()
+			svc.Spec.Router = tt.router
+
+			createWarnings, err := validator.ValidateCreate(t.Context(), svc)
+			require.NoError(t, err)
+			updateWarnings, err := validator.ValidateUpdate(t.Context(), svc.DeepCopy(), svc)
+			require.NoError(t, err)
+
+			for _, warnings := range []admission.Warnings{createWarnings, updateWarnings} {
+				if tt.wantWarning {
+					assert.Equal(t, admission.Warnings{DeprecatedRouterIngressWarning}, warnings)
+				} else {
+					assert.Empty(t, warnings)
+				}
 			}
 		})
 	}

@@ -77,10 +77,12 @@ func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMIn
 	logger := log.FromContext(ctx)
 	logger.Info("Validating LLMInferenceService v1alpha2", "name", llmSvc.Name, "namespace", llmSvc.Namespace)
 
+	deprecationWarnings := deprecatedFieldWarnings(&llmSvc.Spec)
 	routerWarnings, routerErrs := l.validateRouterCrossFieldConstraints(llmSvc)
 	confidentialWarnings, confidentialErrs := l.validateConfidential(llmSvc)
 
-	warnings := make(admission.Warnings, 0, len(routerWarnings)+len(confidentialWarnings))
+	warnings := make(admission.Warnings, 0, len(deprecationWarnings)+len(routerWarnings)+len(confidentialWarnings))
+	warnings = append(warnings, deprecationWarnings...)
 	warnings = append(warnings, routerWarnings...)
 	warnings = append(warnings, confidentialWarnings...)
 
@@ -111,6 +113,22 @@ func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMIn
 	return warnings, apierrors.NewInvalid(
 		LLMInferenceServiceGVK.GroupKind(),
 		llmSvc.Name, allErrs)
+}
+
+// DeprecatedRouterIngressWarning is returned when spec.router.ingress is set.
+const DeprecatedRouterIngressWarning = "spec.router.ingress is deprecated and has no effect: " +
+	"the controller does not create or read Ingress resources. " +
+	"Use spec.router.route and spec.router.gateway (Gateway API) instead. " +
+	"The field will be removed in the next API version."
+
+// deprecatedFieldWarnings returns admission warnings for deprecated fields set in the spec.
+// It does not reject the object, so existing resources keep working until the fields are removed.
+func deprecatedFieldWarnings(spec *LLMInferenceServiceSpec) admission.Warnings {
+	var warnings admission.Warnings
+	if spec.Router != nil && spec.Router.Ingress != nil {
+		warnings = append(warnings, DeprecatedRouterIngressWarning)
+	}
+	return warnings
 }
 
 // validateWVAConfig keeps the WVA fields readable for upgrade compatibility.
