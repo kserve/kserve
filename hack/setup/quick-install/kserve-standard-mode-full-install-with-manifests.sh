@@ -59672,6 +59672,14 @@ data:
            # Set to true for Gateway controllers (e.g. GKE Gateway) that do not support the optional timeouts field.
            "disableHTTPRouteTimeout": false,
 
+           # enableLLMInferenceServiceTLS makes the model pods, the scheduler and the tokenizer of every
+           # LLMInferenceService serve TLS. A service turns it off for its own model pods with the spec
+           # annotation serving.kserve.io/llm-inference-service-tls: "false", which a preset may carry.
+           # Its scheduler then reaches the model pods over http, while the scheduler's own endpoint and
+           # the tokenizer keep following this key. The annotation has no effect where this key is false,
+           # and a value other than "true" or "false" is rejected at admission.
+           "enableLLMInferenceServiceTLS": false,
+
            # loraModelRoutingStrategy selects how LLMInferenceService LoRA adapter expansion represents
            # model identities in generated HTTPRoutes. It only applies where model-based routing is in
            # effect, and a change reaches every LoRA service on its next reconcile unless the service pins

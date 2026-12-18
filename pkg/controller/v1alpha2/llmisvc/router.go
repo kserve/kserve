@@ -532,7 +532,7 @@ func (r *LLMISVCReconciler) updateRoutingStatus(ctx context.Context, llmSvc *v1a
 		if err != nil {
 			return nil, fmt.Errorf("failed to load config: %w", err)
 		}
-		if !statusCfg.EnableTLS {
+		if !modelServerTLSEnabled(llmSvc.Spec.Annotations, statusCfg) {
 			urlFn = apis.HTTP
 		}
 		// External URLs are deliberately not synthesized here: without the attaching

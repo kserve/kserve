@@ -899,7 +899,7 @@ func (r *LLMISVCReconciler) combineBaseRefsConfig(ctx context.Context, llmSvc *v
 	effectiveSvc := *llmSvc
 	effectiveSvc.Spec = llmSvcCfg.Spec
 
-	llmSvcCfg, err = ReplaceVariables(&effectiveSvc, llmSvcCfg, reconcilerConfig)
+	llmSvcCfg, err = renderConfig(&effectiveSvc, llmSvcCfg, reconcilerConfig)
 	if err != nil {
 		return &CombinedConfig{Config: llmSvcCfg, AppliedConfigRefs: appliedRefs}, err
 	}

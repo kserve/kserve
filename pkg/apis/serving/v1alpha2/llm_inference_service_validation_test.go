@@ -521,6 +521,50 @@ func TestValidateLoRAModelRoutingStrategyAnnotation(t *testing.T) {
 	}
 }
 
+func TestValidateLLMInferenceServiceTLSAnnotation(t *testing.T) {
+	validator := &LLMInferenceServiceValidator{}
+	key := constants.LLMInferenceServiceTLSAnnotationKey
+	for _, tt := range []struct {
+		name      string
+		spec      map[string]string
+		prefill   map[string]string
+		scheduler map[string]string
+		wantType  field.ErrorType
+		wantField string
+	}{
+		{name: "absent follows the cluster-wide toggle"},
+		{name: "empty follows the cluster-wide toggle", spec: map[string]string{key: ""}},
+		{name: "false", spec: map[string]string{key: "false"}},
+		{name: "true", spec: map[string]string{key: "true"}},
+		{name: "trimmed and case-insensitive like the consumer", spec: map[string]string{key: " False "}},
+		{name: "unsupported value is rejected at admission", spec: map[string]string{key: "off"}, wantType: field.ErrorTypeNotSupported, wantField: "spec.annotations"},
+		{name: "rejected on the prefill annotations", prefill: map[string]string{key: "false"}, wantType: field.ErrorTypeForbidden, wantField: "spec.prefill.annotations"},
+		{name: "rejected on the scheduler annotations", scheduler: map[string]string{key: "false"}, wantType: field.ErrorTypeForbidden, wantField: "spec.router.scheduler.annotations"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			svc := newBaseLLMInferenceServiceV1Alpha2()
+			svc.Spec.Annotations = tt.spec
+			if tt.prefill != nil {
+				svc.Spec.Prefill = &WorkloadSpec{Annotations: tt.prefill}
+			}
+			if tt.scheduler != nil {
+				svc.Spec.Router = &RouterSpec{Scheduler: &SchedulerSpec{Annotations: tt.scheduler}}
+			}
+
+			errs := validator.validateLLMInferenceServiceTLSAnnotation(svc)
+
+			if tt.wantType == "" {
+				require.Empty(t, errs)
+				return
+			}
+			require.Len(t, errs, 1)
+			assert.Equal(t, tt.wantType, errs[0].Type)
+			assert.Contains(t, errs[0].Field, tt.wantField)
+			assert.Contains(t, errs[0].Field, key)
+		})
+	}
+}
+
 func TestValidateRouteRuleNamingAnnotation(t *testing.T) {
 	validator := &LLMInferenceServiceValidator{}
 	for _, tt := range []struct {

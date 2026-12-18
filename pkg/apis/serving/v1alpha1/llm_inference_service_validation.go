@@ -88,6 +88,7 @@ func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMIn
 		l.validateModelExpress(llmSvc),
 		confidentialErrs,
 		v1alpha2.ValidateLoRAModelRoutingStrategyAnnotation(llmSvc.Spec.Annotations, field.NewPath("spec", "annotations")),
+		l.validateLLMInferenceServiceTLSAnnotation(llmSvc),
 		v1alpha2.ValidateRouteRuleNamingAnnotation(llmSvc.Spec.Annotations, field.NewPath("spec", "annotations")),
 		kservevalidation.ValidateDisaggregatedSetAnnotation(llmSvc.Spec.Annotations, field.NewPath("spec", "annotations")),
 		kservevalidation.ValidateLocalModelCachePolicyAnnotation(llmSvc.Annotations, field.NewPath("metadata", "annotations")),
@@ -553,4 +554,23 @@ func (l *LLMInferenceServiceValidator) validateTrafficFields(
 	}
 
 	return allErrs
+}
+
+// validateLLMInferenceServiceTLSAnnotation applies the v1alpha2 rules for
+// serving.kserve.io/llm-inference-service-tls to a v1alpha1 service.
+func (l *LLMInferenceServiceValidator) validateLLMInferenceServiceTLSAnnotation(llmSvc *LLMInferenceService) field.ErrorList {
+	return validateLLMInferenceServiceTLSAnnotation(&llmSvc.Spec)
+}
+
+// validateLLMInferenceServiceTLSAnnotation covers the spec of a service and of a
+// config alike: both carry the key in the same three places.
+func validateLLMInferenceServiceTLSAnnotation(spec *LLMInferenceServiceSpec) field.ErrorList {
+	var prefill, scheduler map[string]string
+	if spec.Prefill != nil {
+		prefill = spec.Prefill.Annotations
+	}
+	if spec.Router != nil && spec.Router.Scheduler != nil {
+		scheduler = spec.Router.Scheduler.Annotations
+	}
+	return v1alpha2.ValidateLLMInferenceServiceTLSAnnotation(spec.Annotations, prefill, scheduler, field.NewPath("spec"))
 }

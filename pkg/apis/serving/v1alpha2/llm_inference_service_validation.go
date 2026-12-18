@@ -97,6 +97,7 @@ func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMIn
 		l.validateManagedDRAAnnotations(llmSvc),
 		l.validateModelExpress(llmSvc),
 		l.validateLoRAModelRoutingStrategyAnnotation(llmSvc),
+		l.validateLLMInferenceServiceTLSAnnotation(llmSvc),
 		l.validateRouteRuleNamingAnnotation(llmSvc),
 		kservevalidation.ValidateLocalModelCachePolicyAnnotation(llmSvc.Annotations, field.NewPath("metadata", "annotations")),
 		l.validateDisaggregatedSetAnnotation(llmSvc),
@@ -989,6 +990,26 @@ func (l *LLMInferenceServiceValidator) validateLoRAModelRoutingStrategyAnnotatio
 	return ValidateLoRAModelRoutingStrategyAnnotation(llmSvc.Spec.Annotations, field.NewPath("spec", "annotations"))
 }
 
+// validateLLMInferenceServiceTLSAnnotation rejects an unusable value, and the key
+// on the prefill and scheduler annotations, where the controller does not read
+// it. It sees only the service's own annotations.
+func (l *LLMInferenceServiceValidator) validateLLMInferenceServiceTLSAnnotation(llmSvc *LLMInferenceService) field.ErrorList {
+	return validateLLMInferenceServiceTLSAnnotation(&llmSvc.Spec)
+}
+
+// validateLLMInferenceServiceTLSAnnotation covers the spec of a service and of a
+// config alike: both carry the key in the same three places.
+func validateLLMInferenceServiceTLSAnnotation(spec *LLMInferenceServiceSpec) field.ErrorList {
+	var prefill, scheduler map[string]string
+	if spec.Prefill != nil {
+		prefill = spec.Prefill.Annotations
+	}
+	if spec.Router != nil && spec.Router.Scheduler != nil {
+		scheduler = spec.Router.Scheduler.Annotations
+	}
+	return ValidateLLMInferenceServiceTLSAnnotation(spec.Annotations, prefill, scheduler, field.NewPath("spec"))
+}
+
 // validateRouteRuleNamingAnnotation sees only the service's own annotations. A
 // value carried by a preset is caught when the merged spec is validated at
 // reconcile.
@@ -1023,6 +1044,39 @@ func ValidateLoRAModelRoutingStrategyAnnotation(annotations map[string]string, p
 		raw,
 		[]string{constants.LoRAModelRoutingStrategyExact, constants.LoRAModelRoutingStrategyRegex},
 	)}
+}
+
+// ValidateLLMInferenceServiceTLSAnnotation is shared with the v1alpha1 validator, so
+// both API versions reject the same values. The setting covers the whole
+// service, so the key is only read from spec.annotations.
+func ValidateLLMInferenceServiceTLSAnnotation(annotations, prefillAnnotations, schedulerAnnotations map[string]string, specPath *field.Path) field.ErrorList {
+	var allErrs field.ErrorList
+	if raw, ok := annotations[constants.LLMInferenceServiceTLSAnnotationKey]; ok {
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "", constants.LLMInferenceServiceTLSEnabled, constants.LLMInferenceServiceTLSDisabled:
+		default:
+			allErrs = append(allErrs, field.NotSupported(
+				specPath.Child("annotations").Key(constants.LLMInferenceServiceTLSAnnotationKey),
+				raw,
+				[]string{constants.LLMInferenceServiceTLSEnabled, constants.LLMInferenceServiceTLSDisabled},
+			))
+		}
+	}
+	for _, other := range []struct {
+		annotations map[string]string
+		path        *field.Path
+	}{
+		{prefillAnnotations, specPath.Child("prefill", "annotations")},
+		{schedulerAnnotations, specPath.Child("router", "scheduler", "annotations")},
+	} {
+		if _, ok := other.annotations[constants.LLMInferenceServiceTLSAnnotationKey]; ok {
+			allErrs = append(allErrs, field.Forbidden(
+				other.path.Key(constants.LLMInferenceServiceTLSAnnotationKey),
+				"the setting covers the whole service; set it on spec.annotations",
+			))
+		}
+	}
+	return allErrs
 }
 
 // ValidateRouteRuleNamingAnnotation is exported for the v1alpha1 validator.

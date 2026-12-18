@@ -86,6 +86,58 @@ func TestValidateCreateRejectsUnsupportedRouteRuleNamingAnnotation(t *testing.T)
 	}
 }
 
+// Both v1alpha1 validators keep their own checklists, so the shared check for
+// serving.kserve.io/llm-inference-service-tls must be wired into each of them.
+func TestValidateRejectsUnusableLLMInferenceServiceTLSAnnotation(t *testing.T) {
+	key := constants.LLMInferenceServiceTLSAnnotationKey
+
+	for _, tt := range []struct {
+		name    string
+		mutate  func(spec *LLMInferenceServiceSpec)
+		wantErr string
+	}{
+		{name: "false is accepted", mutate: func(spec *LLMInferenceServiceSpec) {
+			spec.Annotations = map[string]string{key: "false"}
+		}},
+		{name: "unsupported value", wantErr: "spec.annotations[" + key + "]", mutate: func(spec *LLMInferenceServiceSpec) {
+			spec.Annotations = map[string]string{key: "off"}
+		}},
+		{name: "on the prefill annotations", wantErr: "spec.prefill.annotations[" + key + "]", mutate: func(spec *LLMInferenceServiceSpec) {
+			spec.Prefill = &WorkloadSpec{Annotations: map[string]string{key: "false"}}
+		}},
+		{name: "on the scheduler annotations", wantErr: "spec.router.scheduler.annotations[" + key + "]", mutate: func(spec *LLMInferenceServiceSpec) {
+			spec.Router = &RouterSpec{Scheduler: &SchedulerSpec{Annotations: map[string]string{key: "false"}}}
+		}},
+	} {
+		t.Run("service: "+tt.name, func(t *testing.T) {
+			svc := newBaseLLMInferenceService()
+			tt.mutate(&svc.Spec)
+
+			_, err := (&LLMInferenceServiceValidator{}).ValidateCreate(t.Context(), svc)
+
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.wantErr)
+		})
+		t.Run("config: "+tt.name, func(t *testing.T) {
+			config := &LLMInferenceServiceConfig{ObjectMeta: metav1.ObjectMeta{Name: "preset", Namespace: "default"}}
+			tt.mutate(&config.Spec)
+
+			_, err := (&LLMInferenceServiceConfigValidator{}).ValidateCreate(t.Context(), config)
+
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.wantErr)
+		})
+	}
+}
+
 func TestValidateKVCacheOffloading(t *testing.T) {
 	validator := &LLMInferenceServiceValidator{}
 	valid := &LLMInferenceService{Spec: LLMInferenceServiceSpec{WorkloadSpec: WorkloadSpec{

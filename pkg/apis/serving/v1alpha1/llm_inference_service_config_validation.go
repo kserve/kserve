@@ -113,6 +113,10 @@ func (l *LLMInferenceServiceConfigValidator) validate(ctx context.Context, confi
 
 	allErrs = append(allErrs, l.validateScheduler(config)...)
 
+	// A value carried by a config reaches the controller through the merged spec,
+	// which LLMInferenceServiceValidator never sees.
+	allErrs = append(allErrs, validateLLMInferenceServiceTLSAnnotation(&config.Spec)...)
+
 	if len(allErrs) > 0 {
 		return apierrors.NewInvalid(
 			LLMInferenceServiceConfigGVK.GroupKind(),
