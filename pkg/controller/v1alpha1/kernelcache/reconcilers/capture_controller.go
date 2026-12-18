@@ -58,6 +58,7 @@ type KernelCacheCaptureControllerReconciler struct {
 	Reader                 client.Reader
 	OperatorNamespace      string
 	OperatorServiceAccount string
+	hasISVC                bool
 	hasLLM                 bool
 }
 
@@ -512,13 +513,15 @@ func captureEnabled(obj client.Object, cfg *v1beta1.KernelCacheConfig) bool {
 }
 
 func (r *KernelCacheCaptureControllerReconciler) hasCaptureWorkload(ctx context.Context, ns string, cfg *v1beta1.KernelCacheConfig) (bool, error) {
-	services := &v1beta1.InferenceServiceList{}
-	if err := r.List(ctx, services, client.InNamespace(ns)); err != nil {
-		return false, err
-	}
-	for i := range services.Items {
-		if captureEnabled(&services.Items[i], cfg) {
-			return true, nil
+	if r.hasISVC {
+		services := &v1beta1.InferenceServiceList{}
+		if err := r.List(ctx, services, client.InNamespace(ns)); err != nil {
+			return false, err
+		}
+		for i := range services.Items {
+			if captureEnabled(&services.Items[i], cfg) {
+				return true, nil
+			}
 		}
 	}
 	if r.hasLLM {
@@ -537,7 +540,11 @@ func (r *KernelCacheCaptureControllerReconciler) hasCaptureWorkload(ctx context.
 
 func (r *KernelCacheCaptureControllerReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	var err error
-	r.hasLLM, err = hasLLMInferenceServiceCRD(mgr)
+	r.hasISVC, err = hasCRD(mgr, v1beta1.SchemeGroupVersion.WithKind("InferenceService"))
+	if err != nil {
+		return err
+	}
+	r.hasLLM, err = hasCRD(mgr, v1alpha2.SchemeGroupVersion.WithKind("LLMInferenceService"))
 	if err != nil {
 		return err
 	}
@@ -559,7 +566,6 @@ func (r *KernelCacheCaptureControllerReconciler) SetupWithManager(mgr ctrl.Manag
 		GenericFunc: func(event.GenericEvent) bool { return false },
 	}
 	b := ctrl.NewControllerManagedBy(mgr).Named("kernelcache-capture").
-		For(&v1beta1.InferenceService{}).
 		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.captureConfigRequests), builder.WithPredicates(predicate.NewPredicateFuncs(isInferenceServiceConfigMap))).
 		Watches(&rbacv1.RoleBinding{}, handler.EnqueueRequestsFromMapFunc(r.tokenRequesterBindingRequests), builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool {
 			switch obj.GetName() {
@@ -578,6 +584,9 @@ func (r *KernelCacheCaptureControllerReconciler) SetupWithManager(mgr ctrl.Manag
 			}
 			return []reconcile.Request{{NamespacedName: client.ObjectKeyFromObject(obj)}}
 		}), builder.WithPredicates(podCreatePredicate))
+	if r.hasISVC {
+		b = b.For(&v1beta1.InferenceService{})
+	}
 	if r.hasLLM {
 		b = b.Watches(&v1alpha2.LLMInferenceService{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
 			return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: obj.GetNamespace(), Name: obj.GetName()}}}
@@ -587,13 +596,15 @@ func (r *KernelCacheCaptureControllerReconciler) SetupWithManager(mgr ctrl.Manag
 }
 
 func (r *KernelCacheCaptureControllerReconciler) tokenRequesterBindingRequests(ctx context.Context, obj client.Object) []reconcile.Request {
-	services := &v1beta1.InferenceServiceList{}
-	if err := r.List(ctx, services, client.InNamespace(obj.GetNamespace())); err != nil {
-		return nil
-	}
-	requests := make([]reconcile.Request, 0, len(services.Items))
-	for index := range services.Items {
-		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&services.Items[index])})
+	var requests []reconcile.Request
+	if r.hasISVC {
+		services := &v1beta1.InferenceServiceList{}
+		if err := r.List(ctx, services, client.InNamespace(obj.GetNamespace())); err != nil {
+			return nil
+		}
+		for index := range services.Items {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&services.Items[index])})
+		}
 	}
 	if r.hasLLM {
 		llmServices := &v1alpha2.LLMInferenceServiceList{}
@@ -619,11 +630,8 @@ func isMCVCapturePod(pod *corev1.Pod) bool {
 	return pod != nil && pod.Labels[constants.InferenceServicePodLabelKey] != "" && hasMCVContainer(pod)
 }
 
-func hasLLMInferenceServiceCRD(mgr ctrl.Manager) (bool, error) {
-	_, err := mgr.GetRESTMapper().RESTMapping(schema.GroupKind{
-		Group: v1alpha2.SchemeGroupVersion.Group,
-		Kind:  "LLMInferenceService",
-	}, v1alpha2.SchemeGroupVersion.Version)
+func hasCRD(mgr ctrl.Manager, gvk schema.GroupVersionKind) (bool, error) {
+	_, err := mgr.GetRESTMapper().RESTMapping(gvk.GroupKind(), gvk.Version)
 	if meta.IsNoMatchError(err) {
 		return false, nil
 	}
@@ -638,13 +646,15 @@ func (r *KernelCacheCaptureControllerReconciler) captureConfigRequests(ctx conte
 		return nil
 	}
 	namespaces := map[string]struct{}{}
-	services := &v1beta1.InferenceServiceList{}
-	if err := r.List(ctx, services); err != nil {
-		ctrl.LoggerFrom(ctx).Error(err, "List capture identity workloads")
-		return nil
-	}
-	for _, svc := range services.Items {
-		namespaces[svc.Namespace] = struct{}{}
+	if r.hasISVC {
+		services := &v1beta1.InferenceServiceList{}
+		if err := r.List(ctx, services); err != nil {
+			ctrl.LoggerFrom(ctx).Error(err, "List capture identity workloads")
+			return nil
+		}
+		for _, svc := range services.Items {
+			namespaces[svc.Namespace] = struct{}{}
+		}
 	}
 	if r.hasLLM {
 		llms := &v1alpha2.LLMInferenceServiceList{}
