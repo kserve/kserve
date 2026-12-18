@@ -379,12 +379,24 @@ def _contained_path(directory: str, relative_path: str) -> str:
     Object store keys may hold "..", and joining one to the destination would
     write outside the model directory.
     """
-    root = os.path.normpath(directory)
-    destination = os.path.normpath(os.path.join(root, relative_path))
-    if destination != root and not destination.startswith(root + os.sep):
+    destination = os.path.normpath(os.path.join(directory, relative_path))
+    # Compare absolute forms so a destination such as "." or "/" compares as
+    # itself, and return the path in the form the caller asked for.
+    root = os.path.abspath(directory)
+    resolved = os.path.abspath(destination)
+    if resolved != root and not resolved.startswith(root.rstrip(os.sep) + os.sep):
         raise RuntimeError(
             "Refusing to download %s outside of %s" % (relative_path, directory)
         )
+    # A link inside the destination can point outside it, so no directory the
+    # file is written through may be one.
+    current = root
+    for part in os.path.relpath(resolved, root).split(os.sep)[:-1]:
+        current = os.path.join(current, part)
+        if os.path.islink(current):
+            raise RuntimeError(
+                "Refusing to download %s through the link %s" % (relative_path, current)
+            )
     return destination
 
 
@@ -1262,13 +1274,6 @@ class Storage(object):
                     subdir_object_key = blob.name.replace(bucket_path, "", 1).lstrip(
                         "/"
                     )
-                    # Create necessary subdirectory to store the object locally
-                    if "/" in subdir_object_key:
-                        local_object_dir = os.path.join(
-                            temp_dir, subdir_object_key.rsplit("/", 1)[0]
-                        )
-                        if not os.path.isdir(local_object_dir):
-                            os.makedirs(local_object_dir, exist_ok=True)
                     if (
                         subdir_object_key.strip() != ""
                         and not subdir_object_key.endswith("/")
@@ -1280,7 +1285,15 @@ class Storage(object):
                                 "Skipping %s due to file pattern filter", blob.name
                             )
                             continue
+                        # Containment comes before the directory is created, so a
+                        # key that escapes the destination cannot create one
+                        # outside it. A directory marker stores nothing and makes
+                        # no directory: the object under it creates the one it
+                        # needs.
                         dest_path = _contained_path(temp_dir, subdir_object_key)
+                        local_object_dir = os.path.dirname(dest_path)
+                        if not os.path.isdir(local_object_dir):
+                            os.makedirs(local_object_dir, exist_ok=True)
                         logger.info("Downloading: %s", dest_path)
                         blob.download_to_filename(dest_path)
                         file_count += 1

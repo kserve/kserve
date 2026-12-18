@@ -960,3 +960,24 @@ def test_contained_path_keeps_a_path_inside_the_destination(tmp_path):
     assert _contained_path(str(tmp_path), "model/config.json") == str(
         tmp_path / "model" / "config.json"
     )
+
+
+def test_contained_path_keeps_a_relative_or_root_destination(tmp_path):
+    assert _contained_path(".", "config.json") == "config.json"
+    assert _contained_path("/", "tmp/model.bin") == "/tmp/model.bin"
+    assert _contained_path(str(tmp_path), "model.bin") == str(tmp_path / "model.bin")
+
+
+def test_contained_path_refuses_a_link_inside_the_destination(tmp_path):
+    destination = tmp_path / "model"
+    destination.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (destination / "weights").symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(RuntimeError, match="through the link"):
+        _contained_path(str(destination), "weights/config.json")
+
+    assert _contained_path(str(destination), "config.json") == str(
+        destination / "config.json"
+    )
