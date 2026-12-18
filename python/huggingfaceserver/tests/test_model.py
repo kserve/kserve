@@ -346,6 +346,19 @@ async def test_bloom_completion(bloom_model: HuggingfaceGenerativeModel):
 
 
 @pytest.mark.asyncio
+async def test_bloom_batch_prompt_usage(bloom_model: HuggingfaceGenerativeModel):
+    prompts = ["Hello", "Hello, my dog is cute"]
+    request = CompletionRequest(
+        model="bloom-560m", prompt=prompts, max_tokens=1, stream=False
+    )
+    response = await bloom_model.create_completion(request)
+
+    expected = sum(len(bloom_model._tokenizer.encode(p)) for p in prompts)
+    assert response.usage.prompt_tokens == expected
+    assert response.usage.total_tokens == expected + len(prompts)
+
+
+@pytest.mark.asyncio
 async def test_bloom_completion_max_tokens(bloom_model: HuggingfaceGenerativeModel):
     request = CompletionRequest(
         model="bloom-560m",
