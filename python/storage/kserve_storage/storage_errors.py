@@ -58,9 +58,6 @@ def get_storage_error_message(
         A user-friendly error message string
     """
     error_type = type(error).__name__
-    error_str = str(error).lower()
-
-    # Authentication errors
     auth_error_types = (
         "NoCredentialsError",
         "DefaultCredentialsError",
@@ -69,6 +66,26 @@ def get_storage_error_message(
         "GatedRepoError",
         "AuthenticationError",
     )
+    not_found_types = (
+        "NotFound",
+        "ResourceNotFoundError",
+        "RepositoryNotFoundError",
+        "RevisionNotFoundError",
+        "NotExistError",
+        "NoValidRevisionError",
+    )
+    access_denied_types = ("Forbidden", "AccessDenied", "PermissionDeniedError")
+
+    # ModelScope includes repo and revision names in its messages. A name like
+    # "author-model" must not override a more specific SDK exception type.
+    match_type_only = protocol == "ModelScope" and error_type in (
+        *auth_error_types,
+        *not_found_types,
+        *access_denied_types,
+    )
+    error_str = "" if match_type_only else str(error).lower()
+
+    # Authentication errors
     if (
         error_type in auth_error_types
         or "credential" in error_str
@@ -90,14 +107,6 @@ def get_storage_error_message(
         )
 
     # Not found errors
-    not_found_types = (
-        "NotFound",
-        "ResourceNotFoundError",
-        "RepositoryNotFoundError",
-        "RevisionNotFoundError",
-        "NotExistError",
-        "NoValidRevisionError",
-    )
     if (
         error_type in not_found_types
         or "not found" in error_str
@@ -108,7 +117,6 @@ def get_storage_error_message(
         return "%s resource not found." % protocol
 
     # Access denied errors
-    access_denied_types = ("Forbidden", "AccessDenied")
     if (
         error_type in access_denied_types
         or "access denied" in error_str
