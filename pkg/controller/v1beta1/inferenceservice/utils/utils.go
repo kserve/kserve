@@ -371,6 +371,7 @@ func MergePodSpec(runtimePodSpec *v1alpha1.ServingRuntimePodSpec, predictorPodSp
 		Tolerations:      runtimePodSpec.Tolerations,
 		Volumes:          runtimePodSpec.Volumes,
 		ImagePullSecrets: runtimePodSpec.ImagePullSecrets,
+		HostIPC:          runtimePodSpec.HostIPC,
 		SchedulerName:    runtimePodSpec.SchedulerName,
 		RuntimeClassName: runtimePodSpec.RuntimeClassName,
 		ResourceClaims:   runtimePodSpec.ResourceClaims,
