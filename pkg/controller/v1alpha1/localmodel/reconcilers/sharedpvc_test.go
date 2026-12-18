@@ -42,6 +42,7 @@ import (
 	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
 	"github.com/kserve/kserve/pkg/constants"
 	"github.com/kserve/kserve/pkg/credentials"
+	"github.com/kserve/kserve/pkg/localmodelcache"
 )
 
 func fsMode() *corev1.PersistentVolumeMode {
@@ -308,12 +309,39 @@ func TestCollectCacheConsumersReturnsListErrorWithoutPartialSnapshot(t *testing.
 	readErr := errors.New("consumer list failed")
 	reconcilerClient := &consumerListErrorClient{Client: baseClient, err: readErr}
 
-	consumers, err := collectCacheConsumers(context.Background(), reconcilerClient, logr.Discard(), nil, cache, false)
+	consumers, err := collectCacheConsumers(context.Background(), reconcilerClient, logr.Discard(), nil, cache, true, false)
 	if !errors.Is(err, readErr) {
 		t.Fatalf("collectCacheConsumers() error = %v, want %v", err, readErr)
 	}
 	if consumers.isvcs != nil || consumers.llmSvcs != nil {
 		t.Fatalf("collectCacheConsumers() = %#v, want empty snapshot", consumers)
+	}
+}
+
+func TestCollectCacheConsumersWithoutInferenceServiceCRD(t *testing.T) {
+	cache := &v1alpha1.LocalModelNamespaceCache{
+		ObjectMeta: metav1.ObjectMeta{Name: "cache", Namespace: "ns"},
+	}
+	llmSvc := &v1alpha2.LLMInferenceService{ObjectMeta: metav1.ObjectMeta{
+		Name: "llm", Namespace: "ns",
+		Labels: map[string]string{constants.LocalModelLabel: "cache", constants.LocalModelNamespaceLabel: "ns"},
+	}}
+	scheme := runtime.NewScheme()
+	if err := v1alpha2.AddToScheme(scheme); err != nil {
+		t.Fatalf("add KServe scheme: %v", err)
+	}
+	baseClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(llmSvc).
+		WithIndex(&v1alpha2.LLMInferenceService{}, LocalModelNamespaceKey, func(obj client.Object) []string {
+			return localmodelcache.LLMISVCNamespaceCacheNames(obj.GetNamespace(), obj.GetLabels(), obj.GetAnnotations())
+		}).Build()
+	reconcilerClient := &consumerListErrorClient{Client: baseClient, err: errors.New("InferenceService CRD not installed")}
+
+	consumers, err := collectCacheConsumers(context.Background(), reconcilerClient, logr.Discard(), nil, cache, false, true)
+	if err != nil {
+		t.Fatalf("collectCacheConsumers() error = %v", err)
+	}
+	if len(consumers.isvcs) != 0 || len(consumers.llmSvcs) != 1 || consumers.llmSvcs[0].Name != "llm" {
+		t.Fatalf("collectCacheConsumers() = %#v, want only the LLMInferenceService", consumers)
 	}
 }
 
