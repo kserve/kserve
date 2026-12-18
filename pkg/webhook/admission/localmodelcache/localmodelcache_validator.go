@@ -30,6 +30,7 @@ import (
 	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
 	"github.com/kserve/kserve/pkg/constants"
 	"github.com/kserve/kserve/pkg/localmodelcache"
+	"github.com/kserve/kserve/pkg/utils"
 )
 
 // logger for the validation webhook.
@@ -52,6 +53,9 @@ var _ admission.Validator[*v1alpha1.LocalModelCache] = &LocalModelCacheValidator
 // ValidateCreate implements webhook.Validator so a webhook will be registered for the type
 func (v *LocalModelCacheValidator) ValidateCreate(ctx context.Context, localModelCache *v1alpha1.LocalModelCache) (admission.Warnings, error) {
 	localModelCacheValidatorLogger.Info("validate create", "name", localModelCache.Name)
+	if err := utils.ValidateLocalModelSourceUri(localModelCache.Spec.SourceModelUri); err != nil {
+		return nil, err
+	}
 	localModelCacheWithSameStorageURI, err := v.validateUniqueStorageURI(ctx, localModelCache)
 	if err != nil {
 		localModelCacheValidatorLogger.Error(err, "Unable to check LocalModelCache with the same storage URI")
@@ -69,6 +73,9 @@ func (v *LocalModelCacheValidator) ValidateUpdate(ctx context.Context, _, localM
 		return nil, nil
 	}
 	localModelCacheValidatorLogger.Info("validate update", "name", localModelCache.Name)
+	if err := utils.ValidateLocalModelSourceUri(localModelCache.Spec.SourceModelUri); err != nil {
+		return nil, err
+	}
 	localModelCacheWithSameStorageURI, err := v.validateUniqueStorageURI(ctx, localModelCache)
 	if err != nil {
 		localModelCacheValidatorLogger.Error(err, "Unable to check LocalModelCache with the same storage URI")

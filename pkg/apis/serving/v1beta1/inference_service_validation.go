@@ -424,7 +424,7 @@ func validateMultiNodeVariables(isvc *InferenceService) error {
 				return fmt.Errorf(MissingStorageURI, isvc.Name)
 			} else {
 				storageProtocol := strings.Split(*isvc.Spec.Predictor.Model.StorageURI, "://")[0]
-				if storageProtocol != "pvc" && storageProtocol != "oci" {
+				if storageProtocol != "pvc" && storageProtocol != "oci" && storageProtocol != "oci+csi" {
 					return fmt.Errorf(InvalidNotSupportedStorageURIProtocolError, isvc.Name, storageProtocol)
 				}
 			}

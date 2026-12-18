@@ -21,7 +21,9 @@ import (
 	"testing"
 
 	"github.com/onsi/gomega"
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/utils/ptr"
 
 	"github.com/kserve/kserve/pkg/constants"
 	"github.com/kserve/kserve/pkg/types"
@@ -681,6 +683,31 @@ func TestValidateOCIMountPaths(t *testing.T) {
 		g.Expect(err.Error()).To(gomega.ContainSubstring("unique mount path"))
 	})
 
+	t.Run("Fetch mode allows shared parent directory", func(t *testing.T) {
+		err := ValidateOCIMountPaths([]string{
+			"/mnt/models/model-a",
+			"/mnt/models/model-b",
+		}, types.OciModelModeFetch)
+		g.Expect(err).ToNot(gomega.HaveOccurred())
+	})
+
+	t.Run("CSI mode allows shared parent directory", func(t *testing.T) {
+		err := ValidateOCIMountPaths([]string{
+			"/mnt/models/model-a",
+			"/mnt/models/model-b",
+		}, types.OciModelModeCsi)
+		g.Expect(err).ToNot(gomega.HaveOccurred())
+	})
+
+	t.Run("CSI mode rejects exact path duplicate", func(t *testing.T) {
+		err := ValidateOCIMountPaths([]string{
+			"/mnt/models/model-a",
+			"/mnt/models/model-a",
+		}, types.OciModelModeCsi)
+		g.Expect(err).To(gomega.HaveOccurred())
+		g.Expect(err.Error()).To(gomega.ContainSubstring("unique mount path"))
+	})
+
 	t.Run("Native mode allows DefaultModelLocalMountPath used once with sibling", func(t *testing.T) {
 		err := ValidateOCIMountPaths([]string{
 			constants.DefaultModelLocalMountPath,
@@ -720,6 +747,12 @@ func TestParseOciScheme(t *testing.T) {
 			uri:       "oci+fetch://registry.io/image:tag",
 			wantMode:  "fetch",
 			wantNorm:  "oci://registry.io/image:tag",
+			wantIsOci: true,
+		},
+		{
+			uri:       "oci+csi://registry.io/org/model:tag",
+			wantMode:  "csi",
+			wantNorm:  "oci://registry.io/org/model:tag",
 			wantIsOci: true,
 		},
 		{
@@ -869,6 +902,198 @@ func TestConfigureOciNativeToContainer(t *testing.T) {
 	})
 
 	_ = g // suppress unused warning from outer scope
+}
+
+func TestConfigureOciCsiToContainer(t *testing.T) {
+	cfg := &types.StorageInitializerConfig{}
+	const reference = "registry.io/org/mymodel:v1"
+	uri := constants.OciURIPrefix + reference
+
+	csiVolumeWithDriver := func(name, driver string) corev1.Volume {
+		return corev1.Volume{
+			Name: name,
+			VolumeSource: corev1.VolumeSource{
+				CSI: &corev1.CSIVolumeSource{
+					Driver:           driver,
+					ReadOnly:         ptr.To(true),
+					VolumeAttributes: map[string]string{"model.csi.modelpack.org/reference": reference},
+				},
+			},
+		}
+	}
+	csiVolume := func(name string) corev1.Volume {
+		return csiVolumeWithDriver(name, "model.csi.modelpack.org")
+	}
+	readOnlyMount := func(name, path string) corev1.VolumeMount {
+		return corev1.VolumeMount{Name: name, MountPath: path, ReadOnly: true}
+	}
+
+	tests := []struct {
+		name           string
+		config         *types.StorageInitializerConfig
+		nilConfig      bool
+		podSpec        *corev1.PodSpec
+		calls          [][2]string // {container, modelPath}
+		wantErr        string
+		wantVolumes    []corev1.Volume
+		wantMounts     map[string][]corev1.VolumeMount
+		wantNoSidecars bool
+	}{
+		{
+			name:        "single container gets an inline CSI volume and a read-only mount without subPath",
+			podSpec:     &corev1.PodSpec{Containers: []corev1.Container{{Name: "kserve-container"}}},
+			calls:       [][2]string{{"kserve-container", constants.DefaultModelLocalMountPath}},
+			wantVolumes: []corev1.Volume{csiVolume("mnt-models")},
+			wantMounts: map[string][]corev1.VolumeMount{
+				"kserve-container": {readOnlyMount("mnt-models", constants.DefaultModelLocalMountPath)},
+			},
+			wantNoSidecars: true,
+		},
+		{
+			name:        "configured driver name is used and the reference attribute key is unchanged",
+			config:      &types.StorageInitializerConfig{OciCsiDriverName: "model.csi.example.org"},
+			podSpec:     &corev1.PodSpec{Containers: []corev1.Container{{Name: "kserve-container"}}},
+			calls:       [][2]string{{"kserve-container", constants.DefaultModelLocalMountPath}},
+			wantVolumes: []corev1.Volume{csiVolumeWithDriver("mnt-models", "model.csi.example.org")},
+			wantMounts: map[string][]corev1.VolumeMount{
+				"kserve-container": {readOnlyMount("mnt-models", constants.DefaultModelLocalMountPath)},
+			},
+			wantNoSidecars: true,
+		},
+		{
+			name:        "nil config uses the default driver name",
+			nilConfig:   true,
+			podSpec:     &corev1.PodSpec{Containers: []corev1.Container{{Name: "kserve-container"}}},
+			calls:       [][2]string{{"kserve-container", constants.DefaultModelLocalMountPath}},
+			wantVolumes: []corev1.Volume{csiVolume("mnt-models")},
+			wantMounts: map[string][]corev1.VolumeMount{
+				"kserve-container": {readOnlyMount("mnt-models", constants.DefaultModelLocalMountPath)},
+			},
+			wantNoSidecars: true,
+		},
+		{
+			name: "two containers share one pod volume",
+			podSpec: &corev1.PodSpec{Containers: []corev1.Container{
+				{Name: constants.InferenceServiceContainerName},
+				{Name: constants.TransformerContainerName},
+			}},
+			calls: [][2]string{
+				{constants.InferenceServiceContainerName, constants.DefaultModelLocalMountPath},
+				{constants.TransformerContainerName, constants.DefaultModelLocalMountPath},
+			},
+			wantVolumes: []corev1.Volume{csiVolume("mnt-models")},
+			wantMounts: map[string][]corev1.VolumeMount{
+				constants.InferenceServiceContainerName: {readOnlyMount("mnt-models", constants.DefaultModelLocalMountPath)},
+				constants.TransformerContainerName:      {readOnlyMount("mnt-models", constants.DefaultModelLocalMountPath)},
+			},
+			wantNoSidecars: true,
+		},
+		{
+			name:    "re-running is idempotent",
+			podSpec: &corev1.PodSpec{Containers: []corev1.Container{{Name: "kserve-container"}}},
+			calls: [][2]string{
+				{"kserve-container", constants.DefaultModelLocalMountPath},
+				{"kserve-container", constants.DefaultModelLocalMountPath},
+			},
+			wantVolumes: []corev1.Volume{csiVolume("mnt-models")},
+			wantMounts: map[string][]corev1.VolumeMount{
+				"kserve-container": {readOnlyMount("mnt-models", constants.DefaultModelLocalMountPath)},
+			},
+			wantNoSidecars: true,
+		},
+		{
+			name: "a different mount on the same path is rejected",
+			podSpec: &corev1.PodSpec{Containers: []corev1.Container{{
+				Name:         "kserve-container",
+				VolumeMounts: []corev1.VolumeMount{{Name: "other-volume", MountPath: constants.DefaultModelLocalMountPath}},
+			}}},
+			calls:   [][2]string{{"kserve-container", constants.DefaultModelLocalMountPath}},
+			wantErr: "already used by volume",
+		},
+		{
+			name:    "unknown container is rejected",
+			podSpec: &corev1.PodSpec{Containers: []corev1.Container{{Name: "other"}}},
+			calls:   [][2]string{{"kserve-container", constants.DefaultModelLocalMountPath}},
+			wantErr: "no container found",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			g := gomega.NewGomegaWithT(t)
+			config := cfg
+			if tc.config != nil {
+				config = tc.config
+			} else if tc.nilConfig {
+				config = nil
+			}
+			var err error
+			for _, call := range tc.calls {
+				if err = ConfigureOciCsiToContainer(uri, tc.podSpec, call[0], call[1], config); err != nil {
+					break
+				}
+			}
+			if tc.wantErr != "" {
+				g.Expect(err).To(gomega.HaveOccurred())
+				g.Expect(err.Error()).To(gomega.ContainSubstring(tc.wantErr))
+				return
+			}
+			g.Expect(err).ToNot(gomega.HaveOccurred())
+			g.Expect(tc.podSpec.Volumes).To(gomega.Equal(tc.wantVolumes))
+			for _, c := range tc.podSpec.Containers {
+				g.Expect(c.VolumeMounts).To(gomega.Equal(tc.wantMounts[c.Name]), c.Name)
+			}
+			if tc.wantNoSidecars {
+				g.Expect(tc.podSpec.InitContainers).To(gomega.BeEmpty())
+				g.Expect(tc.podSpec.Containers).To(gomega.HaveLen(len(tc.wantMounts)))
+				g.Expect(tc.podSpec.ShareProcessNamespace).To(gomega.BeNil())
+			}
+		})
+	}
+
+	t.Run("models at different paths get separate volumes", func(t *testing.T) {
+		g := gomega.NewGomegaWithT(t)
+		podSpec := &corev1.PodSpec{Containers: []corev1.Container{{Name: "kserve-container"}}}
+		g.Expect(ConfigureOciCsiToContainer(constants.OciURIPrefix+"registry.io/a:v1", podSpec, "kserve-container", "/mnt/models/a", cfg)).To(gomega.Succeed())
+		g.Expect(ConfigureOciCsiToContainer(constants.OciURIPrefix+"registry.io/b:v1", podSpec, "kserve-container", "/mnt/models/b", cfg)).To(gomega.Succeed())
+		g.Expect(podSpec.Volumes).To(gomega.HaveLen(2))
+		g.Expect(podSpec.Containers[0].VolumeMounts).To(gomega.HaveLen(2))
+	})
+
+	t.Run("paths that map to one volume name still get separate volumes", func(t *testing.T) {
+		g := gomega.NewGomegaWithT(t)
+		podSpec := &corev1.PodSpec{Containers: []corev1.Container{{Name: "kserve-container"}}}
+		g.Expect(ConfigureOciCsiToContainer(constants.OciURIPrefix+"registry.io/a:v1", podSpec, "kserve-container", "/mnt/models/a-b", cfg)).To(gomega.Succeed())
+		g.Expect(ConfigureOciCsiToContainer(constants.OciURIPrefix+"registry.io/b:v1", podSpec, "kserve-container", "/mnt/models/a/b", cfg)).To(gomega.Succeed())
+		g.Expect(podSpec.Volumes).To(gomega.HaveLen(2))
+		g.Expect(podSpec.Volumes[0].Name).ToNot(gomega.Equal(podSpec.Volumes[1].Name))
+		mounts := podSpec.Containers[0].VolumeMounts
+		g.Expect(mounts).To(gomega.HaveLen(2))
+		g.Expect(mounts[0].MountPath).To(gomega.Equal("/mnt/models/a-b"))
+		g.Expect(mounts[1].MountPath).To(gomega.Equal("/mnt/models/a/b"))
+	})
+}
+
+func TestValidateLocalModelSourceUri(t *testing.T) {
+	tests := []struct {
+		uri     string
+		wantErr bool
+	}{
+		{uri: "oci+csi://registry.io/org/model:tag", wantErr: true},
+		{uri: "oci://registry.io/org/model:tag"},
+		{uri: "oci+native://registry.io/org/model:tag"},
+		{uri: "s3://bucket/model"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.uri, func(t *testing.T) {
+			err := ValidateLocalModelSourceUri(tc.uri)
+			if tc.wantErr {
+				require.ErrorContains(t, err, "oci+csi://")
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
 }
 
 // TestAddModelMount pins the mount identity AddModelMount dedupes on. By default an

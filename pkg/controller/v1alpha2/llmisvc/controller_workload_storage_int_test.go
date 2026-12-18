@@ -182,6 +182,61 @@ var _ = Describe("LLMInferenceService Controller - Storage configuration", func(
 			validateOciStorageIsConfigured(expectedPrefillDeployment)
 		})
 
+		It("should mount the model through the model CSI driver when model uri starts with oci+csi://", func(ctx SpecContext) {
+			// given
+			svcName := "test-llm-storage-oci-csi"
+			testNs := NewTestNamespace(ctx, envTest)
+
+			modelURL, err := apis.ParseURL("oci+csi://registry.io/user-id/repo-id:tag")
+			Expect(err).ToNot(HaveOccurred())
+
+			llmSvc := &v1alpha2.LLMInferenceService{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      svcName,
+					Namespace: testNs.Name,
+				},
+				Spec: v1alpha2.LLMInferenceServiceSpec{
+					Model: v1alpha2.LLMModelSpec{
+						Name: ptr.To("foo"),
+						URI:  *modelURL,
+					},
+					WorkloadSpec: v1alpha2.WorkloadSpec{},
+					Router: &v1alpha2.RouterSpec{
+						Route:     &v1alpha2.GatewayRoutesSpec{},
+						Gateway:   &v1alpha2.GatewaySpec{},
+						Scheduler: &v1alpha2.SchedulerSpec{},
+					},
+					Prefill: &v1alpha2.WorkloadSpec{},
+				},
+			}
+
+			// when
+			Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
+			defer func() {
+				testNs.DeleteAndWait(ctx, llmSvc)
+			}()
+
+			// then
+			expectedMainDeployment := &appsv1.Deployment{}
+			Eventually(func(g Gomega, ctx context.Context) error {
+				return envTest.Get(ctx, types.NamespacedName{
+					Name:      svcName + "-kserve",
+					Namespace: testNs.Name,
+				}, expectedMainDeployment)
+			}).WithContext(ctx).Should(Succeed())
+
+			expectedPrefillDeployment := &appsv1.Deployment{}
+			Eventually(func(g Gomega, ctx context.Context) error {
+				return envTest.Get(ctx, types.NamespacedName{
+					Name:      svcName + "-kserve-prefill",
+					Namespace: testNs.Name,
+				}, expectedPrefillDeployment)
+			}).WithContext(ctx).Should(Succeed())
+
+			validateOciCsiStorageForPodSpec(&expectedMainDeployment.Spec.Template.Spec)
+			validateOciCsiStorageForPodSpec(&expectedPrefillDeployment.Spec.Template.Spec)
+		})
+
 		DescribeTable("should use storage-initializer to download model from a model hub URI", func(ctx SpecContext, modelURI string) {
 			// given
 			svcName := "test-llm-storage-hf"
@@ -2527,6 +2582,30 @@ func validateOciStorageForPodSpec(podSpec *corev1.PodSpec) {
 		HaveField("MountPath", "/mnt"),
 		HaveField("ReadOnly", false),
 	)))
+}
+
+func validateOciCsiStorageForPodSpec(podSpec *corev1.PodSpec) {
+	mainContainer := utils.GetContainerWithName(podSpec, "main")
+	Expect(mainContainer).ToNot(BeNil())
+
+	Expect(podSpec.Volumes).To(ContainElement(And(
+		HaveField("Name", "mnt-models"),
+		HaveField("VolumeSource.CSI.Driver", constants.OciCsiDriverName),
+		HaveField("VolumeSource.CSI.ReadOnly", HaveValue(BeTrue())),
+		HaveField("VolumeSource.CSI.VolumeAttributes", HaveKeyWithValue(constants.OciCsiReferenceAttribute, "registry.io/user-id/repo-id:tag")),
+	)))
+	Expect(mainContainer.VolumeMounts).To(ContainElement(And(
+		HaveField("Name", "mnt-models"),
+		HaveField("MountPath", constants.DefaultModelLocalMountPath),
+		HaveField("ReadOnly", BeTrue()),
+		HaveField("SubPath", ""),
+	)))
+
+	Expect(utils.GetContainerWithName(podSpec, constants.ModelcarContainerName)).To(BeNil())
+	Expect(podSpec.ShareProcessNamespace).To(BeNil())
+	Expect(utils.GetInitContainerWithName(podSpec, constants.StorageInitializerContainerName)).To(BeNil())
+	Expect(utils.GetInitContainerWithName(podSpec, constants.ModelcarInitContainerName)).To(BeNil())
+	Expect(podSpec.Volumes).ToNot(ContainElement(HaveField("Name", constants.StorageInitializerVolumeName)))
 }
 
 func validateStorageInitializerIsConfiguredForLWS(lws *lwsapi.LeaderWorkerSet, storageUri string) {

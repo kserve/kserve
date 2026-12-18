@@ -417,3 +417,25 @@ func TestValidateUpdate_SharedPVCSkipsDestinationConflict(t *testing.T) {
 	g.Expect(warnings).To(gomega.BeNil())
 	g.Expect(err).ToNot(gomega.HaveOccurred())
 }
+
+func TestLocalModelNamespaceCacheRejectsOciCsiSource(t *testing.T) {
+	g := gomega.NewGomegaWithT(t)
+	s := runtime.NewScheme()
+	g.Expect(v1alpha1.AddToScheme(s)).To(gomega.Succeed())
+	nodeGroup := makeTestLocalModelNodeGroup("gpu2")
+	validator := LocalModelNamespaceCacheValidator{Client: fake.NewClientBuilder().WithObjects(&nodeGroup).WithScheme(s).Build()}
+	lmnc := makeTestLocalModelNamespaceCache()
+	lmnc.Spec.NodeGroups = []string{"gpu2"}
+	lmnc.Spec.SourceModelUri = "oci+csi://registry.io/org/model:tag"
+
+	_, err := validator.ValidateCreate(t.Context(), &lmnc)
+	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("oci+csi:// is not supported for local model caches")))
+
+	old := makeTestLocalModelNamespaceCache()
+	_, err = validator.ValidateUpdate(t.Context(), &old, &lmnc)
+	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("oci+csi:// is not supported for local model caches")))
+
+	lmnc.Spec.SourceModelUri = "oci://registry.io/org/model:tag"
+	_, err = validator.ValidateCreate(t.Context(), &lmnc)
+	g.Expect(err).ToNot(gomega.HaveOccurred())
+}
