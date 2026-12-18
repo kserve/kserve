@@ -59,27 +59,19 @@ func bindWaitingInferenceServices(ctx context.Context, c client.Client, namespac
 	if err := c.List(ctx, waiting, listOpts...); err != nil {
 		return fmt.Errorf("list InferenceServices waiting for a local model cache: %w", err)
 	}
-	if len(waiting.Items) == 0 {
-		return nil
-	}
 
-	models := &v1alpha1.LocalModelCacheList{}
-	if err := c.List(ctx, models); err != nil {
-		return fmt.Errorf("list local model caches: %w", err)
+	// Qualify before any cache lookup: only services carrying the internal
+	// CacheRequired mirror (preserved through defaulting even when no cache
+	// matches) or a wait intent need the selection re-run, so a cluster with
+	// no opted-in workloads pays nothing beyond the ISVC list, and caches are
+	// only looked up in the namespaces where a qualifying service lives.
+	type qualifiedISVC struct {
+		isvc        *v1beta1.InferenceService
+		labels      map[string]string
+		annotations map[string]string
 	}
-	nsModelsByNamespace := map[string]*v1alpha1.LocalModelNamespaceCacheList{}
-	for i := range waiting.Items {
-		isvc := &waiting.Items[i]
-		if _, done := nsModelsByNamespace[isvc.Namespace]; done {
-			continue
-		}
-		nsModels := &v1alpha1.LocalModelNamespaceCacheList{}
-		if err := c.List(ctx, nsModels, client.InNamespace(isvc.Namespace)); err != nil {
-			return fmt.Errorf("list namespace-scoped local model caches in %s: %w", isvc.Namespace, err)
-		}
-		nsModelsByNamespace[isvc.Namespace] = nsModels
-	}
-
+	qualified := []qualifiedISVC{}
+	qualifyingNamespaces := map[string]struct{}{}
 	for i := range waiting.Items {
 		isvc := &waiting.Items[i]
 		if !isvc.DeletionTimestamp.IsZero() {
@@ -93,8 +85,33 @@ func bindWaitingInferenceServices(ctx context.Context, c client.Client, namespac
 		if !cacheRequired && !waitIntent {
 			continue
 		}
+		qualified = append(qualified, qualifiedISVC{
+			isvc:        isvc,
+			labels:      cloneStringMap(isvc.Labels),
+			annotations: cloneStringMap(isvc.Annotations),
+		})
+		qualifyingNamespaces[isvc.Namespace] = struct{}{}
+	}
+	if len(qualified) == 0 {
+		return nil
+	}
 
-		labelsBefore, annotationsBefore := cloneStringMap(isvc.Labels), cloneStringMap(isvc.Annotations)
+	models := &v1alpha1.LocalModelCacheList{}
+	if err := c.List(ctx, models); err != nil {
+		return fmt.Errorf("list local model caches: %w", err)
+	}
+	nsModelsByNamespace := map[string]*v1alpha1.LocalModelNamespaceCacheList{}
+	for ns := range qualifyingNamespaces {
+		nsModels := &v1alpha1.LocalModelNamespaceCacheList{}
+		if err := c.List(ctx, nsModels, client.InNamespace(ns)); err != nil {
+			return fmt.Errorf("list namespace-scoped local model caches in %s: %w", ns, err)
+		}
+		nsModelsByNamespace[ns] = nsModels
+	}
+
+	for _, q := range qualified {
+		isvc := q.isvc
+		labelsBefore, annotationsBefore := q.labels, q.annotations
 		isvc.RefreshLocalModelCacheBinding(models, nsModelsByNamespace[isvc.Namespace])
 		if reflect.DeepEqual(labelsBefore, isvc.Labels) && reflect.DeepEqual(annotationsBefore, isvc.Annotations) {
 			// Still no matching cache (or an unchanged wait intent): keep
