@@ -673,3 +673,34 @@ def test_file_share_downloads_every_level_of_a_deep_tree(
         ("/".join(filter(None, ["models", level, f"f{position}.txt"])),)
         for position, level in enumerate(levels)
     }
+
+
+@mock.patch(STORAGE_MODULE + ".os.makedirs")
+@mock.patch(STORAGE_MODULE + ".Storage._get_azure_storage_access_key")
+@mock.patch("azure.storage.fileshare.ShareServiceClient")
+def test_file_share_refuses_a_name_that_escapes_the_destination(
+    mock_storage, mock_get_access_key, mock_makedirs, tmp_path
+):  # pylint: disable=unused-argument
+    file_share_path = "https://accountname.file.core.windows.net/container/models"
+    mock_get_access_key.return_value = "some_token"
+    _, mock_file, _ = create_mock_objects_for_file_share(
+        mock_storage, [[create_mock_file("../../escaped.txt")]]
+    )
+
+    with pytest.raises(RuntimeError, match="outside of"):
+        Storage._download_azure_file_share(file_share_path, str(tmp_path))
+
+    assert not (tmp_path.parent / "escaped.txt").exists()
+
+
+@pytest.mark.usefixtures("public_azure_dns")
+@mock.patch("azure.storage.blob.aio.BlobServiceClient")
+def test_blob_refuses_a_key_that_escapes_the_destination(mock_storage, tmp_path):
+    create_mock_blob(mock_storage, ["models/../../escaped.txt"])
+
+    with pytest.raises(RuntimeError, match="outside of"):
+        Storage.download(
+            "https://accountname.blob.core.windows.net/container/models", str(tmp_path)
+        )
+
+    assert not (tmp_path.parent / "escaped.txt").exists()

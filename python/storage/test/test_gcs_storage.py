@@ -268,3 +268,17 @@ def test_gcs_prefix_download_lists_each_page_once(tmp_path):
         ("model/config.json", str(tmp_path / "config.json")),
         ("model/weights.bin", str(tmp_path / "weights.bin")),
     ]
+
+
+@mock.patch("google.cloud.storage.Client")
+def test_gcs_refuses_a_key_that_escapes_the_destination(mock_client, tmp_path):
+    mock_bucket = mock.MagicMock()
+    mock_bucket.list_blobs().__iter__.return_value = [
+        create_mock_dir_with_file("bar", "../../escaped.txt"),
+    ]
+    mock_client.return_value.bucket.return_value = mock_bucket
+
+    with pytest.raises(RuntimeError, match="outside of"):
+        Storage.download("gs://foo/bar", str(tmp_path))
+
+    assert not (tmp_path.parent / "escaped.txt").exists()

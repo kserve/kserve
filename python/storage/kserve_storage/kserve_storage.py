@@ -373,6 +373,21 @@ def _is_under_prefix(key: str, prefix: str) -> bool:
     )
 
 
+def _contained_path(directory: str, relative_path: str) -> str:
+    """Join relative_path to directory, refusing a path that escapes it.
+
+    Object store keys may hold "..", and joining one to the destination would
+    write outside the model directory.
+    """
+    root = os.path.normpath(directory)
+    destination = os.path.normpath(os.path.join(root, relative_path))
+    if destination != root and not destination.startswith(root + os.sep):
+        raise RuntimeError(
+            "Refusing to download %s outside of %s" % (relative_path, directory)
+        )
+    return destination
+
+
 def _should_download(
     relative_path: str,
     allow_patterns: Optional[List[str]] = None,
@@ -1027,7 +1042,7 @@ class Storage(object):
                     logger.info("Skipping %s due to file pattern filter", obj.key)
                     continue
 
-                target_path = f"{temp_dir}/{target_key}"
+                target_path = _contained_path(temp_dir, target_key)
 
                 # Create target directory if it doesn't exist
                 if not os.path.exists(dir_path := os.path.dirname(target_path)):
@@ -1265,7 +1280,7 @@ class Storage(object):
                                 "Skipping %s due to file pattern filter", blob.name
                             )
                             continue
-                        dest_path = os.path.join(temp_dir, subdir_object_key)
+                        dest_path = _contained_path(temp_dir, subdir_object_key)
                         logger.info("Downloading: %s", dest_path)
                         blob.download_to_filename(dest_path)
                         file_count += 1
@@ -1543,7 +1558,7 @@ class Storage(object):
             file_name = blob.name.replace(prefix, "", 1).lstrip("/")
             if not file_name:
                 file_name = os.path.basename(prefix)
-            dest_path = os.path.join(out_dir, file_name)
+            dest_path = _contained_path(out_dir, file_name)
             Path(os.path.dirname(dest_path)).mkdir(parents=True, exist_ok=True)
 
             logger.info("Downloading: %s to %s", blob.name, dest_path)
@@ -1617,7 +1632,7 @@ class Storage(object):
                 if not _should_download(file_path, allow_patterns, ignore_patterns):
                     logger.info("Skipping %s due to file pattern filter", file_path)
                     continue
-                dest_path = os.path.join(out_dir, file_path)
+                dest_path = _contained_path(out_dir, file_path)
                 Path(os.path.dirname(dest_path)).mkdir(parents=True, exist_ok=True)
                 logger.info("Downloading: %s to %s", file_item.name, dest_path)
                 file_client = share_client.get_file_client(file_path)
