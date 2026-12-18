@@ -42,6 +42,9 @@ func SyncModelDir(modelDir string, logger *zap.SugaredLogger) (map[string]modelW
 	}
 	defer root.Close()
 	err = filepath.Walk(modelDir, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
 		if !info.IsDir() {
 			fileName := info.Name()
 			if strings.HasPrefix(fileName, "SUCCESS.") {
