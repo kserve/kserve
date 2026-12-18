@@ -36,7 +36,12 @@ var ErrNoSuccessFile FileError = errors.New("no success file can be found")
 func SyncModelDir(modelDir string, logger *zap.SugaredLogger) (map[string]modelWrapper, error) {
 	logger.Infof("Syncing from model dir %s", modelDir)
 	modelTracker := make(map[string]modelWrapper)
-	err := filepath.Walk(modelDir, func(path string, info os.FileInfo, err error) error {
+	root, err := os.OpenRoot(modelDir)
+	if err != nil {
+		return modelTracker, errors.Wrapf(err, "error in syncing model dir")
+	}
+	defer root.Close()
+	err = filepath.Walk(modelDir, func(path string, info os.FileInfo, err error) error {
 		if !info.IsDir() {
 			fileName := info.Name()
 			if strings.HasPrefix(fileName, "SUCCESS.") {
@@ -48,7 +53,11 @@ func SyncModelDir(modelDir string, logger *zap.SugaredLogger) (map[string]modelW
 				}
 				modelName := dirSplit[len(dirSplit)-1]
 
-				jsonFile, err := os.Open(filepath.Clean(path))
+				relPath, err := filepath.Rel(modelDir, path)
+				if err != nil {
+					return err
+				}
+				jsonFile, err := root.Open(relPath)
 				if err != nil {
 					return errors.Wrapf(err, "failed to parse success file")
 				}

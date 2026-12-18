@@ -334,7 +334,7 @@ class InferInput:
                         " you want to pass a byte array."
                     )
             else:
-                self._data = [val.item() for val in input_tensor.flatten()]
+                self._data = input_tensor.ravel().tolist()
         else:
             self._data = None
             if self._datatype == "BYTES":
@@ -1126,7 +1126,7 @@ class InferOutput:
                         " you want to pass a byte array."
                     )
             else:
-                self._data = [val.item() for val in output_tensor.flatten()]
+                self._data = output_tensor.ravel().tolist()
         else:
             self._data = None
             if self._datatype == "BYTES":

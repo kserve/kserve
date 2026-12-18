@@ -107,6 +107,17 @@ def test_from_bytes_preserves_non_utf8_binary_bytes(message_type, values, shape)
         restored = decode(payload, json_length)
 
 
+@pytest.mark.parametrize("tensor_cls", [InferInput, InferOutput])
+def test_json_tensor_preserves_row_order_and_precision(tensor_cls):
+    values = np.array([[0.1, 2, 3], [4, 5, 6]], dtype=np.float32).T
+    tensor = tensor_cls("x", list(values.shape), "FP32")
+
+    tensor.set_data_from_numpy(values, binary_data=False)
+
+    assert tensor.data == [float(np.float32(0.1)), 4.0, 2.0, 5.0, 3.0, 6.0]
+    assert all(isinstance(value, float) for value in tensor.data)
+
+
 class TestInferRequest:
     def test_to_grpc(self):
         infer_req = InferRequest(

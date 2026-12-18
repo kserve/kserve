@@ -22,8 +22,8 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -146,6 +146,86 @@ var _ = Describe("LLMInferenceService Group Routing", func() {
 		})
 	})
 
+	It("uses the managed pool on the first route after rejoining with retained scheduler status", func(ctx SpecContext) {
+		ns := NewTestNamespace(ctx, envTest)
+		pool := InferencePool("old-external",
+			WithSelector("app.kubernetes.io/name", "canary"),
+			WithEndpointPickerRef("example.com", "Picker", "custom-endpoint-picker", 9002),
+		)
+		pool.Namespace = ns.Name
+		Expect(envTest.Create(ctx, pool)).To(Succeed())
+		defer ns.DeleteAndWait(ctx, pool)
+
+		member := func(name string, weight int32, scheduler LLMInferenceServiceOption) *v1alpha2.LLMInferenceService {
+			return LLMInferenceService(name,
+				InNamespace[*v1alpha2.LLMInferenceService](ns.Name),
+				WithModelURI("hf://facebook/opt-125m"),
+				WithModelName("facebook/opt-125m"),
+				WithReplicas(1),
+				WithManagedGateway(), WithGroup("blue"), WithWeight(weight), scheduler,
+			)
+		}
+		svc := member("canary", 20, WithInferencePoolRef(pool.Name))
+		Expect(envTest.Create(ctx, svc)).To(Succeed())
+		defer ns.DeleteAndWait(ctx, svc)
+		oldPool := HaveField("Router.Scheduler.InferencePool.Name", gwapiv1.ObjectName(pool.Name))
+		expectGenerationObserved(ctx, svc, oldPool, HaveField("Router.Group.Name", "blue"))
+
+		updateGroupMember(ctx, svc, func(s *v1alpha2.LLMInferenceService) {
+			s.Spec.Router.Route = nil
+			s.Spec.Router.Gateway = nil
+			delete(s.Labels, constants.LLMRoutingGroupLabelKey)
+		})
+		expectGenerationObserved(ctx, svc, oldPool, HaveField("Router.Group", BeNil()))
+		Eventually(func() ([]gwapiv1.HTTPRoute, error) { return managedRoutes(ctx, svc) }).WithContext(ctx).Should(BeEmpty())
+
+		// An unowned route blocks reconciliation before the pool check, even with routing disabled.
+		foreign := HTTPRoute("canary-kserve-route", InNamespace[*gwapiv1.HTTPRoute](ns.Name))
+		Expect(envTest.Create(ctx, foreign)).To(Succeed())
+		defer func() {
+			if foreign != nil {
+				ns.DeleteAndWait(ctx, foreign)
+			}
+		}()
+		forceObservedPass(ctx, svc, oldPool, HaveCondition(string(v1alpha2.HTTPRoutesReady), "False"))
+
+		stable := member("stable", 80, WithManagedScheduler())
+		Expect(envTest.Create(ctx, stable)).To(Succeed())
+		defer ns.DeleteAndWait(ctx, stable)
+		ensureRouterManagedResourcesAreReady(ctx, envTest.Client, stable)
+		expectGenerationObserved(ctx, stable,
+			HaveCondition(string(v1alpha2.InferencePoolReady), "True"),
+			HaveCondition(string(v1alpha2.SchedulerWorkloadReady), "True"),
+			HaveField("Workloads.Primary.ReadyReplicas", HaveValue(Equal(int32(1)))),
+			HaveField("Workloads.Scheduler.ReadyReplicas", HaveValue(Equal(int32(1)))),
+		)
+
+		updateGroupMember(ctx, svc, WithManagedGateway(), WithGroup("blue"), WithWeight(20), WithManagedScheduler())
+		expectGenerationObserved(ctx, svc, oldPool, HaveCondition(string(v1alpha2.HTTPRoutesReady), "False"))
+
+		// A later pass can repair a wrong backend before a polling assertion sees it.
+		watcher, err := client.NewWithWatch(envTest.Config, client.Options{Scheme: envTest.Client.Scheme()})
+		Expect(err).NotTo(HaveOccurred())
+		events, err := watcher.Watch(ctx, &gwapiv1.HTTPRouteList{}, client.InNamespace(ns.Name))
+		Expect(err).NotTo(HaveOccurred())
+		defer events.Stop()
+		Expect(envTest.Delete(ctx, foreign)).To(Succeed())
+		foreign = nil
+
+		var event watch.Event
+		Eventually(events.ResultChan()).WithContext(ctx).Should(Receive(&event, SatisfyAll(
+			HaveField("Type", watch.Added), HaveField("Object", BeOwnedBy(svc)),
+		)))
+		first, ok := event.Object.(*gwapiv1.HTTPRoute)
+		Expect(ok).To(BeTrue())
+		Expect(first.Generation).To(Equal(int64(1)))
+		refs := groupRoutingBackendRefs(first, svc)
+		Expect(refs).To(ConsistOf(
+			SatisfyAll(HaveField("Name", gwapiv1.ObjectName("canary-inference-pool")), HaveBackendWeight(20)),
+			inferencePoolBackendRef(stable.Name, 80),
+		))
+	})
+
 	Context("Member route re-acceptance", func() {
 		It("should keep a member in its peer's route while the member's own route is not yet accepted", func(ctx SpecContext) {
 			// given
@@ -185,16 +265,22 @@ var _ = Describe("LLMInferenceService Group Routing", func() {
 			ensureRouterManagedResourcesAreReady(ctx, envTest.Client, llmSvcA)
 			ensureRouterManagedResourcesAreReady(ctx, envTest.Client, llmSvcB)
 
+			// The controller moves each backendRef from the v1alpha2 to the v1 InferencePool
+			// group as the pools become ready. Once none is left on v1alpha2, any later
+			// rewrite of B's route comes from the trigger.
+			routeBefore := &gwapiv1.HTTPRoute{}
 			Eventually(func(g Gomega, ctx context.Context) {
 				routes, err := managedRoutes(ctx, llmSvcB)
 				g.Expect(err).ToNot(HaveOccurred())
 				g.Expect(routes).To(HaveLen(1))
-				g.Expect(groupRoutingBackendRefs(&routes[0], llmSvcB)).To(HaveLen(2))
+				g.Expect(groupRoutingBackendRefs(&routes[0], llmSvcB)).To(ConsistOf(
+					inferencePoolBackendRef(svcNameA, 80),
+					inferencePoolBackendRef(svcNameB, 20),
+				))
+				g.Expect(allBackendRefs(&routes[0])).NotTo(ContainElement(
+					HaveField("Group", HaveValue(Equal(gwapiv1.Group(constants.InferencePoolV1Alpha2APIGroupName))))))
+				routeBefore = routes[0].DeepCopy()
 			}).WithContext(ctx).Should(Succeed())
-
-			// B's route must be settled before the trigger, or a rewrite below could
-			// not be attributed to A's readiness change.
-			specB := settledRouteSpec(ctx, llmSvcB)
 
 			// when - the gateway has not yet accepted A's current route generation,
 			// as happens right after every route write.
@@ -215,20 +301,37 @@ var _ = Describe("LLMInferenceService Group Routing", func() {
 				g.Expect(currentA.Status).To(HaveCondition(string(v1alpha2.RouterReady), "False"))
 			}).WithContext(ctx).Should(Succeed())
 
-			// then - B keeps routing to A's backend and does not rewrite its route.
-			Consistently(func(g Gomega, ctx context.Context) {
-				routes, err := managedRoutes(ctx, llmSvcB)
-				g.Expect(err).ToNot(HaveOccurred())
-				g.Expect(routes).To(HaveLen(1))
-				g.Expect(routes[0].Spec).To(Equal(specB), "B's route must not be rewritten")
+			expectRouteB := func(weightA, weightB int32) {
+				GinkgoHelper()
+				Eventually(func(g Gomega, ctx context.Context) {
+					routes, err := managedRoutes(ctx, llmSvcB)
+					g.Expect(err).ToNot(HaveOccurred())
+					g.Expect(routes).To(HaveLen(1))
+					g.Expect(groupRoutingBackendRefs(&routes[0], llmSvcB)).To(ConsistOf(
+						inferencePoolBackendRef(svcNameA, weightA),
+						inferencePoolBackendRef(svcNameB, weightB),
+					))
+					g.Expect(specWithoutWeights(routes[0].Spec)).To(Equal(specWithoutWeights(routeBefore.Spec)),
+						"B's route must not be rewritten beyond the weights")
+				}).WithContext(ctx).Should(Succeed())
+			}
 
-				backendRefs := groupRoutingBackendRefs(&routes[0], llmSvcB)
-				g.Expect(backendRefs).To(HaveLen(2))
-				g.Expect(backendRefs).To(ContainElement(SatisfyAll(
-					HaveBackendName(svcNameA),
-					HaveBackendWeight(int32(80)),
-				)))
-			}).WithContext(ctx).WithTimeout(5 * time.Second).Should(Succeed())
+			// then - B keeps routing to A's backend on a pass of its own. A's status and
+			// B's spec reach the cache over one LLMInferenceService watch, in
+			// resourceVersion order, so a route with B's new weight was rendered from a
+			// cache that already held A as not ready.
+			setGroupWeight(ctx, llmSvcB, 30)
+			expectRouteB(80, 30)
+
+			// and - on a pass a peer change triggers. B's status is written last in a pass and
+			// reaches the cache before A's change, so that pass starts from B's own generation
+			// observed.
+			expectGenerationObserved(ctx, llmSvcB)
+			setGroupWeight(ctx, llmSvcA, 70)
+			expectRouteB(70, 30)
+
+			Expect(llmSvcStatus(ctx, llmSvcA)).To(HaveCondition(string(v1alpha2.HTTPRoutesReady), "False"),
+				"neither weight change may hide that A's route is not accepted")
 		})
 	})
 
@@ -641,14 +744,22 @@ var _ = Describe("LLMInferenceService Group Routing", func() {
 				g.Expect(current.Status.GetCondition(v1alpha2.PresetsCombined).Reason).To(Equal("ConfigNotFound"))
 			}).WithContext(ctx).Should(Succeed())
 
-			// A's stored route is frozen with B's backendRef still in it
-			Consistently(func(g Gomega, ctx context.Context) {
-				routes, err := managedRoutes(ctx, llmSvcA)
-				g.Expect(err).ToNot(HaveOccurred())
-				g.Expect(routes).To(HaveLen(1))
-				g.Expect(backendRefNames(groupRoutingBackendRefs(&routes[0], llmSvcA))).
-					To(ContainElement(HavePrefix(svcNameB)))
-			}).WithContext(ctx).WithTimeout(5 * time.Second).Should(Succeed())
+			// A's stored route is frozen with B's backendRef still in it. ConfigNotFound is
+			// terminal, so B's weight change forces the next pass, and each failing pass
+			// reports this event after its route cleanup ran.
+			failedPasses := func(ctx context.Context) int32 {
+				return eventCount(ctx, envTest.Client, llmSvcA, "Error", "does-not-exist")
+			}
+			Eventually(failedPasses).WithContext(ctx).Should(BeNumerically(">=", 1))
+			before := failedPasses(ctx)
+			setGroupWeight(ctx, llmSvcB, 50)
+			Eventually(failedPasses).WithContext(ctx).Should(BeNumerically(">", before))
+
+			routes, err := managedRoutes(ctx, llmSvcA)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(routes).To(HaveLen(1))
+			Expect(backendRefNames(groupRoutingBackendRefs(&routes[0], llmSvcA))).
+				To(ContainElement(HavePrefix(svcNameB)))
 
 			// when - B is deleted while A stays broken
 			Expect(envTest.Delete(ctx, llmSvcB)).To(Succeed())
@@ -1273,21 +1384,56 @@ func withStaleRouteAcceptance(route *gwapiv1.HTTPRoute) {
 	}
 }
 
-// settledRouteSpec returns the managed route spec of llmSvc once it has stayed
-// unchanged for a few seconds.
-func settledRouteSpec(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService) gwapiv1.HTTPRouteSpec {
+// setGroupWeight changes a member's weight, which fans out to its group peers.
+func setGroupWeight(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, weight int32) {
 	GinkgoHelper()
-	var last gwapiv1.HTTPRouteSpec
-	var lastChange time.Time
-	Eventually(func(g Gomega, ctx context.Context) {
-		routes, err := managedRoutes(ctx, llmSvc)
-		g.Expect(err).ToNot(HaveOccurred())
-		g.Expect(routes).To(HaveLen(1))
-		if lastChange.IsZero() || !equality.Semantic.DeepEqual(routes[0].Spec, last) {
-			last = *routes[0].Spec.DeepCopy()
-			lastChange = time.Now()
+	updateGroupMember(ctx, llmSvc, WithWeight(weight))
+}
+
+func updateGroupMember(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, changes ...LLMInferenceServiceOption) {
+	GinkgoHelper()
+	Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		current := &v1alpha2.LLMInferenceService{}
+		if err := envTest.Get(ctx, client.ObjectKeyFromObject(llmSvc), current); err != nil {
+			return err
 		}
-		g.Expect(time.Since(lastChange)).To(BeNumerically(">=", 3*time.Second), "route spec still changing")
-	}).WithContext(ctx).WithTimeout(60 * time.Second).WithPolling(250 * time.Millisecond).Should(Succeed())
-	return last
+		for _, change := range changes {
+			change(current)
+		}
+		return envTest.Update(ctx, current)
+	})).To(Succeed())
+}
+
+// allBackendRefs lists the backendRefs of every rule in the route.
+func allBackendRefs(route *gwapiv1.HTTPRoute) []gwapiv1.HTTPBackendRef {
+	refs := make([]gwapiv1.HTTPBackendRef, 0, len(route.Spec.Rules))
+	for _, rule := range route.Spec.Rules {
+		refs = append(refs, rule.BackendRefs...)
+	}
+	return refs
+}
+
+// specWithoutWeights clears the backendRef weights, which a spec changes on purpose.
+func specWithoutWeights(spec gwapiv1.HTTPRouteSpec) gwapiv1.HTTPRouteSpec {
+	spec = *spec.DeepCopy()
+	for i := range spec.Rules {
+		for j := range spec.Rules[i].BackendRefs {
+			spec.Rules[i].BackendRefs[j].Weight = nil
+		}
+	}
+	return spec
+}
+
+// inferencePoolBackendRef is the full backendRef of a member running its managed
+// InferencePool. HaveBackendName alone also matches the member's workload Service.
+func inferencePoolBackendRef(svcName string, weight int32) gwapiv1.HTTPBackendRef {
+	return gwapiv1.HTTPBackendRef{BackendRef: gwapiv1.BackendRef{
+		BackendObjectReference: gwapiv1.BackendObjectReference{
+			Group: new(gwapiv1.Group(constants.InferencePoolV1APIGroupName)),
+			Kind:  new(gwapiv1.Kind("InferencePool")),
+			Name:  gwapiv1.ObjectName(svcName + "-inference-pool"),
+			Port:  new(gwapiv1.PortNumber(8000)),
+		},
+		Weight: new(weight),
+	}}
 }

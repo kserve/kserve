@@ -23,6 +23,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/selection"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -35,6 +36,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/kserve/kserve/pkg/constants"
+	"github.com/kserve/kserve/pkg/controller/manageropts"
 	kernelcachenodecontroller "github.com/kserve/kserve/pkg/controller/v1alpha1/kernelcachenode"
 	kservescheme "github.com/kserve/kserve/pkg/scheme"
 )
@@ -65,7 +67,14 @@ func main() {
 	}
 	isvcPodLabelSelector := labels.NewSelector().Add(*isvcPodLabelRequirement)
 
-	mgr, err := manager.New(cfg, manager.Options{
+	scheme := runtime.NewScheme()
+	if err := kservescheme.AddControllerAPIs(scheme); err != nil {
+		setupLog.Error(err, "unable to add controller APIs to scheme")
+		os.Exit(1)
+	}
+
+	mgrOpts := manager.Options{
+		Scheme:                 scheme,
 		Metrics:                metricsserver.Options{BindAddress: ":8080"},
 		HealthProbeBindAddress: ":8081",
 		Cache: cache.Options{
@@ -80,14 +89,14 @@ func main() {
 				},
 			},
 		},
-	})
-	if err != nil {
-		setupLog.Error(err, "unable to set up manager")
+	}
+	if err := manageropts.Apply(&mgrOpts, kernelcachenodecontroller.PlatformOptions(cfg)...); err != nil {
+		setupLog.Error(err, "unable to apply platform manager options")
 		os.Exit(1)
 	}
-
-	if err := kservescheme.AddControllerAPIs(mgr.GetScheme()); err != nil {
-		setupLog.Error(err, "unable to add controller APIs to scheme")
+	mgr, err := manager.New(cfg, mgrOpts)
+	if err != nil {
+		setupLog.Error(err, "unable to set up manager")
 		os.Exit(1)
 	}
 
