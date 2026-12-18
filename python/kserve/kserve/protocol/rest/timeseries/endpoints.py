@@ -13,8 +13,8 @@
 # limitations under the License.
 
 from fastapi import APIRouter, FastAPI, Request, Response
-from fastapi.responses import ORJSONResponse
 
+from kserve.protocol.rest.responses import MeteorJSONResponse
 from kserve.protocol.rest.timeseries.dataplane import TimeSeriesDataPlane
 from kserve.protocol.rest.timeseries.types import (
     ForecastRequest,
@@ -40,7 +40,7 @@ class TimeSeriesEndpoints:
             response,
         )
         if isinstance(forecast_response, ErrorResponse):
-            return ORJSONResponse(
+            return MeteorJSONResponse(
                 content=forecast_response.model_dump(),
                 status_code=int(forecast_response.error.code),
             )
