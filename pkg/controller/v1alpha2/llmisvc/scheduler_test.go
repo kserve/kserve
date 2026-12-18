@@ -2749,15 +2749,17 @@ func TestMetricsDataSourceParameters(t *testing.T) {
 		expected     map[string]interface{}
 	}{
 		{
-			name: "converts scheme, path and insecureSkipVerify",
+			name: "converts scheme, path, port and insecureSkipVerify",
 			extracted: map[string]string{
 				modelServerMetricsSchemeFlag:             "https",
 				modelServerMetricsPathFlag:               "/custom/metrics",
+				modelServerMetricsPortFlag:               "8002",
 				modelServerMetricsInsecureSkipVerifyFlag: "false",
 			},
 			expected: map[string]interface{}{
 				"scheme":             "https",
 				"path":               "/custom/metrics",
+				"port":               int64(8002),
 				"insecureSkipVerify": false,
 			},
 		},
@@ -2767,10 +2769,11 @@ func TestMetricsDataSourceParameters(t *testing.T) {
 			expected:  map[string]interface{}{"insecureSkipVerify": true},
 		},
 		{
-			name: "empty scheme and path values are dropped",
+			name: "empty scheme, path and port values are dropped",
 			extracted: map[string]string{
 				modelServerMetricsSchemeFlag: "",
 				modelServerMetricsPathFlag:   "",
+				modelServerMetricsPortFlag:   "",
 			},
 			expected: map[string]interface{}{},
 		},
@@ -2782,6 +2785,18 @@ func TestMetricsDataSourceParameters(t *testing.T) {
 		{
 			name:         "invalid insecureSkipVerify value returns error",
 			extracted:    map[string]string{modelServerMetricsInsecureSkipVerifyFlag: "notabool"},
+			expectErr:    true,
+			errSubstring: "invalid value",
+		},
+		{
+			name:         "non-numeric port returns error",
+			extracted:    map[string]string{modelServerMetricsPortFlag: "metrics"},
+			expectErr:    true,
+			errSubstring: "invalid value",
+		},
+		{
+			name:         "port above the valid range returns error",
+			extracted:    map[string]string{modelServerMetricsPortFlag: "65536"},
 			expectErr:    true,
 			errSubstring: "invalid value",
 		},
@@ -2848,6 +2863,20 @@ plugins:
 				g.Expect(params["scheme"]).To(Equal("http"))
 			},
 		},
+		{
+			name: "adds port to a declared plugin without parameters",
+			configYAML: `
+plugins:
+- type: metrics-data-source
+`,
+			parameters: map[string]interface{}{"scheme": "https", "port": int64(8002)},
+			validate: func(g Gomega, obj map[string]interface{}) {
+				plugins := obj["plugins"].([]interface{})
+				g.Expect(plugins).To(HaveLen(1))
+				pluginMap := plugins[0].(map[string]interface{})
+				g.Expect(pluginMap["parameters"]).To(Equal(map[string]interface{}{"port": int64(8002)}))
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -2891,10 +2920,11 @@ func TestExtractModelServerMetricsFlags(t *testing.T) {
 			expectedParams:  map[string]string{modelServerMetricsSchemeFlag: "https"},
 		},
 		{
-			name:            "strips port without returning it",
-			command:         []string{"/app/epp", "--model-server-metrics-port=8000", "--grpc-port=9002"},
+			name:            "extracts port in both flag forms",
+			command:         []string{"/app/epp", "--model-server-metrics-port", "8001", "--grpc-port=9002"},
+			args:            []string{"--model-server-metrics-port=8002"},
 			expectedCommand: []string{"/app/epp", "--grpc-port=9002"},
-			expectedParams:  map[string]string{},
+			expectedParams:  map[string]string{modelServerMetricsPortFlag: "8002"},
 		},
 		{
 			name:            "no flag returns empty params",
@@ -2918,7 +2948,7 @@ func TestExtractModelServerMetricsFlags(t *testing.T) {
 					},
 				},
 			}
-			params := extractModelServerMetricsFlags(context.Background(), d)
+			params := extractModelServerMetricsFlags(d)
 			g.Expect(params).To(Equal(tt.expectedParams))
 			if tt.expectedCommand != nil {
 				g.Expect(d.Spec.Template.Spec.Containers[0].Command).To(Equal(tt.expectedCommand))
@@ -2930,11 +2960,20 @@ func TestExtractModelServerMetricsFlags(t *testing.T) {
 	}
 }
 
-func TestSchedulerTransformMigratesMetricsScheme(t *testing.T) {
+func TestSchedulerTransformMigratesModelServerMetricsFlags(t *testing.T) {
 	configYAML := `apiVersion: llm-d.ai/v1alpha1
 kind: EndpointPickerConfig
 plugins:
 - type: queue-scorer
+`
+	configWithSchemeYAML := configYAML + `- type: metrics-data-source
+  parameters:
+    scheme: https
+`
+	configWithPortYAML := configYAML + `- type: metrics-data-source
+  parameters:
+    scheme: https
+    port: 8003
 `
 
 	tests := []struct {
@@ -2942,6 +2981,7 @@ plugins:
 		version      string
 		command      []string
 		args         []string
+		targetPorts  []igwapi.Port // InferencePool target ports
 		expectErr    bool
 		errSubstring string
 		flag         string                 // the deprecated flag literal to check on Command/Args
@@ -2990,12 +3030,100 @@ plugins:
 			expectParams: map[string]interface{}{"insecureSkipVerify": false},
 		},
 		{
-			name:         "0.10.0 strips port without injecting a plugin",
+			name:         "0.9.0 leaves port flag untouched",
+			version:      "0.9.0",
+			command:      []string{"/app/epp", "--model-server-metrics-port=8002"},
+			args:         []string{"--config-text", configYAML},
+			targetPorts:  []igwapi.Port{{Number: 8000}},
+			flag:         "--model-server-metrics-port=8002",
+			expectFlag:   true,
+			expectParams: nil,
+		},
+		{
+			name:         "0.10.0 strips port and injects plugin",
+			version:      "0.10.0",
+			command:      []string{"/app/epp", "--model-server-metrics-port=8002"},
+			args:         []string{"--config-text", configYAML},
+			targetPorts:  []igwapi.Port{{Number: 8000}},
+			flag:         "--model-server-metrics-port=8002",
+			expectParams: map[string]interface{}{"port": float64(8002)},
+		},
+		{
+			// the preset sets the scheme on Command, a service sets the port on Args.
+			name:         "1.0.0 combines scheme from command with port from args",
+			version:      "1.0.0",
+			command:      []string{"/app/epp", "--model-server-metrics-scheme=https"},
+			args:         []string{"--model-server-metrics-port=8002", "--config-text", configYAML},
+			targetPorts:  []igwapi.Port{{Number: 8000}},
+			flag:         "--model-server-metrics-port=8002",
+			expectParams: map[string]interface{}{"scheme": "https", "port": float64(8002)},
+		},
+		{
+			name:         "1.1.0 strips port and injects plugin",
+			version:      "1.1.0",
+			command:      []string{"/app/epp", "--model-server-metrics-port=8002"},
+			args:         []string{"--config-text", configYAML},
+			targetPorts:  []igwapi.Port{{Number: 8000}},
+			flag:         "--model-server-metrics-port=8002",
+			expectParams: map[string]interface{}{"port": float64(8002)},
+		},
+		{
+			// also the config carried forward from a Deployment whose port was
+			// dropped by an earlier controller version.
+			name:         "0.10.0 adds port to a declared plugin without one",
+			version:      "0.10.0",
+			command:      []string{"/app/epp", "--model-server-metrics-port=8002"},
+			args:         []string{"--config-text", configWithSchemeYAML},
+			targetPorts:  []igwapi.Port{{Number: 8000}},
+			flag:         "--model-server-metrics-port=8002",
+			expectParams: map[string]interface{}{"scheme": "https", "port": float64(8002)},
+		},
+		{
+			name:         "0.10.0 keeps the port of a declared plugin",
+			version:      "0.10.0",
+			command:      []string{"/app/epp", "--model-server-metrics-port=8002"},
+			args:         []string{"--config-text", configWithPortYAML},
+			targetPorts:  []igwapi.Port{{Number: 8000}},
+			flag:         "--model-server-metrics-port=8002",
+			expectParams: map[string]interface{}{"scheme": "https", "port": float64(8003)},
+		},
+		{
+			name:         "0.10.0 strips port equal to the target port without injecting a plugin",
 			version:      "0.10.0",
 			command:      []string{"/app/epp", "--model-server-metrics-port=8000"},
 			args:         []string{"--config-text", configYAML},
+			targetPorts:  []igwapi.Port{{Number: 8000}},
 			flag:         "--model-server-metrics-port=8000",
 			expectParams: nil,
+		},
+		{
+			name:         "0.10.0 strips port 0 without injecting a plugin",
+			version:      "0.10.0",
+			command:      []string{"/app/epp", "--model-server-metrics-port=0"},
+			args:         []string{"--config-text", configYAML},
+			targetPorts:  []igwapi.Port{{Number: 8000}},
+			flag:         "--model-server-metrics-port=0",
+			expectParams: nil,
+		},
+		{
+			// llm-d-router v0.9.0 ignored the flag on these pools; the plugin
+			// parameter would point every rank at the same port.
+			name:         "0.10.0 strips port on a pool with several target ports",
+			version:      "0.10.0",
+			command:      []string{"/app/epp", "--model-server-metrics-port=8002"},
+			args:         []string{"--config-text", configYAML},
+			targetPorts:  []igwapi.Port{{Number: 8000}, {Number: 8001}},
+			flag:         "--model-server-metrics-port=8002",
+			expectParams: nil,
+		},
+		{
+			name:         "0.10.0 port outside the valid range returns error",
+			version:      "0.10.0",
+			command:      []string{"/app/epp", "--model-server-metrics-port=70000"},
+			args:         []string{"--config-text", configYAML},
+			targetPorts:  []igwapi.Port{{Number: 8000}},
+			expectErr:    true,
+			errSubstring: "invalid value",
 		},
 		{
 			name:         "0.10.0 without flag leaves config untouched",
@@ -3039,12 +3167,22 @@ plugins:
 			errSubstring: "invalid value",
 		},
 		{
-			// port has no plugin parameter, so stripping it needs no config
-			// rewrite: a non-writable config-file must not block its removal.
-			name:         "0.10.0 strips port even with non-writable config-file",
+			name:         "0.10.0 with port but non-writable config-file returns error",
+			version:      "0.10.0",
+			command:      []string{"/app/epp", "--model-server-metrics-port=8002"},
+			args:         []string{"--config-file", "/etc/scheduler/config.yaml"},
+			targetPorts:  []igwapi.Port{{Number: 8000}},
+			expectErr:    true,
+			errSubstring: "--model-server-metrics-port",
+		},
+		{
+			// the target port is what the router scrapes anyway, so there is
+			// nothing to move: a non-writable config-file must not block its removal.
+			name:         "0.10.0 strips port equal to the target port even with non-writable config-file",
 			version:      "0.10.0",
 			command:      []string{"/app/epp", "--model-server-metrics-port=8000"},
 			args:         []string{"--config-file", "/etc/scheduler/config.yaml"},
+			targetPorts:  []igwapi.Port{{Number: 8000}},
 			flag:         "--model-server-metrics-port=8000",
 			expectFlag:   false,
 			expectParams: nil,
@@ -3074,7 +3212,19 @@ plugins:
 				},
 			}
 
-			err := schedulerTransform(context.Background(), d, &v1alpha2.LLMInferenceService{}, true)
+			llmSvc := &v1alpha2.LLMInferenceService{
+				Spec: v1alpha2.LLMInferenceServiceSpec{
+					Router: &v1alpha2.RouterSpec{
+						Scheduler: &v1alpha2.SchedulerSpec{
+							Pool: &v1alpha2.InferencePoolSpec{
+								Spec: &igwapi.InferencePoolSpec{TargetPorts: tt.targetPorts},
+							},
+						},
+					},
+				},
+			}
+
+			err := schedulerTransform(context.Background(), d, llmSvc, true)
 			if tt.expectErr {
 				g.Expect(err).To(HaveOccurred())
 				g.Expect(err.Error()).To(ContainSubstring(tt.errSubstring))
