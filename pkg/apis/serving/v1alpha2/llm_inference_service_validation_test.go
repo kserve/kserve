@@ -1348,3 +1348,51 @@ func TestValidateModelExpress(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateWorkloadParallelismDataMultipleOfDataLocal(t *testing.T) {
+	tests := []struct {
+		name      string
+		data      int32
+		dataLocal int32
+		wantErr   bool
+	}{
+		{name: "data a multiple of dataLocal", data: 8, dataLocal: 4},
+		{name: "data equal to dataLocal", data: 4, dataLocal: 4},
+		{name: "data not a multiple of dataLocal", data: 6, dataLocal: 4, wantErr: true},
+		{name: "dataLocal greater than data", data: 2, dataLocal: 4, wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			workload := &WorkloadSpec{
+				Parallelism: &ParallelismSpec{Data: ptr.To(tt.data), DataLocal: ptr.To(tt.dataLocal)},
+				Worker:      &corev1.PodSpec{},
+			}
+			errs := (&LLMInferenceServiceValidator{}).validateWorkloadParallelism(field.NewPath("spec"), workload)
+			if !tt.wantErr {
+				assert.Empty(t, errs)
+				return
+			}
+			require.Len(t, errs, 1)
+			assert.Equal(t, "spec.parallelism.data", errs[0].Field)
+			assert.Contains(t, errs[0].Detail, "must be a multiple of dataLocal")
+		})
+	}
+}
+
+func TestValidateParallelismConstraintsPrefillDataMultipleOfDataLocal(t *testing.T) {
+	llmSvc := &LLMInferenceService{
+		Spec: LLMInferenceServiceSpec{
+			Prefill: &WorkloadSpec{
+				Parallelism: &ParallelismSpec{Data: ptr.To(int32(6)), DataLocal: ptr.To(int32(4))},
+				Worker:      &corev1.PodSpec{},
+			},
+		},
+	}
+
+	errs := (&LLMInferenceServiceValidator{}).validateParallelismConstraints(llmSvc)
+
+	require.Len(t, errs, 1)
+	assert.Equal(t, "spec.prefill.parallelism.data", errs[0].Field)
+	assert.Contains(t, errs[0].Detail, "must be a multiple of dataLocal")
+}
