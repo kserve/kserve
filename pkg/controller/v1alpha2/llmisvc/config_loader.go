@@ -108,6 +108,14 @@ type FeatureGates struct {
 	// presets from an earlier release (see LLM_INFERENCE_SERVICE_CONFIG_PREFIX) do not
 	// carry the default and keep their workloads unless they set the annotation.
 	DisaggregatedSet bool `json:"disaggregatedSet,omitempty"`
+
+	// PlacementEligibility enables filtering candidate configs by the cluster's
+	// nodes: a config whose placement requirements no node meets isn't selected.
+	// It doesn't check free capacity; the scheduler still places the pods.
+	//
+	// Unlike DisaggregatedSet, a change takes effect only after the controller
+	// restarts, because the gate decides which informers are registered at startup.
+	PlacementEligibility bool `json:"placementEligibility,omitempty"`
 }
 
 // LLMISVCConfig holds LLMInferenceService controller settings read from the "llmisvc"
