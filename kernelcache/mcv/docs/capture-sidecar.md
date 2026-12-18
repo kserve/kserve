@@ -2,6 +2,26 @@
 
 The MCV capture sidecar runs next to a model workload during KernelCache capture. It creates a baseline cache snapshot, waits for the workload to become ready, packages the cache changes, and reports the result to the `KernelCacheCapture` resource.
 
+## Selecting a user-created capture
+
+With KernelCache capture and sidecar injection enabled, add this annotation to a
+Deployment-backed InferenceService to select an existing `KernelCacheCapture`:
+
+```yaml
+metadata:
+  annotations:
+    serving.kserve.io/kernelcache-capture: my-custom-capture
+```
+
+The capture must exist in the same namespace and have a `sourceRef` pointing to
+this InferenceService. An invalid reference, missing capture, or deleting capture
+causes Pod admission to fail without falling back to an automatic capture.
+
+New ReplicaSets and Pods reuse the selected capture through the existing lifecycle.
+Without the annotation, automatic capture creation is unchanged. User-created
+captures remain outside the generated-capture cleanup path. If an unfinished
+producer is lost, a replacement Pod can claim a new session on the same capture.
+
 ## Capture flow
 
 1. Read the capture and readiness configuration.
@@ -42,6 +62,9 @@ The webhook provides grouped JSON configuration through three environment variab
 ```
 
 `cacheDir`, `targetImage`, and the three capture identity fields are required. The current capture flow processes one `cacheDir`. `cachePaths` describes the container paths passed through as capture result metadata; it does not add additional capture roots.
+
+For an explicitly selected capture, the webhook sets `waitForClaim: true` so
+the initial report waits for any previous session to finish or be released.
 
 ### `MCV_READINESS_CONFIG`
 

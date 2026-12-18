@@ -18,75 +18,106 @@ package reconcilers
 
 import (
 	"context"
-	"reflect"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
 	"github.com/kserve/kserve/pkg/constants"
+	kernelcacheutil "github.com/kserve/kserve/pkg/kernelcache"
 )
 
-// isReopenableProducerGoneCapture identifies generated captures that can retry
-// after their producer Pod disappeared before capture completion.
-func isReopenableProducerGoneCapture(capture *v1alpha1.KernelCacheCapture) bool {
-	if capture == nil || capture.Labels[constants.KernelCacheCaptureGeneratedLabelKey] != "true" {
-		return false
+func prepareCaptureForPod(ctx context.Context, c client.Client, reader client.Reader, capture *v1alpha1.KernelCacheCapture, pod *corev1.Pod) (*v1alpha1.KernelCacheCapture, error) {
+	if !capture.DeletionTimestamp.IsZero() {
+		return nil, nil
 	}
-	if capture.Status.Phase != v1alpha1.KernelCacheCapturePhaseFailed ||
-		capture.Status.Artifact != nil || capture.Status.KernelCacheRef != nil {
-		return false
+	if _, retryable := retryableCaptureProducer(capture, pod); !retryable {
+		if isTerminalCapture(capture) {
+			return nil, nil
+		}
+		return capture, nil
 	}
-	condition := meta.FindStatusCondition(capture.Status.Conditions, kernelCacheCaptureReadyConditionType)
-	return condition != nil && condition.Status == metav1.ConditionFalse && condition.Reason == kernelCacheCaptureReasonProducerGone
-}
-
-// reopenProducerGoneCapture resets stale capture state before a new Pod claims it.
-func reopenProducerGoneCapture(ctx context.Context, c client.Client, reader client.Reader, key types.NamespacedName) (*v1alpha1.KernelCacheCapture, error) {
 	if reader == nil {
 		reader = c
 	}
-	var reopened *v1alpha1.KernelCacheCapture
+	var prepared *v1alpha1.KernelCacheCapture
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		current := &v1alpha1.KernelCacheCapture{}
-		if err := reader.Get(ctx, key, current); err != nil {
-			if apierrors.IsNotFound(err) {
-				reopened = nil
-				return nil
-			}
-			return err
+		if err := reader.Get(ctx, client.ObjectKeyFromObject(capture), current); err != nil {
+			return client.IgnoreNotFound(err)
 		}
-		if !isReopenableProducerGoneCapture(current) {
-			// Another reconciler may have completed or replaced the capture while
-			// this retry was in progress. Leave the newer terminal state alone.
-			reopened = nil
+		if current.UID != capture.UID || current.Spec.SourceRef != capture.Spec.SourceRef || !current.DeletionTimestamp.IsZero() {
 			return nil
 		}
 
-		desired := current.Status.DeepCopy()
-		desired.ActiveSession = nil
-		desired.RuntimeResult = nil
-		desired.Artifact = nil
-		desired.CapturedAt = nil
-		desired.CapturedCacheSizeBytes = nil
-		desired.KernelCacheRef = nil
-		desired.Signing = nil
-		desired.Phase = v1alpha1.KernelCacheCapturePhasePending
-		setCaptureCondition(desired, metav1.ConditionFalse, kernelCacheCaptureReasonRetryingProducerGone, "retrying capture after the producer Pod disappeared", current.Generation)
-		if reflect.DeepEqual(current.Status, *desired) {
-			reopened = current
-			return nil
+		producer, retryable := retryableCaptureProducer(current, pod)
+		if retryable && producer != "" {
+			gone, err := captureProducerGone(ctx, reader, current.Namespace, producer)
+			if err != nil {
+				return err
+			}
+			retryable = gone
 		}
-		current.Status = *desired
-		if err := c.Status().Update(ctx, current); err != nil {
-			return err
+		if retryable {
+			current.Status.ActiveSession = nil
+			current.Status.RuntimeResult = nil
+			current.Status.CapturedAt = nil
+			current.Status.CapturedCacheSizeBytes = nil
+			current.Status.Signing = nil
+			current.Status.Phase = v1alpha1.KernelCacheCapturePhasePending
+			setCaptureCondition(&current.Status, metav1.ConditionFalse, kernelCacheCaptureReasonRetryingProducerGone, "retrying capture after the producer Pod disappeared", current.Generation)
+			if err := c.Status().Update(ctx, current); err != nil {
+				return err
+			}
 		}
-		reopened = current
+		if !isTerminalCapture(current) {
+			prepared = current
+		}
 		return nil
 	})
-	return reopened, err
+	return prepared, err
+}
+
+// An empty producer name means ProducerGone is already recorded.
+func retryableCaptureProducer(capture *v1alpha1.KernelCacheCapture, pod *corev1.Pod) (string, bool) {
+	if capture.Labels[constants.KernelCacheCaptureGeneratedLabelKey] == "true" {
+		return "", kernelcacheutil.IsRetryableProducerGoneCapture(capture)
+	}
+	if pod.Annotations[constants.KernelCacheCaptureAnnotationKey] != capture.Name {
+		return "", false
+	}
+
+	producer := capture.Status.RuntimeResult[runtimeResultSourcePodNameKey]
+	if active := capture.Status.ActiveSession; active != nil && active.PodName != "" {
+		producer = active.PodName
+	}
+	if producer == pod.Name {
+		return "", false
+	}
+	if kernelcacheutil.IsRetryableProducerGoneCapture(capture) {
+		return "", true
+	}
+	phase := capture.Status.Phase
+	if producer == "" || (phase != "" && !captureInProgress(phase)) ||
+		capture.Status.Artifact != nil || capture.Status.KernelCacheRef != nil {
+		return "", false
+	}
+	// Leave final reports to the result reconciler, even if the Pod has gone.
+	switch capture.Status.RuntimeResult[runtimeResultStateKey] {
+	case "", runtimeResultWaitingForWorkloadState, runtimeResultCapturingState, runtimeResultPushingState:
+		return producer, true
+	default:
+		return "", false
+	}
+}
+
+func captureProducerGone(ctx context.Context, reader client.Reader, namespace, name string) (bool, error) {
+	pod := &corev1.Pod{}
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, pod); err != nil {
+		return apierrors.IsNotFound(err), client.IgnoreNotFound(err)
+	}
+	return pod.DeletionTimestamp != nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed, nil
 }

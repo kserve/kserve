@@ -54,6 +54,8 @@ type CaptureConfig struct {
 	Capture CaptureIdentity `json:"capture"`
 	// CachePaths describes the cache directories included in the captured image.
 	CachePaths []v1alpha1.KernelCachePath `json:"cachePaths"`
+	// WaitForClaim tells MCV to wait for a previous session to be released.
+	WaitForClaim bool `json:"waitForClaim,omitempty"`
 }
 
 // CaptureIdentity identifies a capture session.

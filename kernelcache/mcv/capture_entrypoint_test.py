@@ -408,6 +408,77 @@ class CaptureEntrypointTest(unittest.TestCase):
 
                 self.assertEqual(1, len(requests))
 
+    def test_selected_capture_waits_to_claim_after_old_producer_disappears(self):
+        env = grouped_environment()
+        env["MCV_CAPTURE_CONFIG"] = json.dumps(
+            {**GROUPED_CAPTURE_CONFIG, "waitForClaim": True}
+        )
+        previous_session = {"id": "old-session", "podName": "old-pod"}
+        responses = [
+            {"status": {"phase": "Capturing", "activeSession": previous_session}},
+            {
+                "status": {
+                    "phase": "Failed",
+                    "activeSession": previous_session,
+                    "conditions": [
+                        {"type": "Ready", "status": "False", "reason": "ProducerGone"}
+                    ],
+                }
+            },
+            {"status": {"phase": "Pending"}},
+            {},
+        ]
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(
+                capture_entrypoint, "read_json_access", return_value={"token": "token"}
+            ),
+            mock.patch.object(capture_entrypoint.ssl, "create_default_context"),
+            mock.patch.object(
+                capture_entrypoint.shutdown_event, "wait", return_value=False
+            ),
+            mock.patch.object(
+                capture_entrypoint.urllib.request,
+                "urlopen",
+                side_effect=[FakeHTTPResponse(response) for response in responses],
+            ) as urlopen,
+        ):
+            capture_entrypoint.report({"state": "WaitingForWorkload"})
+
+        requests = [call.args[0] for call in urlopen.call_args_list]
+        self.assertEqual(
+            ["GET", "GET", "GET", "PUT"],
+            [request.get_method() for request in requests],
+        )
+        result = json.loads(requests[-1].data)["status"]["runtimeResult"]
+        self.assertEqual("model-pod", result["sourcePodName"])
+        self.assertEqual("session-id", result["captureSessionID"])
+
+    def test_selected_capture_stops_waiting_for_a_terminal_result(self):
+        env = grouped_environment()
+        env["MCV_CAPTURE_CONFIG"] = json.dumps(
+            {**GROUPED_CAPTURE_CONFIG, "waitForClaim": True}
+        )
+        for phase in ("Complete", "Unchanged", "Failed"):
+            with (
+                self.subTest(phase=phase),
+                mock.patch.dict(os.environ, env, clear=True),
+                mock.patch.object(
+                    capture_entrypoint,
+                    "read_json_access",
+                    return_value={"token": "token"},
+                ),
+                mock.patch.object(capture_entrypoint.ssl, "create_default_context"),
+                mock.patch.object(
+                    capture_entrypoint.urllib.request,
+                    "urlopen",
+                    return_value=FakeHTTPResponse({"status": {"phase": phase}}),
+                ) as urlopen,
+            ):
+                with self.assertRaises(capture_entrypoint.CaptureSessionSuperseded):
+                    capture_entrypoint.reporter_request({"state": "WaitingForWorkload"})
+                urlopen.assert_called_once()
+
     def test_reporter_request_allows_first_result_without_active_session(self):
         requests = []
 
