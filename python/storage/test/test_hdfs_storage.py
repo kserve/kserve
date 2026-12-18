@@ -104,17 +104,25 @@ def hdfs_modules():
     fake_krb_context.krbContext = lambda **kwargs: None
     fake_krbcontext.context = fake_krb_context
 
-    names = ("hdfs", "hdfs.ext", "hdfs.ext.kerberos", "hdfs.util",
-             "krbcontext", "krbcontext.context")
+    names = (
+        "hdfs",
+        "hdfs.ext",
+        "hdfs.ext.kerberos",
+        "hdfs.util",
+        "krbcontext",
+        "krbcontext.context",
+    )
     saved = {name: sys.modules.get(name) for name in names}
-    sys.modules.update({
-        "hdfs": fake_hdfs,
-        "hdfs.ext": fake_ext,
-        "hdfs.ext.kerberos": fake_kerberos,
-        "hdfs.util": fake_util,
-        "krbcontext": fake_krbcontext,
-        "krbcontext.context": fake_krb_context,
-    })
+    sys.modules.update(
+        {
+            "hdfs": fake_hdfs,
+            "hdfs.ext": fake_ext,
+            "hdfs.ext.kerberos": fake_kerberos,
+            "hdfs.util": fake_util,
+            "krbcontext": fake_krbcontext,
+            "krbcontext.context": fake_krb_context,
+        }
+    )
     try:
         yield fake_kerberos
     finally:
@@ -163,10 +171,38 @@ def test_hdfs_directory_downloads_nested_model_files(hdfs_modules, tmp_path):
     with mock.patch.object(
         Storage, "_load_hdfs_configuration", return_value=dict(HDFS_CONFIG)
     ):
-        out_dir = Storage._download_hdfs(
-            "hdfs://models/ensemble", str(tmp_path)
-        )
+        out_dir = Storage._download_hdfs("hdfs://models/ensemble", str(tmp_path))
 
     assert (tmp_path / "config.pbtxt").read_bytes() == b"name: ensemble"
     assert (tmp_path / "1" / "model.onnx").read_bytes() == b"onnx-bytes"
     assert out_dir == str(tmp_path)
+
+
+def test_hdfs_allow_patterns_match_the_relative_path(hdfs_modules, tmp_path):
+    """Filters apply to the path under the prefix, not to the leaf name.
+
+    A nested file keeps its directory when it is downloaded, so the pattern
+    has to be matched against the same relative path that lands on disk;
+    matching only the entry name would make ``*.onnx`` miss a nested model
+    and make ``*/model.onnx`` unmatchable.
+    """
+    tree = {
+        "models/ensemble": {"1/": {}, "config.pbtxt": b"name: ensemble"},
+        "models/ensemble/1": {"model.onnx": b"onnx-bytes"},
+    }
+
+    def fake_client(*args, **kwargs):
+        return FakeHdfsClient(tree)
+
+    hdfs_modules.Client = fake_client
+    hdfs_modules.KerberosClient = fake_client
+
+    with mock.patch.object(
+        Storage, "_load_hdfs_configuration", return_value=dict(HDFS_CONFIG)
+    ):
+        Storage._download_hdfs(
+            "hdfs://models/ensemble", str(tmp_path), allow_patterns=["1/*.onnx"]
+        )
+
+    assert (tmp_path / "1" / "model.onnx").read_bytes() == b"onnx-bytes"
+    assert not (tmp_path / "config.pbtxt").exists()
