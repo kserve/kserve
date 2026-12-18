@@ -21,6 +21,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 
 	gstorage "cloud.google.com/go/storage"
 	"github.com/googleapis/google-cloud-go-testing/storage/stiface"
@@ -33,7 +34,11 @@ type mockGCSClient struct {
 }
 
 type mockBucket struct {
-	attrs   *gstorage.BucketAttrs
+	attrs *gstorage.BucketAttrs
+	// mu guards objects and the bytes stored in each object. Tests read an
+	// object's contents from one goroutine while the downloader writes it from
+	// another, so the mock has to synchronise them like the real client does.
+	mu      sync.RWMutex
 	objects map[string]*gstorage.ObjectAttrs
 }
 
@@ -65,8 +70,13 @@ func (b mockBucketHandle) Create(_ context.Context, _ string, attrs *gstorage.Bu
 
 func (b mockBucketHandle) Objects(ctx context.Context, query *gstorage.Query) stiface.ObjectIterator {
 	var items []*gstorage.ObjectAttrs
-	objs := b.c.buckets[b.name].objects
-	for key, element := range objs {
+	// Listing is the other side of the same race NewReader had: a test that
+	// enumerates a bucket while the downloader writes to it walks the map as it
+	// grows, which the runtime reports as a concurrent map access.
+	bkt := b.c.buckets[b.name]
+	bkt.mu.RLock()
+	defer bkt.mu.RUnlock()
+	for key, element := range bkt.objects {
 		if strings.Contains(key, query.Prefix) {
 			items = append(items, element)
 		}
@@ -117,11 +127,14 @@ func (o mockObjectHandle) NewReader(context.Context) (stiface.Reader, error) {
 	if !ok {
 		return nil, fmt.Errorf("bucket %q not found", o.bucketName)
 	}
+	bkt.mu.RLock()
+	defer bkt.mu.RUnlock()
 	contents, ok := bkt.objects[o.name]
 	if !ok {
 		return nil, fmt.Errorf("object %q not found in bucket %q", o.name, o.bucketName)
 	}
-	return mockReader{r: bytes.NewReader(contents.MD5)}, nil
+	// Snapshot: the writer may overwrite the stored bytes after we return.
+	return mockReader{r: bytes.NewReader(append([]byte(nil), contents.MD5...))}, nil
 }
 
 func (o mockObjectHandle) NewWriter(context.Context) stiface.Writer {
@@ -130,7 +143,10 @@ func (o mockObjectHandle) NewWriter(context.Context) stiface.Writer {
 		Name:   o.name,
 		MD5:    nil,
 	}
-	o.c.buckets[o.bucketName].objects[o.name] = attrs
+	bkt := o.c.buckets[o.bucketName]
+	bkt.mu.Lock()
+	bkt.objects[o.name] = attrs
+	bkt.mu.Unlock()
 	return &mockWriter{o: o, obj: attrs}
 }
 
@@ -156,6 +172,11 @@ type mockWriter struct {
 
 func (w *mockWriter) Write(data []byte) (int, error) {
 	int, err := w.buf.Write(data)
-	w.obj.MD5 = data
+	// Copy: the caller reuses its buffer, and readers of this object read the
+	// stored bytes from another goroutine.
+	bkt := w.o.c.buckets[w.o.bucketName]
+	bkt.mu.Lock()
+	w.obj.MD5 = append([]byte(nil), data...)
+	bkt.mu.Unlock()
 	return int, err
 }
