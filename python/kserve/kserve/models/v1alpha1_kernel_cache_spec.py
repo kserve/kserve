@@ -102,7 +102,7 @@ class V1alpha1KernelCacheSpec(object):
     def mount_type(self):
         """Gets the mount_type of this V1alpha1KernelCacheSpec.  # noqa: E501
 
-        MountType selects the cache delivery mode. OCI is the only supported mode.  # noqa: E501
+        MountType selects the cache delivery mode. oci mounts the artifact with ImageVolume. extract unpacks it into an emptyDir inside the pod, for clusters without ImageVolume. The default is oci.  # noqa: E501
 
         :return: The mount_type of this V1alpha1KernelCacheSpec.  # noqa: E501
         :rtype: str
@@ -113,7 +113,7 @@ class V1alpha1KernelCacheSpec(object):
     def mount_type(self, mount_type):
         """Sets the mount_type of this V1alpha1KernelCacheSpec.
 
-        MountType selects the cache delivery mode. OCI is the only supported mode.  # noqa: E501
+        MountType selects the cache delivery mode. oci mounts the artifact with ImageVolume. extract unpacks it into an emptyDir inside the pod, for clusters without ImageVolume. The default is oci.  # noqa: E501
 
         :param mount_type: The mount_type of this V1alpha1KernelCacheSpec.  # noqa: E501
         :type: str

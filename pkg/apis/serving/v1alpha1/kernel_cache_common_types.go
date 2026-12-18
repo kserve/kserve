@@ -117,7 +117,28 @@ type KernelCacheMountType string
 const (
 	// KernelCacheMountTypeOCI mounts the OCI image as the cache source.
 	KernelCacheMountTypeOCI KernelCacheMountType = "oci"
+	// KernelCacheMountTypeExtract unpacks the OCI artifact into an emptyDir inside
+	// the pod with an init container. This is the fallback for clusters without
+	// ImageVolume support; it does not create a PersistentVolumeClaim.
+	KernelCacheMountTypeExtract KernelCacheMountType = "extract"
 )
+
+// ResolveKernelCacheMountType returns mountType, or defaultMountType when unset,
+// or OCI when both are empty.
+func ResolveKernelCacheMountType(mountType KernelCacheMountType, defaultMountType string) KernelCacheMountType {
+	if mountType != "" {
+		return mountType
+	}
+	if defaultMountType != "" {
+		return KernelCacheMountType(defaultMountType)
+	}
+	return KernelCacheMountTypeOCI
+}
+
+// IsSupportedKernelCacheMountType reports whether mountType is a known delivery mode.
+func IsSupportedKernelCacheMountType(mountType KernelCacheMountType) bool {
+	return mountType == KernelCacheMountTypeOCI || mountType == KernelCacheMountTypeExtract
+}
 
 // KernelCacheSigningSpec selects the operator signing profile for a capture.
 // Private keys and credentials are not stored in the API object.
