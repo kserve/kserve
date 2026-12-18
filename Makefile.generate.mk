@@ -14,6 +14,15 @@ sync-deps:
 sync-img-env:
 	@python3 hack/setup/scripts/generate-images-sh.py
 
+.PHONY: sync-external-images
+sync-external-images:
+	@python3 hack/setup/scripts/sync-external-images.py
+
+.PHONY: verify-external-images
+verify-external-images:
+	@python3 hack/setup/scripts/sync-external-images.py --check
+	@python3 hack/setup/scripts/test_sync_external_images.py
+
 generate-quick-install-scripts: validate-infra-scripts $(PYTHON_VENV)
 	@$(PYTHON_BIN)/pip install -q -r hack/setup/scripts/install-script-generator/requirements.txt
 	@$(PYTHON_BIN)/python hack/setup/scripts/install-script-generator/generator.py
