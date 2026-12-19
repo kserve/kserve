@@ -126,7 +126,18 @@ spec:
         {{- end }}
         {{- with .Values.kserve.llmisvc.controller.resources }}
         resources:
-          {{- toYaml . | nindent 10 }}
+          {{- /* Emit explicit nulls for removed cpu/memory fields so the patch merge deletes them from the base manifest instead of retaining the base values. */}}
+          {{- $resources := deepCopy . }}
+          {{- range $section := list "limits" "requests" }}
+          {{- $sectionValues := get $resources $section | default dict }}
+          {{- range $field := list "cpu" "memory" }}
+          {{- if not (hasKey $sectionValues $field) }}
+          {{- $_ := set $sectionValues $field nil }}
+          {{- end }}
+          {{- end }}
+          {{- $_ := set $resources $section $sectionValues }}
+          {{- end }}
+          {{- toYaml $resources | nindent 10 }}
         {{- end }}
         ports:
         - containerPort: 9443
