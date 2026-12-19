@@ -33,6 +33,9 @@ const (
 	ModelCriticalityAnnotationKey = "internal.serving.kserve.io/model-criticality"
 	// LoRACriticalitiesAnnotationKey stores LoRA adapter criticalities as JSON when converting to v1alpha2.
 	LoRACriticalitiesAnnotationKey = "internal.serving.kserve.io/lora-criticalities"
+	// ModelVerificationAnnotationKey stores the v1alpha2 model verification digest when
+	// converting to v1alpha1, which has no verification field.
+	ModelVerificationAnnotationKey = "internal.serving.kserve.io/model-verification-digest"
 )
 
 // Compile-time interface compliance checks.
@@ -53,6 +56,9 @@ func (src *LLMInferenceService) ConvertTo(dstRaw conversion.Hub) error {
 
 	// Spec conversion
 	dst.Spec = convertSpecToV1Alpha2(&src.Spec)
+
+	// Restore the v1alpha2-only verification digest preserved in an annotation
+	restoreVerificationFromAnnotation(&dst.ObjectMeta, &dst.Spec.Model)
 
 	// Status conversion
 	dst.Status = v1alpha2.LLMInferenceServiceStatus{
@@ -79,6 +85,10 @@ func (dst *LLMInferenceService) ConvertFrom(srcRaw conversion.Hub) error {
 
 	// Spec conversion
 	dst.Spec = convertSpecFromV1Alpha2(&src.Spec)
+
+	// v1alpha1 has no verification field; keep the digest in an annotation so an
+	// older client round-tripping the object does not silently drop the pin
+	saveVerificationToAnnotation(&dst.ObjectMeta, &src.Spec.Model)
 
 	// Restore criticality values from annotations
 	restoreCriticalityFromAnnotations(&dst.ObjectMeta, &dst.Spec.Model)
@@ -110,6 +120,9 @@ func (src *LLMInferenceServiceConfig) ConvertTo(dstRaw conversion.Hub) error {
 	// Spec conversion
 	dst.Spec = convertSpecToV1Alpha2(&src.Spec)
 
+	// Restore the v1alpha2-only verification digest preserved in an annotation
+	restoreVerificationFromAnnotation(&dst.ObjectMeta, &dst.Spec.Model)
+
 	// Status conversion (controller-managed, only duckv1.Status)
 	dst.Status = v1alpha2.LLMInferenceServiceConfigStatus{
 		Status: src.Status.Status,
@@ -127,6 +140,10 @@ func (dst *LLMInferenceServiceConfig) ConvertFrom(srcRaw conversion.Hub) error {
 
 	// Spec conversion
 	dst.Spec = convertSpecFromV1Alpha2(&src.Spec)
+
+	// v1alpha1 has no verification field; keep the digest in an annotation so an
+	// older client round-tripping the object does not silently drop the pin
+	saveVerificationToAnnotation(&dst.ObjectMeta, &src.Spec.Model)
 
 	// ReferencedBy is intentionally not converted: v1alpha1 has no equivalent field,
 	// and the controller re-populates it on the next reconciliation of the hub type.
@@ -842,4 +859,40 @@ func restoreCriticalityFromAnnotations(meta *metav1.ObjectMeta, model *LLMModelS
 	if len(meta.Annotations) == 0 {
 		meta.Annotations = nil
 	}
+}
+
+// saveVerificationToAnnotation stores the v1alpha2 verification digest in an annotation
+// (on a copy of the annotations map) so it survives a round trip through v1alpha1.
+func saveVerificationToAnnotation(meta *metav1.ObjectMeta, model *v1alpha2.LLMModelSpec) {
+	if model.Verification == nil || model.Verification.Digest == "" {
+		return
+	}
+	annotations := make(map[string]string, len(meta.Annotations)+1)
+	for k, v := range meta.Annotations {
+		annotations[k] = v
+	}
+	annotations[ModelVerificationAnnotationKey] = model.Verification.Digest
+	meta.Annotations = annotations
+}
+
+// restoreVerificationFromAnnotation restores the verification digest saved by
+// saveVerificationToAnnotation and removes the annotation from the converted object.
+func restoreVerificationFromAnnotation(meta *metav1.ObjectMeta, model *v1alpha2.LLMModelSpec) {
+	digest, ok := meta.Annotations[ModelVerificationAnnotationKey]
+	if !ok {
+		return
+	}
+	if digest != "" {
+		model.Verification = &v1alpha2.VerificationSpec{Digest: digest}
+	}
+	annotations := make(map[string]string, len(meta.Annotations))
+	for k, v := range meta.Annotations {
+		if k != ModelVerificationAnnotationKey {
+			annotations[k] = v
+		}
+	}
+	if len(annotations) == 0 {
+		annotations = nil
+	}
+	meta.Annotations = annotations
 }

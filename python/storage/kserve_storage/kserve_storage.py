@@ -2071,8 +2071,16 @@ class Storage(object):
                         + ", ".join(expected_types)
                     )
 
+            hashing_reader = None
             if encoding == "gzip":
-                stream = gzip.GzipFile(fileobj=response.raw)
+                source = response.raw
+                if os.environ.get("VERIFICATION_DIGEST"):
+                    # The operator pins the digest of the published (compressed) bytes,
+                    # so hash them before they are decompressed to disk.
+                    from kserve_storage.verification import HashingReader
+
+                    source = hashing_reader = HashingReader(response.raw)
+                stream = gzip.GzipFile(fileobj=source)
                 if mimetype == "application/x-tar":
                     local_path = os.path.join(out_dir, f"{filename}.tar")
                 elif Path(filename).suffix == ".gz":
@@ -2084,16 +2092,34 @@ class Storage(object):
             with open(local_path, "wb") as out:
                 shutil.copyfileobj(stream, out)
 
+            if hashing_reader is not None:
+                from kserve_storage.verification import verify_hexdigest
+
+                hashing_reader.drain()
+                verify_hexdigest(
+                    hashing_reader.hexdigest(), os.environ["VERIFICATION_DIGEST"]
+                )
+                Storage.archive_digest_verified = True
+
         if mimetype in ["application/x-tar", "application/zip"]:
-            out_dir = Storage._unpack_archive_file(local_path, mimetype, out_dir)
+            out_dir = Storage._unpack_archive_file(
+                local_path,
+                mimetype,
+                out_dir,
+                verify=hashing_reader is None,
+            )
         return out_dir
 
     @staticmethod
-    def _unpack_archive_file(file_path, mimetype, target_dir=None) -> str:
+    def _unpack_archive_file(
+        file_path, mimetype, target_dir=None, verify: bool = True
+    ) -> str:
         if not target_dir:
             target_dir = os.path.dirname(file_path)
 
-        expected_digest = os.environ.get("VERIFICATION_DIGEST")
+        # verify=False is only for callers that already verified the original
+        # downloaded bytes (e.g. a gzip-encoded HTTP body hashed before decompression).
+        expected_digest = os.environ.get("VERIFICATION_DIGEST") if verify else None
         if expected_digest:
             from kserve_storage.verification import verify_digest
 

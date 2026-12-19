@@ -859,6 +859,12 @@ func (l *LLMInferenceServiceValidator) validateVerification(llmSvc *LLMInference
 			"model digest verification is not supported for pvc:// model URIs",
 		))
 	}
+	if scheme := llmSvc.Spec.Model.URI.Scheme; scheme == "oci" || strings.HasPrefix(scheme, "oci+") {
+		allErrs = append(allErrs, field.Forbidden(
+			modelPath.Child("verification"),
+			"model digest verification is not supported for OCI model URIs",
+		))
+	}
 
 	return nil, allErrs
 }

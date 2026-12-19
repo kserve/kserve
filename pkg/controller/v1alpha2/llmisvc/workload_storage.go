@@ -123,6 +123,17 @@ func (r *LLMISVCReconciler) attachModelArtifacts(ctx context.Context, serviceAcc
 		schema = "pvc"
 	}
 
+	// Digest verification is performed by the storage initializer. OCI sources (modelcar,
+	// image volume) and native ModelExpress hf:// never run it, so fail closed rather than
+	// deploying a model whose digest is silently not checked.
+	if llmSvc.Spec.Model.Verification != nil {
+		isOci := schema == "oci" || strings.HasPrefix(schema, "oci+")
+		isNativeHF := nativeModelExpress && schema == "hf"
+		if isOci || isNativeHF {
+			return fmt.Errorf("LLMInferenceService %s/%s: model digest verification is not supported for this model source (OCI or native ModelExpress); remove spec.model.verification", llmSvc.Namespace, llmSvc.Name)
+		}
+	}
+
 	var resolvedLoRAAdapters []resolvedLoRAAdapter
 	var loraPairs []storageDownloadPair
 	if attachLoRA {

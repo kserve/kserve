@@ -61,10 +61,20 @@ def verify_digest(path: str, expected_digest: str) -> None:
     Raises:
         RuntimeError: if the computed digest does not match the expected digest.
     """
-    actual = sha256_file(Path(path))
+    verify_hexdigest(sha256_file(Path(path)), expected_digest)
 
+
+def verify_hexdigest(actual_digest: str, expected_digest: str) -> None:
+    """Compare an already computed SHA-256 digest against *expected_digest*.
+
+    Both values may be supplied with or without the ``sha256:`` prefix and are
+    compared case-insensitively.
+
+    Raises:
+        RuntimeError: if the digests do not match.
+    """
     expected_normalized = expected_digest.lower()
-    actual_normalized = actual.lower()
+    actual_normalized = actual_digest.lower()
 
     if expected_normalized.startswith("sha256:"):
         expected_normalized = expected_normalized[len("sha256:"):]
@@ -78,3 +88,28 @@ def verify_digest(path: str, expected_digest: str) -> None:
         )
 
     logger.info("Digest verification succeeded.")
+
+
+class HashingReader:
+    """File-like wrapper that computes the SHA-256 of every byte read through it.
+
+    Used to hash the bytes exactly as published (e.g. a gzip-encoded HTTP body)
+    while a downstream consumer decompresses them.
+    """
+
+    def __init__(self, fileobj):
+        self._fileobj = fileobj
+        self._hash = hashlib.sha256()
+
+    def read(self, size=-1):
+        data = self._fileobj.read(size)
+        self._hash.update(data)
+        return data
+
+    def drain(self) -> None:
+        """Read and hash any bytes the consumer did not read (e.g. gzip trailer padding)."""
+        while self.read(1024 * 1024):
+            pass
+
+    def hexdigest(self) -> str:
+        return f"sha256:{self._hash.hexdigest()}"

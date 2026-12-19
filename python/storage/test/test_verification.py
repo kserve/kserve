@@ -242,3 +242,89 @@ class TestArchiveVerifiedFlag:
             # Two entries: get_single_artifact must still refuse to treat the
             # directory as a verified single artifact.
             get_single_artifact(str(tmp_path))
+
+
+class _MockHttpResponse:
+    def __init__(self, raw: bytes, content_type: str):
+        import io
+
+        self.status_code = 200
+        self.raw = io.BytesIO(raw)
+        self.headers = {"Content-Type": content_type}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        pass
+
+
+class TestGzipHttpVerification:
+    """The digest pins the published (compressed) bytes, not the decompressed file."""
+
+    @pytest.fixture(autouse=True)
+    def _public_dns(self, monkeypatch):
+        monkeypatch.setattr(
+            "kserve_storage.kserve_storage.socket.getaddrinfo",
+            lambda *_args: [(2, 1, 6, "", ("93.184.216.34", 443))],
+        )
+
+    def _download(self, uri, body, content_type, out_dir):
+        from unittest import mock
+        from kserve_storage import Storage
+
+        Storage.archive_digest_verified = False
+        with mock.patch(
+            "requests.Session.get",
+            return_value=_MockHttpResponse(body, content_type),
+        ):
+            return Storage.download(uri, out_dir=str(out_dir))
+
+    def test_gzipped_single_file_with_digest_of_compressed_bytes(
+        self, tmp_path, monkeypatch
+    ):
+        import gzip
+        from kserve_storage import Storage
+
+        body = gzip.compress(b"model bytes")
+        monkeypatch.setenv("VERIFICATION_DIGEST", _sha256_hex(body))
+
+        self._download(
+            "https://foo.bar/model.joblib.gz", body, "application/gzip", tmp_path
+        )
+
+        assert (tmp_path / "model.joblib").read_bytes() == b"model bytes"
+        assert Storage.archive_digest_verified is True
+
+    def test_gzipped_single_file_with_wrong_digest_fails(self, tmp_path, monkeypatch):
+        import gzip
+
+        body = gzip.compress(b"model bytes")
+        # Digest of the decompressed content must NOT be accepted.
+        monkeypatch.setenv("VERIFICATION_DIGEST", _sha256_hex(b"model bytes"))
+
+        with pytest.raises(RuntimeError, match="Digest verification failed"):
+            self._download(
+                "https://foo.bar/model.joblib.gz", body, "application/gzip", tmp_path
+            )
+
+    def test_tar_gz_with_digest_of_archive(self, tmp_path, monkeypatch):
+        import io
+        import tarfile
+        from kserve_storage import Storage
+
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+            data = b"weights"
+            info = tarfile.TarInfo("model.bin")
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+        body = buf.getvalue()
+        monkeypatch.setenv("VERIFICATION_DIGEST", _sha256_hex(body))
+
+        out_dir = tmp_path / "out"
+        out_dir.mkdir()
+        self._download("https://foo.bar/model.tar.gz", body, "application/gzip", out_dir)
+
+        assert (out_dir / "model.bin").read_bytes() == b"weights"
+        assert Storage.archive_digest_verified is True

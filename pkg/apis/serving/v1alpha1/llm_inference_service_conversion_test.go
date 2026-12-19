@@ -1573,3 +1573,46 @@ func TestLLMInferenceServiceConversion_SuspendFromHub(t *testing.T) {
 	require.NotNil(t, roundtripped.Spec.Suspend)
 	assert.True(t, *roundtripped.Spec.Suspend)
 }
+
+// A v1alpha1 client reading a stored v1alpha2 service and writing it back must keep the verification digest.
+func TestLLMInferenceServiceConversion_PreservesVerification(t *testing.T) {
+	model := v1alpha2.LLMModelSpec{
+		URI: apis.URL{Scheme: "s3", Host: "bucket", Path: "/model"},
+		Verification: &v1alpha2.VerificationSpec{
+			Digest: "sha256:1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
+		},
+	}
+
+	t.Run("LLMInferenceService", func(t *testing.T) {
+		hub := &v1alpha2.LLMInferenceService{
+			ObjectMeta: metav1.ObjectMeta{Name: "test-llm-verification", Namespace: "default", Annotations: map[string]string{"keep": "me"}},
+			Spec:       v1alpha2.LLMInferenceServiceSpec{Model: *model.DeepCopy()},
+		}
+
+		spoke := &LLMInferenceService{}
+		require.NoError(t, spoke.ConvertFrom(hub))
+		assert.Equal(t, model.Verification.Digest, spoke.Annotations[ModelVerificationAnnotationKey])
+		assert.NotContains(t, hub.Annotations, ModelVerificationAnnotationKey, "source object must not be mutated")
+
+		restored := &v1alpha2.LLMInferenceService{}
+		require.NoError(t, spoke.ConvertTo(restored))
+
+		assert.Equal(t, model, restored.Spec.Model)
+		assert.Equal(t, map[string]string{"keep": "me"}, restored.Annotations)
+	})
+
+	t.Run("LLMInferenceServiceConfig", func(t *testing.T) {
+		hub := &v1alpha2.LLMInferenceServiceConfig{
+			ObjectMeta: metav1.ObjectMeta{Name: "test-llm-config-verification", Namespace: "default"},
+			Spec:       v1alpha2.LLMInferenceServiceSpec{Model: *model.DeepCopy()},
+		}
+
+		spoke := &LLMInferenceServiceConfig{}
+		require.NoError(t, spoke.ConvertFrom(hub))
+		restored := &v1alpha2.LLMInferenceServiceConfig{}
+		require.NoError(t, spoke.ConvertTo(restored))
+
+		assert.Equal(t, model, restored.Spec.Model)
+		assert.Empty(t, restored.Annotations)
+	})
+}

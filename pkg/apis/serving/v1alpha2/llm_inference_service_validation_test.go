@@ -919,6 +919,15 @@ func TestValidateVerification(t *testing.T) {
 			wantErrStrings: []string{"not supported for pvc:// model URIs"},
 		},
 		{
+			name: "verification with oci URI fails",
+			verification: &VerificationSpec{
+				Digest: "sha256:1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
+			},
+			uri:            "oci://registry/model:1",
+			wantErrCount:   1,
+			wantErrStrings: []string{"not supported for OCI model URIs"},
+		},
+		{
 			name: "verification with storage initializer disabled fails",
 			verification: &VerificationSpec{
 				Digest: "sha256:1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
