@@ -626,3 +626,50 @@ def test_file_share_ignore_patterns(mock_storage, mock_get_access_key, mock_make
     file_paths = [a[0] for a in arg_list]
     assert "model/weights.bin" not in file_paths
     assert len(file_paths) == 2
+
+
+@mock.patch(STORAGE_MODULE + ".os.makedirs")
+@mock.patch(STORAGE_MODULE + ".Storage._get_azure_storage_access_key")
+@mock.patch("azure.storage.fileshare.ShareServiceClient")
+def test_file_share_downloads_every_level_of_a_deep_tree(
+    mock_storage, mock_get_access_key, mock_makedirs, tmp_path
+):  # pylint: disable=unused-argument
+    # given a model tree whose directories sit more than five levels below the
+    # URI prefix, one file in each
+    file_share_path = "https://accountname.file.core.windows.net/container/models"
+    mock_get_access_key.return_value = "some_token"
+
+    levels = [
+        "",
+        "v1",
+        "v1/1",
+        "v1/1/sub",
+        "v1/1/sub/s2",
+        "v1/1/sub/s2/s3",
+        "v1/1/sub/s2/s3/s4",
+        "v1/1/sub/s2/s3/s4/s5",
+    ]
+    tree = {}
+    for position, level in enumerate(levels):
+        entries = []
+        if position + 1 < len(levels):
+            entries.append(create_mock_dir(levels[position + 1].rsplit("/", 1)[-1]))
+        entries.append(create_mock_file(f"f{position}.txt"))
+        tree["/".join(filter(None, ["models", level]))] = entries
+
+    mock_file_share, mock_file, mock_data = create_mock_objects_for_file_share(
+        mock_storage, []
+    )
+    mock_file.list_directories_and_files.side_effect = lambda directory_name: tree[
+        directory_name
+    ]
+
+    # when
+    Storage._download_azure_file_share(file_share_path, str(tmp_path))
+
+    # then every file is downloaded, whatever its depth
+    arg_list = get_call_args(mock_file.get_file_client.call_args_list)
+    assert set(arg_list) == {
+        ("/".join(filter(None, ["models", level, f"f{position}.txt"])),)
+        for position, level in enumerate(levels)
+    }
