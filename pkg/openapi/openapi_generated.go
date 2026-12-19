@@ -10015,6 +10015,13 @@ func schema_pkg_apis_serving_v1beta1_ModelStorageSpec(ref common.ReferenceCallba
 							Format:      "",
 						},
 					},
+					"version": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Version reserves a provider-specific model artifact identifier. Explicit versions are rejected until version-aware downloads are supported (#6838).",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 				},
 			},
 		},
