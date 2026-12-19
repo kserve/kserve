@@ -47,34 +47,62 @@ class V1alpha1InferenceRouter(object):
                             and the value is json key in definition.
     """
     openapi_types = {
+        'deadline_millis': 'int',
         'router_type': 'str',
         'steps': 'list[V1alpha1InferenceStep]'
     }
 
     attribute_map = {
+        'deadline_millis': 'deadlineMillis',
         'router_type': 'routerType',
         'steps': 'steps'
     }
 
-    def __init__(self, router_type='', steps=None, local_vars_configuration=None):  # noqa: E501
+    def __init__(self, deadline_millis=None, router_type='', steps=None, local_vars_configuration=None):  # noqa: E501
         """V1alpha1InferenceRouter - a model defined in OpenAPI"""  # noqa: E501
         if local_vars_configuration is None:
             local_vars_configuration = Configuration()
         self.local_vars_configuration = local_vars_configuration
 
+        self._deadline_millis = None
         self._router_type = None
         self._steps = None
         self.discriminator = None
 
+        if deadline_millis is not None:
+            self.deadline_millis = deadline_millis
         self.router_type = router_type
         if steps is not None:
             self.steps = steps
 
     @property
+    def deadline_millis(self):
+        """Gets the deadline_millis of this V1alpha1InferenceRouter.  # noqa: E501
+
+        DeadlineMillis is the time budget in milliseconds of a Fallback node, measured from when the node starts. When it runs out, the node returns the response of the first listed step that has already succeeded and cancels the requests still in flight. Required for Fallback nodes and not allowed for other router types.  # noqa: E501
+
+        :return: The deadline_millis of this V1alpha1InferenceRouter.  # noqa: E501
+        :rtype: int
+        """
+        return self._deadline_millis
+
+    @deadline_millis.setter
+    def deadline_millis(self, deadline_millis):
+        """Sets the deadline_millis of this V1alpha1InferenceRouter.
+
+        DeadlineMillis is the time budget in milliseconds of a Fallback node, measured from when the node starts. When it runs out, the node returns the response of the first listed step that has already succeeded and cancels the requests still in flight. Required for Fallback nodes and not allowed for other router types.  # noqa: E501
+
+        :param deadline_millis: The deadline_millis of this V1alpha1InferenceRouter.  # noqa: E501
+        :type: int
+        """
+
+        self._deadline_millis = deadline_millis
+
+    @property
     def router_type(self):
         """Gets the router_type of this V1alpha1InferenceRouter.  # noqa: E501
 
-        RouterType  - `Sequence:` chain multiple inference steps with input/output from previous step  - `Splitter:` randomly routes to the target service according to the weight  - `Ensemble:` routes the request to multiple models and then merge the responses  - `Switch:` routes the request to one of the steps based on condition  # noqa: E501
+        RouterType  - `Sequence:` chain multiple inference steps with input/output from previous step  - `Splitter:` randomly routes to the target service according to the weight  - `Ensemble:` routes the request to multiple models and then merge the responses  - `Switch:` routes the request to one of the steps based on condition  - `Fallback:` sends the request to all steps in parallel and returns the response of the first step, in the order they are listed, that succeeds within `deadlineMillis`  # noqa: E501
 
         :return: The router_type of this V1alpha1InferenceRouter.  # noqa: E501
         :rtype: str
@@ -85,7 +113,7 @@ class V1alpha1InferenceRouter(object):
     def router_type(self, router_type):
         """Sets the router_type of this V1alpha1InferenceRouter.
 
-        RouterType  - `Sequence:` chain multiple inference steps with input/output from previous step  - `Splitter:` randomly routes to the target service according to the weight  - `Ensemble:` routes the request to multiple models and then merge the responses  - `Switch:` routes the request to one of the steps based on condition  # noqa: E501
+        RouterType  - `Sequence:` chain multiple inference steps with input/output from previous step  - `Splitter:` randomly routes to the target service according to the weight  - `Ensemble:` routes the request to multiple models and then merge the responses  - `Switch:` routes the request to one of the steps based on condition  - `Fallback:` sends the request to all steps in parallel and returns the response of the first step, in the order they are listed, that succeeds within `deadlineMillis`  # noqa: E501
 
         :param router_type: The router_type of this V1alpha1InferenceRouter.  # noqa: E501
         :type: str

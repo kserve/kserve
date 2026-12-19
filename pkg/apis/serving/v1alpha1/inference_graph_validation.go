@@ -42,6 +42,16 @@ const (
 	TargetNotProvidedError = "Step %d (\"%s\") in node \"%s\" of InferenceGraph \"%s\" does not specify an inference target"
 	// InvalidTargetError defines the error message for inference graph target specifies more than one of nodeName, serviceName, serviceUrl
 	InvalidTargetError = "Step %d (\"%s\") in node \"%s\" of InferenceGraph \"%s\" specifies more than one of nodeName, serviceName, serviceUrl"
+	// FallbackDeadlineNotProvidedError defines the error message for a Fallback node without deadlineMillis
+	FallbackDeadlineNotProvidedError = "Fallback node \"%s\" of InferenceGraph \"%s\" does not set deadlineMillis"
+	// InvalidDeadlineError defines the error message for a deadlineMillis lower than 1
+	InvalidDeadlineError = "Node \"%s\" of InferenceGraph \"%s\" sets deadlineMillis to %d, it must be at least 1"
+	// DeadlineNotSupportedError defines the error message for deadlineMillis set on a node that is not a Fallback node
+	DeadlineNotSupportedError = "Node \"%s\" of InferenceGraph \"%s\" sets deadlineMillis, which routerType %s does not support"
+	// FallbackStepsError defines the error message for a Fallback node with fewer than two steps
+	FallbackStepsError = "Fallback node \"%s\" of InferenceGraph \"%s\" has %d steps, it needs at least 2"
+	// FallbackStepFieldError defines the error message for a Fallback node step that sets a field Fallback nodes ignore
+	FallbackStepFieldError = "Step %d (\"%s\") in Fallback node \"%s\" of InferenceGraph \"%s\" sets %s, which Fallback nodes do not support"
 )
 
 const (
@@ -108,6 +118,10 @@ func validateInferenceGraph(ig *InferenceGraph) (admission.Warnings, error) {
 	}
 
 	if err := validateInferenceGraphSplitterWeight(ig); err != nil {
+		return nil, err
+	}
+
+	if err := validateInferenceGraphFallbackNodes(ig); err != nil {
 		return nil, err
 	}
 	return nil, nil
@@ -191,6 +205,48 @@ func validateInferenceGraphSplitterWeight(ig *InferenceGraph) error {
 			}
 			if weight != 100 {
 				return fmt.Errorf(InvalidWeightError, ig.Name, name)
+			}
+		}
+	}
+	return nil
+}
+
+// Validation of the deadline and steps of Fallback nodes. Steps of a Fallback node all get the
+// node's input and their order sets their preference, so the step fields used by other router
+// types are rejected instead of silently ignored.
+func validateInferenceGraphFallbackNodes(ig *InferenceGraph) error {
+	for name, node := range ig.Spec.Nodes {
+		if node.RouterType != Fallback {
+			if node.DeadlineMillis != nil {
+				return fmt.Errorf(DeadlineNotSupportedError, name, ig.Name, node.RouterType)
+			}
+			continue
+		}
+		if node.DeadlineMillis == nil {
+			return fmt.Errorf(FallbackDeadlineNotProvidedError, name, ig.Name)
+		}
+		if *node.DeadlineMillis < 1 {
+			return fmt.Errorf(InvalidDeadlineError, name, ig.Name, *node.DeadlineMillis)
+		}
+		if len(node.Steps) < 2 {
+			return fmt.Errorf(FallbackStepsError, name, ig.Name, len(node.Steps))
+		}
+		for i, step := range node.Steps {
+			field := ""
+			switch {
+			case step.Weight != nil:
+				field = "weight"
+			case step.Condition != "":
+				field = "condition"
+			case step.Dependency != "":
+				field = "dependency"
+			case step.Data != "":
+				field = "data"
+			case step.MapPredictionsToInstances:
+				field = "mapPredictionsToInstances"
+			}
+			if field != "" {
+				return fmt.Errorf(FallbackStepFieldError, i, step.StepName, name, ig.Name, field)
 			}
 		}
 	}

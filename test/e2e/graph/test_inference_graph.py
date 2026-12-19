@@ -908,6 +908,87 @@ async def test_ig_scenario10(rest_v1_client, network_layer, test_namespace):
     assert exc_info.value.response.status_code == 404
 
 
+def deploy_fallback_graph(resource_file, test_namespace):
+    """Deploys the success and error InferenceServices and a Fallback graph from resource_file."""
+    suffix = str(uuid.uuid4())[1:6]
+    success_isvc_name, error_isvc_name, success_isvc, error_isvc = setup_isvcs_for_test(
+        suffix, namespace=test_namespace
+    )
+    kserve_client = KServeClient(
+        config_file=os.environ.get("KUBECONFIG", "~/.kube/config")
+    )
+    kserve_client.create(success_isvc)
+    kserve_client.create(error_isvc)
+
+    graph_name = "-".join(["fallback-graph", suffix])
+    with open(os.path.join(IG_TEST_RESOURCES_BASE_LOCATION, resource_file)) as stream:
+        resource_body = yaml.safe_load(
+            Template(stream.read()).render(
+                graph_name=graph_name,
+                error_404_isvc_id=error_isvc_name,
+                success_200_isvc_id=success_isvc_name,
+            )
+        )
+
+    kserve_client.wait_isvc_ready(success_isvc_name, namespace=test_namespace)
+    kserve_client.wait_isvc_ready(error_isvc_name, namespace=test_namespace)
+    create_ig_using_custom_object_api(resource_body, namespace=test_namespace)
+    kserve_client.wait_ig_ready(graph_name, namespace=test_namespace)
+    return graph_name
+
+
+@pytest.mark.graph
+@pytest.mark.kourier
+@pytest.mark.asyncio(scope="session")
+async def test_ig_scenario11(rest_v1_client, network_layer, test_namespace):
+    """
+    Scenario: Fallback graph whose preferred step returns non-200 and whose second step succeeds.
+
+    Expectation: IG will return the second step's response.
+    """
+    logger.info("Starting test test_ig_scenario11")
+    graph_name = deploy_fallback_graph(
+        "ig_test_fallback_scenario_11.yaml", test_namespace
+    )
+    response = await predict_ig(
+        rest_v1_client,
+        graph_name,
+        os.path.join(
+            IG_TEST_RESOURCES_BASE_LOCATION, "switch_call_success_picker_input.json"
+        ),
+        network_layer=network_layer,
+        namespace=test_namespace,
+    )
+    assert response == {"predictions": [{"message": "SUCCESS"}]}
+
+
+@pytest.mark.graph
+@pytest.mark.kourier
+@pytest.mark.asyncio(scope="session")
+async def test_ig_scenario12(rest_v1_client, network_layer, test_namespace):
+    """
+    Scenario: Fallback graph whose steps all return non-200.
+
+    Expectation: IG will return the first step's response and status code.
+    """
+    logger.info("Starting test test_ig_scenario12")
+    graph_name = deploy_fallback_graph(
+        "ig_test_fallback_scenario_12.yaml", test_namespace
+    )
+    with pytest.raises(HTTPStatusError) as exc_info:
+        await predict_ig(
+            rest_v1_client,
+            graph_name,
+            os.path.join(
+                IG_TEST_RESOURCES_BASE_LOCATION, "switch_call_success_picker_input.json"
+            ),
+            network_layer=network_layer,
+            namespace=test_namespace,
+        )
+    assert exc_info.value.response.status_code == 404
+    assert exc_info.value.response.json() == {"detail": "Intentional 404 code"}
+
+
 @pytest.mark.raw
 @pytest.mark.asyncio(scope="session")
 async def test_inference_graph_raw_mode(rest_v1_client, network_layer, test_namespace):
