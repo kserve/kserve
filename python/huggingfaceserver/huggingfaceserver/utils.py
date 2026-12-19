@@ -12,9 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
 import torch
 import os
 from transformers import PretrainedConfig
+from transformers.utils import cached_file
 from typing import Optional, Union, List, Any
 
 from kserve.logging import logger
@@ -166,16 +168,126 @@ def get_min_sliding_window(sliding_window: Union[int, List[Optional[int]]]) -> i
     return sliding_window
 
 
-def _mean_pooling(outputs, attention_mask: "torch.Tensor|None") -> "torch.Tensor":
+SUPPORTED_POOLING_MODES = ("mean", "cls", "max", "lasttoken")
+
+# Legacy sentence-transformers Pooling config keys, in its concatenation order.
+_LEGACY_POOLING_MODE_KEYS = {
+    "pooling_mode_cls_token": "cls",
+    "pooling_mode_max_tokens": "max",
+    "pooling_mode_mean_tokens": "mean",
+    "pooling_mode_mean_sqrt_len_tokens": "mean_sqrt_len_tokens",
+    "pooling_mode_weightedmean_tokens": "weightedmean",
+    "pooling_mode_lasttoken": "lasttoken",
+}
+
+
+def _read_model_json(
+    model_id_or_path: str, filename: str, revision: Optional[str]
+) -> Optional[Any]:
+    path = cached_file(
+        model_id_or_path,
+        filename,
+        revision=revision,
+        _raise_exceptions_for_missing_entries=False,
+        _raise_exceptions_for_connection_errors=False,
+    )
+    if path is None:
+        return None
+    with open(path) as f:
+        return json.load(f)
+
+
+def get_pooling_mode(
+    model_id_or_path: Union[str, os.PathLike], revision: Optional[str] = None
+) -> str:
+    """
+    Return the pooling mode of a sentence-transformers model, as set in the
+    config of its Pooling module, or "mean" for a model without one.
+    """
+    model_id_or_path = str(model_id_or_path)
+    modules = _read_model_json(model_id_or_path, "modules.json", revision) or []
+    pooling_module = next(
+        (
+            module
+            for module in modules
+            if str(module.get("type", "")).endswith(".Pooling")
+        ),
+        None,
+    )
+    if pooling_module is None:
+        return "mean"
+    config_path = "/".join(
+        part for part in (pooling_module.get("path"), "config.json") if part
+    )
+    config = _read_model_json(model_id_or_path, config_path, revision) or {}
+
+    modes = config.get("pooling_mode")
+    if modes is None:
+        modes = [
+            mode
+            for key, mode in _LEGACY_POOLING_MODE_KEYS.items()
+            if config.get(key, False)
+        ] or ["mean"]
+    elif isinstance(modes, str):
+        modes = [modes]
+    if len(modes) == 1 and modes[0] in SUPPORTED_POOLING_MODES:
+        return modes[0]
+    logger.warning(
+        "Pooling mode %s of %s is not supported, using mean pooling instead.",
+        modes,
+        model_id_or_path,
+    )
+    return "mean"
+
+
+def _token_embeddings(outputs) -> "torch.Tensor":
     # Get token embeddings: [batch, seq_len, hidden]
     if isinstance(outputs, torch.Tensor):
-        token_embeddings = outputs
+        return outputs
     elif hasattr(outputs, "last_hidden_state"):
-        token_embeddings = outputs.last_hidden_state
+        return outputs.last_hidden_state
     elif isinstance(outputs, (tuple, list)):
-        token_embeddings = outputs[0]
+        return outputs[0]
+    raise TypeError(f"Unsupported outputs type for pooling: {type(outputs)}")
+
+
+def _pooling(
+    outputs, attention_mask: "torch.Tensor|None", pooling_mode: str = "mean"
+) -> "torch.Tensor":
+    """Pool token embeddings into one embedding per sequence, like sentence-transformers."""
+    if pooling_mode == "mean":
+        return _mean_pooling(outputs, attention_mask)
+
+    token_embeddings = _token_embeddings(outputs)
+    if attention_mask is None:
+        attention_mask = torch.ones(
+            token_embeddings.size()[:-1], device=token_embeddings.device
+        )
+    # With a remote predictor the tokenizer returns NumPy arrays.
+    attention_mask = torch.as_tensor(attention_mask, device=token_embeddings.device)
+
+    if pooling_mode == "cls":
+        pooled = token_embeddings[:, 0]
+    elif pooling_mode == "max":
+        padding = attention_mask.unsqueeze(-1).expand_as(token_embeddings) == 0
+        pooled = token_embeddings.masked_fill(padding, float("-inf")).max(dim=1).values
+    elif pooling_mode == "lasttoken":
+        # Index of the last attended token, with padding on either side.
+        positions = torch.arange(attention_mask.shape[1], device=attention_mask.device)
+        last = (positions * (attention_mask > 0)).argmax(dim=1)
+        pooled = token_embeddings[torch.arange(token_embeddings.shape[0]), last]
     else:
-        raise TypeError(f"Unsupported outputs type for mean pooling: {type(outputs)}")
+        raise ValueError(f"Unsupported pooling mode: {pooling_mode}")
+
+    # A sequence without attended tokens (empty text tokenized without special
+    # tokens) gets a zero embedding, as with mean pooling, rather than -inf or
+    # the vector of a padding token.
+    has_tokens = (attention_mask > 0).any(dim=1, keepdim=True)
+    return pooled.masked_fill(~has_tokens, 0.0)
+
+
+def _mean_pooling(outputs, attention_mask: "torch.Tensor|None") -> "torch.Tensor":
+    token_embeddings = _token_embeddings(outputs)
 
     # If no attention_mask is provided, default to all ones (same device & dtype)
     if attention_mask is None:
@@ -186,8 +298,10 @@ def _mean_pooling(outputs, attention_mask: "torch.Tensor|None") -> "torch.Tensor
         )
     else:
         # Align device and dtype with embeddings (avoid cuda/cpu mismatch and fp16 issues)
-        attention_mask = attention_mask.to(
-            device=token_embeddings.device, dtype=token_embeddings.dtype
+        attention_mask = torch.as_tensor(
+            attention_mask,
+            device=token_embeddings.device,
+            dtype=token_embeddings.dtype,
         )
 
     # Expand mask dimensions to match token embeddings
