@@ -688,6 +688,8 @@ class InferenceRESTClient:
             )
         if not response.is_success:
             raise self._construct_http_status_error(response)
+        if response.status_code == httpx.codes.OK and not response.content:
+            return True
         return response.json().get("ready")
 
     async def is_server_live(
@@ -725,6 +727,8 @@ class InferenceRESTClient:
         if is_v1(self._config.protocol):
             is_live = response.json().get("status").lower() == "alive"
         elif is_v2(self._config.protocol):
+            if response.status_code == httpx.codes.OK and not response.content:
+                return True
             is_live = response.json().get("live")
         else:
             raise UnsupportedProtocol(protocol_version=self._config.protocol)
