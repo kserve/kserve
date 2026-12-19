@@ -860,6 +860,18 @@ func TestMergeArgs(t *testing.T) {
 			isvcArgs:    []string{"--http_port=5000", "--model_name", "custom"},
 			expected:    []string{"--workers=1", "--http_port=5000", "--model_name", "custom"},
 		},
+		{
+			name:        "override drops negative number value",
+			runtimeArgs: []string{"--seed", "-1", "--http_port=8080"},
+			isvcArgs:    []string{"--seed", "42"},
+			expected:    []string{"--http_port=8080", "--seed", "42"},
+		},
+		{
+			name:        "negative isvc value does not remove matching runtime value",
+			runtimeArgs: []string{"--max_retries", "-1", "--http_port=8080"},
+			isvcArgs:    []string{"--seed", "-1"},
+			expected:    []string{"--max_retries", "-1", "--http_port=8080", "--seed", "-1"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
