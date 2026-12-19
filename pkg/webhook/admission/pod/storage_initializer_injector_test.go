@@ -6871,3 +6871,31 @@ func TestModelVolumeSource(t *testing.T) {
 		g.Expect(modelVol.Ephemeral).To(gomega.BeNil(), "ModelVolumeSource must not override pvc:// URI")
 	})
 }
+
+func TestRejectVerificationWithoutInitializer(t *testing.T) {
+	verification := &v1beta1.VerificationSpec{Digest: "sha256:1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"}
+	tests := []struct {
+		name         string
+		verification *v1beta1.VerificationSpec
+		uri          string
+		wantErr      string
+	}{
+		{name: "no verification with pvc", uri: "pvc://claim/model"},
+		{name: "verification with s3", verification: verification, uri: "s3://bucket/model"},
+		{name: "verification with pvc", verification: verification, uri: "pvc://claim/model", wantErr: "pvc://"},
+		{name: "verification with oci", verification: verification, uri: "oci://registry/model:1", wantErr: "OCI"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := rejectVerificationWithoutInitializer(&StorageInitializerParams{
+				Verification: tt.verification,
+				StorageURIs:  []v1beta1.StorageUri{{Uri: tt.uri}},
+			})
+			if tt.wantErr == "" {
+				assert.NoError(t, err)
+			} else {
+				assert.ErrorContains(t, err, tt.wantErr)
+			}
+		})
+	}
+}

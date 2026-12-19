@@ -845,6 +845,21 @@ func (l *LLMInferenceServiceValidator) validateVerification(llmSvc *LLMInference
 		))
 	}
 
+	// Verification is performed by the storage initializer. These cases never run it,
+	// so the digest would be silently ignored. Reject them instead (fail closed).
+	if si := llmSvc.Spec.StorageInitializer; si != nil && si.Enabled != nil && !*si.Enabled {
+		allErrs = append(allErrs, field.Forbidden(
+			modelPath.Child("verification"),
+			"model digest verification requires the storage initializer; it cannot be used with spec.storageInitializer.enabled=false",
+		))
+	}
+	if strings.HasPrefix(llmSvc.Spec.Model.URI.String(), "pvc://") {
+		allErrs = append(allErrs, field.Forbidden(
+			modelPath.Child("verification"),
+			"model digest verification is not supported for pvc:// model URIs",
+		))
+	}
+
 	return nil, allErrs
 }
 

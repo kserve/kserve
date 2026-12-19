@@ -116,6 +116,9 @@ func (r *LLMISVCReconciler) attachModelArtifacts(ctx context.Context, serviceAcc
 		if !ok {
 			return fmt.Errorf("LLMInferenceService %s/%s: annotation %s not found", llmSvc.Namespace, llmSvc.Name, constants.LocalModelPVCNameAnnotationKey)
 		}
+		if llmSvc.Spec.Model.Verification != nil {
+			return fmt.Errorf("LLMInferenceService %s/%s: model digest verification is not supported when the model is served from the local model cache", llmSvc.Namespace, llmSvc.Name)
+		}
 		modelUri = localmodelcache.BuildCachedPVCURI(sourceUri, pvcName, modelUri)
 		schema = "pvc"
 	}

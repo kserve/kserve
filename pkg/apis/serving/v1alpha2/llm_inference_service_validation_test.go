@@ -904,9 +904,37 @@ func TestValidateVerification(t *testing.T) {
 		name           string
 		verification   *VerificationSpec
 		lora           *LoRASpec
+		uri            string
+		storageInit    *StorageInitializerSpec
 		wantErrCount   int
 		wantErrStrings []string
 	}{
+		{
+			name: "verification with pvc URI fails",
+			verification: &VerificationSpec{
+				Digest: "sha256:1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
+			},
+			uri:            "pvc://my-claim/model",
+			wantErrCount:   1,
+			wantErrStrings: []string{"not supported for pvc:// model URIs"},
+		},
+		{
+			name: "verification with storage initializer disabled fails",
+			verification: &VerificationSpec{
+				Digest: "sha256:1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
+			},
+			storageInit:    &StorageInitializerSpec{Enabled: ptr.To(false)},
+			wantErrCount:   1,
+			wantErrStrings: []string{"storageInitializer.enabled=false"},
+		},
+		{
+			name: "verification with storage initializer enabled passes",
+			verification: &VerificationSpec{
+				Digest: "sha256:1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
+			},
+			storageInit:  &StorageInitializerSpec{Enabled: ptr.To(true)},
+			wantErrCount: 0,
+		},
 		{
 			name:         "verification nil passes",
 			verification: nil,
@@ -937,6 +965,12 @@ func TestValidateVerification(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			validator := &LLMInferenceServiceValidator{}
+			uri := tt.uri
+			if uri == "" {
+				uri = "s3://bucket/model"
+			}
+			parsed, err := apis.ParseURL(uri)
+			require.NoError(t, err)
 			llmSvc := &LLMInferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "test-llm-isvc",
@@ -944,9 +978,11 @@ func TestValidateVerification(t *testing.T) {
 				},
 				Spec: LLMInferenceServiceSpec{
 					Model: LLMModelSpec{
+						URI:          *parsed,
 						Verification: tt.verification,
 						LoRA:         tt.lora,
 					},
+					StorageInitializer: tt.storageInit,
 				},
 			}
 			_, errs := validator.validateVerification(llmSvc)

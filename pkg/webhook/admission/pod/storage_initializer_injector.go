@@ -303,6 +303,14 @@ func CommonStorageInitialization(ctx context.Context, params *StorageInitializer
 		return nil
 	}
 
+	// Digest verification is performed by the storage initializer. PVC sources are
+	// mounted directly (also after a local model cache rewrite) and OCI sources are
+	// materialised without the initializer, so verification would be silently skipped.
+	// Fail closed instead of deploying an unverified model.
+	if err := rejectVerificationWithoutInitializer(params); err != nil {
+		return err
+	}
+
 	// Handle OCI URIs via OCI-mode injection instead of init-containers.
 	// Covers both oci+native:// (explicit native mode) and oci:// (mode from config).
 	if len(params.StorageURIs) > 0 {
@@ -1082,6 +1090,23 @@ func applyConfidentialConfig(initContainer *corev1.Container, annotations map[st
 }
 
 // applyVerificationConfig injects environment variables for model digest verification.
+// rejectVerificationWithoutInitializer returns an error when digest verification is
+// requested for a storage source that is not downloaded by the storage initializer.
+func rejectVerificationWithoutInitializer(params *StorageInitializerParams) error {
+	if params.Verification == nil {
+		return nil
+	}
+	for _, storageUri := range params.StorageURIs {
+		if strings.HasPrefix(storageUri.Uri, constants.PvcURIPrefix) {
+			return fmt.Errorf("model digest verification is not supported for pvc:// storage URIs (%q), including when the model is served from the local model cache", storageUri.Uri)
+		}
+		if _, _, isOci := utils.ParseOciScheme(storageUri.Uri); isOci {
+			return fmt.Errorf("model digest verification is not supported for OCI storage URIs (%q)", storageUri.Uri)
+		}
+	}
+	return nil
+}
+
 func applyVerificationConfig(initContainer *corev1.Container, verification *v1beta1.VerificationSpec) {
 	if verification == nil {
 		return
