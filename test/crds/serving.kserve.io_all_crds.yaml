@@ -8877,6 +8877,14 @@ spec:
                               type: string
                             tty:
                               type: boolean
+                            verification:
+                              properties:
+                                digest:
+                                  pattern: ^(sha256:)?[a-fA-F0-9]{64}$
+                                  type: string
+                              required:
+                                - digest
+                              type: object
                             volumeDevices:
                               items:
                                 properties:
@@ -10412,6 +10420,14 @@ spec:
                               type: string
                             tty:
                               type: boolean
+                            verification:
+                              properties:
+                                digest:
+                                  pattern: ^(sha256:)?[a-fA-F0-9]{64}$
+                                  type: string
+                              required:
+                                - digest
+                              type: object
                             volumeDevices:
                               items:
                                 properties:
@@ -11243,6 +11259,14 @@ spec:
                               type: string
                             tty:
                               type: boolean
+                            verification:
+                              properties:
+                                digest:
+                                  pattern: ^(sha256:)?[a-fA-F0-9]{64}$
+                                  type: string
+                              required:
+                                - digest
+                              type: object
                             volumeDevices:
                               items:
                                 properties:
@@ -12028,6 +12052,14 @@ spec:
                               type: string
                             tty:
                               type: boolean
+                            verification:
+                              properties:
+                                digest:
+                                  pattern: ^(sha256:)?[a-fA-F0-9]{64}$
+                                  type: string
+                              required:
+                                - digest
+                              type: object
                             volumeDevices:
                               items:
                                 properties:
@@ -12817,6 +12849,14 @@ spec:
                               type: string
                             tty:
                               type: boolean
+                            verification:
+                              properties:
+                                digest:
+                                  pattern: ^(sha256:)?[a-fA-F0-9]{64}$
+                                  type: string
+                              required:
+                                - digest
+                              type: object
                             volumeDevices:
                               items:
                                 properties:
@@ -13591,6 +13631,14 @@ spec:
                               type: string
                             tty:
                               type: boolean
+                            verification:
+                              properties:
+                                digest:
+                                  pattern: ^(sha256:)?[a-fA-F0-9]{64}$
+                                  type: string
+                              required:
+                                - digest
+                              type: object
                             volumeDevices:
                               items:
                                 properties:
@@ -14372,6 +14420,14 @@ spec:
                               type: string
                             tty:
                               type: boolean
+                            verification:
+                              properties:
+                                digest:
+                                  pattern: ^(sha256:)?[a-fA-F0-9]{64}$
+                                  type: string
+                              required:
+                                - digest
+                              type: object
                             volumeDevices:
                               items:
                                 properties:
@@ -15330,6 +15386,14 @@ spec:
                               type: string
                             tty:
                               type: boolean
+                            verification:
+                              properties:
+                                digest:
+                                  pattern: ^(sha256:)?[a-fA-F0-9]{64}$
+                                  type: string
+                              required:
+                                - digest
+                              type: object
                             volumeDevices:
                               items:
                                 properties:
@@ -16125,6 +16189,14 @@ spec:
                               type: string
                             tty:
                               type: boolean
+                            verification:
+                              properties:
+                                digest:
+                                  pattern: ^(sha256:)?[a-fA-F0-9]{64}$
+                                  type: string
+                              required:
+                                - digest
+                              type: object
                             volumeDevices:
                               items:
                                 properties:
@@ -16979,6 +17051,14 @@ spec:
                               type: string
                             tty:
                               type: boolean
+                            verification:
+                              properties:
+                                digest:
+                                  pattern: ^(sha256:)?[a-fA-F0-9]{64}$
+                                  type: string
+                              required:
+                                - digest
+                              type: object
                             volumeDevices:
                               items:
                                 properties:
@@ -22497,6 +22577,14 @@ spec:
                               type: string
                             tty:
                               type: boolean
+                            verification:
+                              properties:
+                                digest:
+                                  pattern: ^(sha256:)?[a-fA-F0-9]{64}$
+                                  type: string
+                              required:
+                                - digest
+                              type: object
                             volumeDevices:
                               items:
                                 properties:
@@ -29048,6 +29136,14 @@ spec:
                         type: string
                       tty:
                         type: boolean
+                      verification:
+                        properties:
+                          digest:
+                            pattern: ^(sha256:)?[a-fA-F0-9]{64}$
+                            type: string
+                        required:
+                          - digest
+                        type: object
                       volumeDevices:
                         items:
                           properties:
@@ -30573,6 +30669,14 @@ spec:
                         type: string
                       tty:
                         type: boolean
+                      verification:
+                        properties:
+                          digest:
+                            pattern: ^(sha256:)?[a-fA-F0-9]{64}$
+                            type: string
+                        required:
+                          - digest
+                        type: object
                       volumeDevices:
                         items:
                           properties:
@@ -31394,6 +31498,14 @@ spec:
                         type: string
                       tty:
                         type: boolean
+                      verification:
+                        properties:
+                          digest:
+                            pattern: ^(sha256:)?[a-fA-F0-9]{64}$
+                            type: string
+                        required:
+                          - digest
+                        type: object
                       volumeDevices:
                         items:
                           properties:
@@ -32168,6 +32280,14 @@ spec:
                         type: string
                       tty:
                         type: boolean
+                      verification:
+                        properties:
+                          digest:
+                            pattern: ^(sha256:)?[a-fA-F0-9]{64}$
+                            type: string
+                        required:
+                          - digest
+                        type: object
                       volumeDevices:
                         items:
                           properties:
@@ -32945,6 +33065,14 @@ spec:
                         type: string
                       tty:
                         type: boolean
+                      verification:
+                        properties:
+                          digest:
+                            pattern: ^(sha256:)?[a-fA-F0-9]{64}$
+                            type: string
+                        required:
+                          - digest
+                        type: object
                       volumeDevices:
                         items:
                           properties:
@@ -33709,6 +33837,14 @@ spec:
                         type: string
                       tty:
                         type: boolean
+                      verification:
+                        properties:
+                          digest:
+                            pattern: ^(sha256:)?[a-fA-F0-9]{64}$
+                            type: string
+                        required:
+                          - digest
+                        type: object
                       volumeDevices:
                         items:
                           properties:
@@ -34480,6 +34616,14 @@ spec:
                         type: string
                       tty:
                         type: boolean
+                      verification:
+                        properties:
+                          digest:
+                            pattern: ^(sha256:)?[a-fA-F0-9]{64}$
+                            type: string
+                        required:
+                          - digest
+                        type: object
                       volumeDevices:
                         items:
                           properties:
@@ -35428,6 +35572,14 @@ spec:
                         type: string
                       tty:
                         type: boolean
+                      verification:
+                        properties:
+                          digest:
+                            pattern: ^(sha256:)?[a-fA-F0-9]{64}$
+                            type: string
+                        required:
+                          - digest
+                        type: object
                       volumeDevices:
                         items:
                           properties:
@@ -36213,6 +36365,14 @@ spec:
                         type: string
                       tty:
                         type: boolean
+                      verification:
+                        properties:
+                          digest:
+                            pattern: ^(sha256:)?[a-fA-F0-9]{64}$
+                            type: string
+                        required:
+                          - digest
+                        type: object
                       volumeDevices:
                         items:
                           properties:
@@ -37057,6 +37217,14 @@ spec:
                         type: string
                       tty:
                         type: boolean
+                      verification:
+                        properties:
+                          digest:
+                            pattern: ^(sha256:)?[a-fA-F0-9]{64}$
+                            type: string
+                        required:
+                          - digest
+                        type: object
                       volumeDevices:
                         items:
                           properties:
@@ -42565,6 +42733,14 @@ spec:
                         type: string
                       tty:
                         type: boolean
+                      verification:
+                        properties:
+                          digest:
+                            pattern: ^(sha256:)?[a-fA-F0-9]{64}$
+                            type: string
+                        required:
+                          - digest
+                        type: object
                       volumeDevices:
                         items:
                           properties:
@@ -77671,6 +77847,14 @@ spec:
                     type: string
                   uri:
                     type: string
+                  verification:
+                    properties:
+                      digest:
+                        pattern: ^(sha256:)?[a-fA-F0-9]{64}$
+                        type: string
+                    required:
+                      - digest
+                    type: object
                 required:
                 - uri
                 type: object
@@ -130176,6 +130360,14 @@ spec:
                     type: string
                   uri:
                     type: string
+                  verification:
+                    properties:
+                      digest:
+                        pattern: ^(sha256:)?[a-fA-F0-9]{64}$
+                        type: string
+                    required:
+                      - digest
+                    type: object
                 required:
                 - uri
                 type: object

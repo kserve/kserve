@@ -69,7 +69,7 @@ func TestDisabledScalingReconcilesDeploymentWithUnusedCPUMetric(t *testing.T) {
 			}
 			podSpec := &corev1.PodSpec{Containers: []corev1.Container{{Name: constants.InferenceServiceContainerName, Image: "model:latest"}}}
 			reconciler, err := NewRawKubeReconciler(t.Context(), kubeClient, clientset, scheme,
-				componentMeta, metav1.ObjectMeta{}, componentExt, podSpec, nil, nil, nil, nil, nil, nil)
+				componentMeta, metav1.ObjectMeta{}, componentExt, podSpec, nil, nil, nil, nil, nil, nil, nil)
 			require.NoError(t, err)
 			owner := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Name: "model", Namespace: "default", UID: "model-uid"}}
 			_, err = reconciler.Reconcile(t.Context(), owner)

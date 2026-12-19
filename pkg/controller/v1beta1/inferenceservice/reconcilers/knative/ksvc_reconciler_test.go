@@ -141,6 +141,7 @@ func TestCreateKnativeService(t *testing.T) {
 				nil,
 				nil,
 				nil,
+				nil,
 			)
 			require.NotNil(t, ksvc, "createKnativeService should not return nil ksvc")
 
@@ -376,6 +377,7 @@ func TestKsvcReconciler_Reconcile(t *testing.T) {
 				podSpec,
 				componentStatus,
 				disallowedLabelList,
+				nil,
 				nil,
 				nil,
 				nil,

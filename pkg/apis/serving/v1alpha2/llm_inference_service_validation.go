@@ -103,6 +103,10 @@ func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMIn
 		confidentialErrs,
 	)
 
+	verificationWarnings, verificationErrs := l.validateVerification(llmSvc)
+	warnings = append(warnings, verificationWarnings...)
+	allErrs = append(allErrs, verificationErrs...)
+
 	if len(allErrs) == 0 {
 		logger.V(2).Info("LLMInferenceService v1alpha2 is valid", "llmisvc", llmSvc)
 		return warnings, nil
@@ -821,6 +825,48 @@ func (l *LLMInferenceServiceValidator) validateConfidential(llmSvc *LLMInference
 		llmSvc.Spec.Model.URI.String(),
 		field.NewPath("spec", "model"),
 	)
+}
+
+// validateVerification validates the verification spec on the model.
+func (l *LLMInferenceServiceValidator) validateVerification(llmSvc *LLMInferenceService) (admission.Warnings, field.ErrorList) {
+	verification := llmSvc.Spec.Model.Verification
+	if verification == nil {
+		return nil, nil
+	}
+
+	var allErrs field.ErrorList
+	modelPath := field.NewPath("spec", "model")
+
+	// In PR1, LoRA adapters are not supported with digest verification
+	if llmSvc.Spec.Model.LoRA != nil && len(llmSvc.Spec.Model.LoRA.Adapters) > 0 {
+		allErrs = append(allErrs, field.Forbidden(
+			modelPath.Child("verification"),
+			"model digest verification is not supported when LoRA adapters are specified",
+		))
+	}
+
+	// Verification is performed by the storage initializer. These cases never run it,
+	// so the digest would be silently ignored. Reject them instead (fail closed).
+	if si := llmSvc.Spec.StorageInitializer; si != nil && si.Enabled != nil && !*si.Enabled {
+		allErrs = append(allErrs, field.Forbidden(
+			modelPath.Child("verification"),
+			"model digest verification requires the storage initializer; it cannot be used with spec.storageInitializer.enabled=false",
+		))
+	}
+	if strings.HasPrefix(llmSvc.Spec.Model.URI.String(), "pvc://") {
+		allErrs = append(allErrs, field.Forbidden(
+			modelPath.Child("verification"),
+			"model digest verification is not supported for pvc:// model URIs",
+		))
+	}
+	if scheme := llmSvc.Spec.Model.URI.Scheme; scheme == "oci" || strings.HasPrefix(scheme, "oci+") {
+		allErrs = append(allErrs, field.Forbidden(
+			modelPath.Child("verification"),
+			"model digest verification is not supported for OCI model URIs",
+		))
+	}
+
+	return nil, allErrs
 }
 
 func (l *LLMInferenceServiceValidator) validateTrafficFields(

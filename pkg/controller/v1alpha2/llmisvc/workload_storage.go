@@ -116,8 +116,22 @@ func (r *LLMISVCReconciler) attachModelArtifacts(ctx context.Context, serviceAcc
 		if !ok {
 			return fmt.Errorf("LLMInferenceService %s/%s: annotation %s not found", llmSvc.Namespace, llmSvc.Name, constants.LocalModelPVCNameAnnotationKey)
 		}
+		if llmSvc.Spec.Model.Verification != nil {
+			return fmt.Errorf("LLMInferenceService %s/%s: model digest verification is not supported when the model is served from the local model cache", llmSvc.Namespace, llmSvc.Name)
+		}
 		modelUri = localmodelcache.BuildCachedPVCURI(sourceUri, pvcName, modelUri)
 		schema = "pvc"
+	}
+
+	// Digest verification is performed by the storage initializer. OCI sources (modelcar,
+	// image volume) and native ModelExpress hf:// never run it, so fail closed rather than
+	// deploying a model whose digest is silently not checked.
+	if llmSvc.Spec.Model.Verification != nil {
+		isOci := schema == "oci" || strings.HasPrefix(schema, "oci+")
+		isNativeHF := nativeModelExpress && schema == "hf"
+		if isOci || isNativeHF {
+			return fmt.Errorf("LLMInferenceService %s/%s: model digest verification is not supported for this model source (OCI or native ModelExpress); remove spec.model.verification", llmSvc.Namespace, llmSvc.Name)
+		}
 	}
 
 	var resolvedLoRAAdapters []resolvedLoRAAdapter
@@ -423,6 +437,7 @@ func addsDefaultHFEnv(current, desired *corev1.Container) bool {
 //	An error if the configuration fails, otherwise nil.
 func (r *LLMISVCReconciler) attachStorageInitializer(llmSvc *v1alpha2.LLMInferenceService, modelUri string, curr corev1.PodSpec, podSpec *corev1.PodSpec, storageConfig *kserveTypes.StorageInitializerConfig, containerName string, modelPath string) error {
 	confidential := llmSvc.Spec.Model.Confidential
+	verification := llmSvc.Spec.Model.Verification
 	userOverride := extractAndStripStorageInitializer(podSpec)
 
 	containerArgs := []string{
@@ -456,6 +471,13 @@ func (r *LLMISVCReconciler) attachStorageInitializer(llmSvc *v1alpha2.LLMInferen
 			resourceId = *confidential.ResourceId
 		}
 		utils.ApplyConfidentialContainerConfig(initContainer, resourceId)
+	}
+
+	if verification != nil {
+		utils.ApplyVerificationContainerConfig(
+			initContainer,
+			&verification.Digest,
+		)
 	}
 
 	if userOverride != nil {
@@ -540,6 +562,13 @@ func (r *LLMISVCReconciler) attachMultiStorageDownloads(
 		merged.Args = initC.Args
 		merged.Command = initC.Command
 		initC = &merged
+	}
+
+	if llmSvc.Spec.Model.Verification != nil {
+		utils.ApplyVerificationContainerConfig(
+			initC,
+			&llmSvc.Spec.Model.Verification.Digest,
+		)
 	}
 
 	podSpec.InitContainers = append(podSpec.InitContainers, *initC)

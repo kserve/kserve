@@ -3324,3 +3324,47 @@ func TestValidateInferenceServiceTracing(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateVerification(t *testing.T) {
+	digest := "sha256:1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
+	newIsvc := func(storageURI *string, verification *VerificationSpec) *InferenceService {
+		return &InferenceService{
+			ObjectMeta: metav1.ObjectMeta{Name: "foo", Namespace: "default"},
+			Spec: InferenceServiceSpec{
+				Predictor: PredictorSpec{
+					Model: &ModelSpec{
+						PredictorExtensionSpec: PredictorExtensionSpec{
+							StorageURI:   storageURI,
+							Verification: verification,
+						},
+					},
+				},
+			},
+		}
+	}
+	tests := []struct {
+		name    string
+		isvc    *InferenceService
+		wantErr string
+	}{
+		{name: "no verification", isvc: newIsvc(proto.String("pvc://claim/model"), nil)},
+		{name: "s3 with verification", isvc: newIsvc(proto.String("s3://bucket/model"), &VerificationSpec{Digest: digest})},
+		{name: "pvc with verification", isvc: newIsvc(proto.String("pvc://claim/model"), &VerificationSpec{Digest: digest}), wantErr: "not supported for pvc://"},
+		{name: "oci with verification", isvc: newIsvc(proto.String("oci://registry/model:1"), &VerificationSpec{Digest: digest}), wantErr: "not supported for OCI"},
+		{name: "no storageUri with verification", isvc: newIsvc(nil, &VerificationSpec{Digest: digest}), wantErr: "requires storageUri"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateVerification(tt.isvc)
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("expected error containing %q, got %v", tt.wantErr, err)
+			}
+		})
+	}
+}

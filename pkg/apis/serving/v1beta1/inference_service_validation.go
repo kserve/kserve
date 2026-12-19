@@ -129,6 +129,10 @@ func validateInferenceService(isvc *InferenceService) (admission.Warnings, error
 		return nil, err
 	}
 
+	if err := validateVerification(isvc); err != nil {
+		return nil, err
+	}
+
 	confidentialWarnings, err := validateConfidential(isvc)
 	allWarnings := make(admission.Warnings, 0, len(confidentialWarnings))
 	allWarnings = append(allWarnings, confidentialWarnings...)
@@ -974,6 +978,63 @@ func GetConfidentialSpecFromPredictor(predictor *PredictorSpec) *ConfidentialSpe
 		return predictor.Paddle.Confidential
 	case predictor.Model != nil:
 		return predictor.Model.Confidential
+	default:
+		return nil
+	}
+}
+
+// validateVerification rejects digest verification on storage sources that the storage
+// initializer does not download (pvc://, OCI) or when there is no storageUri to verify.
+// Without this the verification would be silently ignored (fail-open).
+func validateVerification(isvc *InferenceService) error {
+	verification := GetVerificationSpecFromPredictor(&isvc.Spec.Predictor)
+	if verification == nil {
+		return nil
+	}
+	implementations := isvc.Spec.Predictor.GetImplementations()
+	if len(implementations) == 0 {
+		return errors.New("model digest verification requires storageUri to be set")
+	}
+	storageUri := implementations[0].GetStorageUri()
+	if storageUri == nil || *storageUri == "" {
+		return errors.New("model digest verification requires storageUri to be set")
+	}
+	if strings.HasPrefix(*storageUri, "pvc://") {
+		return errors.New("model digest verification is not supported for pvc:// storage URIs")
+	}
+	if _, _, isOci := utils.ParseOciScheme(*storageUri); isOci {
+		return errors.New("model digest verification is not supported for OCI storage URIs")
+	}
+	return nil
+}
+
+// GetVerificationSpecFromPredictor extracts the VerificationSpec from any predictor implementation
+// that embeds PredictorExtensionSpec. This mirrors GetConfidentialSpecFromPredictor and ensures
+// all predictor runtimes are handled consistently without duplicating switch logic in the controller.
+func GetVerificationSpecFromPredictor(predictor *PredictorSpec) *VerificationSpec {
+	switch {
+	case predictor.SKLearn != nil:
+		return predictor.SKLearn.Verification
+	case predictor.XGBoost != nil:
+		return predictor.XGBoost.Verification
+	case predictor.Tensorflow != nil:
+		return predictor.Tensorflow.Verification
+	case predictor.PyTorch != nil:
+		return predictor.PyTorch.Verification
+	case predictor.Triton != nil:
+		return predictor.Triton.Verification
+	case predictor.ONNX != nil:
+		return predictor.ONNX.Verification
+	case predictor.HuggingFace != nil:
+		return predictor.HuggingFace.Verification
+	case predictor.PMML != nil:
+		return predictor.PMML.Verification
+	case predictor.LightGBM != nil:
+		return predictor.LightGBM.Verification
+	case predictor.Paddle != nil:
+		return predictor.Paddle.Verification
+	case predictor.Model != nil:
+		return predictor.Model.Verification
 	default:
 		return nil
 	}
