@@ -65,18 +65,20 @@ class MockSession:
 mock.patch("boto3.Session", return_value=MockSession()).start()
 
 
-def create_mock_obj(path):
+def create_mock_obj(path, size=1024):
     mock_obj = mock.MagicMock()
     mock_obj.key = path
-    mock_obj.size = 1024  # Non-zero size to avoid being skipped
+    mock_obj.size = size
     mock_obj.is_dir = False
     return mock_obj
 
 
-def create_mock_boto3_bucket(mock_storage, paths):
+def create_mock_boto3_bucket(mock_storage, paths, empty_paths=()):
     mock_s3_resource = mock.MagicMock()
     mock_s3_bucket = mock.MagicMock()
-    mock_s3_bucket.objects.filter.return_value = [create_mock_obj(p) for p in paths]
+    mock_s3_bucket.objects.filter.return_value = [
+        create_mock_obj(p, size=0 if p in empty_paths else 1024) for p in paths
+    ]
 
     mock_s3_resource.Bucket.return_value = mock_s3_bucket
     mock_storage.return_value = mock_s3_resource
@@ -930,6 +932,41 @@ def test_s3_prefix_with_trailing_slash(mock_storage):
         ("models/bert/1/model.pt", "dest_path/1/model.pt"),
     ]
     mock_boto3_bucket.objects.filter.assert_called_with(Prefix="models/bert/")
+
+
+@mock.patch("boto3.resource")
+def test_s3_skips_directory_markers(mock_storage):
+    """A key ending in a slash is a directory marker and is never downloaded.
+
+    Guard for behaviour that must not change with the empty-file fix: this
+    passes with and without it.
+    """
+    bucket_name = "foo"
+    object_paths = ["models/bert/", "models/bert/config.json"]
+    mock_boto3_bucket = create_mock_boto3_bucket(mock_storage, object_paths)
+
+    Storage._download_s3(f"s3://{bucket_name}/models/bert", "dest_path")
+
+    arg_list = get_call_args(mock_boto3_bucket.download_file.call_args_list)
+    assert arg_list == [("models/bert/config.json", "dest_path/config.json")]
+
+
+@mock.patch("boto3.resource")
+def test_s3_downloads_zero_byte_files(mock_storage):
+    """Zero-byte objects in the prefix are downloaded, not dropped."""
+    bucket_name = "foo"
+    object_paths = ["models/ensemble/config.pbtxt", "models/ensemble/1/.gitkeep"]
+    mock_boto3_bucket = create_mock_boto3_bucket(
+        mock_storage, object_paths, empty_paths=["models/ensemble/1/.gitkeep"]
+    )
+
+    Storage._download_s3(f"s3://{bucket_name}/models/ensemble/", "dest_path")
+
+    arg_list = get_call_args(mock_boto3_bucket.download_file.call_args_list)
+    assert arg_list == [
+        ("models/ensemble/config.pbtxt", "dest_path/config.pbtxt"),
+        ("models/ensemble/1/.gitkeep", "dest_path/1/.gitkeep"),
+    ]
 
 
 @mock.patch("boto3.resource")
