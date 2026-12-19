@@ -578,6 +578,11 @@ def _login_from_docker_config(
 
 
 class Storage(object):
+    # Set in-process when an archive artifact's digest was verified before it was
+    # unpacked. Callers (e.g. the initializer entrypoint) read this instead of
+    # trusting any file inside the downloaded model directory.
+    archive_digest_verified: bool = False
+
     @staticmethod
     def download_files(
         source_uris: list[str],
@@ -585,6 +590,7 @@ class Storage(object):
         allow_patterns: Optional[List[str]] = None,
         ignore_patterns: Optional[List[str]] = None,
     ) -> list[str]:
+        Storage.archive_digest_verified = False
         for d in out_dirs:
             if d:
                 os.makedirs(d, exist_ok=True)
@@ -2092,10 +2098,7 @@ class Storage(object):
             from kserve_storage.verification import verify_digest
 
             verify_digest(file_path, expected_digest)
-            try:
-                open(os.path.join(target_dir, ".digest_verified"), "a").close()
-            except OSError:
-                pass
+            Storage.archive_digest_verified = True
 
         try:
             logger.info("Unpacking: %s", file_path)

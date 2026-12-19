@@ -182,7 +182,8 @@ class TestArchiveVerification:
         out_dir.mkdir()
         Storage._unpack_archive_file(str(tar_path), "application/x-tar", str(out_dir))
         assert (out_dir / "model.bin").exists()
-        assert (out_dir / ".digest_verified").exists()
+        assert not (out_dir / ".digest_verified").exists()
+        assert Storage.archive_digest_verified is True
 
     def test_unpack_archive_with_invalid_digest_raises(self, tmp_path, monkeypatch):
         import tarfile
@@ -202,3 +203,42 @@ class TestArchiveVerification:
             Storage._unpack_archive_file(str(tar_path), "application/x-tar", str(out_dir))
         assert not (out_dir / "model.bin").exists()
 
+
+
+class TestArchiveVerifiedFlag:
+    def test_flag_not_set_without_digest(self, tmp_path, monkeypatch):
+        import tarfile
+        from kserve_storage import Storage
+
+        monkeypatch.delenv("VERIFICATION_DIGEST", raising=False)
+        (tmp_path / "model.bin").write_bytes(b"content")
+        tar_path = tmp_path / "model.tar"
+        with tarfile.open(tar_path, "w") as tar:
+            tar.add(tmp_path / "model.bin", arcname="model.bin")
+        out_dir = tmp_path / "extracted"
+        out_dir.mkdir()
+
+        Storage.archive_digest_verified = False
+        Storage._unpack_archive_file(str(tar_path), "application/x-tar", str(out_dir))
+        assert Storage.archive_digest_verified is False
+
+    def test_download_files_resets_flag(self, tmp_path):
+        from kserve_storage import Storage
+
+        Storage.archive_digest_verified = True
+        Storage.download_files([], [])
+        assert Storage.archive_digest_verified is False
+
+    def test_planted_marker_file_is_not_trusted(self, tmp_path):
+        """An artifact shipping .digest_verified must not bypass verification."""
+        from kserve_storage import Storage
+
+        Storage.archive_digest_verified = False
+        (tmp_path / ".digest_verified").write_text("")
+        (tmp_path / "model.bin").write_bytes(b"evil")
+        # The marker file has no influence on the in-process flag.
+        assert Storage.archive_digest_verified is False
+        with pytest.raises(RuntimeError):
+            # Two entries: get_single_artifact must still refuse to treat the
+            # directory as a verified single artifact.
+            get_single_artifact(str(tmp_path))

@@ -42,13 +42,10 @@ if expected_digest:
         sys.exit(1)
 
     try:
-        marker = os.path.join(dest_paths[0], ".digest_verified")
-        if os.path.exists(marker):
-            try:
-                os.remove(marker)
-            except OSError:
-                pass
-            logger.info("Digest verification succeeded for archive artifact in %s", dest_paths[0])
+        if Storage.archive_digest_verified:
+            logger.info(
+                "Digest verification succeeded for archive artifact in %s", dest_paths[0]
+            )
         else:
             artifact_path = get_single_artifact(dest_paths[0])
             verify_digest(artifact_path, expected_digest)
