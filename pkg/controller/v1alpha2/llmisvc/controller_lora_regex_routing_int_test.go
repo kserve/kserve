@@ -279,7 +279,7 @@ var _ = Describe("LoRA model routing strategy", func() {
 				case "oversized-pattern":
 					for i := range 9 {
 						current.Spec.Model.LoRA.Adapters = append(current.Spec.Model.LoRA.Adapters,
-							v1alpha2.LLMModelSpec{Name: ptr.To(fmt.Sprintf("huge-%d-%s", i, strings.Repeat("x", 600))), URI: current.Spec.Model.URI})
+							v1alpha2.LoRAAdapterSpec{Name: ptr.To(fmt.Sprintf("huge-%d-%s", i, strings.Repeat("x", 600))), URI: current.Spec.Model.URI})
 					}
 				}
 			})
@@ -392,7 +392,7 @@ var _ = Describe("LoRA model routing strategy", func() {
 		// A new adapter rewrites the pattern once, then the route settles again.
 		update(ctx, svc, func(current *v1alpha2.LLMInferenceService) {
 			current.Spec.Model.LoRA.Adapters = append(current.Spec.Model.LoRA.Adapters,
-				v1alpha2.LLMModelSpec{Name: ptr.To("adapter-c"), URI: current.Spec.Model.URI})
+				v1alpha2.LoRAAdapterSpec{Name: ptr.To("adapter-c"), URI: current.Spec.Model.URI})
 		})
 		eventuallyManagedRoute(ctx, svc, func(g Gomega, route *gwapiv1.HTTPRoute) {
 			g.Expect(route).To(HaveHeaderMatch(headerName, loraRegexPattern(ns.Name, "adapter", "adapter-a", "adapter-b", "adapter-c")))
