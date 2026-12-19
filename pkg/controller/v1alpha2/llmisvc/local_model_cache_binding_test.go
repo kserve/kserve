@@ -128,12 +128,67 @@ func TestEnsureLocalModelCacheBindingSkipsBoundWorkload(t *testing.T) {
 		},
 	}
 
+	// The bound cache really exists (matching the model URI) and nothing
+	// changed, so the workload stays bound without re-selection.
+	lateCache := &v1alpha1.LocalModelCache{
+		ObjectMeta: metav1.ObjectMeta{Name: "late-cache"},
+		Spec: v1alpha1.LocalModelCacheSpec{
+			SourceModelUri: "hf://model-a",
+			NodeGroups:     []string{"gpu1"},
+		},
+	}
+
 	scheme := runtime.NewScheme()
 	g.Expect(v1alpha1.AddToScheme(scheme)).To(Succeed())
 	g.Expect(v1alpha2.AddToScheme(scheme)).To(Succeed())
-	// No caches at all: a fully bound workload must not even read them.
 	r := &LLMISVCReconciler{
-		Client:    fake.NewClientBuilder().WithScheme(scheme).WithObjects(llmSvc).Build(),
+		Client:    fake.NewClientBuilder().WithScheme(scheme).WithObjects(llmSvc, lateCache).Build(),
+		Clientset: fakeClientsetWithLocalModel(true),
+	}
+
+	g.Expect(r.ensureLocalModelCacheBinding(t.Context(), llmSvc)).To(Succeed())
+	g.Expect(llmSvc.Labels).To(HaveKeyWithValue(constants.LocalModelLabel, "late-cache"))
+}
+
+// A fully-bound workload whose cache was deleted while it kept serving must
+// not have the binding trusted forever: the stale-probe triggers the
+// re-selection so the workload rebinds to a surviving matching cache (or the
+// binding is released under the default policy).
+func TestEnsureLocalModelCacheBindingRebindsBoundWorkloadToSurvivingCache(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	uri, err := apis.ParseURL("hf://model-a")
+	require.NoError(t, err)
+	llmSvc := &v1alpha2.LLMInferenceService{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "bound",
+			Namespace: "ns-a",
+			Labels: map[string]string{
+				constants.LocalModelLabel:          "deleted-cache",
+				constants.LocalModelNamespaceLabel: "ns-a",
+			},
+			Annotations: map[string]string{
+				constants.LocalModelCachePolicyAnnotationKey: constants.LocalModelCachePolicyCacheRequired,
+			},
+		},
+		Spec: v1alpha2.LLMInferenceServiceSpec{
+			Model: v1alpha2.LLMModelSpec{URI: *uri},
+		},
+	}
+
+	survivor := &v1alpha1.LocalModelCache{
+		ObjectMeta: metav1.ObjectMeta{Name: "late-cache"},
+		Spec: v1alpha1.LocalModelCacheSpec{
+			SourceModelUri: "hf://model-a",
+			NodeGroups:     []string{"gpu1"},
+		},
+	}
+
+	scheme := runtime.NewScheme()
+	g.Expect(v1alpha1.AddToScheme(scheme)).To(Succeed())
+	g.Expect(v1alpha2.AddToScheme(scheme)).To(Succeed())
+	r := &LLMISVCReconciler{
+		Client:    fake.NewClientBuilder().WithScheme(scheme).WithObjects(llmSvc, survivor).Build(),
 		Clientset: fakeClientsetWithLocalModel(true),
 	}
 

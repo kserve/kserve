@@ -964,9 +964,19 @@ func TestRewriteLoRAAdaptersFromLocalModelCache_MissingCache(t *testing.T) {
 		},
 	}
 
-	_, _, err := rewriteLoRAAdaptersFromLocalModelCache(t.Context(), c, llmSvc, adapters, false, corev1.PodSpec{})
+	// The cache no longer exists: under the default FallbackToSource policy the
+	// adapter keeps its source URI so the storage initializer downloads it
+	// instead of the reconcile blocking on a bound-but-deleted cache.
+	rewritten, _, err := rewriteLoRAAdaptersFromLocalModelCache(t.Context(), c, llmSvc, adapters, false, corev1.PodSpec{})
+	require.NoError(t, err)
+	assert.Equal(t, constants.HfURIPrefix, rewritten[0].scheme)
+	assert.Equal(t, "hf://org/adapter", rewritten[0].uri)
+
+	// A CacheRequired workload must not serve from the source URI and instead
+	// waits for a matching cache to bind again.
+	_, _, err = rewriteLoRAAdaptersFromLocalModelCache(t.Context(), c, llmSvc, adapters, true, corev1.PodSpec{})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "get LocalModelCache")
+	assert.ErrorIs(t, err, errLocalModelCacheNotReady)
 }
 
 func TestBuildCachedPVCURI_MatchesLocalModelCacheHelper(t *testing.T) {

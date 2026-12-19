@@ -22,7 +22,9 @@ import (
 	"maps"
 	"reflect"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
@@ -96,6 +98,17 @@ func (r *LLMISVCReconciler) ensureLocalModelCacheBinding(ctx context.Context, ll
 	// churn. Without baseRefs, admission owns the whole selection and the
 	// original short-circuits stand.
 	needsRefresh := len(llmSvc.Spec.BaseRefs) > 0
+	// A binding can outlive the cache it names (the user deleted the cache
+	// while the workload kept serving from its claim): resolveBaseModelCachePVC
+	// and resolveLoRACachePVC must not fail every later reconcile on the
+	// missing object. Run the selection so it releases the stale binding (or
+	// rebinds to a surviving cache) and persists the change — without this,
+	// workloads without baseRefs would never recover under the default policy.
+	stale, err := bindingTargetMissing(ctx, r.Client, llmSvc)
+	if err != nil {
+		return err
+	}
+	needsRefresh = needsRefresh || stale
 	if !cacheRequired && !needsRefresh {
 		return nil
 	}
@@ -161,4 +174,56 @@ func localModelCacheFullyBound(llmSvc *v1alpha2.LLMInferenceService) bool {
 		}
 	}
 	return true
+}
+
+// bindingTargetMissing reports whether the LLMInferenceService's binding
+// metadata references a base-model or LoRA-adapter cache that no longer
+// exists, or carries a malformed LoRA annotation whose binding state is
+// unknown. Direct Gets keep the check cheap (they go through the manager's
+// informer-backed client); only missing objects (and malformed annotations)
+// matter — a present-but-not-Ready cache is not stale and is handled by the
+// resolve* fail-closed gates.
+func bindingTargetMissing(ctx context.Context, c client.Reader, llmSvc *v1alpha2.LLMInferenceService) (bool, error) {
+	if cacheName := llmSvc.Labels[constants.LocalModelLabel]; cacheName != "" {
+		if err := getLocalModelCache(ctx, c, cacheName, llmSvc.Labels[constants.LocalModelNamespaceLabel]); err != nil {
+			if apierrors.IsNotFound(err) {
+				return true, nil
+			}
+			return false, err
+		}
+	}
+	raw := llmSvc.Annotations[constants.LocalModelLoRAAnnotationKey]
+	if raw == "" {
+		return false, nil
+	}
+	entries, err := localmodelcache.ParseLoRACacheAnnotation(raw)
+	if err != nil {
+		// A malformed annotation means the binding state is unknown: let the
+		// selection recompute it from scratch.
+		return true, nil //nolint:nilerr // malformed annotation = unknown binding state, not an operational error
+	}
+	for _, entry := range entries {
+		if entry.Cache == "" {
+			continue
+		}
+		if err := getLocalModelCache(ctx, c, entry.Cache, entry.Namespace); err != nil {
+			if apierrors.IsNotFound(err) {
+				return true, nil
+			}
+			return false, err
+		}
+	}
+	return false, nil
+}
+
+// getLocalModelCache reads the named cache; a NotFound error propagates to
+// the caller (bindingTargetMissing maps it to a stale binding), other API
+// errors surface as errors.
+func getLocalModelCache(ctx context.Context, c client.Reader, name, namespace string) error {
+	if namespace != "" {
+		nsCache := &v1alpha1.LocalModelNamespaceCache{}
+		return c.Get(ctx, types.NamespacedName{Name: name, Namespace: namespace}, nsCache)
+	}
+	cache := &v1alpha1.LocalModelCache{}
+	return c.Get(ctx, types.NamespacedName{Name: name}, cache)
 }

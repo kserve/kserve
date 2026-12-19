@@ -20,6 +20,8 @@ import (
 	"strings"
 	"testing"
 
+	apis "knative.dev/pkg/apis"
+
 	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -33,11 +35,14 @@ import (
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
 
+	"k8s.io/client-go/tools/record"
+
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/constants"
 	"github.com/kserve/kserve/pkg/credentials"
 	kserveTypes "github.com/kserve/kserve/pkg/types"
 	"github.com/kserve/kserve/pkg/utils"
+	"github.com/kserve/kserve/pkg/validation"
 )
 
 // mergeStorageInitForTest wraps utils.MergeContainerWithPatch with the same
@@ -447,16 +452,17 @@ func TestResolveBaseModelCachePVC(t *testing.T) {
 	}
 
 	scenarios := map[string]struct {
-		labels           map[string]string
-		annotations      map[string]string
-		cacheRequired    bool
-		currClaim        string
-		objects          []client.Object
-		expectedSource   string
-		expectedPVC      string
-		expectedDegraded bool
-		expectedErr      string
-		errIsNotReady    bool
+		labels            map[string]string
+		annotations       map[string]string
+		cacheRequired     bool
+		currClaim         string
+		objects           []client.Object
+		expectedSource    string
+		expectedPVC       string
+		expectedDegraded  bool
+		expectedErr       string
+		errIsNotReady     bool
+		errIsStaleBinding bool
 	}{
 		"shared-PVC cache ready resolves the claim": {
 			labels: map[string]string{
@@ -542,13 +548,30 @@ func TestResolveBaseModelCachePVC(t *testing.T) {
 			expectedErr:   "not ready",
 			errIsNotReady: true,
 		},
-		"missing shared-PVC cache fails closed": {
+		"missing shared-PVC cache fails closed for CacheRequired workloads": {
 			labels: map[string]string{
 				constants.LocalModelLabel:          "gone-cache",
 				constants.LocalModelNamespaceLabel: "default",
 			},
 			cacheRequired: true,
-			expectedErr:   "get LocalModelNamespaceCache",
+			expectedErr:   "no longer exists",
+			errIsNotReady: true,
+		},
+		"missing shared-PVC cache releases the stale binding under the default policy": {
+			labels: map[string]string{
+				constants.LocalModelLabel:          "gone-cache",
+				constants.LocalModelNamespaceLabel: "default",
+			},
+			expectedErr:       "binding is stale",
+			errIsNotReady:     false,
+			errIsStaleBinding: true,
+		},
+		"missing cluster-scoped cache releases the stale binding under the default policy": {
+			labels: map[string]string{
+				constants.LocalModelLabel: "gone-cluster-cache",
+			},
+			expectedErr:       "binding is stale",
+			errIsStaleBinding: true,
 		},
 		"namespace-scoped node-local cache derives the PVC from the node group": {
 			labels: map[string]string{
@@ -606,6 +629,9 @@ func TestResolveBaseModelCachePVC(t *testing.T) {
 				assert.Contains(t, err.Error(), scenario.expectedErr)
 				if scenario.errIsNotReady {
 					assert.ErrorIs(t, err, errLocalModelCacheNotReady)
+				}
+				if scenario.errIsStaleBinding {
+					assert.ErrorIs(t, err, errLocalModelCacheStaleBinding)
 				}
 				return
 			}
@@ -922,4 +948,49 @@ func TestAttachMultiStorageDownloadsDefaultEnv(t *testing.T) {
 			require.Equal(t, tt.want, hfEnv(initContainer))
 		})
 	}
+}
+
+// Rejected at admission (validateModelExpress), but an object stored while the
+// webhook was unavailable must not silently bypass the policy in the
+// reconciler: a native-ModelExpress workload with CacheRequired fails closed
+// instead of letting ModelExpress download the model onto the node.
+func TestAttachModelArtifactsFailsClosedForCacheRequiredWithNativeModelExpress(t *testing.T) {
+	t.Parallel()
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, v1alpha2.AddToScheme(scheme))
+	sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "test"}}
+	r := &LLMISVCReconciler{
+		Client:        fake.NewClientBuilder().WithScheme(scheme).WithObjects(sa).Build(),
+		EventRecorder: record.NewFakeRecorder(10),
+	}
+	uri, err := apis.ParseURL("s3://bucket/llama")
+	require.NoError(t, err)
+	llmSvc := &v1alpha2.LLMInferenceService{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "test", Namespace: "test",
+			Annotations: map[string]string{
+				constants.LocalModelCachePolicyAnnotationKey: constants.LocalModelCachePolicyCacheRequired,
+			},
+		},
+		Spec: v1alpha2.LLMInferenceServiceSpec{Model: v1alpha2.LLMModelSpec{URI: *uri}},
+	}
+	cfg := &Config{
+		StorageConfig: &kserveTypes.StorageInitializerConfig{
+			Image:         "storage-initializer:test",
+			CpuRequest:    "100m",
+			CpuLimit:      "1",
+			MemoryRequest: "100Mi",
+			MemoryLimit:   "1Gi",
+		},
+		CredentialConfig: &credentials.CredentialConfig{},
+		ModelExpress:     &modelExpressConfig{Mode: validation.ModelExpressModeNative},
+	}
+	pod := &corev1.PodSpec{Containers: []corev1.Container{{Name: mainContainerName}}}
+
+	err = r.attachModelArtifacts(t.Context(), sa, llmSvc, corev1.PodSpec{}, pod, cfg, mainContainerName, "/mnt/models", false)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, errLocalModelCacheNotReady)
+	assert.Contains(t, err.Error(), constants.ModelExpressModeAnnotationKey)
 }

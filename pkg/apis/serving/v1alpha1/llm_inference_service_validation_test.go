@@ -594,6 +594,8 @@ func TestValidateCreateModelExpress_V1Alpha1(t *testing.T) {
 		wantErr     string
 	}{
 		{name: "native hf is admitted", annotations: map[string]string{constants.ModelExpressModeAnnotationKey: "native"}, uri: apis.URL{Scheme: "hf", Host: "org", Path: "/model"}},
+		{name: "native hf CacheRequired rejected", annotations: map[string]string{constants.ModelExpressModeAnnotationKey: "native", constants.LocalModelCachePolicyAnnotationKey: constants.LocalModelCachePolicyCacheRequired}, uri: apis.URL{Scheme: "hf", Host: "org", Path: "/model"}, wantErr: constants.LocalModelCachePolicyAnnotationKey},
+		{name: "layered hf CacheRequired admitted", annotations: map[string]string{constants.ModelExpressModeAnnotationKey: "layered", constants.LocalModelCachePolicyAnnotationKey: constants.LocalModelCachePolicyCacheRequired}, uri: apis.URL{Scheme: "hf", Host: "org", Path: "/model"}},
 		{name: "native pvc is rejected", annotations: map[string]string{constants.ModelExpressModeAnnotationKey: "native"}, uri: apis.URL{Scheme: "pvc", Host: "models", Path: "/llama"}, wantErr: "spec.model.uri"},
 		{name: "layered pvc is admitted", annotations: map[string]string{constants.ModelExpressModeAnnotationKey: "layered"}, uri: apis.URL{Scheme: "pvc", Host: "models", Path: "/llama"}},
 		{name: "unknown mode is rejected", annotations: map[string]string{constants.ModelExpressModeAnnotationKey: "turbo"}, uri: apis.URL{Scheme: "hf", Host: "org", Path: "/model"}, wantErr: constants.ModelExpressModeAnnotationKey},

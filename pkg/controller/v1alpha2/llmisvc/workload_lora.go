@@ -19,6 +19,7 @@ package llmisvc
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"regexp"
@@ -26,6 +27,7 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"knative.dev/pkg/kmeta"
@@ -208,6 +210,14 @@ func rewriteLoRAAdaptersFromLocalModelCache(
 		var err error
 		sourceURI, pvcName, adapterDegraded, err = resolveLoRACachePVC(ctx, c, entry, nodeGroup, nodeGroupExists, cacheRequired, curr)
 		if err != nil {
+			if errors.Is(err, errLocalModelCacheStaleBinding) {
+				// The adapter's cache no longer exists: under the default
+				// FallbackToSource policy keep the adapter's source URI (the
+				// storage initializer downloads it) instead of failing the
+				// reconcile; a CacheRequired workload keeps waiting above
+				// through errLocalModelCacheNotReady.
+				continue
+			}
 			return nil, "", fmt.Errorf("LoRA adapter %q: %w", out[i].name, err)
 		}
 		if adapterDegraded != "" {
@@ -241,6 +251,9 @@ func resolveLoRACachePVC(
 	if entry.Namespace != "" {
 		nsCache := &v1alpha1.LocalModelNamespaceCache{}
 		if err := c.Get(ctx, types.NamespacedName{Name: entry.Cache, Namespace: entry.Namespace}, nsCache); err != nil {
+			if apierrors.IsNotFound(err) {
+				return "", "", "", staleLocalModelBinding(cacheRequired, fmt.Sprintf("LocalModelNamespaceCache %s/%s", entry.Namespace, entry.Cache))
+			}
 			return "", "", "", fmt.Errorf("get LocalModelNamespaceCache %s/%s: %w", entry.Namespace, entry.Cache, err)
 		}
 		// Shared-PVC mode: the serving PVC is the referenced claim, gated on the
@@ -264,6 +277,9 @@ func resolveLoRACachePVC(
 
 	cache := &v1alpha1.LocalModelCache{}
 	if err := c.Get(ctx, types.NamespacedName{Name: entry.Cache}, cache); err != nil {
+		if apierrors.IsNotFound(err) {
+			return "", "", "", staleLocalModelBinding(cacheRequired, "LocalModelCache "+entry.Cache)
+		}
 		return "", "", "", fmt.Errorf("get LocalModelCache %s: %w", entry.Cache, err)
 	}
 	pvc, ok := localmodelcache.PVCNameForNodeGroup(cache.Spec.NodeGroups, nodeGroup, nodeGroupExists, cache.Name)

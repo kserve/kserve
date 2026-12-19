@@ -25,6 +25,7 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -52,6 +53,27 @@ type storageDownloadPair struct {
 // errLocalModelCacheNotReady marks reconciliation as waiting for a shared-PVC
 // local model cache import to complete (fail closed).
 var errLocalModelCacheNotReady = errors.New("local model cache not ready")
+
+// errLocalModelCacheStaleBinding marks a binding whose referenced cache no
+// longer exists. Under the default FallbackToSource policy the caller falls
+// back to the model's source download instead of failing reconciliation; a
+// CacheRequired workload keeps waiting (errLocalModelCacheNotReady).
+var errLocalModelCacheStaleBinding = errors.New("local model cache binding is stale")
+
+// staleLocalModelBinding is the shared handling for a cache lookup that
+// returned NotFound: a binding can outlive its cache (the cache was deleted
+// while the workload kept its binding metadata). Under the local-model-cache-
+// policy: CacheRequired the workload fails closed waiting for a matching cache
+// to be (re)bound; under the default FallbackToSource the stale binding is
+// released and the workload falls back to its source download (the #6590
+// selection semantics: a bound cache is released once it can no longer serve).
+func staleLocalModelBinding(cacheRequired bool, missing string) error {
+	if cacheRequired {
+		return fmt.Errorf("%w: the workload is bound to local model cache %s, which no longer exists; waiting for a matching cache",
+			errLocalModelCacheNotReady, missing)
+	}
+	return fmt.Errorf("%w: %s", errLocalModelCacheStaleBinding, missing)
+}
 
 // sharedPVCBinding is the outcome of resolving a workload's binding to a
 // shared-PVC local model cache.
@@ -154,6 +176,9 @@ func resolveBaseModelCachePVC(ctx context.Context, c client.Client, llmSvc *v1al
 	if cacheNamespace != "" {
 		nsCache := &v1alpha1.LocalModelNamespaceCache{}
 		if err := c.Get(ctx, types.NamespacedName{Name: cacheName, Namespace: cacheNamespace}, nsCache); err != nil {
+			if apierrors.IsNotFound(err) {
+				return sharedPVCBinding{}, staleLocalModelBinding(cacheRequired, fmt.Sprintf("LocalModelNamespaceCache %s/%s", cacheNamespace, cacheName))
+			}
 			return sharedPVCBinding{}, fmt.Errorf("get LocalModelNamespaceCache %s/%s: %w", cacheNamespace, cacheName, err)
 		}
 		// Shared-PVC mode: the serving PVC is the referenced claim, gated on the
@@ -173,6 +198,9 @@ func resolveBaseModelCachePVC(ctx context.Context, c client.Client, llmSvc *v1al
 
 	cache := &v1alpha1.LocalModelCache{}
 	if err := c.Get(ctx, types.NamespacedName{Name: cacheName}, cache); err != nil {
+		if apierrors.IsNotFound(err) {
+			return sharedPVCBinding{}, staleLocalModelBinding(cacheRequired, "LocalModelCache "+cacheName)
+		}
 		return sharedPVCBinding{}, fmt.Errorf("get LocalModelCache %s: %w", cacheName, err)
 	}
 	pvc, ok := localmodelcache.PVCNameForNodeGroup(cache.Spec.NodeGroups, nodeGroup, nodeGroupExists, cache.Name)
@@ -269,6 +297,18 @@ func (r *LLMISVCReconciler) attachModelArtifacts(ctx context.Context, serviceAcc
 	if err != nil {
 		return fmt.Errorf("invalid %s annotation: %w", constants.LocalModelCachePolicyAnnotationKey, err)
 	}
+	// Rejected at admission (validateModelExpress), but objects stored while
+	// the webhook was unavailable must not silently bypass the policy: native
+	// ModelExpress downloads the model from its source onto the node, so a
+	// CacheRequired workload fails closed instead.
+	if cacheRequired && nativeModelExpress {
+		err := fmt.Errorf("%w: LLMInferenceService %s/%s requires a local model cache but annotation %s=%s hands weight loading to ModelExpress; use %s or drop the cache policy",
+			errLocalModelCacheNotReady, llmSvc.Namespace, llmSvc.Name,
+			constants.ModelExpressModeAnnotationKey, validation.ModelExpressModeNative, validation.ModelExpressModeLayered)
+		llmSvc.MarkLocalModelCacheNotReady(v1alpha2.SharedPVCImportIncompleteReason, "%s", err)
+		r.Eventf(llmSvc, corev1.EventTypeWarning, "LocalModelCacheNotReady", "%s", err)
+		return err
+	}
 	var degradedCacheMsg string
 	if _, ok := llmSvc.Labels[constants.LocalModelLabel]; ok && !nativeModelExpress {
 		binding, err := resolveBaseModelCachePVC(ctx, r.Client, llmSvc, cacheRequired, curr)
@@ -277,11 +317,19 @@ func (r *LLMISVCReconciler) attachModelArtifacts(ctx context.Context, serviceAcc
 				llmSvc.MarkLocalModelCacheNotReady(v1alpha2.SharedPVCImportIncompleteReason, "%s", err)
 				r.Eventf(llmSvc, corev1.EventTypeWarning, "LocalModelCacheNotReady", "%s", err)
 			}
-			return err
+			if !errors.Is(err, errLocalModelCacheStaleBinding) {
+				return err
+			}
+			// A stale binding under the default FallbackToSource policy (the
+			// bound cache was deleted between the binding refresh and here):
+			// skip the PVC rewrite and fall back to the source download. The
+			// selection refresh in ensureLocalModelCacheBinding has already
+			// released (or will release) the stale metadata.
+		} else {
+			degradedCacheMsg = binding.degradedMsg
+			modelUri = localmodelcache.BuildCachedPVCURI(binding.sourceURI, binding.pvcName, modelUri)
+			schema = "pvc"
 		}
-		degradedCacheMsg = binding.degradedMsg
-		modelUri = localmodelcache.BuildCachedPVCURI(binding.sourceURI, binding.pvcName, modelUri)
-		schema = "pvc"
 	} else if cacheRequired && !nativeModelExpress && (schema == "hf" || schema == "s3" || schema == "modelscope" || ociModel) {
 		// CacheRequired with no cache bound to the base model (no cache matched
 		// the URI, or the binding was released): fail closed rather than

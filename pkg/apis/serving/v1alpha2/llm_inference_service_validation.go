@@ -711,7 +711,27 @@ func (l *LLMInferenceServiceValidator) validateModelExpress(llmSvc *LLMInference
 			loraURIs = append(loraURIs, a.URI.String())
 		}
 	}
-	return kservevalidation.ValidateModelExpress(llmSvc.GetAnnotations(), llmSvc.Spec.Model.URI.String(), loraURIs)
+	errs := kservevalidation.ValidateModelExpress(llmSvc.GetAnnotations(), llmSvc.Spec.Model.URI.String(), loraURIs)
+	// Native ModelExpress hands weight loading entirely to ModelExpress: the
+	// resolved model URI stays an s3:// / hf:// source the workload downloads
+	// from, the shared-PVC cache path is skipped in the workload reconciler
+	// (nativeModelExpress), and the pod mutator's gate never sees a source-URI
+	// annotation for the pod. The CacheRequired policy therefore cannot be
+	// enforced for a native workload — reject the combination rather than let
+	// it silently write model files onto the node.
+	if mode, _ := kservevalidation.ModelExpressModeFromAnnotations(llmSvc.GetAnnotations()); mode == kservevalidation.ModelExpressModeNative {
+		if required, _ := kservevalidation.LocalModelCachePolicyRequired(llmSvc.GetAnnotations()); required {
+			errs = append(errs, field.Invalid(
+				field.NewPath("metadata", "annotations").Key(constants.LocalModelCachePolicyAnnotationKey),
+				llmSvc.GetAnnotations()[constants.LocalModelCachePolicyAnnotationKey],
+				fmt.Sprintf("%s=%s bypasses the local model cache, so it cannot honor annotation %s: %s; use %s instead or drop the cache policy",
+					constants.ModelExpressModeAnnotationKey, kservevalidation.ModelExpressModeNative,
+					constants.LocalModelCachePolicyAnnotationKey,
+					constants.LocalModelCachePolicyCacheRequired, kservevalidation.ModelExpressModeLayered),
+			))
+		}
+	}
+	return errs
 }
 
 // validateKVCacheOffloading validates KVCacheOffloading secondary tier specs.

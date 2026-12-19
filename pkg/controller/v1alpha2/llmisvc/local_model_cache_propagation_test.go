@@ -57,6 +57,7 @@ func cacheBoundTestService(t *testing.T, modelName, modelURI string) *v1alpha2.L
 				constants.LocalModelCacheWaitIntentInternalAnnotationKey: constants.LocalModelCacheWaitIntentValue,
 				constants.LocalModelPVCNameAnnotationKey:                 "bound-cache-gpu1",
 				constants.LocalModelSourceUriAnnotationKey:               modelURI,
+				constants.LocalModelLoRAAnnotationKey:                    `{"adapter-a":{"cache":"adapter-cache","namespace":"default"}}`,
 				"unapproved-annotation":                                  "leaked",
 			},
 		},
@@ -125,6 +126,11 @@ func TestExpectedTokenizerDeploymentPropagatesLocalModelCacheMetadata(t *testing
 	g.Expect(d.Spec.Template.Annotations).To(HaveKeyWithValue(constants.LocalModelCachePolicyInternalAnnotationKey, constants.LocalModelCachePolicyCacheRequired))
 	g.Expect(d.Spec.Template.Annotations).To(HaveKeyWithValue(constants.LocalModelCacheWaitIntentInternalAnnotationKey, constants.LocalModelCacheWaitIntentValue))
 	g.Expect(d.Spec.Template.Annotations).To(HaveKeyWithValue(constants.LocalModelPVCNameAnnotationKey, "bound-cache-gpu1"))
+	// Tokenizer pods never mount adapters (LLMISVCSchedulerAttachesLoRA is
+	// false), so the LoRA binding must not reach their template: the pod gate
+	// would otherwise hold a replacement tokenizer pod on an adapter claim it
+	// does not mount.
+	g.Expect(d.Spec.Template.Annotations).NotTo(HaveKey(constants.LocalModelLoRAAnnotationKey))
 	g.Expect(d.Spec.Template.Annotations).NotTo(HaveKey("unapproved-annotation"),
 		"only local-model-cache annotations may reach the tokenizer pod template")
 }
@@ -154,6 +160,8 @@ func TestExpectedSchedulerDeploymentLocalModelCacheMetadata(t *testing.T) {
 	g.Expect(d.Spec.Template.Labels).NotTo(HaveKey("unapproved-label"))
 	g.Expect(d.Spec.Template.Annotations).To(HaveKeyWithValue(constants.LocalModelCachePolicyInternalAnnotationKey, constants.LocalModelCachePolicyCacheRequired))
 	g.Expect(d.Spec.Template.Annotations).To(HaveKeyWithValue(constants.LocalModelCacheWaitIntentInternalAnnotationKey, constants.LocalModelCacheWaitIntentValue))
+	g.Expect(d.Spec.Template.Annotations).NotTo(HaveKey(constants.LocalModelLoRAAnnotationKey),
+		"the scheduler tokenizer sidecar never mounts adapters, so the LoRA binding must not gate its pods")
 	g.Expect(d.Spec.Template.Annotations).NotTo(HaveKey("unapproved-annotation"))
 
 	// No tokenizer sidecar: the scheduler does not mount the base-model cache,
