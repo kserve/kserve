@@ -432,13 +432,21 @@ class HuggingfaceGenerativeModel(OpenAIChatAdapterModel):  # pylint:disable=c-ex
             "pad_token_id": self._tokenizer.pad_token_id,
         }
         # OpenAI clients send temperature == 0 to request deterministic (greedy)
-        # decoding. transformers >= 5 raises ValueError when a TemperatureLogitsWarper
-        # is constructed with a non-positive temperature, which crashes the background
-        # generation thread and wedges the server. Only forward a strictly-positive
-        # temperature; temperature <= 0 falls back to the default greedy decoding
-        # (do_sample defaults to False), preserving the previous deterministic output.
-        if request.temperature is not None and request.temperature > 0.0:
-            kwargs["temperature"] = request.temperature
+        # decoding and a positive temperature to sample. Set do_sample to match:
+        # generate() takes do_sample from the model's generation_config when the
+        # request leaves it unset, and that default differs per model. Many chat
+        # models (Llama, Qwen, ...) ship do_sample=True and would sample at
+        # temperature 0; others (GPT-2, OPT, ...) ship False and would ignore a
+        # positive temperature. transformers >= 5 raises ValueError when a
+        # TemperatureLogitsWarper is built with a non-positive temperature, which
+        # crashes the background generation thread, so only a strictly positive
+        # temperature is forwarded.
+        if request.temperature is not None:
+            if request.temperature > 0.0:
+                kwargs["do_sample"] = True
+                kwargs["temperature"] = request.temperature
+            else:
+                kwargs["do_sample"] = False
         if request.presence_penalty and request.presence_penalty > 0:
             kwargs["repetition_penalty"] = request.presence_penalty
         if request.logit_bias is not None:
