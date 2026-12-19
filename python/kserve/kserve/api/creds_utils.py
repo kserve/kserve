@@ -92,7 +92,7 @@ def set_s3_credentials(
     if not s3_secret_access_key_name:
         s3_secret_access_key_name = constants.S3_SECRET_ACCESS_KEY_DEFAULT_NAME
 
-    data = {
+    string_data = {
         s3_access_key_id_name: s3_access_key_id,
         s3_secret_access_key_name: s3_secret_access_key,
     }
@@ -112,7 +112,7 @@ def set_s3_credentials(
             s3_annotations.update({value: arg})
 
     secret_name = create_secret(
-        namespace=namespace, annotations=s3_annotations, data=data
+        namespace=namespace, annotations=s3_annotations, string_data=string_data
     )
 
     set_service_account(
