@@ -54,9 +54,8 @@ spec:
           {{- toYaml . | nindent 10 }}
           {{- end }}
         resources:
-          {{- with .Values.kserve.controller.rbacProxy.resources }}
           {{- /* Emit explicit nulls for removed cpu/memory fields so the patch merge deletes them from the base manifest instead of retaining the base values. */}}
-          {{- $resources := deepCopy . }}
+          {{- $resources := deepCopy (.Values.kserve.controller.rbacProxy.resources | default dict) }}
           {{- range $section := list "limits" "requests" }}
           {{- $sectionValues := get $resources $section | default dict }}
           {{- range $field := list "cpu" "memory" }}
@@ -67,7 +66,6 @@ spec:
           {{- $_ := set $resources $section $sectionValues }}
           {{- end }}
           {{- toYaml $resources | nindent 10 }}
-          {{- end }}
       - name: manager
         image: "{{ .Values.kserve.controller.image }}:{{ .Values.kserve.controller.tag | default .Values.kserve.version }}"
         imagePullPolicy: {{ .Values.kserve.controller.imagePullPolicy }}
@@ -83,7 +81,7 @@ spec:
         {{- end }}
         resources:
           {{- /* Emit explicit nulls for removed cpu/memory fields so the patch merge deletes them from the base manifest instead of retaining the base values. */}}
-          {{- $resources := deepCopy .Values.kserve.controller.resources }}
+          {{- $resources := deepCopy (.Values.kserve.controller.resources | default dict) }}
           {{- range $section := list "limits" "requests" }}
           {{- $sectionValues := get $resources $section | default dict }}
           {{- range $field := list "cpu" "memory" }}

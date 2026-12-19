@@ -27,6 +27,11 @@ For each manager the tests assert that:
    `deepMerge` helper in `charts/_common/_utils.tpl` deletes null patch
    values from the base manifest, so the base value does not leak back in.
 
+3. Setting `resources` itself to `null` renders successfully and removes
+   every cpu/memory limit and request. Helm coalescing deletes the whole
+   map from the defaults, so the overlay patches start from an empty dict
+   (`default dict`) instead of copying a nil map.
+
 When a new manager container exposes resource settings, add it to the
 `controllerManagers` table in the test with its chart, workload, values
 path, and default resources. Do not edit the synced helper copies under

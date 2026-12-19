@@ -110,6 +110,23 @@ func TestHelmControllerResourcesCPULimitNull(t *testing.T) {
 	}
 }
 
+func TestHelmControllerResourcesNull(t *testing.T) {
+	helm, root := requireHelm(t)
+	for _, tc := range controllerManagers {
+		t.Run(tc.name, func(t *testing.T) {
+			manifest := renderChartWithValues(t, helm, root, "charts/"+tc.chart, nullResourcesValues(tc.valuesPath))
+			got := managerResources(t, manifest, tc)
+			for _, section := range []string{"limits", "requests"} {
+				values, found, err := unstructured.NestedMap(got, section)
+				require.NoError(t, err)
+				if found {
+					require.Empty(t, values, "resources: null must remove all %s, got %v", section, got)
+				}
+			}
+		})
+	}
+}
+
 func cloneResources(in map[string]interface{}) map[string]interface{} {
 	out := make(map[string]interface{}, len(in))
 	for k, v := range in {
@@ -139,6 +156,21 @@ func nullCPULimitValues(valuesPath []string) string {
 	}
 	b.WriteString(strings.Repeat("  ", len(path)))
 	b.WriteString("cpu: null\n")
+	return b.String()
+}
+
+// nullResourcesValues renders a values file that sets
+// <valuesPath>.resources to null, the way a user removes the whole
+// resources map. Helm coalescing deletes the map from the defaults, so
+// the overlay patches must not copy a nil map.
+func nullResourcesValues(valuesPath []string) string {
+	var b strings.Builder
+	for i, key := range valuesPath {
+		b.WriteString(strings.Repeat("  ", i))
+		b.WriteString(key + ":\n")
+	}
+	b.WriteString(strings.Repeat("  ", len(valuesPath)))
+	b.WriteString("resources: null\n")
 	return b.String()
 }
 

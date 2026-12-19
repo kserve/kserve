@@ -16,7 +16,7 @@ spec:
         imagePullPolicy: {{ .Values.kserve.localmodel.controller.imagePullPolicy }}
         resources:
           {{- /* Emit explicit nulls for removed cpu/memory fields so the patch merge deletes them from the base manifest instead of retaining the base values. */}}
-          {{- $resources := deepCopy .Values.kserve.localmodel.controller.resources }}
+          {{- $resources := deepCopy (.Values.kserve.localmodel.controller.resources | default dict) }}
           {{- range $section := list "limits" "requests" }}
           {{- $sectionValues := get $resources $section | default dict }}
           {{- range $field := list "cpu" "memory" }}
