@@ -828,11 +828,11 @@ class InferRequest:
                     infer_input.datatype, None
                 )
                 if data_key is not None:
-                    infer_input._data = [
+                    # str to byte conversion for grpc proto
+                    infer_input_dict["contents"][data_key] = [
                         bytes(val, "utf-8") if isinstance(val, str) else val
                         for val in _flatten_tensor_data(infer_input.data)
-                    ]  # str to byte conversion for grpc proto
-                    infer_input_dict["contents"][data_key] = infer_input.data
+                    ]
                 else:
                     raise InvalidInput("invalid input datatype")
             infer_inputs.append(infer_input_dict)
@@ -1458,11 +1458,11 @@ class InferResponse:
                     infer_output.datatype, None
                 )
                 if data_key is not None:
-                    infer_output._data = [
+                    # str to byte conversion for grpc proto
+                    infer_output_dict["contents"][data_key] = [
                         bytes(val, "utf-8") if isinstance(val, str) else val
                         for val in _flatten_tensor_data(infer_output.data)
-                    ]  # str to byte conversion for grpc proto
-                    infer_output_dict["contents"][data_key] = infer_output.data
+                    ]
                 else:
                     raise InvalidInput("to_grpc: invalid output datatype")
             infer_outputs.append(infer_output_dict)

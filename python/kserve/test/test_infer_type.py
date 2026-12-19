@@ -652,6 +652,21 @@ class TestInferRequest:
             np.array([[1.0, 2.0], [3.0, 4.0]], dtype=np.float32),
         )
 
+    @pytest.mark.parametrize("data", [["cat", "dog"], [["cat"], ["dog"]]])
+    def test_to_grpc_leaves_request_data_unchanged(self, data):
+        infer_req = InferRequest(
+            model_name="TestModel",
+            request_id="123",
+            infer_inputs=[
+                InferInput(name="input-0", shape=[2, 1], datatype="BYTES", data=data)
+            ],
+        )
+        rest_before = orjson.dumps(infer_req.to_rest()[0])
+
+        infer_req.to_grpc()
+
+        assert orjson.dumps(infer_req.to_rest()[0]) == rest_before
+
 
 class TestInferResponse:
     def test_to_grpc(self):
@@ -719,6 +734,20 @@ class TestInferResponse:
         res = infer_res.to_grpc()
 
         assert list(res.outputs[0].contents.int_contents) == [1, 2, 3, 4]
+
+    @pytest.mark.parametrize("data", [["cat", "dog"], [["cat"], ["dog"]]])
+    def test_to_grpc_leaves_response_data_unchanged(self, data):
+        infer_res = InferResponse(
+            model_name="TestModel",
+            response_id="123",
+            infer_outputs=[
+                InferOutput(name="output-0", shape=[2, 1], datatype="BYTES", data=data)
+            ],
+        )
+
+        infer_res.to_grpc()
+
+        assert infer_res.outputs[0].data == data
 
     def test_from_grpc(self):
         infer_res = ModelInferResponse(
