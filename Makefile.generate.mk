@@ -95,7 +95,8 @@ manifests: controller-gen kustomize yq ## After API type or RBAC marker changes:
 	# we can override only specific values (both versions).
 	# All edits to a file run as one sequential yq pipeline: each yq invocation re-parses the
 	# multi-megabyte CRD.
-	@set -e; strip='.'; required='.'; \
+	# Drop spec.suspend from the LLMInferenceServiceConfig schema: it is only valid on LLMInferenceService.
+	@set -e; strip='.'; required='.'; configonly='.'; \
 	for ver in 0 1; do \
 		base=".spec.versions[$$ver].schema.openAPIV3Schema.properties.spec.properties"; \
 		for path in \
@@ -118,8 +119,9 @@ manifests: controller-gen kustomize yq ## After API type or RBAC marker changes:
 		for path in worker template prefill.properties.template prefill.properties.worker router.properties.scheduler.properties.template; do \
 			required="$$required | del($$base.$$path.required)"; \
 		done; \
+		configonly="$$configonly | del($$base.suspend)"; \
 	done; \
-	$(YQ) "$$strip | $$required" -i config/crd/full/llmisvc/serving.kserve.io_llminferenceserviceconfigs.yaml; \
+	$(YQ) "$$strip | $$required | $$configonly" -i config/crd/full/llmisvc/serving.kserve.io_llminferenceserviceconfigs.yaml; \
 	$(YQ) "$$required" -i config/crd/full/llmisvc/serving.kserve.io_llminferenceservices.yaml
 
 	# InferenceService CRD edits, as one yq pipeline:

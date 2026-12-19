@@ -42614,6 +42614,8 @@ spec:
                         type: string
                     type: object
                 type: object
+              suspend:
+                type: boolean
               tracing:
                 properties:
                   exporter:
@@ -121963,6 +121965,8 @@ spec:
                   enabled:
                     type: boolean
                 type: object
+              suspend:
+                type: boolean
               template:
                 properties:
                   activeDeadlineSeconds:
@@ -148654,6 +148658,8 @@ spec:
                   enabled:
                     type: boolean
                 type: object
+              suspend:
+                type: boolean
               template:
                 properties:
                   activeDeadlineSeconds:
