@@ -66,12 +66,20 @@ Common patch files (`configmap-patch.yaml`, `storagecontainer-patch.yaml`) are c
 
 Template helpers (`_utils.tpl`, `_common.tpl`, `_resources.tpl`) are synced by separate Makefile targets (`sync-helm-common-helpers`, `sync-helm-common-resource-helpers`, `sync-helm-multi-resource-helpers`), which run as part of `make precommit`.
 
-### Step 4: Lint
+### Step 4: Lint and render tests
 
 ```bash
 make lint-helm-charts
+make test-helm-charts
 make verify-helm-helpers-consistency
 ```
+
+`make test-helm-charts` (`hack/setup/scripts/test-helm-render.sh`) renders `kserve-resources`, `kserve-llmisvc-resources` and `kserve-localmodel-resources` with `helm template` and checks every container whose resources come from values:
+
+- With default values, the rendered `resources` equal the container's `resources` in the chart's `values.yaml`.
+- With `--set <path>.resources.limits.cpu=null`, the render is the default render with only that CPU limit removed.
+
+The deep merge below keeps keys that only the base has, so these checks fail when a generated base file carries a controller's resources again. `config/overlays/charts-*` remove them from the base. When a chart gains a container whose resources come from values, remove its resources in the chart overlay and add the container to `CASES` in the script. CI runs the tests through `make check`.
 
 ## How Base + Patch Deep Merge Works
 
@@ -276,7 +284,7 @@ make generate-chart-manifests
 | KServe controller settings | `charts/_common/kserve-resources-specific.yaml` | `make generate-chart-manifests` |
 | LLMISVC controller settings | `charts/_common/kserve-llmisvc-resources-specific.yaml` | `make generate-chart-manifests` |
 | LocalModel controller settings | `charts/_common/kserve-localmodel-resources-specific.yaml` | `make generate-chart-manifests` |
-| Controller deployment patches | `charts/<chart>/files/<component>/*-patch.yaml` | `make lint-helm-charts` |
+| Controller deployment patches | `charts/<chart>/files/<component>/*-patch.yaml` | `make lint-helm-charts test-helm-charts` |
 
 ## File Layout Summary
 
