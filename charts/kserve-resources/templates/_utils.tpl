@@ -7,6 +7,7 @@ Features:
 - Merges dictionaries (maps) recursively
 - Arrays with named elements (e.g., containers, env, volumeMounts) are merged by name
 - Other arrays in $patch completely replace arrays in $base
+- A null value in $patch deletes the key from $base
 
 Example:
   Base:    {a: {b: 1, c: 2}, containers: [{name: foo, x: 1}]}
@@ -17,7 +18,10 @@ Example:
 {{- $base := index . 0 -}}
 {{- $patch := index . 1 -}}
 {{- range $key, $value := $patch -}}
-  {{- if hasKey $base $key -}}
+  {{- if kindIs "invalid" $value -}}
+    {{- /* A null patch value deletes the key from the base manifest. */ -}}
+    {{- $_ := unset $base $key -}}
+  {{- else if hasKey $base $key -}}
     {{- $baseValue := get $base $key -}}
     {{- if and (kindIs "map" $value) (kindIs "map" $baseValue) -}}
       {{- /* Recursively merge nested maps */ -}}
