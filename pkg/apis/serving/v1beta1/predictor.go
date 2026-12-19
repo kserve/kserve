@@ -148,6 +148,12 @@ type ModelStorageSpec struct {
 	// The path to the model schema file in the storage.
 	// +optional
 	SchemaPath *string `json:"schemaPath,omitempty"`
+	// Version reserves a provider-specific model artifact identifier.
+	// Explicit versions are rejected until version-aware downloads are supported (#6838).
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:XValidation:rule="false",message="storage.version is reserved until version-aware downloads are supported"
+	Version *string `json:"version,omitempty"`
 }
 
 // ConfidentialSpec enables confidential model serving with encrypted model artifacts.
