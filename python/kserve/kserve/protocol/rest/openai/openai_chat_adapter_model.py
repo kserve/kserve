@@ -67,12 +67,18 @@ class OpenAIChatAdapterModel(OpenAIGenerativeModel):
     def chat_completion_params_to_completion_params(
         cls, request: ChatCompletionRequest, prompt: str
     ) -> CompletionRequest:
-        return CompletionRequest(
+        # max_completion_tokens replaces the deprecated max_tokens in chat requests.
+        max_tokens = (
+            request.max_completion_tokens
+            if request.max_completion_tokens is not None
+            else request.max_tokens
+        )
+        completion_request = CompletionRequest(
             prompt=prompt,
             model=request.model,
             frequency_penalty=request.frequency_penalty,
             logit_bias=request.logit_bias,
-            max_tokens=request.max_tokens,
+            max_tokens=max_tokens,
             n=request.n,
             presence_penalty=request.presence_penalty,
             seed=request.seed,
@@ -84,6 +90,12 @@ class OpenAIChatAdapterModel(OpenAIGenerativeModel):
             logprobs=request.top_logprobs,
             request_id=request.request_id,
         )
+        # CompletionRequest replaces a missing max_tokens with the legacy
+        # completions default of 16. Chat completions have no such default: an
+        # unset limit means "generate until a stop condition or the context
+        # length", so keep it unset.
+        completion_request.max_tokens = max_tokens
+        return completion_request
 
     @classmethod
     def to_choice_logprobs(cls, logprobs: CompletionLogProbs) -> ChatCompletionLogProbs:
