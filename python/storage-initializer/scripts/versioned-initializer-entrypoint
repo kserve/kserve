@@ -1,0 +1,15 @@
+#!/bin/sh
+# The distinct command prevents older initializer images from ignoring a pin.
+if [ "$#" -ne 3 ]; then
+    echo 'Expected one versioned storage source' >&2
+    exit 1
+fi
+case "$3" in
+    --kserve-storage-source-v1=*)
+        exec "$(dirname "$0")/initializer-entrypoint" "$@"
+        ;;
+    *)
+        echo 'Missing versioned storage source argument' >&2
+        exit 1
+        ;;
+esac

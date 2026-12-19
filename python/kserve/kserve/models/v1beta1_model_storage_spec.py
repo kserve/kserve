@@ -50,17 +50,19 @@ class V1beta1ModelStorageSpec(object):
         'key': 'str',
         'parameters': 'dict(str, str)',
         'path': 'str',
-        'schema_path': 'str'
+        'schema_path': 'str',
+        'version': 'str'
     }
 
     attribute_map = {
         'key': 'key',
         'parameters': 'parameters',
         'path': 'path',
-        'schema_path': 'schemaPath'
+        'schema_path': 'schemaPath',
+        'version': 'version'
     }
 
-    def __init__(self, key=None, parameters=None, path=None, schema_path=None, local_vars_configuration=None):  # noqa: E501
+    def __init__(self, key=None, parameters=None, path=None, schema_path=None, version=None, local_vars_configuration=None):  # noqa: E501
         """V1beta1ModelStorageSpec - a model defined in OpenAPI"""  # noqa: E501
         if local_vars_configuration is None:
             local_vars_configuration = Configuration()
@@ -70,6 +72,7 @@ class V1beta1ModelStorageSpec(object):
         self._parameters = None
         self._path = None
         self._schema_path = None
+        self._version = None
         self.discriminator = None
 
         if key is not None:
@@ -80,6 +83,8 @@ class V1beta1ModelStorageSpec(object):
             self.path = path
         if schema_path is not None:
             self.schema_path = schema_path
+        if version is not None:
+            self.version = version
 
     @property
     def key(self):
@@ -172,6 +177,29 @@ class V1beta1ModelStorageSpec(object):
         """
 
         self._schema_path = schema_path
+
+    @property
+    def version(self):
+        """Gets the version of this V1beta1ModelStorageSpec.  # noqa: E501
+
+        Version is a proposed provider-specific model artifact identifier. This prototype rejects the field until a version-aware downloader is wired.  # noqa: E501
+
+        :return: The version of this V1beta1ModelStorageSpec.  # noqa: E501
+        :rtype: str
+        """
+        return self._version
+
+    @version.setter
+    def version(self, version):
+        """Sets the version of this V1beta1ModelStorageSpec.
+
+        Version is a proposed provider-specific model artifact identifier. This prototype rejects the field until a version-aware downloader is wired.  # noqa: E501
+
+        :param version: The version of this V1beta1ModelStorageSpec.  # noqa: E501
+        :type: str
+        """
+
+        self._version = version
 
     def to_dict(self):
         """Returns the model properties as a dict"""

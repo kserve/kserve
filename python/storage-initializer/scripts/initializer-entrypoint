@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import json
 import os
 import sys
 
@@ -7,23 +8,53 @@ from kserve_storage.logging import configure_logging, logger
 
 configure_logging()
 
-if len(sys.argv) < 3 or len(sys.argv) % 2 != 1:
-    print("Usage: initializer-entrypoint src_uri_0 dest_path_0 ... src_uri_n dest_path_n")
+versioned_source_prefix = "--kserve-storage-source-v1="
+args = sys.argv[1:]
+version = None
+if len(args) == 3 and args[2].startswith(versioned_source_prefix):
+    try:
+        source = json.loads(args.pop()[len(versioned_source_prefix) :])
+        if (
+            not isinstance(source, dict)
+            or source.get("uri") != args[0]
+            or not isinstance(source.get("version"), str)
+            or not source["version"]
+        ):
+            raise ValueError(
+                "versioned source must match the requested URI and have a version"
+            )
+        version = source["version"]
+    except ValueError as e:
+        logger.error("Invalid versioned storage source: %s", e)
+        sys.exit(1)
+elif (
+    len(args) < 2
+    or len(args) % 2
+    or any(arg.startswith(versioned_source_prefix) for arg in args)
+):
+    print(
+        "Usage: initializer-entrypoint src_uri_0 dest_path_0 ... src_uri_n dest_path_n"
+    )
     sys.exit(1)
 
-src_uris = sys.argv[1::2]
-dest_paths = sys.argv[2::2]
+src_uris = args[::2]
+dest_paths = args[1::2]
 
-logger.info("Initializing, args: (src_uri, dest_path): %s", list(zip(src_uris, dest_paths)))
-
-# Create all destination dirs before downloads (HF snapshot_download and legacy
-# os.mkdir in Storage.download expect parents to exist).
-for dest in dest_paths:
-    if dest:
-        os.makedirs(dest, exist_ok=True)
+if version is None:
+    logger.info(
+        "Initializing, args: (src_uri, dest_path): %s",
+        list(zip(src_uris, dest_paths, strict=True)),
+    )
+    # Preserve directory preparation for legacy URI and destination pairs.
+    for dest in dest_paths:
+        if dest:
+            os.makedirs(dest, exist_ok=True)
 
 try:
-    Storage.download_files(src_uris, dest_paths)
+    if version is None:
+        Storage.download_files(src_uris, dest_paths)
+    else:
+        Storage.download(src_uris[0], dest_paths[0], version=version)
 except RuntimeError as e:
     logger.error("Storage initialization failed: %s", e)
     sys.exit(1)
@@ -37,7 +68,9 @@ if os.environ.get("CONFIDENTIAL_ENABLED", "").lower() == "true":
 
     resource_id = os.environ.get("CONFIDENTIAL_RESOURCE_ID", "")
     if not resource_id:
-        logger.error("CONFIDENTIAL_RESOURCE_ID must be set when confidential mode is enabled")
+        logger.error(
+            "CONFIDENTIAL_RESOURCE_ID must be set when confidential mode is enabled"
+        )
         sys.exit(1)
     logger.info("Confidential mode enabled, resource_id=%s", resource_id)
 
@@ -58,7 +91,9 @@ if os.environ.get("CONFIDENTIAL_ENABLED", "").lower() == "true":
             decrypted = decryptor.decrypt_directory(dest_path, resource_id=resource_id)
             total_decrypted += len(decrypted)
 
-        logger.info("Confidential decryption complete: %d files decrypted", total_decrypted)
+        logger.info(
+            "Confidential decryption complete: %d files decrypted", total_decrypted
+        )
     except Exception as e:
         logger.error("Confidential decryption failed: %s", e)
         sys.exit(1)

@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -260,4 +261,46 @@ func TestAdjustStableMinReplicasForCanaries(t *testing.T) {
 			assert.Equal(t, tt.expectedStable, *componentExt.MinReplicas)
 		})
 	}
+}
+
+func TestPredictorVersionedStorageAnnotations(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
+	p := &Predictor{client: fake.NewClientBuilder().WithScheme(scheme).Build()}
+	const uri = "gs://models/iris/model.joblib"
+	const version = "9007199254740993"
+	isvc := &v1beta1.InferenceService{}
+	isvc.Spec.Predictor.Model = &v1beta1.ModelSpec{
+		PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
+			StorageURI: ptr.To(uri),
+			Storage:    &v1beta1.ModelStorageSpec{Version: ptr.To(version)},
+		},
+	}
+
+	key := constants.StorageInitializerVersionedSourceAnnotationKey
+	annotations := map[string]string{key: "untrusted annotation"}
+	require.NoError(t, p.addPredictorStorageAnnotations(t.Context(), isvc, isvc.Spec.Predictor.GetImplementation(), annotations, false))
+	assert.Equal(t, map[string]string{
+		constants.StorageInitializerSourceUriInternalAnnotationKey: uri,
+		key: `{"uri":"gs://models/iris/model.joblib","version":"9007199254740993"}`,
+	}, annotations)
+
+	for name, annotations := range map[string]map[string]string{
+		"agent":           {constants.AgentShouldInjectAnnotationKey: "true"},
+		"credential mode": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if name == "credential mode" {
+				isvc.Spec.Predictor.Model.Storage.StorageKey = ptr.To("credentials")
+				t.Cleanup(func() { isvc.Spec.Predictor.Model.Storage.StorageKey = nil })
+			}
+			require.Error(t, p.addPredictorStorageAnnotations(t.Context(), isvc, isvc.Spec.Predictor.GetImplementation(), annotations, false))
+			assert.NotContains(t, annotations, key)
+		})
+	}
+
+	isvc.Spec.Predictor.Model.Storage = nil
+	annotations = map[string]string{key: "untrusted annotation"}
+	require.NoError(t, p.addPredictorStorageAnnotations(t.Context(), isvc, isvc.Spec.Predictor.GetImplementation(), annotations, false))
+	assert.Equal(t, map[string]string{constants.StorageInitializerSourceUriInternalAnnotationKey: uri}, annotations)
 }

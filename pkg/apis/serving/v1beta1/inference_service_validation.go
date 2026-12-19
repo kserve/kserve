@@ -95,6 +95,10 @@ func (v *InferenceServiceValidator) ValidateDelete(ctx context.Context, isvc *In
 }
 
 func validateInferenceService(isvc *InferenceService) (admission.Warnings, error) {
+	if err := isvc.ValidateModelStorageVersion(); err != nil {
+		return nil, err
+	}
+
 	annotations := isvc.Annotations
 
 	if err := validateInferenceServiceName(isvc); err != nil {

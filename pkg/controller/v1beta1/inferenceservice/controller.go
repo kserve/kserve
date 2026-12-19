@@ -131,6 +131,14 @@ func (r *InferenceServiceReconciler) Reconcile(ctx context.Context, req ctrl.Req
 		return reconcile.Result{}, err
 	}
 
+	// Reject a stored selector before building any model workload. Deleting an
+	// existing object must still run its cleanup.
+	if isvc.DeletionTimestamp.IsZero() {
+		if err := isvc.ValidateModelStorageVersion(); err != nil {
+			return ctrl.Result{}, reconcile.TerminalError(err)
+		}
+	}
+
 	isvcConfigMap, err := v1beta1.GetInferenceServiceConfigMap(ctx, r.Clientset)
 	if err != nil {
 		r.Log.Error(err, "unable to get configmap", "name", constants.InferenceServiceConfigMapName, "namespace", constants.KServeNamespace)

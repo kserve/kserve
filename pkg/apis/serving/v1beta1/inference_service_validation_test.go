@@ -17,6 +17,7 @@ limitations under the License.
 package v1beta1
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -3322,5 +3323,91 @@ func TestValidateInferenceServiceTracing(t *testing.T) {
 			g.Expect(err).To(gomega.HaveOccurred())
 			g.Expect(err.Error()).To(gomega.ContainSubstring(tt.errorField))
 		})
+	}
+}
+
+func TestModelStorageVersionPrototype(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		version *string
+		uri     *string
+		want    string
+	}{
+		{name: "omitted"},
+		{name: "empty", version: ptr.To(""), want: "non-empty"},
+		{name: "whitespace", version: ptr.To("  "), want: "non-empty"},
+		{name: "no direct URI", version: ptr.To("1"), want: "requires a direct storageUri"},
+		{name: "GCS overflow", version: ptr.To("9223372036854775808"), uri: ptr.To("gs://models/iris/model.joblib"), want: "positive decimal int64"},
+		{name: "GCS zero", version: ptr.To("0"), uri: ptr.To("gs://models/iris/model.joblib"), want: "positive decimal int64"},
+		{name: "GCS signed", version: ptr.To("+1"), uri: ptr.To("gs://models/iris/model.joblib"), want: "positive decimal int64"},
+		{name: "GCS exact high generation is gated", version: ptr.To("9007199254740993"), uri: ptr.To("gs://models/iris/model.joblib"), want: "version-aware downloader"},
+		{name: "S3 inline conflict", version: ptr.To("v1"), uri: ptr.To("s3://models/iris/model.joblib?versionId=v1"), want: "URI already specifies a version"},
+		{name: "Azure inline conflict", version: ptr.To("v1"), uri: ptr.To("https://acct.blob.core.windows.net/models/iris/model.joblib?VersionId=v1&sig=example"), want: "URI already specifies a version"},
+		{name: "Hub inline conflict", version: ptr.To("v1"), uri: ptr.To("hf://owner/model:main"), want: "URI already specifies a version"},
+		{name: "PVC is gated", version: ptr.To("v1"), uri: ptr.To("pvc://models/iris/model.joblib"), want: "version-aware downloader"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			isvc := &InferenceService{Spec: InferenceServiceSpec{Predictor: PredictorSpec{Model: &ModelSpec{
+				PredictorExtensionSpec: PredictorExtensionSpec{
+					StorageURI: tt.uri,
+					Storage:    &ModelStorageSpec{Version: tt.version},
+				},
+			}}}}
+			err := isvc.ValidateModelStorageVersion()
+			if tt.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("got %v, want an error containing %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestModelStorageVersionAdmissionRejectsNonStablePredictor(t *testing.T) {
+	extension := PredictorExtensionSpec{
+		StorageURI: ptr.To("s3://models/iris/model.joblib"),
+		Storage:    &ModelStorageSpec{Version: ptr.To("opaque")},
+	}
+	for _, tt := range []struct {
+		name string
+		spec InferenceServiceSpec
+	}{
+		{name: "legacy predictor", spec: InferenceServiceSpec{
+			Predictor: PredictorSpec{SKLearn: &SKLearnSpec{PredictorExtensionSpec: extension}},
+		}},
+		{name: "canary", spec: InferenceServiceSpec{
+			Canary: []CanarySpec{{Predictor: PredictorSpec{Model: &ModelSpec{PredictorExtensionSpec: extension}}}},
+		}},
+		{name: "explainer", spec: InferenceServiceSpec{
+			Explainer: &ExplainerSpec{ART: &ARTExplainerSpec{ExplainerExtensionSpec: ExplainerExtensionSpec{
+				StorageURI: *extension.StorageURI, Storage: extension.Storage,
+			}}},
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			isvc := &InferenceService{Spec: tt.spec}
+			if _, err := (&InferenceServiceValidator{}).ValidateCreate(t.Context(), isvc); err == nil || !strings.Contains(err.Error(), "version-aware downloader") {
+				t.Fatalf("got %v, want storage version rejected by admission", err)
+			}
+		})
+	}
+}
+
+func TestModelStorageVersionRoundTrip(t *testing.T) {
+	const generation = "9007199254740993"
+	const manifest = `{"storageUri":"gs://models/iris/model.joblib","storage":{"version":"` + generation + `"}}`
+	var model ModelSpec
+	if err := json.Unmarshal([]byte(manifest), &model); err != nil {
+		t.Fatal(err)
+	}
+	copy := model.DeepCopy()
+	if model.Storage == nil || copy.Storage == nil || copy.Storage.Version == nil || *copy.Storage.Version != generation {
+		t.Fatalf("deep copy lost the generation: %#v", copy.Storage)
+	}
+	*copy.Storage.Version = "1"
+	if *model.Storage.Version != generation {
+		t.Fatal("deep copy shares version pointer")
 	}
 }
