@@ -18,6 +18,7 @@ package testing
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -42,9 +43,9 @@ type controllerManager struct {
 	defaults   map[string]interface{}
 }
 
-func resourceDefaults(limitCPU, limitMemory, requestCPU, requestMemory string) map[string]interface{} {
+func resourceDefaults(limitCPU, requestCPU, requestMemory string) map[string]interface{} {
 	return map[string]interface{}{
-		"limits":   map[string]interface{}{"cpu": limitCPU, "memory": limitMemory},
+		"limits":   map[string]interface{}{"cpu": limitCPU, "memory": "300Mi"},
 		"requests": map[string]interface{}{"cpu": requestCPU, "memory": requestMemory},
 	}
 }
@@ -54,31 +55,31 @@ var controllerManagers = []controllerManager{
 		name: "kserve controller", chart: "kserve-resources", kind: "Deployment",
 		workload:   "kserve-controller-manager",
 		valuesPath: []string{"kserve", "controller"},
-		defaults:   resourceDefaults("100m", "300Mi", "100m", "300Mi"),
+		defaults:   resourceDefaults("100m", "100m", "300Mi"),
 	},
 	{
 		name: "llmisvc controller", chart: "kserve-llmisvc-resources", kind: "Deployment",
 		workload:   "llmisvc-controller-manager",
 		valuesPath: []string{"kserve", "llmisvc", "controller"},
-		defaults:   resourceDefaults("500m", "300Mi", "100m", "300Mi"),
+		defaults:   resourceDefaults("500m", "100m", "300Mi"),
 	},
 	{
 		name: "localmodel controller", chart: "kserve-localmodel-resources", kind: "Deployment",
 		workload:   "kserve-localmodel-controller-manager",
 		valuesPath: []string{"kserve", "localmodel", "controller"},
-		defaults:   resourceDefaults("100m", "300Mi", "100m", "200Mi"),
+		defaults:   resourceDefaults("100m", "100m", "200Mi"),
 	},
 	{
 		name: "localmodelnode agent", chart: "kserve-localmodel-resources", kind: "DaemonSet",
 		workload:   "kserve-localmodelnode-agent",
 		valuesPath: []string{"kserve", "localmodelnode", "controller"},
-		defaults:   resourceDefaults("100m", "300Mi", "100m", "200Mi"),
+		defaults:   resourceDefaults("100m", "100m", "200Mi"),
 	},
 	{
 		name: "kernelcachenode agent", chart: "kserve-localmodel-resources", kind: "DaemonSet",
 		workload:   "kserve-kernelcachenode-agent",
 		valuesPath: []string{"kserve", "kernelcachenode", "controller"},
-		defaults:   resourceDefaults("100m", "300Mi", "10m", "128Mi"),
+		defaults:   resourceDefaults("100m", "10m", "128Mi"),
 	},
 }
 
@@ -187,7 +188,7 @@ func renderChartWithValues(t *testing.T, helm, root, chart, values string) []byt
 	t.Helper()
 	valuesFile := filepath.Join(t.TempDir(), "values.yaml")
 	require.NoError(t, os.WriteFile(valuesFile, []byte(values), 0o600))
-	cmd := exec.Command(helm, "template", "test", filepath.Join(root, chart), "-f", valuesFile)
+	cmd := exec.Command(helm, "template", "test", filepath.Join(root, chart), "-f", valuesFile) // #nosec G204 -- helm from PATH, fixed chart paths and test-generated values file
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -201,7 +202,7 @@ func managerResources(t *testing.T, manifest []byte, tc controllerManager) map[s
 	for {
 		obj := &unstructured.Unstructured{}
 		err := decoder.Decode(obj)
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		require.NoError(t, err)
