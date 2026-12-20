@@ -248,7 +248,6 @@ kserve:
       ingressGateway:
         enableGatewayApi: false
         kserveGateway: kserve/kserve-ingress-gateway
-        createGateway: false
         gateway: knative-serving/knative-ingress-gateway
         className: istio
 commonLabels: {}
