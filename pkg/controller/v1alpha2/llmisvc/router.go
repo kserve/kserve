@@ -505,7 +505,13 @@ func (r *LLMISVCReconciler) updateRoutingStatus(ctx context.Context, llmSvc *v1a
 			return nil, fmt.Errorf("failed to resolve referenced gateways: %w", err)
 		}
 
-		if len(specGateways) > 0 {
+		// The pass can still fail before EvaluateInferencePoolConditions refreshes the scheduler.
+		// Until then the last observed one stays, as long as the spec has one.
+		if llmSvc.Status.Router != nil && (llmSvc.Spec.Router == nil || llmSvc.Spec.Router.Scheduler == nil) {
+			llmSvc.Status.Router.Scheduler = nil
+		}
+		switch {
+		case len(specGateways) > 0:
 			if llmSvc.Status.Router == nil {
 				llmSvc.Status.Router = &v1alpha2.RouterStatus{}
 			}
@@ -515,7 +521,9 @@ func (r *LLMISVCReconciler) updateRoutingStatus(ctx context.Context, llmSvc *v1a
 			// A routing group is defined on the route, so none can exist here. Clear it
 			// explicitly now that status.router survives this path.
 			llmSvc.Status.Router.Group = nil
-		} else {
+		case llmSvc.Status.Router != nil && llmSvc.Status.Router.Scheduler != nil:
+			llmSvc.Status.Router = &v1alpha2.RouterStatus{Scheduler: llmSvc.Status.Router.Scheduler}
+		default:
 			llmSvc.Status.Router = nil
 		}
 

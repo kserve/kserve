@@ -118,24 +118,28 @@ class InferenceGRPCClient:
         if ":" not in url:
             port = 443 if use_ssl else 80
             url = f"{url}:{port}"
-        # Default retry config
-        service_config_json = json.dumps(
-            {
-                "methodConfig": [
-                    {
-                        # Apply retry to all methods
-                        "name": [{}],
-                        "retryPolicy": {
-                            "maxAttempts": retries,
-                            "initialBackoff": "0.1s",
-                            "maxBackoff": "1s",
-                            "backoffMultiplier": 2,
-                            "retryableStatusCodes": ["UNAVAILABLE"],
-                        },
-                    }
-                ]
-            }
-        )
+        # Default retry config. gRPC rejects a retry policy with maxAttempts
+        # below 2, so it is built only when at least one retry is requested.
+        service_config_json = None
+        if retries is not None and retries > 0:
+            service_config_json = json.dumps(
+                {
+                    "methodConfig": [
+                        {
+                            # Apply retry to all methods
+                            "name": [{}],
+                            "retryPolicy": {
+                                # maxAttempts counts the first call too.
+                                "maxAttempts": retries + 1,
+                                "initialBackoff": "0.1s",
+                                "maxBackoff": "1s",
+                                "backoffMultiplier": 2,
+                                "retryableStatusCodes": ["UNAVAILABLE"],
+                            },
+                        }
+                    ]
+                }
+            )
         # Explicitly check "is not None" here to support passing an empty
         # list to specify setting no channel arguments.
         if channel_args is not None:
@@ -148,7 +152,7 @@ class InferenceGRPCClient:
                         break
                 if ("grpc.enable_retries", 1) not in channel_opt:
                     channel_opt.append(("grpc.enable_retries", 1))
-                if not is_exist and retries > 0:
+                if not is_exist and service_config_json is not None:
                     channel_opt.append(("grpc.service_config", service_config_json))
         else:
             # To specify custom channel_opt, see the channel_args parameter.
@@ -156,7 +160,7 @@ class InferenceGRPCClient:
                 ("grpc.max_send_message_length", -1),
                 ("grpc.max_receive_message_length", -1),
             ]
-            if retries > 0:
+            if service_config_json is not None:
                 channel_opt.append(("grpc.enable_retries", 1))
                 channel_opt.append(("grpc.service_config", service_config_json))
 

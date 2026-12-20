@@ -2847,15 +2847,36 @@ spec:
           fi
         fi
 
+
+        # The vLLM Rust frontend, forced on with VLLM_USE_RUST_FRONTEND (parsed by
+        # vLLM as bool(int(value)); any non-zero integer selects it), exits at startup
+        # when it receives an argument on its unsupported list instead of ignoring it.
+        # --enable-ssl-refresh (TLS certificate hot-reload) is not implemented by the
+        # Rust frontend, and --root-path is redundant for these pods: the router's
+        # catch-all rule rewrites the /<namespace>/<name> prefix away before requests
+        # reach the pod. Skip both whenever the Rust frontend is forced on;
+        # Python-frontend launches keep the full argument set.
+        ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
+        SSL_REFRESH_ARGS="--enable-ssl-refresh"
+        RUST_FRONTEND_ENV="$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-0}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+        # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
+        # octal and fails the launch, while vLLM's int() parse is decimal.
+        if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
+          SSL_REFRESH_ARGS=""
+          ROOT_PATH_ARGS=""
+          echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
+          echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend does not implement certificate hot-reload yet" >&2
+        fi
+
         eval "exec vllm serve ${KSERVE_MODEL_ARGS:-/mnt/models} \
           --served-model-name "{{ .Spec.Model.Name }}" "publishers/{{ .ObjectMeta.Namespace }}/models/{{ .Spec.Model.Name }}" \
           --port 8001 \
-          --root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }} \
+          ${ROOT_PATH_ARGS} \
           ${ACCESS_LOG_ARGS} \
           ${SHUTDOWN_TIMEOUT_ARGS} \
           ${KV_TRANSFER_ARGS} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Tensor }} --tensor-parallel-size {{ .Spec.Parallelism.Tensor }}{{- end }} \
-          {{ if .GlobalConfig.EnableTLS }}--enable-ssl-refresh{{- end }} \
+          {{ if .GlobalConfig.EnableTLS }}${SSL_REFRESH_ARGS}{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
           {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}${TLS_CIPHER_ARGS}{{- end }} \
@@ -3241,6 +3262,27 @@ spec:
           fi
         fi
 
+
+        # The vLLM Rust frontend, forced on with VLLM_USE_RUST_FRONTEND (parsed by
+        # vLLM as bool(int(value)); any non-zero integer selects it), exits at startup
+        # when it receives an argument on its unsupported list instead of ignoring it.
+        # --enable-ssl-refresh (TLS certificate hot-reload) is not implemented by the
+        # Rust frontend, and --root-path is redundant for these pods: the router's
+        # catch-all rule rewrites the /<namespace>/<name> prefix away before requests
+        # reach the pod. Skip both whenever the Rust frontend is forced on;
+        # Python-frontend launches keep the full argument set.
+        ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
+        SSL_REFRESH_ARGS="--enable-ssl-refresh"
+        RUST_FRONTEND_ENV="$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-0}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+        # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
+        # octal and fails the launch, while vLLM's int() parse is decimal.
+        if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
+          SSL_REFRESH_ARGS=""
+          ROOT_PATH_ARGS=""
+          echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
+          echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend does not implement certificate hot-reload yet" >&2
+        fi
+
         {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}TLS_CIPHER_ARGS=""
         if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.15.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.15.0" ]; then
           TLS_CIPHER_HELP="$(vllm serve --help=all 2>&1 || true)"
@@ -3255,7 +3297,7 @@ spec:
           ${KSERVE_MODEL_ARGS:-/mnt/models} \
           --served-model-name "{{ .Spec.Model.Name }}" "publishers/{{ .ObjectMeta.Namespace }}/models/{{ .Spec.Model.Name }}" \
           --port 8001 \
-          --root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }} \
+          ${ROOT_PATH_ARGS} \
           --api-server-count ${VLLM_API_SERVER_COUNT:-8} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Expert -}}--enable-expert-parallel{{- end }} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Tensor -}}--tensor-parallel-size {{ .Spec.Parallelism.Tensor }}{{- end }} \
@@ -3267,7 +3309,7 @@ spec:
           ${ACCESS_LOG_ARGS} \
           ${SHUTDOWN_TIMEOUT_ARGS} \
           ${KV_TRANSFER_ARGS} \
-          {{ if .GlobalConfig.EnableTLS }}--enable-ssl-refresh{{- end }} \
+          {{ if .GlobalConfig.EnableTLS }}${SSL_REFRESH_ARGS}{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
           {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}${TLS_CIPHER_ARGS}{{- end }} \
@@ -3628,6 +3670,27 @@ spec:
           fi
         fi
 
+
+        # The vLLM Rust frontend, forced on with VLLM_USE_RUST_FRONTEND (parsed by
+        # vLLM as bool(int(value)); any non-zero integer selects it), exits at startup
+        # when it receives an argument on its unsupported list instead of ignoring it.
+        # --enable-ssl-refresh (TLS certificate hot-reload) is not implemented by the
+        # Rust frontend, and --root-path is redundant for these pods: the router's
+        # catch-all rule rewrites the /<namespace>/<name> prefix away before requests
+        # reach the pod. Skip both whenever the Rust frontend is forced on;
+        # Python-frontend launches keep the full argument set.
+        ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
+        SSL_REFRESH_ARGS="--enable-ssl-refresh"
+        RUST_FRONTEND_ENV="$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-0}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+        # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
+        # octal and fails the launch, while vLLM's int() parse is decimal.
+        if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
+          SSL_REFRESH_ARGS=""
+          ROOT_PATH_ARGS=""
+          echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
+          echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend does not implement certificate hot-reload yet" >&2
+        fi
+
         {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}TLS_CIPHER_ARGS=""
         if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.15.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.15.0" ]; then
           TLS_CIPHER_HELP="$(vllm serve --help=all 2>&1 || true)"
@@ -3642,7 +3705,7 @@ spec:
           ${KSERVE_MODEL_ARGS:-/mnt/models} \
           --served-model-name "{{ .Spec.Model.Name }}" "publishers/{{ .ObjectMeta.Namespace }}/models/{{ .Spec.Model.Name }}" \
           --port 8001 \
-          --root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }} \
+          ${ROOT_PATH_ARGS} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Expert }}--enable-expert-parallel{{- end }} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Tensor }}--tensor-parallel-size {{ .Spec.Parallelism.Tensor }}{{- end }} \
           --data-parallel-size {{ or (and .Spec.Parallelism .Spec.Parallelism.Data) 1 }} \
@@ -3654,7 +3717,7 @@ spec:
           ${ACCESS_LOG_ARGS} \
           ${SHUTDOWN_TIMEOUT_ARGS} \
           ${KV_TRANSFER_ARGS} \
-          {{ if .GlobalConfig.EnableTLS }}--enable-ssl-refresh{{- end }} \
+          {{ if .GlobalConfig.EnableTLS }}${SSL_REFRESH_ARGS}{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
           {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}${TLS_CIPHER_ARGS}{{- end }} \
@@ -3960,11 +4023,32 @@ spec:
           fi
         fi
 
+
+        # The vLLM Rust frontend, forced on with VLLM_USE_RUST_FRONTEND (parsed by
+        # vLLM as bool(int(value)); any non-zero integer selects it), exits at startup
+        # when it receives an argument on its unsupported list instead of ignoring it.
+        # --enable-ssl-refresh (TLS certificate hot-reload) is not implemented by the
+        # Rust frontend, and --root-path is redundant for these pods: the router's
+        # catch-all rule rewrites the /<namespace>/<name> prefix away before requests
+        # reach the pod. Skip both whenever the Rust frontend is forced on;
+        # Python-frontend launches keep the full argument set.
+        ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
+        SSL_REFRESH_ARGS="--enable-ssl-refresh"
+        RUST_FRONTEND_ENV="$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-0}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+        # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
+        # octal and fails the launch, while vLLM's int() parse is decimal.
+        if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
+          SSL_REFRESH_ARGS=""
+          ROOT_PATH_ARGS=""
+          echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
+          echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend does not implement certificate hot-reload yet" >&2
+        fi
+
         eval "exec vllm serve \
           ${KSERVE_MODEL_ARGS:-/mnt/models} \
           --served-model-name "{{ .Spec.Model.Name }}" "publishers/{{ .ObjectMeta.Namespace }}/models/{{ .Spec.Model.Name }}" \
           --port 8200 \
-          --root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }} \
+          ${ROOT_PATH_ARGS} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Expert -}}--enable-expert-parallel{{- end }} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Tensor -}}--tensor-parallel-size {{ .Spec.Parallelism.Tensor }}{{- end }} \
           --data-parallel-size {{ or (and .Spec.Parallelism .Spec.Parallelism.Data) 1 }} \
@@ -3975,7 +4059,7 @@ spec:
           ${ACCESS_LOG_ARGS} \
           ${SHUTDOWN_TIMEOUT_ARGS} \
           ${KV_TRANSFER_ARGS} \
-          {{ if .GlobalConfig.EnableTLS }}--enable-ssl-refresh{{- end }} \
+          {{ if .GlobalConfig.EnableTLS }}${SSL_REFRESH_ARGS}{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
           ${VLLM_ADDITIONAL_ARGS} \
@@ -4412,11 +4496,32 @@ spec:
           fi
         fi
 
+
+        # The vLLM Rust frontend, forced on with VLLM_USE_RUST_FRONTEND (parsed by
+        # vLLM as bool(int(value)); any non-zero integer selects it), exits at startup
+        # when it receives an argument on its unsupported list instead of ignoring it.
+        # --enable-ssl-refresh (TLS certificate hot-reload) is not implemented by the
+        # Rust frontend, and --root-path is redundant for these pods: the router's
+        # catch-all rule rewrites the /<namespace>/<name> prefix away before requests
+        # reach the pod. Skip both whenever the Rust frontend is forced on;
+        # Python-frontend launches keep the full argument set.
+        ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
+        SSL_REFRESH_ARGS="--enable-ssl-refresh"
+        RUST_FRONTEND_ENV="$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-0}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+        # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
+        # octal and fails the launch, while vLLM's int() parse is decimal.
+        if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
+          SSL_REFRESH_ARGS=""
+          ROOT_PATH_ARGS=""
+          echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
+          echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend does not implement certificate hot-reload yet" >&2
+        fi
+
         eval "exec vllm serve \
           ${KSERVE_MODEL_ARGS:-/mnt/models} \
           --served-model-name "{{ .Spec.Model.Name }}" "publishers/{{ .ObjectMeta.Namespace }}/models/{{ .Spec.Model.Name }}" \
           --port 8200 \
-          --root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }} \
+          ${ROOT_PATH_ARGS} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Expert }}--enable-expert-parallel{{- end }} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Tensor }}--tensor-parallel-size {{ .Spec.Parallelism.Tensor }}{{- end }} \
           --data-parallel-size {{ or (and .Spec.Parallelism .Spec.Parallelism.Data) 1 }} \
@@ -4427,7 +4532,7 @@ spec:
           ${ACCESS_LOG_ARGS} \
           ${SHUTDOWN_TIMEOUT_ARGS} \
           ${KV_TRANSFER_ARGS} \
-          {{ if .GlobalConfig.EnableTLS }}--enable-ssl-refresh{{- end }} \
+          {{ if .GlobalConfig.EnableTLS }}${SSL_REFRESH_ARGS}{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
           ${VLLM_ADDITIONAL_ARGS} \
@@ -4897,15 +5002,36 @@ spec:
             fi
           fi
 
+
+          # The vLLM Rust frontend, forced on with VLLM_USE_RUST_FRONTEND (parsed by
+          # vLLM as bool(int(value)); any non-zero integer selects it), exits at startup
+          # when it receives an argument on its unsupported list instead of ignoring it.
+          # --enable-ssl-refresh (TLS certificate hot-reload) is not implemented by the
+          # Rust frontend, and --root-path is redundant for these pods: the router's
+          # catch-all rule rewrites the /<namespace>/<name> prefix away before requests
+          # reach the pod. Skip both whenever the Rust frontend is forced on;
+          # Python-frontend launches keep the full argument set.
+          ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
+          SSL_REFRESH_ARGS="--enable-ssl-refresh"
+          RUST_FRONTEND_ENV="$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-0}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+          # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
+          # octal and fails the launch, while vLLM's int() parse is decimal.
+          if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
+            SSL_REFRESH_ARGS=""
+            ROOT_PATH_ARGS=""
+            echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
+            echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend does not implement certificate hot-reload yet" >&2
+          fi
+
           eval "exec vllm serve ${KSERVE_MODEL_ARGS:-/mnt/models} \
             --served-model-name "{{ .Spec.Model.Name }}" \
             --port 8000 \
-            --root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }} \
+            ${ROOT_PATH_ARGS} \
             ${ACCESS_LOG_ARGS} \
             ${SHUTDOWN_TIMEOUT_ARGS} \
             ${KV_TRANSFER_ARGS} \
             {{- if and .Spec.Prefill .Spec.Prefill.Parallelism .Spec.Prefill.Parallelism.Tensor }} --tensor-parallel-size {{ .Spec.Prefill.Parallelism.Tensor }}{{- end }} \
-            {{ if .GlobalConfig.EnableTLS }}--enable-ssl-refresh{{- end }} \
+            {{ if .GlobalConfig.EnableTLS }}${SSL_REFRESH_ARGS}{{- end }} \
             {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
             {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
             {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}${TLS_CIPHER_ARGS}{{- end }} \
@@ -5209,6 +5335,27 @@ spec:
             fi
           fi
 
+
+          # The vLLM Rust frontend, forced on with VLLM_USE_RUST_FRONTEND (parsed by
+          # vLLM as bool(int(value)); any non-zero integer selects it), exits at startup
+          # when it receives an argument on its unsupported list instead of ignoring it.
+          # --enable-ssl-refresh (TLS certificate hot-reload) is not implemented by the
+          # Rust frontend, and --root-path is redundant for these pods: the router's
+          # catch-all rule rewrites the /<namespace>/<name> prefix away before requests
+          # reach the pod. Skip both whenever the Rust frontend is forced on;
+          # Python-frontend launches keep the full argument set.
+          ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
+          SSL_REFRESH_ARGS="--enable-ssl-refresh"
+          RUST_FRONTEND_ENV="$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-0}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+          # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
+          # octal and fails the launch, while vLLM's int() parse is decimal.
+          if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
+            SSL_REFRESH_ARGS=""
+            ROOT_PATH_ARGS=""
+            echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
+            echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend does not implement certificate hot-reload yet" >&2
+          fi
+
           {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}TLS_CIPHER_ARGS=""
           if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.15.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.15.0" ]; then
             TLS_CIPHER_HELP="$(vllm serve --help=all 2>&1 || true)"
@@ -5223,7 +5370,7 @@ spec:
             ${KSERVE_MODEL_ARGS:-/mnt/models} \
             --served-model-name "{{ .Spec.Model.Name }}" "publishers/{{ .ObjectMeta.Namespace }}/models/{{ .Spec.Model.Name }}" \
             --port 8000 \
-            --root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }} \
+            ${ROOT_PATH_ARGS} \
             --api-server-count ${VLLM_API_SERVER_COUNT:-8} \
             {{- if and .Spec.Prefill .Spec.Prefill.Parallelism .Spec.Prefill.Parallelism.Expert -}}--enable-expert-parallel{{- end }} \
             {{- if and .Spec.Prefill .Spec.Prefill.Parallelism .Spec.Prefill.Parallelism.Tensor -}}--tensor-parallel-size {{ .Spec.Prefill.Parallelism.Tensor }}{{- end }} \
@@ -5235,7 +5382,7 @@ spec:
             ${ACCESS_LOG_ARGS} \
             ${SHUTDOWN_TIMEOUT_ARGS} \
             ${KV_TRANSFER_ARGS} \
-            {{ if .GlobalConfig.EnableTLS }}--enable-ssl-refresh{{- end }} \
+            {{ if .GlobalConfig.EnableTLS }}${SSL_REFRESH_ARGS}{{- end }} \
             {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
             {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
             {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}${TLS_CIPHER_ARGS}{{- end }} \
@@ -5529,6 +5676,27 @@ spec:
             fi
           fi
 
+
+          # The vLLM Rust frontend, forced on with VLLM_USE_RUST_FRONTEND (parsed by
+          # vLLM as bool(int(value)); any non-zero integer selects it), exits at startup
+          # when it receives an argument on its unsupported list instead of ignoring it.
+          # --enable-ssl-refresh (TLS certificate hot-reload) is not implemented by the
+          # Rust frontend, and --root-path is redundant for these pods: the router's
+          # catch-all rule rewrites the /<namespace>/<name> prefix away before requests
+          # reach the pod. Skip both whenever the Rust frontend is forced on;
+          # Python-frontend launches keep the full argument set.
+          ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
+          SSL_REFRESH_ARGS="--enable-ssl-refresh"
+          RUST_FRONTEND_ENV="$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-0}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+          # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
+          # octal and fails the launch, while vLLM's int() parse is decimal.
+          if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
+            SSL_REFRESH_ARGS=""
+            ROOT_PATH_ARGS=""
+            echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
+            echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend does not implement certificate hot-reload yet" >&2
+          fi
+
           {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}TLS_CIPHER_ARGS=""
           if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.15.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.15.0" ]; then
             TLS_CIPHER_HELP="$(vllm serve --help=all 2>&1 || true)"
@@ -5543,7 +5711,7 @@ spec:
             ${KSERVE_MODEL_ARGS:-/mnt/models} \
             --served-model-name "{{ .Spec.Model.Name }}" "publishers/{{ .ObjectMeta.Namespace }}/models/{{ .Spec.Model.Name }}" \
             --port 8000 \
-            --root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }} \
+            ${ROOT_PATH_ARGS} \
             {{- if and .Spec.Prefill .Spec.Prefill.Parallelism .Spec.Prefill.Parallelism.Expert }}--enable-expert-parallel{{- end }} \
             {{- if and .Spec.Prefill .Spec.Prefill.Parallelism .Spec.Prefill.Parallelism.Tensor }}--tensor-parallel-size {{ .Spec.Prefill.Parallelism.Tensor }}{{- end }} \
             --data-parallel-size {{ or (and .Spec.Prefill .Spec.Prefill.Parallelism .Spec.Prefill.Parallelism.Data) 1 }} \
@@ -5555,7 +5723,7 @@ spec:
             ${ACCESS_LOG_ARGS} \
             ${SHUTDOWN_TIMEOUT_ARGS} \
             ${KV_TRANSFER_ARGS} \
-            {{ if .GlobalConfig.EnableTLS }}--enable-ssl-refresh{{- end }} \
+            {{ if .GlobalConfig.EnableTLS }}${SSL_REFRESH_ARGS}{{- end }} \
             {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
             {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
             {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}${TLS_CIPHER_ARGS}{{- end }} \
@@ -5844,11 +6012,32 @@ spec:
             fi
           fi
 
+
+          # The vLLM Rust frontend, forced on with VLLM_USE_RUST_FRONTEND (parsed by
+          # vLLM as bool(int(value)); any non-zero integer selects it), exits at startup
+          # when it receives an argument on its unsupported list instead of ignoring it.
+          # --enable-ssl-refresh (TLS certificate hot-reload) is not implemented by the
+          # Rust frontend, and --root-path is redundant for these pods: the router's
+          # catch-all rule rewrites the /<namespace>/<name> prefix away before requests
+          # reach the pod. Skip both whenever the Rust frontend is forced on;
+          # Python-frontend launches keep the full argument set.
+          ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
+          SSL_REFRESH_ARGS="--enable-ssl-refresh"
+          RUST_FRONTEND_ENV="$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-0}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+          # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
+          # octal and fails the launch, while vLLM's int() parse is decimal.
+          if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
+            SSL_REFRESH_ARGS=""
+            ROOT_PATH_ARGS=""
+            echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
+            echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend does not implement certificate hot-reload yet" >&2
+          fi
+
           eval "exec vllm serve \
             ${KSERVE_MODEL_ARGS:-/mnt/models} \
             --served-model-name "{{ .Spec.Model.Name }}" "publishers/{{ .ObjectMeta.Namespace }}/models/{{ .Spec.Model.Name }}" \
             --port 8000 \
-            --root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }} \
+            ${ROOT_PATH_ARGS} \
             {{- if and .Spec.Prefill .Spec.Prefill.Parallelism .Spec.Prefill.Parallelism.Expert -}}--enable-expert-parallel{{- end }} \
             {{- if and .Spec.Prefill .Spec.Prefill.Parallelism .Spec.Prefill.Parallelism.Tensor -}}--tensor-parallel-size {{ .Spec.Prefill.Parallelism.Tensor }}{{- end }} \
             --data-parallel-size {{ or (and .Spec.Prefill .Spec.Prefill.Parallelism .Spec.Prefill.Parallelism.Data) 1 }} \
@@ -5859,7 +6048,7 @@ spec:
             ${ACCESS_LOG_ARGS} \
             ${SHUTDOWN_TIMEOUT_ARGS} \
             ${KV_TRANSFER_ARGS} \
-            {{ if .GlobalConfig.EnableTLS }}--enable-ssl-refresh{{- end }} \
+            {{ if .GlobalConfig.EnableTLS }}${SSL_REFRESH_ARGS}{{- end }} \
             {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
             {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
             ${VLLM_ADDITIONAL_ARGS} \
@@ -6207,11 +6396,32 @@ spec:
             fi
           fi
 
+
+          # The vLLM Rust frontend, forced on with VLLM_USE_RUST_FRONTEND (parsed by
+          # vLLM as bool(int(value)); any non-zero integer selects it), exits at startup
+          # when it receives an argument on its unsupported list instead of ignoring it.
+          # --enable-ssl-refresh (TLS certificate hot-reload) is not implemented by the
+          # Rust frontend, and --root-path is redundant for these pods: the router's
+          # catch-all rule rewrites the /<namespace>/<name> prefix away before requests
+          # reach the pod. Skip both whenever the Rust frontend is forced on;
+          # Python-frontend launches keep the full argument set.
+          ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
+          SSL_REFRESH_ARGS="--enable-ssl-refresh"
+          RUST_FRONTEND_ENV="$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-0}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+          # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
+          # octal and fails the launch, while vLLM's int() parse is decimal.
+          if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
+            SSL_REFRESH_ARGS=""
+            ROOT_PATH_ARGS=""
+            echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
+            echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend does not implement certificate hot-reload yet" >&2
+          fi
+
           eval "exec vllm serve \
             ${KSERVE_MODEL_ARGS:-/mnt/models} \
             --served-model-name "{{ .Spec.Model.Name }}" "publishers/{{ .ObjectMeta.Namespace }}/models/{{ .Spec.Model.Name }}" \
             --port 8000 \
-            --root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }} \
+            ${ROOT_PATH_ARGS} \
             {{- if and .Spec.Prefill .Spec.Prefill.Parallelism .Spec.Prefill.Parallelism.Expert }}--enable-expert-parallel{{- end }} \
             {{- if and .Spec.Prefill .Spec.Prefill.Parallelism .Spec.Prefill.Parallelism.Tensor }}--tensor-parallel-size {{ .Spec.Prefill.Parallelism.Tensor }}{{- end }} \
             --data-parallel-size {{ or (and .Spec.Prefill .Spec.Prefill.Parallelism .Spec.Prefill.Parallelism.Data) 1 }} \
@@ -6222,7 +6432,7 @@ spec:
             ${ACCESS_LOG_ARGS} \
             ${SHUTDOWN_TIMEOUT_ARGS} \
             ${KV_TRANSFER_ARGS} \
-            {{ if .GlobalConfig.EnableTLS }}--enable-ssl-refresh{{- end }} \
+            {{ if .GlobalConfig.EnableTLS }}${SSL_REFRESH_ARGS}{{- end }} \
             {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
             {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
             ${VLLM_ADDITIONAL_ARGS} \
@@ -7196,6 +7406,27 @@ spec:
         fi
         echo "[access-log-detect] selected ACCESS_LOG_ARGS='${ACCESS_LOG_ARGS}'"
 
+
+        # The vLLM Rust frontend, forced on with VLLM_USE_RUST_FRONTEND (parsed by
+        # vLLM as bool(int(value)); any non-zero integer selects it), exits at startup
+        # when it receives an argument on its unsupported list instead of ignoring it.
+        # --enable-ssl-refresh (TLS certificate hot-reload) is not implemented by the
+        # Rust frontend, and --root-path is redundant for these pods: the router's
+        # catch-all rule rewrites the /<namespace>/<name> prefix away before requests
+        # reach the pod. Skip both whenever the Rust frontend is forced on;
+        # Python-frontend launches keep the full argument set.
+        ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
+        SSL_REFRESH_ARGS="--enable-ssl-refresh"
+        RUST_FRONTEND_ENV="$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-0}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+        # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
+        # octal and fails the launch, while vLLM's int() parse is decimal.
+        if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
+          SSL_REFRESH_ARGS=""
+          ROOT_PATH_ARGS=""
+          echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
+          echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend does not implement certificate hot-reload yet" >&2
+        fi
+
         {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}# Probe the flag itself because product images may report a product version.
         TLS_CIPHER_ARGS=""
         # --ssl-ciphers was added in vLLM 0.15.0; keep the probe for product builds with differing flags.
@@ -7232,12 +7463,12 @@ spec:
         eval "exec vllm serve ${KSERVE_MODEL_ARGS:-/mnt/models} \
           --served-model-name "{{ .Spec.Model.Name }}" "publishers/{{ .ObjectMeta.Namespace }}/models/{{ .Spec.Model.Name }}" \
           --port 8000 \
-          --root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }} \
+          ${ROOT_PATH_ARGS} \
           ${ACCESS_LOG_ARGS} \
           ${SHUTDOWN_TIMEOUT_ARGS} \
           ${KV_TRANSFER_ARGS} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Tensor }} --tensor-parallel-size {{ .Spec.Parallelism.Tensor }}{{- end }} \
-          {{ if .GlobalConfig.EnableTLS }}--enable-ssl-refresh{{- end }} \
+          {{ if .GlobalConfig.EnableTLS }}${SSL_REFRESH_ARGS}{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
           {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}${TLS_CIPHER_ARGS}{{- end }} \
@@ -7662,6 +7893,27 @@ spec:
           fi
         fi
 
+
+        # The vLLM Rust frontend, forced on with VLLM_USE_RUST_FRONTEND (parsed by
+        # vLLM as bool(int(value)); any non-zero integer selects it), exits at startup
+        # when it receives an argument on its unsupported list instead of ignoring it.
+        # --enable-ssl-refresh (TLS certificate hot-reload) is not implemented by the
+        # Rust frontend, and --root-path is redundant for these pods: the router's
+        # catch-all rule rewrites the /<namespace>/<name> prefix away before requests
+        # reach the pod. Skip both whenever the Rust frontend is forced on;
+        # Python-frontend launches keep the full argument set.
+        ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
+        SSL_REFRESH_ARGS="--enable-ssl-refresh"
+        RUST_FRONTEND_ENV="$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-0}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+        # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
+        # octal and fails the launch, while vLLM's int() parse is decimal.
+        if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
+          SSL_REFRESH_ARGS=""
+          ROOT_PATH_ARGS=""
+          echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
+          echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend does not implement certificate hot-reload yet" >&2
+        fi
+
         {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}TLS_CIPHER_ARGS=""
         if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.15.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.15.0" ]; then
           TLS_CIPHER_HELP="$(vllm serve --help=all 2>&1 || true)"
@@ -7676,7 +7928,7 @@ spec:
           ${KSERVE_MODEL_ARGS:-/mnt/models} \
           --served-model-name "{{ .Spec.Model.Name }}" "publishers/{{ .ObjectMeta.Namespace }}/models/{{ .Spec.Model.Name }}" \
           --port 8000 \
-          --root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }} \
+          ${ROOT_PATH_ARGS} \
           --api-server-count ${VLLM_API_SERVER_COUNT:-8} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Expert -}}--enable-expert-parallel{{- end }} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Tensor -}}--tensor-parallel-size {{ .Spec.Parallelism.Tensor }}{{- end }} \
@@ -7688,7 +7940,7 @@ spec:
           ${ACCESS_LOG_ARGS} \
           ${SHUTDOWN_TIMEOUT_ARGS} \
           ${KV_TRANSFER_ARGS} \
-          {{ if .GlobalConfig.EnableTLS }}--enable-ssl-refresh{{- end }} \
+          {{ if .GlobalConfig.EnableTLS }}${SSL_REFRESH_ARGS}{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
           {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}${TLS_CIPHER_ARGS}{{- end }} \
@@ -7965,11 +8217,32 @@ spec:
           fi
         fi
 
+
+        # The vLLM Rust frontend, forced on with VLLM_USE_RUST_FRONTEND (parsed by
+        # vLLM as bool(int(value)); any non-zero integer selects it), exits at startup
+        # when it receives an argument on its unsupported list instead of ignoring it.
+        # --enable-ssl-refresh (TLS certificate hot-reload) is not implemented by the
+        # Rust frontend, and --root-path is redundant for these pods: the router's
+        # catch-all rule rewrites the /<namespace>/<name> prefix away before requests
+        # reach the pod. Skip both whenever the Rust frontend is forced on;
+        # Python-frontend launches keep the full argument set.
+        ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
+        SSL_REFRESH_ARGS="--enable-ssl-refresh"
+        RUST_FRONTEND_ENV="$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-0}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+        # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
+        # octal and fails the launch, while vLLM's int() parse is decimal.
+        if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
+          SSL_REFRESH_ARGS=""
+          ROOT_PATH_ARGS=""
+          echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
+          echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend does not implement certificate hot-reload yet" >&2
+        fi
+
         eval "exec vllm serve \
           ${KSERVE_MODEL_ARGS:-/mnt/models} \
           --served-model-name "{{ .Spec.Model.Name }}" "publishers/{{ .ObjectMeta.Namespace }}/models/{{ .Spec.Model.Name }}" \
           --port 8000 \
-          --root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }} \
+          ${ROOT_PATH_ARGS} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Expert }}--enable-expert-parallel{{- end }} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Tensor }}--tensor-parallel-size {{ .Spec.Parallelism.Tensor }}{{- end }} \
           --data-parallel-size {{ or (and .Spec.Parallelism .Spec.Parallelism.Data) 1 }} \
@@ -7981,7 +8254,7 @@ spec:
           ${ACCESS_LOG_ARGS} \
           ${SHUTDOWN_TIMEOUT_ARGS} \
           ${KV_TRANSFER_ARGS} \
-          {{ if .GlobalConfig.EnableTLS }}--enable-ssl-refresh{{- end }} \
+          {{ if .GlobalConfig.EnableTLS }}${SSL_REFRESH_ARGS}{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
           {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}${TLS_CIPHER_ARGS}{{- end }} \
@@ -79250,6 +79523,8 @@ spec:
                   enabled:
                     type: boolean
                 type: object
+              suspend:
+                type: boolean
               template:
                 properties:
                   activeDeadlineSeconds:
@@ -105941,6 +106216,8 @@ spec:
                   enabled:
                     type: boolean
                 type: object
+              suspend:
+                type: boolean
               template:
                 properties:
                   activeDeadlineSeconds:
@@ -114246,6 +114523,14 @@ rules:
   - list
   - patch
   - update
+  - watch
+- apiGroups:
+  - apps
+  resources:
+  - replicasets
+  - statefulsets
+  verbs:
+  - list
   - watch
 - apiGroups:
   - authentication.k8s.io

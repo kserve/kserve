@@ -238,7 +238,7 @@ func (r *LLMISVCReconciler) expectedTokenizerDeployment(ctx context.Context, llm
 	}
 
 	if container := utils.GetContainerWithName(&d.Spec.Template.Spec, tokenizerDeploymentContainerName); container != nil && supportsComponentTracing(container) {
-		injectVLLMTracing(llmSvc.Spec.Tracing, llmSvc.Namespace, llmSvc.Name, defaultTokenizerServiceName, container)
+		injectTokenizerTracing(llmSvc.Spec.Tracing, llmSvc.Namespace, llmSvc.Name, container)
 	}
 
 	// Fetch the current deployment before resolving the ServiceAccount so
