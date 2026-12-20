@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/coreos/go-semver/semver"
@@ -28,7 +29,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -149,7 +149,7 @@ func (r *LLMISVCReconciler) reconcileWorkload(ctx context.Context, llmSvc *v1alp
 	// Reconcile the KEDA ScaledObject when scaling is configured.
 	// A missing CRD is a hard error: the LLMISVC is misconfigured and deployment is blocked.
 	if err := r.reconcileScaling(ctx, llmSvc, config, useDisaggregatedSet); err != nil {
-		if meta.IsNoMatchError(err) {
+		if ignoreMissing(r.Client, err) {
 			r.Eventf(llmSvc, corev1.EventTypeWarning, "ScalingCRDNotFound",
 				"Required scaling CRD not installed: %v", err)
 			llmSvc.MarkMainWorkloadNotReady("ScalingCRDNotFound", err.Error())
@@ -161,6 +161,9 @@ func (r *LLMISVCReconciler) reconcileWorkload(ctx context.Context, llmSvc *v1alp
 
 	return nil
 }
+
+// workloadServicePort is the port exposed by the workload Service (see reconcileWorkloadService).
+const workloadServicePort int32 = 8000
 
 func (r *LLMISVCReconciler) reconcileWorkloadService(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, config *Config) error {
 	workloadServiceProtocol := "http"
@@ -194,10 +197,10 @@ func (r *LLMISVCReconciler) reconcileWorkloadService(ctx context.Context, llmSvc
 					Name:        workloadServiceProtocol,
 					Protocol:    corev1.ProtocolTCP,
 					AppProtocol: ptr.To(workloadServiceProtocol),
-					Port:        8000,
+					Port:        workloadServicePort,
 					TargetPort: intstr.IntOrString{
 						Type:   intstr.Int,
-						IntVal: 8000,
+						IntVal: workloadServicePort,
 					},
 				},
 			},
@@ -292,7 +295,7 @@ func (r *LLMISVCReconciler) currentMainWorkloadRole(ctx context.Context, llmSvc 
 		lws := &lwsapi.LeaderWorkerSet{}
 		key := types.NamespacedName{Namespace: llmSvc.GetNamespace(), Name: mainLWSName(llmSvc)}
 		if err := r.Get(ctx, key, lws); err != nil {
-			if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+			if ignoreMissing(r.Client, err) {
 				return "", nil
 			}
 			return "", fmt.Errorf("failed to get current leader worker set %s: %w", key, err)
@@ -368,6 +371,47 @@ func routingSidecar(pod *corev1.PodSpec) *corev1.Container {
 		}
 	}
 	return nil
+}
+
+// vllmRustFrontendEnv is the environment variable that force-selects the vLLM
+// Rust frontend at startup.
+const vllmRustFrontendEnv = "VLLM_USE_RUST_FRONTEND"
+
+// rustFrontendSelected reports whether a container force-selects the vLLM Rust
+// frontend, mirroring vLLM's own parsing of VLLM_USE_RUST_FRONTEND
+// (vllm/envs.py): the value is whitespace-stripped and lowercased, "auto"
+// leaves the choice to vLLM, and anything else is read as bool(int(value)), so
+// any non-zero integer selects it. Values that vLLM's int() parse rejects make
+// vLLM fail at its own startup and are reported as not selected rather than
+// guessed at.
+//
+// The Rust frontend exits at startup on arguments it does not implement
+// (rust/src/cmd/src/cli/unsupported.rs), so callers that inject container args
+// must skip the ones on that list for a container that selects it.
+//
+// Only directly-set env entries are visible here; a value coming from envFrom
+// or a secret/configmap reference is not statically resolvable, and the launch
+// script in the presets re-runs the same check at runtime for the arguments it
+// injects itself.
+func rustFrontendSelected(container *corev1.Container) bool {
+	if container == nil {
+		return false
+	}
+	for _, env := range container.Env {
+		if env.Name != vllmRustFrontendEnv || env.ValueFrom != nil {
+			continue
+		}
+		value := strings.ToLower(strings.TrimSpace(env.Value))
+		if value == "" || value == "auto" {
+			return false
+		}
+		n, err := strconv.Atoi(value)
+		if err != nil {
+			return false
+		}
+		return n != 0
+	}
+	return false
 }
 
 // PreserveDeploymentReplicas returns an UpdateOption that preserves the current

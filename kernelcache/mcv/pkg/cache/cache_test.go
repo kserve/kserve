@@ -214,3 +214,31 @@ func TestExtractCacheAndManifestDirectory_ValidEntriesExtracted(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, `{"triton":[]}`, string(content))
 }
+
+func TestCopyDir(t *testing.T) {
+	src := t.TempDir()
+	dst := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(src, "sub"), 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(src, "sub", "kernel.bin"), []byte("kernel"), 0o600))
+	require.NoError(t, os.Symlink(filepath.Join("sub", "kernel.bin"), filepath.Join(src, "link.bin")))
+
+	require.NoError(t, CopyDir(src, dst))
+
+	data, err := os.ReadFile(filepath.Join(dst, "sub", "kernel.bin")) //nolint:gosec // G304: test-only path from t.TempDir()
+	require.NoError(t, err)
+	assert.Equal(t, []byte("kernel"), data)
+	data, err = os.ReadFile(filepath.Join(dst, "link.bin")) //nolint:gosec // G304: test-only path from t.TempDir()
+	require.NoError(t, err)
+	assert.Equal(t, []byte("kernel"), data)
+}
+
+func TestCopyDir_SymlinkOutsideSourceRejected(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "secret")
+	require.NoError(t, os.WriteFile(outside, []byte("secret"), 0o600))
+	src := t.TempDir()
+	dst := t.TempDir()
+	require.NoError(t, os.Symlink(outside, filepath.Join(src, "escape")))
+
+	require.Error(t, CopyDir(src, dst))
+	assert.NoFileExists(t, filepath.Join(dst, "escape"))
+}

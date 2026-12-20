@@ -42,6 +42,9 @@ ignore-packages = [
   # Shared across CUDA versions
   "nvidia-cutlass-dsl",
   "nvidia-cutlass-dsl-libs-base",
+  # nvidia-cutlass-dsl depends on the cu12 libs even when the cu13 extra is selected
+  "nvidia-cutlass-dsl-libs-cu12",
+  "nvidia-cutlass-dsl-libs-core",
   "nvidia-cutlass-dsl-libs-cu13",
   "nvidia-cudnn-frontend",
   # Intel EULA
