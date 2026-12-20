@@ -183,10 +183,16 @@ func TestFallbackReturnsPreferredWhenItSucceedsAfterTheFallback(t *testing.T) {
 }
 
 func TestFallbackReturnsPreferredWhenItSucceedsFirst(t *testing.T) {
-	preferred := newMockModel(t, "preferred", http.StatusOK, nil)
+	release := make(chan struct{})
+	preferred := newMockModel(t, "preferred", http.StatusOK, release)
 	fast := newMockModel(t, "fast", http.StatusOK, never)
 
-	r := waitResult(t, routeAsync(t.Context(), fallbackGraph(longDeadline, preferred.URL, fast.URL), []byte(`{}`)))
+	done := routeAsync(t.Context(), fallbackGraph(longDeadline, preferred.URL, fast.URL), []byte(`{}`))
+	// Without waiting, the router could cancel the fast call before it reaches the fast model.
+	waitFor(t, fast.called, "the fast model is called")
+	close(release)
+
+	r := waitResult(t, done)
 	require.NoError(t, r.err)
 	assert.Equal(t, body("preferred"), r.response)
 	waitFor(t, fast.cancelled, "the router cancels the request to the fast model")
@@ -374,6 +380,52 @@ func TestFallbackCancelsANestedNodeStep(t *testing.T) {
 	assertNoFallbackGoroutines(t)
 }
 
+// A Fallback node that misses its deadline fails the graph with 504, also when it is the step of
+// another node.
+func TestFallbackNestedInAnotherNodeFailsWithGatewayTimeout(t *testing.T) {
+	hundred := int64(100)
+	testCases := map[string]v1alpha1.InferenceRouter{
+		"Sequence": {RouterType: v1alpha1.Sequence},
+		"Splitter": {RouterType: v1alpha1.Splitter},
+		"Switch":   {RouterType: v1alpha1.Switch},
+		"Ensemble": {RouterType: v1alpha1.Ensemble},
+	}
+	for name, parent := range testCases {
+		t.Run(name, func(t *testing.T) {
+			preferred := newMockModel(t, "preferred", http.StatusOK, never)
+			deadline := int64(50)
+			parent.Steps = []v1alpha1.InferenceStep{{
+				StepName:        "fallback",
+				InferenceTarget: v1alpha1.InferenceTarget{NodeName: "fallback"},
+				Weight:          &hundred, // Splitter
+			}}
+			if parent.RouterType == v1alpha1.Switch {
+				// In a Sequence, a condition would be checked against the previous step's response.
+				parent.Steps[0].Condition = "instances"
+			}
+			graph := v1alpha1.InferenceGraphSpec{
+				Nodes: map[string]v1alpha1.InferenceRouter{
+					v1alpha1.GraphRootNodeName: parent,
+					"fallback": {
+						RouterType:     v1alpha1.Fallback,
+						DeadlineMillis: &deadline,
+						Steps: []v1alpha1.InferenceStep{
+							{StepName: "preferred", InferenceTarget: v1alpha1.InferenceTarget{ServiceURL: preferred.URL}},
+						},
+					},
+				},
+			}
+
+			r := waitResult(t, routeAsync(t.Context(), graph, []byte(`{"instances":[1]}`)))
+			require.Error(t, r.err)
+			assert.Contains(t, r.err.Error(), "within its deadline of 50ms")
+			assert.Equal(t, http.StatusGatewayTimeout, r.statusCode)
+			waitFor(t, preferred.cancelled, "the router cancels the request to the preferred model")
+			assertNoFallbackGoroutines(t)
+		})
+	}
+}
+
 // Each request gets its own deadline: a request whose preferred model is slow does not delay or
 // change the answer of another request.
 func TestFallbackConcurrentRequestsAreIndependent(t *testing.T) {
@@ -474,4 +526,21 @@ func TestInferenceRouterWithoutDeadlineSerializesUnchanged(t *testing.T) {
 	out, err := json.Marshal(v1alpha1.InferenceRouter{RouterType: v1alpha1.Ensemble})
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"routerType":"Ensemble"}`, string(out))
+}
+
+func TestErrorStatusCode(t *testing.T) {
+	testCases := map[string]struct {
+		stepStatus int
+		want       int
+	}{
+		"a nested Fallback node missed its deadline":        {stepStatus: http.StatusGatewayTimeout, want: http.StatusGatewayTimeout},
+		"a nested Switch node matched no route":             {stepStatus: http.StatusNotFound, want: http.StatusNotFound},
+		"the step's response could not be read":             {stepStatus: http.StatusOK, want: http.StatusInternalServerError},
+		"the step failed without a status, e.g. on connect": {stepStatus: 0, want: http.StatusInternalServerError},
+	}
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.want, errorStatusCode(tc.stepStatus))
+		})
+	}
 }

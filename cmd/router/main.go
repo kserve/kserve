@@ -227,7 +227,7 @@ func handleSplitterORSwitchNode(ctx context.Context, route *v1alpha1.InferenceSt
 	}
 	log.Info("Starting execution of step", "type", stepType, "stepName", route.StepName)
 	if responseBytes, statusCode, err = executeStep(ctx, route, graph, input, headers); err != nil {
-		return nil, 500, err
+		return nil, errorStatusCode(statusCode), err
 	}
 
 	if route.Dependency == v1alpha1.Hard && !isSuccessFul(statusCode) {
@@ -270,7 +270,7 @@ func routeStep(ctx context.Context, nodeName string, graph v1alpha1.InferenceGra
 	}
 	if currentNode.RouterType == v1alpha1.Ensemble {
 		ensembleRes := make([]chan EnsembleStepOutput, len(currentNode.Steps))
-		errChan := make(chan error)
+		errChan := make(chan stepError)
 		for i := range currentNode.Steps {
 			step := &currentNode.Steps[i]
 			stepType := "serviceUrl"
@@ -292,7 +292,7 @@ func routeStep(ctx context.Context, nodeName string, graph v1alpha1.InferenceGra
 						return
 					}
 				}
-				errChan <- err
+				errChan <- stepError{statusCode: statusCode, err: err}
 			}()
 		}
 		// merge responses from parallel steps
@@ -312,8 +312,8 @@ func routeStep(ctx context.Context, nodeName string, graph v1alpha1.InferenceGra
 				} else {
 					response[key] = ensembleStepOutput.StepResponse
 				}
-			case err := <-errChan:
-				return nil, 500, err
+			case stepErr := <-errChan:
+				return nil, errorStatusCode(stepErr.statusCode), stepErr.err
 			}
 		}
 		// return json.Marshal(response)
@@ -360,7 +360,7 @@ func routeStep(ctx context.Context, nodeName string, graph v1alpha1.InferenceGra
 				}
 			}
 			if responseBytes, statusCode, err = executeStep(ctx, step, graph, request, headers); err != nil {
-				return nil, 500, err
+				return nil, errorStatusCode(statusCode), err
 			}
 			/*
 			   Only if a step is a hard dependency, we will check for its success.
@@ -378,6 +378,22 @@ func routeStep(ctx context.Context, nodeName string, graph v1alpha1.InferenceGra
 	}
 	log.Error(nil, "invalid route type", "type", currentNode.RouterType)
 	return nil, 500, fmt.Errorf("invalid route type: %v", currentNode.RouterType)
+}
+
+// stepError is the error of an Ensemble step, with the status code the step returned along with it.
+type stepError struct {
+	statusCode int
+	err        error
+}
+
+// errorStatusCode is the status code for a node whose step failed with an error. It keeps the step's
+// error status, such as the 504 of a nested Fallback node that missed its deadline, and is 500 otherwise:
+// a step can fail with a success status, for example when its response cannot be read.
+func errorStatusCode(statusCode int) int {
+	if statusCode >= 400 && statusCode <= 599 {
+		return statusCode
+	}
+	return http.StatusInternalServerError
 }
 
 func isSuccessFul(statusCode int) bool {
