@@ -568,38 +568,51 @@ func ValidateUniqueOCIMountPaths(mountPaths []string) error {
 	return nil
 }
 
-// ValidateOCIMountPaths checks that the given OCI mount paths will not cause volume
-// mount collisions when injected. The collision rules differ by mode:
+// OCIMountSource is an OCI source's effective mode and requested mount path.
+type OCIMountSource struct {
+	Mode      string
+	MountPath string
+}
+
+// ValidateOCIMountPaths checks that the OCI sources will not cause volume mount
+// collisions when injected. Mount paths must be unique, and so must the directories
+// actually mounted, which depend on the mode:
 //
 //   - OciModelModeNative, OciModelModeCsi and OciModelModeFetch: the runtime, CSI driver or
-//     fetch init container mounts the artifact directly at the requested path, so only exact-path duplicates are
-//     invalid; siblings under the same parent directory are perfectly fine.
+//     fetch init container mounts the artifact directly at the requested path, so siblings
+//     under the same parent directory are fine.
 //
 //   - OciModelModeModelcar (and any other/empty mode, defensively): each modelcar
 //     sidecar mounts an emptyDir at the *parent directory* of its modelPath (via
-//     GetParentDirectory). Two URIs sharing a parent would mount volumes at the same
-//     path on the target container, causing the last mount to shadow all previous ones.
+//     GetParentDirectory). A second mount at that directory, from another modelcar or
+//     from another mode, would shadow or collide with it.
 //
 // Returns an error if a collision is detected.
-func ValidateOCIMountPaths(mountPaths []string, mode string) error {
-	if len(mountPaths) <= 1 {
+func ValidateOCIMountPaths(sources []OCIMountSource) error {
+	if len(sources) <= 1 {
 		return nil
 	}
-	if mode == types.OciModelModeNative || mode == types.OciModelModeCsi || mode == types.OciModelModeFetch {
-		return ValidateUniqueOCIMountPaths(mountPaths)
+	mountPaths := make([]string, len(sources))
+	for i, src := range sources {
+		mountPaths[i] = src.MountPath
 	}
-	// Modelcar mode (and defensive default): parent-directory collision check.
-	parentDirSeen := make(map[string]string, len(mountPaths)) // parentDir -> first modelPath that used it
-	for _, mp := range mountPaths {
-		parentDir := GetParentDirectory(mp)
-		if prev, exists := parentDirSeen[parentDir]; exists {
+	if err := ValidateUniqueOCIMountPaths(mountPaths); err != nil {
+		return err
+	}
+	mountDirSeen := make(map[string]string, len(sources)) // mounted dir -> first modelPath that used it
+	for _, src := range sources {
+		mountDir := src.MountPath
+		if src.Mode != types.OciModelModeNative && src.Mode != types.OciModelModeCsi && src.Mode != types.OciModelModeFetch {
+			mountDir = GetParentDirectory(src.MountPath)
+		}
+		if prev, exists := mountDirSeen[mountDir]; exists {
 			return fmt.Errorf(
-				"OCI mount paths %q and %q share parent directory %q, which would cause volume mount shadowing; "+
-					"use mount paths with distinct parent directories",
-				prev, mp, parentDir,
+				"OCI mount paths %q and %q both mount a volume at %q, which would cause volume mount shadowing; "+
+					"use mount paths with distinct mount directories",
+				prev, src.MountPath, mountDir,
 			)
 		}
-		parentDirSeen[parentDir] = mp
+		mountDirSeen[mountDir] = src.MountPath
 	}
 	return nil
 }

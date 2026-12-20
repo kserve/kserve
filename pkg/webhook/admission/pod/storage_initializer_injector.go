@@ -333,11 +333,8 @@ func CommonStorageInitialization(ctx context.Context, params *StorageInitializer
 			}
 
 			ociIndex := 0
-			// Collect OCI mount paths for collision check and count validation
-			// Paths are grouped by each source's effective mode, since the collision rules differ per mode.
-			ociMountPathsByMode := map[string][]string{}
-			var allOciMountPaths []string
-			ociSourceCount := 0
+			// Collect OCI sources with their effective modes for collision check and count validation
+			var ociSources []utils.OCIMountSource
 			for _, storageUri := range params.StorageURIs {
 				// Match any OCI variant (bare oci://, oci+native://, oci+fetch://, oci+csi://) so the
 				// collision/count checks below cover fetch sources too, not just bare oci://.
@@ -345,21 +342,14 @@ func CommonStorageInitialization(ctx context.Context, params *StorageInitializer
 					if mode == "" {
 						mode = types.ResolveOciModelMode(params.Config)
 					}
-					ociMountPathsByMode[mode] = append(ociMountPathsByMode[mode], storageUri.MountPath)
-					allOciMountPaths = append(allOciMountPaths, storageUri.MountPath)
-					ociSourceCount++
+					ociSources = append(ociSources, utils.OCIMountSource{Mode: mode, MountPath: storageUri.MountPath})
 				}
 			}
-			if ociSourceCount > utils.MaxOCISourcesPerPod {
-				return fmt.Errorf("too many OCI sources (%d); maximum is %d per pod", ociSourceCount, utils.MaxOCISourcesPerPod)
+			if len(ociSources) > utils.MaxOCISourcesPerPod {
+				return fmt.Errorf("too many OCI sources (%d); maximum is %d per pod", len(ociSources), utils.MaxOCISourcesPerPod)
 			}
-			if err := utils.ValidateUniqueOCIMountPaths(allOciMountPaths); err != nil {
+			if err := utils.ValidateOCIMountPaths(ociSources); err != nil {
 				return err
-			}
-			for mode, paths := range ociMountPathsByMode {
-				if err := utils.ValidateOCIMountPaths(paths, mode); err != nil {
-					return err
-				}
 			}
 
 			for _, storageUri := range params.StorageURIs {

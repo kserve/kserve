@@ -620,101 +620,129 @@ func TestValidateOCIMountPaths(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
 
 	t.Run("Single path is always valid", func(t *testing.T) {
-		err := ValidateOCIMountPaths([]string{"/mnt/models"}, types.OciModelModeModelcar)
+		err := ValidateOCIMountPaths(ociSources(types.OciModelModeModelcar, []string{"/mnt/models"}))
 		g.Expect(err).ToNot(gomega.HaveOccurred())
 	})
 
 	t.Run("Empty paths are valid", func(t *testing.T) {
-		err := ValidateOCIMountPaths(nil, types.OciModelModeModelcar)
+		err := ValidateOCIMountPaths(nil)
 		g.Expect(err).ToNot(gomega.HaveOccurred())
 	})
 
 	t.Run("Distinct parent directories are valid", func(t *testing.T) {
-		err := ValidateOCIMountPaths([]string{
+		err := ValidateOCIMountPaths(ociSources(types.OciModelModeModelcar, []string{
 			"/mnt/model-a/data",
 			"/mnt/model-b/data",
-		}, types.OciModelModeModelcar)
+		}))
 		g.Expect(err).ToNot(gomega.HaveOccurred())
 	})
 
 	t.Run("Shared parent directory is rejected", func(t *testing.T) {
-		err := ValidateOCIMountPaths([]string{
+		err := ValidateOCIMountPaths(ociSources(types.OciModelModeModelcar, []string{
 			"/mnt/models/model-a",
 			"/mnt/models/model-b",
-		}, types.OciModelModeModelcar)
+		}))
 		g.Expect(err).To(gomega.HaveOccurred())
 		g.Expect(err.Error()).To(gomega.ContainSubstring("volume mount shadowing"))
 		g.Expect(err.Error()).To(gomega.ContainSubstring("/mnt/models"))
 	})
 
 	t.Run("Three paths with collision on second pair", func(t *testing.T) {
-		err := ValidateOCIMountPaths([]string{
+		err := ValidateOCIMountPaths(ociSources(types.OciModelModeModelcar, []string{
 			"/mnt/alpha/data",
 			"/mnt/beta/model-x",
 			"/mnt/beta/model-y", // collides with previous
-		}, types.OciModelModeModelcar)
+		}))
 		g.Expect(err).To(gomega.HaveOccurred())
 		g.Expect(err.Error()).To(gomega.ContainSubstring("/mnt/beta"))
 	})
 
 	t.Run("Default mount path used twice is rejected", func(t *testing.T) {
-		err := ValidateOCIMountPaths([]string{
+		err := ValidateOCIMountPaths(ociSources(types.OciModelModeModelcar, []string{
 			constants.DefaultModelLocalMountPath,
 			constants.DefaultModelLocalMountPath,
-		}, types.OciModelModeModelcar)
+		}))
 		g.Expect(err).To(gomega.HaveOccurred())
 	})
 
 	// Native mode: siblings under the same parent are fine; only exact duplicates fail.
 	t.Run("Native mode allows shared parent directory", func(t *testing.T) {
-		err := ValidateOCIMountPaths([]string{
+		err := ValidateOCIMountPaths(ociSources(types.OciModelModeNative, []string{
 			"/mnt/models/adapter-a",
 			"/mnt/models/adapter-b",
-		}, types.OciModelModeNative)
+		}))
 		g.Expect(err).ToNot(gomega.HaveOccurred())
 	})
 
 	t.Run("Native mode rejects exact path duplicate", func(t *testing.T) {
-		err := ValidateOCIMountPaths([]string{
+		err := ValidateOCIMountPaths(ociSources(types.OciModelModeNative, []string{
 			"/mnt/models/adapter-a",
 			"/mnt/models/adapter-a",
-		}, types.OciModelModeNative)
+		}))
 		g.Expect(err).To(gomega.HaveOccurred())
 		g.Expect(err.Error()).To(gomega.ContainSubstring("unique mount path"))
 	})
 
 	t.Run("Fetch mode allows shared parent directory", func(t *testing.T) {
-		err := ValidateOCIMountPaths([]string{
+		err := ValidateOCIMountPaths(ociSources(types.OciModelModeFetch, []string{
 			"/mnt/models/model-a",
 			"/mnt/models/model-b",
-		}, types.OciModelModeFetch)
+		}))
 		g.Expect(err).ToNot(gomega.HaveOccurred())
 	})
 
 	t.Run("CSI mode allows shared parent directory", func(t *testing.T) {
-		err := ValidateOCIMountPaths([]string{
+		err := ValidateOCIMountPaths(ociSources(types.OciModelModeCsi, []string{
 			"/mnt/models/model-a",
 			"/mnt/models/model-b",
-		}, types.OciModelModeCsi)
+		}))
 		g.Expect(err).ToNot(gomega.HaveOccurred())
 	})
 
 	t.Run("CSI mode rejects exact path duplicate", func(t *testing.T) {
-		err := ValidateOCIMountPaths([]string{
+		err := ValidateOCIMountPaths(ociSources(types.OciModelModeCsi, []string{
 			"/mnt/models/model-a",
 			"/mnt/models/model-a",
-		}, types.OciModelModeCsi)
+		}))
 		g.Expect(err).To(gomega.HaveOccurred())
 		g.Expect(err.Error()).To(gomega.ContainSubstring("unique mount path"))
 	})
 
 	t.Run("Native mode allows DefaultModelLocalMountPath used once with sibling", func(t *testing.T) {
-		err := ValidateOCIMountPaths([]string{
+		err := ValidateOCIMountPaths(ociSources(types.OciModelModeNative, []string{
 			constants.DefaultModelLocalMountPath,
 			constants.DefaultModelLocalMountPath + "/adapter",
-		}, types.OciModelModeNative)
+		}))
 		g.Expect(err).ToNot(gomega.HaveOccurred())
 	})
+
+	// A modelcar mounts its parent directory, which a CSI source at that path already occupies.
+	t.Run("Mixed modes: modelcar parent collides with CSI mount path", func(t *testing.T) {
+		for _, sources := range [][]OCIMountSource{
+			{{Mode: types.OciModelModeCsi, MountPath: "/mnt/models/base"}, {Mode: types.OciModelModeModelcar, MountPath: "/mnt/models/base/adapter"}},
+			{{Mode: types.OciModelModeModelcar, MountPath: "/mnt/models/base/adapter"}, {Mode: types.OciModelModeCsi, MountPath: "/mnt/models/base"}},
+		} {
+			err := ValidateOCIMountPaths(sources)
+			g.Expect(err).To(gomega.HaveOccurred())
+			g.Expect(err.Error()).To(gomega.ContainSubstring("/mnt/models/base"))
+		}
+	})
+
+	t.Run("Mixed modes: distinct mounted directories are valid", func(t *testing.T) {
+		err := ValidateOCIMountPaths([]OCIMountSource{
+			{Mode: types.OciModelModeCsi, MountPath: "/mnt/models/a"},
+			{Mode: types.OciModelModeModelcar, MountPath: "/mnt/models/b/adapter"},
+		})
+		g.Expect(err).ToNot(gomega.HaveOccurred())
+	})
+}
+
+func ociSources(mode string, paths []string) []OCIMountSource {
+	sources := make([]OCIMountSource, len(paths))
+	for i, p := range paths {
+		sources[i] = OCIMountSource{Mode: mode, MountPath: p}
+	}
+	return sources
 }
 
 func TestMaxOCISourcesPerPod(t *testing.T) {
