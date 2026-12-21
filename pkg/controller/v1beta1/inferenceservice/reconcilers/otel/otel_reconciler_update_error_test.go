@@ -37,7 +37,7 @@ var errCollectorUpdateRejected = errors.New("injected: the API server rejected t
 // other call, including the dry-run update, through to the wrapped client.
 type updateRejectingClient struct {
 	client.Client
-	rejected     int
+	rejected int
 }
 
 func (c *updateRejectingClient) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
