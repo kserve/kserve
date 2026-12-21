@@ -22,7 +22,9 @@ from ..constants import constants
 from ..utils import utils
 
 
-def isvc_watch(name=None, namespace=None, timeout_seconds=600, generation=0):
+def isvc_watch(
+    name=None, namespace=None, timeout_seconds=600, generation=0, api_instance=None
+):
     """Watch the created or patched InferenceService in the specified namespace"""
 
     if namespace is None:
@@ -32,7 +34,7 @@ def isvc_watch(name=None, namespace=None, timeout_seconds=600, generation=0):
     table_fmt = "plain"
 
     stream = k8s_watch.Watch().stream(
-        client.CustomObjectsApi().list_namespaced_custom_object,
+        (api_instance or client.CustomObjectsApi()).list_namespaced_custom_object,
         constants.KSERVE_GROUP,
         constants.KSERVE_V1BETA1_VERSION,
         namespace,
