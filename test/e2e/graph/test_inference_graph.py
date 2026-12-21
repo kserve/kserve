@@ -938,7 +938,6 @@ def deploy_fallback_graph(resource_file, test_namespace):
 
 
 @pytest.mark.graph
-@pytest.mark.kourier
 @pytest.mark.asyncio(scope="session")
 async def test_ig_scenario11(rest_v1_client, network_layer, test_namespace):
     """
@@ -963,7 +962,6 @@ async def test_ig_scenario11(rest_v1_client, network_layer, test_namespace):
 
 
 @pytest.mark.graph
-@pytest.mark.kourier
 @pytest.mark.asyncio(scope="session")
 async def test_ig_scenario12(rest_v1_client, network_layer, test_namespace):
     """
