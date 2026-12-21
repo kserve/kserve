@@ -34,7 +34,7 @@ dependencies = [
     # [tool.uv] override-dependencies) so consumers installing kserve from PyPI
     # also inherit the CVE fixes; override-dependencies applies to this
     # workspace's resolver only and is stripped from the published wheel.
-    "aiohttp>=3.14.3", # CVE-2026-69244
+    "aiohttp>=3.14.4", # CVE-2026-69244, CVE-2026-128127
     "h11>=0.16.0", # CVE-2025-43859
     "cryptography>=50.0.0", # GHSA-537c-gmf6-5ccf, PYSEC-2026-36, GHSA-g6cj-pr64-35w5
     "python-multipart>=0.0.27", # CVE-2026-42561
@@ -86,7 +86,10 @@ ray = [
     "ray[serve]>=2.43.0",
 ]
 llm = [
-    "vllm==0.24.0",
+    # Single source of the vllm version of the GPU image (huggingface_server.Dockerfile). The CPU image
+    # (huggingface_server_cpu.Dockerfile) and huggingfaceserver/tests/setup_vllm.sh build the same git tag
+    # from source and must be updated together with this pin.
+    "vllm==0.34.0",
 ]
 
 [dependency-groups]
@@ -116,11 +119,15 @@ dev = [
 
 [tool.uv]
 index-strategy = "unsafe-best-match"
+# vllm requires protobuf==7.36.1 on s390x only, but protobuf<7 above (the range grpcio-tools 1.81 requires,
+# so lifting it also means bumping grpcio-tools) rules that out: kserve[llm] cannot be locked for s390x.
+# This only narrows the lock files; the published package metadata is unchanged.
+environments = ["platform_machine != 's390x'"]
 # These are the same CVE fixes as with dependencies.
 # Keeping these here too unconditionally overrides versions even if a sub-dependency strictly requires an older version.
 override-dependencies = [
     "urllib3>=2.7.0", # CVE-2026-21441
-    "aiohttp>=3.14.3", # CVE-2026-69244
+    "aiohttp>=3.14.4", # CVE-2026-69244, CVE-2026-128127
     "h11>=0.16.0", # CVE-2025-43859
     "cryptography>=50.0.0", # GHSA-537c-gmf6-5ccf, PYSEC-2026-36, GHSA-g6cj-pr64-35w5
     "python-multipart>=0.0.27", # CVE-2026-42561

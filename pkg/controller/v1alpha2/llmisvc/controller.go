@@ -21,6 +21,7 @@ import (
 	"crypto/rsa"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -151,7 +152,10 @@ type LLMISVCReconciler struct {
 	client.Client
 	// APIReader reads resources directly from the API server without using the cache.
 	APIReader client.Reader
-	Config    *rest.Config
+	// directReadFallbackKinds contains cached metrics owner types whose label
+	// filtered cache misses should be retried by name against the API server.
+	directReadFallbackKinds []client.Object
+	Config                  *rest.Config
 	record.EventRecorder
 	Clientset kubernetes.Interface
 
@@ -180,6 +184,22 @@ func (r *LLMISVCReconciler) finalizationRequeueAfter() time.Duration {
 	return DefaultFinalizationRequeueAfter
 }
 
+// Get falls back to a named API read for filtered metrics owner resources so the
+// reconciler can still handle an unlabeled workload or detect a name collision.
+func (r *LLMISVCReconciler) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	err := r.Client.Get(ctx, key, obj, opts...)
+	if r.APIReader != nil && apierrors.IsNotFound(err) && r.shouldReadDirect(obj) {
+		return r.APIReader.Get(ctx, key, obj, opts...)
+	}
+	return err
+}
+
+func (r *LLMISVCReconciler) shouldReadDirect(obj client.Object) bool {
+	return slices.ContainsFunc(r.directReadFallbackKinds, func(fallback client.Object) bool {
+		return reflect.TypeOf(obj) == reflect.TypeOf(fallback)
+	})
+}
+
 //+kubebuilder:rbac:groups=serving.kserve.io,resources=llminferenceservices,verbs=get;list;watch;create;update;patch;delete
 //+kubebuilder:rbac:groups=serving.kserve.io,resources=llminferenceservices/status,verbs=get;update;patch
 //+kubebuilder:rbac:groups=serving.kserve.io,resources=llminferenceservices/finalizers,verbs=update
@@ -187,6 +207,7 @@ func (r *LLMISVCReconciler) finalizationRequeueAfter() time.Duration {
 //+kubebuilder:rbac:groups=serving.kserve.io,resources=llminferenceserviceconfigs/finalizers,verbs=update
 //+kubebuilder:rbac:groups=serving.kserve.io,resources=servingruntimes;clusterservingruntimes,verbs=get;list;watch
 //+kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
+//+kubebuilder:rbac:groups=apps,resources=replicasets;statefulsets,verbs=list;watch
 //+kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch
 //+kubebuilder:rbac:groups=leaderworkerset.x-k8s.io,resources=leaderworkersets,verbs=get;list;watch;create;update;patch;delete
 //+kubebuilder:rbac:groups=disaggregatedset.x-k8s.io,resources=disaggregatedsets,verbs=get;list;watch;create;update;patch;delete
@@ -232,6 +253,8 @@ func (r *LLMISVCReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	if err := r.Get(ctx, req.NamespacedName, original); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	// A copy, because finalize writes conditions into original.
+	readStatus := original.Status.DeepCopy()
 
 	// Handle finalizer for proper cleanup on deletion
 	finalizerName := constants.KServeAPIGroupName + "/llmisvc-finalizer"
@@ -253,7 +276,7 @@ func (r *LLMISVCReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 			}
 			if !done {
 				logger.Info("Finalization incomplete, requeueing")
-				if statusErr := r.updateStatus(ctx, original); statusErr != nil {
+				if statusErr := r.updateStatus(ctx, readStatus, original); statusErr != nil {
 					logger.Error(statusErr, "Failed to persist finalization status")
 				}
 				return ctrl.Result{RequeueAfter: r.finalizationRequeueAfter()}, nil
@@ -292,7 +315,7 @@ func (r *LLMISVCReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		r.Eventf(original, corev1.EventTypeWarning, "Error", "Reconciliation failed: %v", err.Error())
 	}
 
-	if err := r.updateStatus(ctx, resource); err != nil {
+	if err := r.updateStatus(ctx, readStatus, resource); err != nil {
 		logger.Error(err, "Failed to update status for LLMInferenceService")
 		return ctrl.Result{}, err
 	}
@@ -415,15 +438,22 @@ func (r *LLMISVCReconciler) finalize(ctx context.Context, llmSvc *v1alpha2.LLMIn
 }
 
 // updateStatus updates the status of the LLMInferenceService with retry on conflict.
+// It writes only while the stored status still equals read, the one the pass started from. A
+// newer status has triggered another pass, which publishes what this one skips.
 // It also emits K8s Events on readiness state transitions (Ready <-> NotReady),
 // mirroring the pattern used by the InferenceService controller.
-func (r *LLMISVCReconciler) updateStatus(ctx context.Context, desired *v1alpha2.LLMInferenceService) error {
+func (r *LLMISVCReconciler) updateStatus(ctx context.Context, read *v1alpha2.LLMInferenceServiceStatus, desired *v1alpha2.LLMInferenceService) error {
 	logger := log.FromContext(ctx)
 
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		latest := &v1alpha2.LLMInferenceService{}
 		if err := r.Get(ctx, client.ObjectKeyFromObject(desired), latest); err != nil {
 			return client.IgnoreNotFound(err)
+		}
+
+		// For everything the pass did not compute, desired repeats read.
+		if !equality.Semantic.DeepEqual(&latest.Status, read) {
+			return nil
 		}
 
 		wasReady := llmInferenceServiceReadiness(latest.Status)
@@ -496,9 +526,10 @@ func GetFailConditions(svc *v1alpha2.LLMInferenceService) string {
 // SetupWithManager sets up the controller with the Manager.
 // It configures watches for the LLMInferenceService and its owned resources.
 // The controller conditionally registers watchers based on CRD availability to avoid errors in environments where optional CRDs are not installed.
-func (r *LLMISVCReconciler) SetupWithManager(mgr ctrl.Manager) error {
+func (r *LLMISVCReconciler) SetupWithManager(mgr ctrl.Manager, clientOpts client.Options) error {
 	logger := mgr.GetLogger().WithName("LLMInferenceService.SetupWithManager")
 	r.APIReader = mgr.GetAPIReader()
+	r.directReadFallbackKinds = cachedMetricsOwnerKinds(clientOpts)
 
 	if err := setupGroupFieldIndex(context.Background(), mgr.GetFieldIndexer()); err != nil {
 		return fmt.Errorf("failed to set up field indexer for routing group: %w", err)

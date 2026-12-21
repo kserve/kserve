@@ -27,6 +27,11 @@ generate-chart-manifests: helm-docs ## After config/ or charts/_common edits: re
 	@# common value is documented on the first precommit pass rather than the second.
 	$(HELM_DOCS) --chart-search-root=charts --output-file=README.md
 
+# The llmisvc CRD charts send conversion and CA injection to the namespace kserve-llmisvc-resources
+# runs in; config/crd keeps kserve for the kustomize install.
+LLMISVC_CRD_WEBHOOK_NS := {{ .Values.webhookNamespace | default .Release.Namespace }}
+LLMISVC_CRD_CHART_NS := | .metadata.annotations[\"cert-manager.io/inject-ca-from\"] = \"$(LLMISVC_CRD_WEBHOOK_NS)/llmisvc-serving-cert\" | .spec.conversion.webhook.clientConfig.service.namespace = \"$(LLMISVC_CRD_WEBHOOK_NS)\"
+
 manifests: controller-gen kustomize yq ## After API type or RBAC marker changes: CRDs, RBAC, deepcopy. Needs network.
 	@$(CONTROLLER_GEN) $(CRD_OPTIONS) paths=./pkg/apis/serving/... output:crd:dir=config/crd/full	
 	@$(CONTROLLER_GEN) rbac:roleName=kserve-manager-role paths={./pkg/controller/v1alpha1/inferencegraph,./pkg/controller/v1alpha1/trainedmodel,./pkg/controller/v1beta1/inferenceservice} output:rbac:artifacts:config=config/rbac
@@ -90,7 +95,8 @@ manifests: controller-gen kustomize yq ## After API type or RBAC marker changes:
 	# we can override only specific values (both versions).
 	# All edits to a file run as one sequential yq pipeline: each yq invocation re-parses the
 	# multi-megabyte CRD.
-	@set -e; strip='.'; required='.'; \
+	# Drop spec.suspend from the LLMInferenceServiceConfig schema: it is only valid on LLMInferenceService.
+	@set -e; strip='.'; required='.'; configonly='.'; \
 	for ver in 0 1; do \
 		base=".spec.versions[$$ver].schema.openAPIV3Schema.properties.spec.properties"; \
 		for path in \
@@ -113,8 +119,9 @@ manifests: controller-gen kustomize yq ## After API type or RBAC marker changes:
 		for path in worker template prefill.properties.template prefill.properties.worker router.properties.scheduler.properties.template; do \
 			required="$$required | del($$base.$$path.required)"; \
 		done; \
+		configonly="$$configonly | del($$base.suspend)"; \
 	done; \
-	$(YQ) "$$strip | $$required" -i config/crd/full/llmisvc/serving.kserve.io_llminferenceserviceconfigs.yaml; \
+	$(YQ) "$$strip | $$required | $$configonly" -i config/crd/full/llmisvc/serving.kserve.io_llminferenceserviceconfigs.yaml; \
 	$(YQ) "$$required" -i config/crd/full/llmisvc/serving.kserve.io_llminferenceservices.yaml
 
 	# InferenceService CRD edits, as one yq pipeline:
@@ -145,7 +152,7 @@ manifests: controller-gen kustomize yq ## After API type or RBAC marker changes:
 		$(YQ) -e "select(.metadata.name == \"$$crd.serving.kserve.io\")" "$$tmp/kserve.yaml" > charts/kserve-crd/templates/serving.kserve.io_$$crd.yaml; \
 	done; \
 	for crd in llminferenceservices llminferenceserviceconfigs; do \
-		$(YQ) -e "select(.metadata.name == \"$$crd.serving.kserve.io\")" "$$tmp/llmisvc.yaml" > charts/kserve-llmisvc-crd/templates/serving.kserve.io_$$crd.yaml; \
+		$(YQ) -e "select(.metadata.name == \"$$crd.serving.kserve.io\") $(LLMISVC_CRD_CHART_NS)" "$$tmp/llmisvc.yaml" > charts/kserve-llmisvc-crd/templates/serving.kserve.io_$$crd.yaml; \
 	done; \
 	{ \
 		cat "$$tmp/kserve.yaml"; echo "---"; \
@@ -171,7 +178,7 @@ manifests: controller-gen kustomize yq ## After API type or RBAC marker changes:
 		$(YQ) -e "select(.metadata.name == \"$$crd.serving.kserve.io\")" "$$tmp/kserve.yaml" > charts/kserve-crd-minimal/templates/serving.kserve.io_$$crd.yaml; \
 	done; \
 	for crd in llminferenceservices llminferenceserviceconfigs; do \
-		$(YQ) -e "select(.metadata.name == \"$$crd.serving.kserve.io\")" "$$tmp/llmisvc.yaml" > charts/kserve-llmisvc-crd-minimal/templates/serving.kserve.io_$$crd.yaml; \
+		$(YQ) -e "select(.metadata.name == \"$$crd.serving.kserve.io\") $(LLMISVC_CRD_CHART_NS)" "$$tmp/llmisvc.yaml" > charts/kserve-llmisvc-crd-minimal/templates/serving.kserve.io_$$crd.yaml; \
 	done
 	cp -f config/crd/minimal/localmodel/*.yaml charts/kserve-localmodel-crd-minimal/templates/
 	cp -f config/crd/minimal/kernelcache/*.yaml charts/kserve-localmodel-crd-minimal/templates/

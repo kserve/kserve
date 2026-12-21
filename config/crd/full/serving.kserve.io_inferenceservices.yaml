@@ -4647,6 +4647,8 @@ spec:
                                 type: string
                               batchSize:
                                 type: integer
+                              logAllResponses:
+                                type: boolean
                               marshallerUrl:
                                 type: string
                               metadataAnnotations:
@@ -19787,6 +19789,8 @@ spec:
                           type: string
                         batchSize:
                           type: integer
+                        logAllResponses:
+                          type: boolean
                         marshallerUrl:
                           type: string
                         metadataAnnotations:
@@ -24802,6 +24806,8 @@ spec:
                           type: string
                         batchSize:
                           type: integer
+                        logAllResponses:
+                          type: boolean
                         marshallerUrl:
                           type: string
                         metadataAnnotations:
@@ -36787,6 +36793,8 @@ spec:
                           type: string
                       type: object
                   type: object
+                suspend:
+                  type: boolean
                 tracing:
                   properties:
                     exporter:
@@ -39090,6 +39098,8 @@ spec:
                           type: string
                         batchSize:
                           type: integer
+                        logAllResponses:
+                          type: boolean
                         marshallerUrl:
                           type: string
                         metadataAnnotations:

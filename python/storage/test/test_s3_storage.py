@@ -245,7 +245,7 @@ def test_files_with_no_extension(mock_storage):
     # then
     arg_list = get_call_args(mock_boto3_bucket.download_file.call_args_list)
 
-    # Download only the exact file if found; otherwise, download all files with the given prefix
+    # Prefer the exact file even with legacy prefix matching.
     assert arg_list[0] == expected_call_args_list("test", "dest_path", paths)[0]
 
     mock_boto3_bucket.objects.filter.assert_called_with(Prefix="test/churn-pickle")
@@ -882,3 +882,76 @@ def test_s3_no_patterns_downloads_all(mock_storage):
 
     arg_list = get_call_args(mock_boto3_bucket.download_file.call_args_list)
     assert len(arg_list) == 3
+
+
+@mock.patch("boto3.resource")
+def test_s3_strict_prefix_does_not_match_sibling_directory(
+    mock_storage, tmp_path, caplog
+):
+    bucket_name = "foo"
+    # S3 lists in byte order, so "bert-v2/" comes before "bert/"
+    object_paths = ["models/bert-v2/weights", "models/bert/config.json"]
+    mock_boto3_bucket = create_mock_boto3_bucket(mock_storage, object_paths)
+
+    Storage.download(f"s3://{bucket_name}/models/bert?strictPrefix=true", str(tmp_path))
+
+    arg_list = get_call_args(mock_boto3_bucket.download_file.call_args_list)
+    assert arg_list == [("models/bert/config.json", str(tmp_path / "config.json"))]
+    mock_boto3_bucket.objects.filter.assert_called_with(Prefix="models/bert")
+    assert "Legacy S3 prefix matching is deprecated" not in caplog.text
+
+
+@mock.patch("boto3.resource")
+def test_s3_legacy_prefix_downloads_partial_filename(mock_storage, tmp_path, caplog):
+    object_key = "models/model.joblib"
+    mock_boto3_bucket = create_mock_boto3_bucket(mock_storage, [object_key])
+
+    Storage.download("s3://foo/models/model", str(tmp_path))
+
+    mock_boto3_bucket.objects.filter.assert_called_once_with(Prefix="models/model")
+    mock_boto3_bucket.download_file.assert_called_once_with(
+        object_key, str(tmp_path / ".joblib")
+    )
+    assert caplog.text.count("Legacy S3 prefix matching is deprecated") == 1
+    assert "strictPrefix=true" in caplog.text
+
+
+@mock.patch("boto3.resource")
+def test_s3_prefix_with_trailing_slash(mock_storage):
+    bucket_name = "foo"
+    object_paths = ["models/bert/config.json", "models/bert/1/model.pt"]
+    mock_boto3_bucket = create_mock_boto3_bucket(mock_storage, object_paths)
+
+    Storage._download_s3(f"s3://{bucket_name}/models/bert/", "dest_path")
+
+    arg_list = get_call_args(mock_boto3_bucket.download_file.call_args_list)
+    assert arg_list == [
+        ("models/bert/config.json", "dest_path/config.json"),
+        ("models/bert/1/model.pt", "dest_path/1/model.pt"),
+    ]
+    mock_boto3_bucket.objects.filter.assert_called_with(Prefix="models/bert/")
+
+
+@mock.patch("boto3.resource")
+def test_s3_exact_file_does_not_match_sibling_file(mock_storage):
+    bucket_name = "foo"
+    object_paths = ["models/model.pt", "models/model.pt.bak"]
+    mock_boto3_bucket = create_mock_boto3_bucket(mock_storage, object_paths)
+
+    Storage._download_s3(
+        f"s3://{bucket_name}/models/model.pt?strictPrefix=true", "dest_path"
+    )
+
+    arg_list = get_call_args(mock_boto3_bucket.download_file.call_args_list)
+    assert arg_list == [("models/model.pt", "dest_path/model.pt")]
+
+
+@pytest.mark.parametrize("object_key", ["models/bert-v2/weights", "models/bert.joblib"])
+@mock.patch("boto3.resource")
+def test_s3_strict_prefix_rejects_partial_matches(mock_storage, object_key, tmp_path):
+    mock_boto3_bucket = create_mock_boto3_bucket(mock_storage, [object_key])
+
+    with pytest.raises(RuntimeError, match="No model found"):
+        Storage.download("s3://foo/models/bert?strictPrefix=true", str(tmp_path))
+
+    mock_boto3_bucket.download_file.assert_not_called()
