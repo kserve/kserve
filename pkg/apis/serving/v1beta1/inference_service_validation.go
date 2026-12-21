@@ -125,6 +125,14 @@ func validateInferenceService(isvc *InferenceService) (admission.Warnings, error
 		return nil, err
 	}
 
+	if errs := validation.ValidateLocalModelCachePolicyAnnotation(isvc.Annotations, field.NewPath("metadata", "annotations")); len(errs) > 0 {
+		return nil, errors.New(errs.ToAggregate().Error())
+	}
+
+	if err := validateCacheRequiredStorage(isvc); err != nil {
+		return nil, err
+	}
+
 	if err := validateMultipleStorageURIs(isvc); err != nil {
 		return nil, err
 	}
@@ -912,6 +920,56 @@ func validateMultipleStorageURIs(isvc *InferenceService) error {
 	}
 
 	return nil
+}
+
+// validateCacheRequiredStorage rejects the source-download storage fields the
+// shared-PVC cache gate cannot enforce: the per-workload cache policy
+// (serving.kserve.io/local-model-cache-policy: CacheRequired) is resolved from
+// the predictor's single storage URI, so a model configured through
+// predictor.storageUris or predictor.model.storage configures a download the
+// pod gate never sees and would silently fall back to the original source.
+func validateCacheRequiredStorage(isvc *InferenceService) error {
+	if !validation.CachePolicyRequired(isvc.Annotations) {
+		return nil
+	}
+	if len(isvc.Spec.Predictor.StorageUris) > 0 {
+		return errors.New("spec.predictor.storageUris is not supported with annotation serving.kserve.io/local-model-cache-policy: CacheRequired; configure the model through predictor.storageUri instead")
+	}
+	if storage := GetModelStorageSpecFromPredictor(&isvc.Spec.Predictor); storage != nil {
+		return errors.New("spec.predictor.*.storage is not supported with annotation serving.kserve.io/local-model-cache-policy: CacheRequired; configure the model through predictor.storageUri instead")
+	}
+	return nil
+}
+
+// GetModelStorageSpecFromPredictor extracts the ModelStorageSpec from any
+// predictor implementation that embeds PredictorExtensionSpec.
+func GetModelStorageSpecFromPredictor(predictor *PredictorSpec) *ModelStorageSpec {
+	switch {
+	case predictor.SKLearn != nil:
+		return predictor.SKLearn.Storage
+	case predictor.XGBoost != nil:
+		return predictor.XGBoost.Storage
+	case predictor.Tensorflow != nil:
+		return predictor.Tensorflow.Storage
+	case predictor.PyTorch != nil:
+		return predictor.PyTorch.Storage
+	case predictor.Triton != nil:
+		return predictor.Triton.Storage
+	case predictor.ONNX != nil:
+		return predictor.ONNX.Storage
+	case predictor.HuggingFace != nil:
+		return predictor.HuggingFace.Storage
+	case predictor.PMML != nil:
+		return predictor.PMML.Storage
+	case predictor.LightGBM != nil:
+		return predictor.LightGBM.Storage
+	case predictor.Paddle != nil:
+		return predictor.Paddle.Storage
+	case predictor.Model != nil:
+		return predictor.Model.Storage
+	default:
+		return nil
+	}
 }
 
 // validateConfidential validates the confidential spec on the predictor's implementation.

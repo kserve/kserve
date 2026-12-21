@@ -31,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
+	"github.com/kserve/kserve/pkg/constants"
 	kservevalidation "github.com/kserve/kserve/pkg/validation"
 )
 
@@ -73,7 +74,6 @@ func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMIn
 	confidentialWarnings, confidentialErrs := l.validateConfidential(llmSvc)
 	warnings := make(admission.Warnings, 0, len(confidentialWarnings))
 	warnings = append(warnings, confidentialWarnings...)
-
 	allErrs := slices.Concat(
 		l.validateRouterCrossFieldConstraints(llmSvc),
 		l.validateTrafficFields(llmSvc),
@@ -90,6 +90,7 @@ func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMIn
 		v1alpha2.ValidateLoRAModelRoutingStrategyAnnotation(llmSvc.Spec.Annotations, field.NewPath("spec", "annotations")),
 		v1alpha2.ValidateRouteRuleNamingAnnotation(llmSvc.Spec.Annotations, field.NewPath("spec", "annotations")),
 		kservevalidation.ValidateDisaggregatedSetAnnotation(llmSvc.Spec.Annotations, field.NewPath("spec", "annotations")),
+		kservevalidation.ValidateLocalModelCachePolicyAnnotation(llmSvc.Annotations, field.NewPath("metadata", "annotations")),
 		l.validateImmutable(prev, llmSvc),
 	)
 
@@ -452,7 +453,22 @@ func (l *LLMInferenceServiceValidator) validateModelExpress(llmSvc *LLMInference
 			loraURIs = append(loraURIs, a.URI.String())
 		}
 	}
-	return kservevalidation.ValidateModelExpress(llmSvc.GetAnnotations(), llmSvc.Spec.Model.URI.String(), loraURIs)
+	errs := kservevalidation.ValidateModelExpress(llmSvc.GetAnnotations(), llmSvc.Spec.Model.URI.String(), loraURIs)
+	// Native ModelExpress cannot honor the CacheRequired policy (see the
+	// v1alpha2 twin of this check).
+	if mode, _ := kservevalidation.ModelExpressModeFromAnnotations(llmSvc.GetAnnotations()); mode == kservevalidation.ModelExpressModeNative {
+		if required, _ := kservevalidation.LocalModelCachePolicyRequired(llmSvc.GetAnnotations()); required {
+			errs = append(errs, field.Invalid(
+				field.NewPath("metadata", "annotations").Key(constants.LocalModelCachePolicyAnnotationKey),
+				llmSvc.GetAnnotations()[constants.LocalModelCachePolicyAnnotationKey],
+				fmt.Sprintf("%s=%s bypasses the local model cache, so it cannot honor annotation %s: %s; use %s instead or drop the cache policy",
+					constants.ModelExpressModeAnnotationKey, kservevalidation.ModelExpressModeNative,
+					constants.LocalModelCachePolicyAnnotationKey,
+					constants.LocalModelCachePolicyCacheRequired, kservevalidation.ModelExpressModeLayered),
+			))
+		}
+	}
+	return errs
 }
 
 // validateConfidential validates the confidential spec on the model with the same rules as v1alpha2.
