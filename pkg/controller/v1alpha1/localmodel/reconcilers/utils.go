@@ -628,6 +628,7 @@ func ReconcileForIsvcs(
 	}
 
 	// Create PVs and PVCs for each namespace
+	var errs []error
 	for namespace, nodeGroups := range namespaceToNodeGroups {
 		for nodeGroupName, nodeGroup := range nodeGroups {
 			pvcName := params.Name + "-" + nodeGroupName
@@ -639,6 +640,7 @@ func ReconcileForIsvcs(
 			}
 			if err := CreatePV(ctx, clientset, scheme, log, pv, localModelCache, localModelNamespaceCache); err != nil {
 				log.Error(err, "Create PV err", "name", pv.Name)
+				errs = append(errs, err)
 			}
 
 			pvc := corev1.PersistentVolumeClaim{
@@ -651,10 +653,11 @@ func ReconcileForIsvcs(
 			pvc.Spec.VolumeName = pv.Name
 			if err := CreatePVC(ctx, clientset, scheme, log, pvc, namespace, localModelCache, localModelNamespaceCache); err != nil {
 				log.Error(err, "Create PVC err", "name", pvc.Name)
+				errs = append(errs, err)
 			}
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // UpdateLocalModelNode updates or adds a model to a LocalModelNode
