@@ -2707,6 +2707,44 @@ schedulingProfiles:
 			}).WithContext(ctx).WithTimeout(2 * time.Second).Should(BeNil())
 		})
 	})
+
+	Context("Model server metrics port flag", func() {
+		It("should warn and keep reconciling when the port cannot be moved into the config", func(ctx SpecContext) {
+			svcName := "test-llm-metrics-port-flag"
+			testNs := NewTestNamespace(ctx, envTest)
+
+			llmSvc := LLMInferenceService(svcName,
+				InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
+				WithModelURI("hf://facebook/opt-125m"),
+				WithManagedRoute(),
+				WithManagedGateway(),
+				WithManagedScheduler(),
+			)
+			// Kubernetes expands the reference when the container starts, so the
+			// controller cannot read the port.
+			llmSvc.Spec.Router.Scheduler.Template = &corev1.PodSpec{
+				Containers: []corev1.Container{{
+					Name: "main",
+					Args: []string{"--model-server-metrics-port=$(METRICS_PORT)"},
+				}},
+			}
+			Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
+			defer testNs.DeleteAndWait(ctx, llmSvc)
+
+			Eventually(func(g Gomega, ctx context.Context) {
+				d := &appsv1.Deployment{}
+				g.Expect(envTest.Get(ctx, types.NamespacedName{
+					Name:      kmeta.ChildName(svcName, "-kserve-router-scheduler"),
+					Namespace: testNs.Name,
+				}, d)).To(Succeed())
+				for _, c := range d.Spec.Template.Spec.Containers {
+					g.Expect(slices.Concat(c.Command, c.Args)).NotTo(ContainElement(ContainSubstring("model-server-metrics-port")))
+				}
+			}).WithContext(ctx).Should(Succeed())
+
+			expectEvent(ctx, llmSvc, "MetricsPortNotApplied")
+		})
+	})
 })
 
 // expectNoManagedScheduler asserts that llmSvc has no InferencePool and no scheduler

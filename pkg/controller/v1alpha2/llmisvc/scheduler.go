@@ -17,6 +17,7 @@ limitations under the License.
 package llmisvc
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -600,6 +601,10 @@ func (r *LLMISVCReconciler) expectedSchedulerDeployment(ctx context.Context, llm
 		reconcilerCfg, err := r.loadConfig(ctx)
 		if err != nil {
 			return d, fmt.Errorf("failed to load config for scheduler transform: %w", err)
+		}
+		if reason := droppedMetricsPortReason(d, llmSvc); reason != "" {
+			r.Eventf(llmSvc, corev1.EventTypeWarning, "MetricsPortNotApplied",
+				"--model-server-metrics-port is dropped and the scheduler scrapes the InferencePool target port: %s", reason)
 		}
 		if err := schedulerTransform(ctx, d, llmSvc, reconcilerCfg.EnableTLS); err != nil {
 			return d, fmt.Errorf("failed to apply scheduler migrations: %w", err)
@@ -1763,6 +1768,12 @@ func schedulerTransform(ctx context.Context, d *appsv1.Deployment, llmSvc *v1alp
 		opts = append(opts, withCoreMetricsExtractorPlugin(extracted))
 	}
 
+	// The port parameter exists from llm-d-router v0.10.0. Earlier versions
+	// decode plugin parameters strictly and do not start with it.
+	if v.LessThan(*metricsDataSourceMinVersion) && !hasSchedulerEPPConfig(llmSvc.Spec) {
+		opts = append(opts, withoutMetricsDataSourcePort)
+	}
+
 	// v0.8.0 plugin rename runs AFTER injection so freshly injected plugins
 	// (using the v0.7.x name) are also renamed to the v0.8.0+ name.
 	if v.Compare(*semver.New("0.8.0")) >= 0 {
@@ -1787,24 +1798,25 @@ func schedulerTransform(ctx context.Context, d *appsv1.Deployment, llmSvc *v1alp
 	// llm-d-router v0.10.0 removes the --model-server-metrics-* flags. Stripping
 	// them from Command/Args never touches the config, so it is always safe;
 	// extractModelServerMetricsFlags does that and returns their values.
-	// A port that does not change what the router scrapes is dropped here.
-	// Re-injecting the remaining values requires a writable inline config-text;
-	// abort only in that case so their values are not silently lost.
+	// Re-injecting scheme, path and insecureSkipVerify requires a writable inline
+	// config-text; abort only in that case so their values are not silently lost.
 	// On the error path d is discarded, so the early mutation is safe.
-	//
-	// When the service declares no scheduler config, the config is the
-	// controller default or the one carried forward from the Deployment, so a
-	// port in it was written by an earlier reconcile. It then follows the flag,
-	// including when the flag changes or goes away.
+	// A port that cannot be moved is dropped instead and never fails the reconcile.
 	if v.Compare(*metricsDataSourceMinVersion) >= 0 {
 		params := extractModelServerMetricsFlags(d)
-		if port, ok := params[modelServerMetricsPortFlag]; ok && !metricsPortFlagHasEffect(port, llmSvc) {
-			log.FromContext(ctx).Info(
-				"Dropped --model-server-metrics-port; it does not change the port "+
-					"the scheduler scrapes for this InferencePool", "droppedPort", port,
-			)
-			delete(params, modelServerMetricsPortFlag)
+		if value, ok := params[modelServerMetricsPortFlag]; ok {
+			port, reason := metricsPortToMigrate(value, llmSvc, writable)
+			if port == "" {
+				log.FromContext(ctx).Info("Dropped --model-server-metrics-port", "value", value,
+					"reason", cmp.Or(reason, "it does not change the port the scheduler scrapes"))
+				delete(params, modelServerMetricsPortFlag)
+			} else {
+				params[modelServerMetricsPortFlag] = port
+			}
 		}
+		// Without a scheduler config of its own, the service runs the default or the
+		// config carried forward from the Deployment, where the port follows the flag.
+		// A port left there by a config the service no longer declares is removed too.
 		portFollowsFlag := !hasSchedulerEPPConfig(llmSvc.Spec)
 		parameters := map[string]interface{}{}
 		if len(params) > 0 {
@@ -2539,26 +2551,55 @@ func extractModelServerMetricsFlags(d *appsv1.Deployment) map[string]string {
 	return params
 }
 
-// metricsPortFlagHasEffect reports whether --model-server-metrics-port made the
-// router scrape a port other than the InferencePool target port. It follows
-// llm-d-router v0.9.0, the last version with the flag: 0 means unset, and the
-// flag is ignored on pools with several target ports, where each data-parallel
-// rank is scraped on its own port. Unparsable values count as having an effect,
-// so that metricsDataSourceParameters rejects them.
-func metricsPortFlagHasEffect(value string, llmSvc *v1alpha2.LLMInferenceService) bool {
+// metricsPortToMigrate returns the port a --model-server-metrics-port value moves
+// into the metrics-data-source plugin, or "" when there is none. A reason is set
+// when the value would change what the router scrapes and cannot be moved.
+func metricsPortToMigrate(value string, llmSvc *v1alpha2.LLMInferenceService, writable bool) (port string, reason string) {
 	var targetPorts []igwapi.Port
 	if router := llmSvc.Spec.Router; router != nil && router.Scheduler != nil &&
 		router.Scheduler.Pool != nil && router.Scheduler.Pool.Spec != nil {
 		targetPorts = router.Scheduler.Pool.Spec.TargetPorts
 	}
+	// llm-d-router v0.9.0 ignored the flag on pools with several target ports.
 	if value == "" || len(targetPorts) > 1 {
-		return false
+		return "", ""
 	}
-	port, err := strconv.ParseInt(value, 0, 64)
-	if err != nil {
-		return true
+	n, err := strconv.ParseInt(value, 0, 64)
+	switch {
+	case err != nil:
+		return "", fmt.Sprintf("%q is not a port number", value)
+	case n == 0 || len(targetPorts) == 1 && n == int64(targetPorts[0].Number):
+		return "", ""
+	case n < 1 || n > 65535:
+		return "", fmt.Sprintf("%d is not a valid port", n)
+	case !writable:
+		return "", "the scheduler config is not an inline --config-text; set port on its metrics-data-source plugin instead"
 	}
-	return port != 0 && (len(targetPorts) == 0 || port != int64(targetPorts[0].Number))
+	return strconv.FormatInt(n, 10), ""
+}
+
+// droppedMetricsPortReason says why schedulerTransform will not carry the
+// --model-server-metrics-port of d into the scheduler config. It is empty when
+// the port is carried or the flag changes nothing. d is not modified.
+func droppedMetricsPortReason(d *appsv1.Deployment, llmSvc *v1alpha2.LLMInferenceService) string {
+	v, err := semver.NewVersion(d.Spec.Template.Annotations["app.kubernetes.io/version"])
+	if err != nil || v.LessThan(*metricsDataSourceMinVersion) {
+		return ""
+	}
+	names := map[string]bool{modelServerMetricsPortFlag: true}
+	value, found := "", false
+	for _, c := range d.Spec.Template.Spec.Containers {
+		for _, args := range [][]string{c.Command, c.Args} {
+			if _, extracted := filterArgs(args, names); len(extracted) > 0 {
+				value, found = extracted[modelServerMetricsPortFlag], true
+			}
+		}
+	}
+	if !found {
+		return ""
+	}
+	_, reason := metricsPortToMigrate(value, llmSvc, hasWritableConfigText(d))
+	return reason
 }
 
 // dropEPPMaxRequestBodySizeFlag removes --max-request-body-size from the
@@ -2697,15 +2738,10 @@ func metricsDataSourceParameters(extracted map[string]string) (map[string]interf
 	return parameters, nil
 }
 
-// withMetricsDataSourceParams returns a mutateSchedulerConfigFunc that injects a
-// metrics-data-source plugin carrying the given parameters (scheme, path, port, and
-// insecureSkipVerify) previously passed via the --model-server-metrics-* CLI flags.
-// Callers pass an already-validated parameter map (see metricsDataSourceParameters);
-// nothing is injected when it is empty. A metrics-data-source plugin that is already
-// declared is kept and only gains the port, if it has none: llm-d-router v0.9.0 applied
-// the port flag on top of a declared plugin, while the plugin overrode the other flags.
-// With portFollowsFlag the declared plugin is not the service's own, so its port is
-// replaced by the one in parameters, or removed when parameters has none.
+// withMetricsDataSourceParams injects a metrics-data-source plugin with the given
+// parameters. A plugin that is already declared keeps what it sets and gains what it
+// leaves out, as the flags did up to llm-d-router v0.9.0. With portFollowsFlag its
+// port is replaced by the one in parameters, or removed when parameters has none.
 func withMetricsDataSourceParams(parameters map[string]interface{}, portFollowsFlag bool) mutateSchedulerConfigFunc {
 	return func(_ context.Context, u *unstructured.Unstructured) error {
 		val, _, err := unstructured.NestedFieldNoCopy(u.Object, "plugins")
@@ -2714,7 +2750,7 @@ func withMetricsDataSourceParams(parameters map[string]interface{}, portFollowsF
 		}
 		plugins, _ := val.([]interface{})
 
-		port, hasPort := parameters["port"]
+		_, hasPort := parameters["port"]
 		declared := false
 		for _, plugin := range plugins {
 			pluginMap, ok := plugin.(map[string]interface{})
@@ -2722,17 +2758,19 @@ func withMetricsDataSourceParams(parameters map[string]interface{}, portFollowsF
 				continue
 			}
 			declared = true
-			if pluginMap["parameters"] == nil && hasPort {
+			if pluginMap["parameters"] == nil && len(parameters) > 0 {
 				pluginMap["parameters"] = map[string]interface{}{}
 			}
 			declaredParams, ok := pluginMap["parameters"].(map[string]interface{})
 			if !ok {
 				continue
 			}
-			switch {
-			case hasPort && (portFollowsFlag || declaredParams["port"] == nil):
-				declaredParams["port"] = port
-			case !hasPort && portFollowsFlag:
+			for name, value := range parameters {
+				if _, set := declaredParams[name]; !set || name == "port" && portFollowsFlag {
+					declaredParams[name] = value
+				}
+			}
+			if !hasPort && portFollowsFlag {
 				delete(declaredParams, "port")
 			}
 		}
@@ -2748,6 +2786,25 @@ func withMetricsDataSourceParams(parameters map[string]interface{}, portFollowsF
 		plugins = append(plugins, pluginEntry)
 		return unstructured.SetNestedSlice(u.Object, plugins, "plugins")
 	}
+}
+
+// withoutMetricsDataSourcePort removes the port from every metrics-data-source plugin.
+func withoutMetricsDataSourcePort(_ context.Context, u *unstructured.Unstructured) error {
+	val, _, err := unstructured.NestedFieldNoCopy(u.Object, "plugins")
+	if err != nil {
+		return err
+	}
+	plugins, _ := val.([]interface{})
+	for _, plugin := range plugins {
+		pluginMap, ok := plugin.(map[string]interface{})
+		if !ok || pluginMap["type"] != metricsDataSourcePlugin {
+			continue
+		}
+		if declaredParams, ok := pluginMap["parameters"].(map[string]interface{}); ok {
+			delete(declaredParams, "port")
+		}
+	}
+	return nil
 }
 
 func semanticServiceIsEqual(expected *corev1.Service, current *corev1.Service) bool {
