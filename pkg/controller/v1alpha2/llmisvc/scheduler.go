@@ -604,7 +604,7 @@ func (r *LLMISVCReconciler) expectedSchedulerDeployment(ctx context.Context, llm
 		}
 		if reason := droppedMetricsPortReason(d, llmSvc); reason != "" {
 			r.Eventf(llmSvc, corev1.EventTypeWarning, "MetricsPortNotApplied",
-				"--model-server-metrics-port is dropped and the scheduler scrapes the InferencePool target port: %s", reason)
+				"--model-server-metrics-port is dropped: %s", reason)
 		}
 		if err := schedulerTransform(ctx, d, llmSvc, reconcilerCfg.EnableTLS); err != nil {
 			return d, fmt.Errorf("failed to apply scheduler migrations: %w", err)
@@ -2573,7 +2573,7 @@ func metricsPortToMigrate(value string, llmSvc *v1alpha2.LLMInferenceService, wr
 	case n < 1 || n > 65535:
 		return "", fmt.Sprintf("%d is not a valid port", n)
 	case !writable:
-		return "", "the scheduler config is not an inline --config-text; set port on its metrics-data-source plugin instead"
+		return "", "the scheduler config is not an inline --config-text; set port on its metrics-data-source plugin and remove the flag"
 	}
 	return strconv.FormatInt(n, 10), ""
 }
@@ -2740,8 +2740,9 @@ func metricsDataSourceParameters(extracted map[string]string) (map[string]interf
 
 // withMetricsDataSourceParams injects a metrics-data-source plugin with the given
 // parameters. A plugin that is already declared keeps what it sets and gains what it
-// leaves out, as the flags did up to llm-d-router v0.9.0. With portFollowsFlag its
-// port is replaced by the one in parameters, or removed when parameters has none.
+// leaves out, as the flags did up to llm-d-router v0.9.0, unless it sets its own port.
+// With portFollowsFlag its port is replaced by the one in parameters, or removed when
+// parameters has none.
 func withMetricsDataSourceParams(parameters map[string]interface{}, portFollowsFlag bool) mutateSchedulerConfigFunc {
 	return func(_ context.Context, u *unstructured.Unstructured) error {
 		val, _, err := unstructured.NestedFieldNoCopy(u.Object, "plugins")
@@ -2763,6 +2764,10 @@ func withMetricsDataSourceParams(parameters map[string]interface{}, portFollowsF
 			}
 			declaredParams, ok := pluginMap["parameters"].(map[string]interface{})
 			if !ok {
+				continue
+			}
+			// The port parameter exists from llm-d-router v0.10.0, where the flags are gone.
+			if _, ownPort := declaredParams["port"]; ownPort && !portFollowsFlag {
 				continue
 			}
 			for name, value := range parameters {

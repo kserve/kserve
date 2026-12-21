@@ -2901,6 +2901,37 @@ plugins:
 			},
 		},
 		{
+			// llm-d-router v0.9.0 has no port parameter, so this config was written
+			// for v0.10.0+, where leaving out the scheme means http.
+			name: "leaves a plugin that sets its own port as it is",
+			configYAML: `
+plugins:
+- type: metrics-data-source
+  parameters:
+    port: 9400
+`,
+			parameters: map[string]interface{}{"scheme": "https", "path": "/custom/metrics", "insecureSkipVerify": false},
+			validate: func(g Gomega, obj map[string]interface{}) {
+				pluginMap := obj["plugins"].([]interface{})[0].(map[string]interface{})
+				g.Expect(pluginMap["parameters"]).To(Equal(map[string]interface{}{"port": float64(9400)}))
+			},
+		},
+		{
+			name: "fills a plugin whose port follows the flag",
+			configYAML: `
+plugins:
+- type: metrics-data-source
+  parameters:
+    port: 8002
+`,
+			parameters:      map[string]interface{}{"scheme": "https", "port": int64(8002)},
+			portFollowsFlag: true,
+			validate: func(g Gomega, obj map[string]interface{}) {
+				pluginMap := obj["plugins"].([]interface{})[0].(map[string]interface{})
+				g.Expect(pluginMap["parameters"]).To(Equal(map[string]interface{}{"scheme": "https", "port": int64(8002)}))
+			},
+		},
+		{
 			name: "replaces the port when it follows the flag",
 			configYAML: `
 plugins:
@@ -3098,6 +3129,10 @@ plugins:
     port: 8003
 `
 	configWithBarePluginYAML := configYAML + `- type: metrics-data-source
+`
+	configWithOnlyPortYAML := configYAML + `- type: metrics-data-source
+  parameters:
+    port: 9400
 `
 
 	tests := []struct {
@@ -3315,6 +3350,26 @@ plugins:
 			specConfig:   true,
 			flag:         "--model-server-metrics-port=8002",
 			expectParams: map[string]interface{}{"scheme": "https", "port": float64(8002)},
+		},
+		{
+			name:         "0.10.0 leaves a plugin with its own port as the service declares it",
+			version:      "0.10.0",
+			command:      []string{"/app/epp", "--model-server-metrics-scheme=https"},
+			args:         []string{"--config-text", configWithOnlyPortYAML},
+			targetPorts:  []igwapi.Port{{Number: 8000}},
+			specConfig:   true,
+			flag:         "--model-server-metrics-scheme=https",
+			expectParams: map[string]interface{}{"port": float64(9400)},
+		},
+		{
+			// TLS turned on after the port was migrated: the scheme flag appears.
+			name:         "0.10.0 fills the scheme into a carried-forward plugin that has the port",
+			version:      "0.10.0",
+			command:      []string{"/app/epp", "--model-server-metrics-scheme=https", "--model-server-metrics-port=9400"},
+			args:         []string{"--config-text", configWithOnlyPortYAML},
+			targetPorts:  []igwapi.Port{{Number: 8000}},
+			flag:         "--model-server-metrics-port=9400",
+			expectParams: map[string]interface{}{"scheme": "https", "port": float64(9400)},
 		},
 		{
 			// llm-d-router v0.9.0 rejects the parameter and still reads the flag.
