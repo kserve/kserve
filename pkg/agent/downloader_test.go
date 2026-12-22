@@ -108,7 +108,7 @@ var _ = Describe("Downloader", func() {
 			require := func(err error) {
 				Expect(err).ShouldNot(HaveOccurred())
 			}
-			require(os.MkdirAll(modelDir, 0o755))
+			require(os.MkdirAll(modelDir, 0o750))
 			blocker := modelDir + "/test"
 			require(os.WriteFile(blocker, []byte("not a directory"), 0o600))
 			defer func() { _ = os.Remove(blocker) }()
