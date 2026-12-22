@@ -247,16 +247,20 @@ func routeParentsUnchanged(prev, llmSvc *LLMInferenceService) bool {
 	}
 	parentRefs := llmSvc.Spec.Router.Route.HTTP.Spec.ParentRefs
 	hasNonGatewayParent := slices.ContainsFunc(parentRefs, func(ref gwapiv1.ParentReference) bool {
-		return ptr.Deref(ref.Group, gwapiv1.GroupName) != gwapiv1.GroupName || ptr.Deref(ref.Kind, "Gateway") != "Gateway"
+		return !isGatewayParent(ref)
 	})
 	return hasNonGatewayParent &&
 		equality.Semantic.DeepEqual(prev.Spec.Router.Route.HTTP.Spec.ParentRefs, parentRefs) &&
 		equality.Semantic.DeepEqual(prev.Spec.Router.Gateway.Refs, llmSvc.Spec.Router.Gateway.Refs)
 }
 
+func isGatewayParent(ref gwapiv1.ParentReference) bool {
+	return ptr.Deref(ref.Group, gwapiv1.GroupName) == gwapiv1.GroupName && ptr.Deref(ref.Kind, "Gateway") == "Gateway"
+}
+
 // parentRefsMatchGatewayRefs checks whether the parentRefs on an HTTPRoute are
-// consistent with the gateway refs. A parentRef matches a gateway ref if the
-// name, namespace, and sectionName are equal (Group and Kind are always Gateway).
+// consistent with the gateway refs. A parentRef matches a gateway ref if it names
+// a Gateway and the name, namespace, and sectionName are equal.
 // Both slices are sorted before comparison so order does not matter.
 func parentRefsMatchGatewayRefs(parentRefs []gwapiv1.ParentReference, gatewayRefs []GatewayObjectReference) bool {
 	if len(parentRefs) != len(gatewayRefs) {
@@ -287,7 +291,7 @@ func parentRefsMatchGatewayRefs(parentRefs []gwapiv1.ParentReference, gatewayRef
 		// Gateway refs only ever derive Gateway parents. A parent of another kind,
 		// such as a ListenerSet sharing a Gateway's name, can never match one, and
 		// treating it as a match would let the derived Gateway parent replace it.
-		if ptr.Deref(ref.Group, gwapiv1.GroupName) != gwapiv1.GroupName || ptr.Deref(ref.Kind, "Gateway") != "Gateway" {
+		if !isGatewayParent(ref) {
 			return false
 		}
 		pKeys[i] = toKey(ref.Name, ptr.Deref(ref.Namespace, ""), ref.SectionName)

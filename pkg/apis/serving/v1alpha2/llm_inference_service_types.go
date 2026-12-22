@@ -965,7 +965,9 @@ type SourcedAddress struct {
 
 	// Origin identifies the networking resource that produced this address,
 	// usually a Gateway. Other kinds are possible, so match on group, kind,
-	// namespace and name. An origin does not mean that the Gateway accepted the
+	// namespace and name. For a route attached through a ListenerSet it is the
+	// Gateway behind the ListenerSet, while status.router.gateways lists the
+	// ListenerSet itself. An origin does not mean that the Gateway accepted the
 	// route (see status.router.gateways). Nil for the in-cluster address of a
 	// service without a route, which points at the workload Service, and when the
 	// address was converted from an older API version.

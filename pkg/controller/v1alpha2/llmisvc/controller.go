@@ -596,7 +596,8 @@ func (r *LLMISVCReconciler) SetupWithManager(mgr ctrl.Manager, clientOpts client
 			return fmt.Errorf("failed to set up field indexer for ListenerSet gateways: %w", err)
 		}
 		r.ListenerSetAvailable = true
-		b = b.Watches(&gwapiv1.ListenerSet{}, r.enqueueOnListenerSetChange(logger))
+		b = b.Watches(&gwapiv1.ListenerSet{}, r.enqueueOnListenerSetChange(logger),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{}))
 	}
 
 	if ok, err := utils.IsCrdAvailable(mgr.GetConfig(), igwapi.GroupVersion.String(), "InferencePool"); ok && err == nil {
@@ -713,6 +714,15 @@ func (r *LLMISVCReconciler) enqueueOnGatewayChange(logger logr.Logger) handler.E
 
 			combinedCfg := result.Config.Spec
 
+			// Status does not name a parent that was missing when the service was validated.
+			if hasManagedRouteParent(&combinedCfg, llmSvc.Namespace, "Gateway", sub) ||
+				slices.ContainsFunc(attachedListenerSets, func(ls gwapiv1.ListenerSet) bool {
+					return hasManagedRouteParent(&combinedCfg, llmSvc.Namespace, "ListenerSet", &ls)
+				}) {
+				reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&llmSvc)})
+				continue
+			}
+
 			// Skip services that don't use gateways
 			if combinedCfg.Router == nil || combinedCfg.Router.Gateway == nil {
 				continue
@@ -785,8 +795,7 @@ func hasAnyRoutingListenerSetRef(llmSvc *v1alpha2.LLMInferenceService, listenerS
 }
 
 // enqueueOnListenerSetChange triggers reconciliation of the LLMInferenceServices
-// whose routes attach through a changed ListenerSet, so a listener hostname or
-// port change reaches status.url.
+// whose routes attach through a changed ListenerSet, or wait for it to exist.
 func (r *LLMISVCReconciler) enqueueOnListenerSetChange(logger logr.Logger) handler.EventHandler {
 	logger = logger.WithName("enqueueOnListenerSetChange")
 	return handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, object client.Object) []reconcile.Request {
@@ -795,14 +804,45 @@ func (r *LLMISVCReconciler) enqueueOnListenerSetChange(logger logr.Logger) handl
 			logger.Error(err, "Failed to list LLMInferenceService")
 			return nil
 		}
+		cfg, err := r.loadConfig(ctx)
+		if err != nil {
+			logger.Error(err, "Failed to load config")
+			return nil
+		}
 		var reqs []reconcile.Request
 		for i := range llmSvcList.Items {
 			llmSvc := &llmSvcList.Items[i]
 			if hasRoutingParentRef(llmSvc, "ListenerSet", gwapiv1.ObjectName(object.GetName()), gwapiv1.Namespace(object.GetNamespace())) {
 				reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(llmSvc)})
+				continue
+			}
+
+			// Status does not name a parent that was missing when the service was
+			// validated. A ready router has every parent in status: skip the merge.
+			if llmSvc.Status.GetCondition(v1alpha2.RouterReady).IsTrue() {
+				continue
+			}
+			result, err := r.combineBaseRefsConfig(ctx, llmSvc.DeepCopy(), cfg)
+			if err != nil {
+				logger.Error(err, "Failed to combine base refs config", "llmSvc", llmSvc.Name)
+				continue
+			}
+			if hasManagedRouteParent(&result.Config.Spec, llmSvc.Namespace, "ListenerSet", object) {
+				reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(llmSvc)})
 			}
 		}
 		return reqs
+	})
+}
+
+// hasManagedRouteParent reports whether the managed HTTPRoute of a merged spec in
+// namespace names parent, an object of the given kind, in its parentRefs.
+func hasManagedRouteParent(spec *v1alpha2.LLMInferenceServiceSpec, namespace string, kind gwapiv1.Kind, parent client.Object) bool {
+	if spec.Router == nil || spec.Router.Route == nil || !spec.Router.Route.HTTP.HasSpec() {
+		return false
+	}
+	return slices.ContainsFunc(spec.Router.Route.HTTP.Spec.ParentRefs, func(ref gwapiv1.ParentReference) bool {
+		return isParentOfKind(ref, kind) && parentKey(ref, namespace) == client.ObjectKeyFromObject(parent)
 	})
 }
 

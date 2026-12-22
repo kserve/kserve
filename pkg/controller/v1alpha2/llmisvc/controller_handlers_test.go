@@ -115,6 +115,55 @@ func TestRequestsForListenerSetChangeMatchesOnlyItsServices(t *testing.T) {
 	g.Expect(reqs).To(ConsistOf(requestFor(viaListenerSet)))
 }
 
+// A service whose managed route parent did not exist yet failed validation, so its
+// status names no parent, or still the one it was moved from.
+func TestRequestsForLateRouteParentReachWaitingServices(t *testing.T) {
+	listenerSetRef := func(name string) gwapiv1.ParentReference {
+		return gwapiv1.ParentReference{
+			Kind: ptr.To(gwapiv1.Kind("ListenerSet")), Name: gwapiv1.ObjectName(name), Namespace: ptr.To(gwapiv1.Namespace("ingress")),
+		}
+	}
+	gatewayRef := gwapiv1.ParentReference{Name: "shared-gateway", Namespace: ptr.To(gwapiv1.Namespace("ingress"))}
+
+	waiting := waitingForParent("waiting", listenerSetRef("tenant-https"))
+	moved := waitingForParent("moved", listenerSetRef("tenant-https"))
+	moved.Status.Router = routedThroughParent("", "Gateway", "previous-gateway").Status.Router
+	fromBaseRef := waitingForParent("from-base-ref")
+	fromBaseRef.Spec.Router.Route.HTTP.Spec = nil
+	fromBaseRef.Spec.BaseRefs = []corev1.LocalObjectReference{{Name: "tenant-route"}}
+	onGateway := waitingForParent("on-gateway", gatewayRef)
+	otherListenerSet := waitingForParent("other-listenerset", listenerSetRef("other-https"))
+	sameNameGateway := waitingForParent("same-name-gateway",
+		gwapiv1.ParentReference{Name: "tenant-https", Namespace: ptr.To(gwapiv1.Namespace("ingress"))})
+
+	r := newListenerSetHandlerReconciler(t, true, waiting, moved, fromBaseRef, onGateway, otherListenerSet, sameNameGateway)
+	for _, cfg := range []*v1alpha2.LLMInferenceServiceConfig{
+		{ObjectMeta: metav1.ObjectMeta{Name: configTemplateName, Namespace: constants.KServeNamespace}},
+		{ObjectMeta: metav1.ObjectMeta{Name: configRouterRouteName, Namespace: constants.KServeNamespace}},
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "tenant-route", Namespace: "tenant"},
+			Spec:       v1alpha2.LLMInferenceServiceSpec{Router: waiting.Spec.Router.DeepCopy()},
+		},
+	} {
+		if err := r.Create(t.Context(), cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("ListenerSet created", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		reqs := enqueueRequestsForObject(r.enqueueOnListenerSetChange(logr.Discard()), attachedListenerSet("tenant-https", "shared-gateway"))
+		g.Expect(reqs).To(ConsistOf(requestFor(waiting), requestFor(moved), requestFor(fromBaseRef)))
+	})
+
+	t.Run("Gateway created", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		gateway := &gwapiv1.Gateway{ObjectMeta: metav1.ObjectMeta{Name: "shared-gateway", Namespace: "ingress"}}
+		reqs := enqueueRequestsForObject(r.enqueueOnGatewayChange(logr.Discard()), gateway)
+		g.Expect(reqs).To(ConsistOf(requestFor(waiting), requestFor(moved), requestFor(fromBaseRef), requestFor(onGateway)))
+	})
+}
+
 func TestHasRoutingGatewayRefReturnsFalseWithoutObservedGateways(t *testing.T) {
 	g := NewGomegaWithT(t)
 
@@ -525,6 +574,22 @@ func routedThroughParent(name string, kind gwapiv1.Kind, parentName string) *v1a
 			},
 		},
 	}
+}
+
+// waitingForParent builds a service with a managed route to parentRefs that has not
+// passed router validation.
+func waitingForParent(name string, parentRefs ...gwapiv1.ParentReference) *v1alpha2.LLMInferenceService {
+	llmSvc := &v1alpha2.LLMInferenceService{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "tenant"},
+		Spec: v1alpha2.LLMInferenceServiceSpec{
+			Router: &v1alpha2.RouterSpec{Route: &v1alpha2.GatewayRoutesSpec{HTTP: &v1alpha2.HTTPRouteSpec{
+				Spec: &gwapiv1.HTTPRouteSpec{CommonRouteSpec: gwapiv1.CommonRouteSpec{ParentRefs: parentRefs}},
+			}}},
+		},
+	}
+	llmSvc.MarkHTTPRoutesNotReady(RefsInvalidReason, "missing parent")
+	llmSvc.DetermineRouterReadiness()
+	return llmSvc
 }
 
 // attachedListenerSet builds a ListenerSet in the ingress namespace; its

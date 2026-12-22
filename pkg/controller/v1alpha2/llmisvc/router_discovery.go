@@ -933,11 +933,9 @@ func IsInferencePoolReadyForGateways(pool *igwapi.InferencePool, gateways []type
 	return true
 }
 
-// resolvedGatewayKeys extracts gateway name+namespace pairs from resolved gateways,
-// resolving nil parentRef namespaces to the gateway object's actual namespace.
-// Gateway controllers differ on the InferencePool parent of a ListenerSet-attached route:
-// Istio names the ListenerSet, agentgateway its Gateway. A ListenerSet parent is keyed by
-// the ListenerSet when listed reports the pool names it, and by its Gateway otherwise.
+// resolvedGatewayKeys returns the name each resolved parent goes by in an InferencePool's status.
+// For a ListenerSet, Istio names the ListenerSet and agentgateway its Gateway: the key is the
+// ListenerSet when listed reports the pool names it, and its Gateway otherwise.
 func resolvedGatewayKeys(resolved []ResolvedGateway, listed func(types.NamespacedName) bool) []types.NamespacedName {
 	keys := make([]types.NamespacedName, 0, len(resolved))
 	for _, rg := range resolved {
