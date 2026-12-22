@@ -18344,6 +18344,8 @@ spec:
                     enabled:
                       type: boolean
                   type: object
+                suspend:
+                  type: boolean
                 template:
                   properties:
                     activeDeadlineSeconds:
@@ -44702,6 +44704,8 @@ spec:
                     enabled:
                       type: boolean
                   type: object
+                suspend:
+                  type: boolean
                 template:
                   properties:
                     activeDeadlineSeconds:
@@ -52753,6 +52757,15 @@ spec:
                       type: object
                     scheduler:
                       properties:
+                        features:
+                          properties:
+                            flowControl:
+                              enum:
+                                - Enabled
+                                - Disabled
+                                - Unknown
+                              type: string
+                          type: object
                         inferencePool:
                           properties:
                             group:

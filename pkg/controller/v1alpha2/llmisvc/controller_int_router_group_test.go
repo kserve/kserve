@@ -23,6 +23,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -143,6 +144,86 @@ var _ = Describe("LLMInferenceService Group Routing", func() {
 				g.Expect(cond.IsTrue()).To(BeTrue())
 			}).WithContext(ctx).Should(Succeed())
 		})
+	})
+
+	It("uses the managed pool on the first route after rejoining with retained scheduler status", func(ctx SpecContext) {
+		ns := NewTestNamespace(ctx, envTest)
+		pool := InferencePool("old-external",
+			WithSelector("app.kubernetes.io/name", "canary"),
+			WithEndpointPickerRef("example.com", "Picker", "custom-endpoint-picker", 9002),
+		)
+		pool.Namespace = ns.Name
+		Expect(envTest.Create(ctx, pool)).To(Succeed())
+		defer ns.DeleteAndWait(ctx, pool)
+
+		member := func(name string, weight int32, scheduler LLMInferenceServiceOption) *v1alpha2.LLMInferenceService {
+			return LLMInferenceService(name,
+				InNamespace[*v1alpha2.LLMInferenceService](ns.Name),
+				WithModelURI("hf://facebook/opt-125m"),
+				WithModelName("facebook/opt-125m"),
+				WithReplicas(1),
+				WithManagedGateway(), WithGroup("blue"), WithWeight(weight), scheduler,
+			)
+		}
+		svc := member("canary", 20, WithInferencePoolRef(pool.Name))
+		Expect(envTest.Create(ctx, svc)).To(Succeed())
+		defer ns.DeleteAndWait(ctx, svc)
+		oldPool := HaveField("Router.Scheduler.InferencePool.Name", gwapiv1.ObjectName(pool.Name))
+		expectGenerationObserved(ctx, svc, oldPool, HaveField("Router.Group.Name", "blue"))
+
+		updateGroupMember(ctx, svc, func(s *v1alpha2.LLMInferenceService) {
+			s.Spec.Router.Route = nil
+			s.Spec.Router.Gateway = nil
+			delete(s.Labels, constants.LLMRoutingGroupLabelKey)
+		})
+		expectGenerationObserved(ctx, svc, oldPool, HaveField("Router.Group", BeNil()))
+		Eventually(func() ([]gwapiv1.HTTPRoute, error) { return managedRoutes(ctx, svc) }).WithContext(ctx).Should(BeEmpty())
+
+		// An unowned route blocks reconciliation before the pool check, even with routing disabled.
+		foreign := HTTPRoute("canary-kserve-route", InNamespace[*gwapiv1.HTTPRoute](ns.Name))
+		Expect(envTest.Create(ctx, foreign)).To(Succeed())
+		defer func() {
+			if foreign != nil {
+				ns.DeleteAndWait(ctx, foreign)
+			}
+		}()
+		forceObservedPass(ctx, svc, oldPool, HaveCondition(string(v1alpha2.HTTPRoutesReady), "False"))
+
+		stable := member("stable", 80, WithManagedScheduler())
+		Expect(envTest.Create(ctx, stable)).To(Succeed())
+		defer ns.DeleteAndWait(ctx, stable)
+		ensureRouterManagedResourcesAreReady(ctx, envTest.Client, stable)
+		expectGenerationObserved(ctx, stable,
+			HaveCondition(string(v1alpha2.InferencePoolReady), "True"),
+			HaveCondition(string(v1alpha2.SchedulerWorkloadReady), "True"),
+			HaveField("Workloads.Primary.ReadyReplicas", HaveValue(Equal(int32(1)))),
+			HaveField("Workloads.Scheduler.ReadyReplicas", HaveValue(Equal(int32(1)))),
+		)
+
+		updateGroupMember(ctx, svc, WithManagedGateway(), WithGroup("blue"), WithWeight(20), WithManagedScheduler())
+		expectGenerationObserved(ctx, svc, oldPool, HaveCondition(string(v1alpha2.HTTPRoutesReady), "False"))
+
+		// A later pass can repair a wrong backend before a polling assertion sees it.
+		watcher, err := client.NewWithWatch(envTest.Config, client.Options{Scheme: envTest.Client.Scheme()})
+		Expect(err).NotTo(HaveOccurred())
+		events, err := watcher.Watch(ctx, &gwapiv1.HTTPRouteList{}, client.InNamespace(ns.Name))
+		Expect(err).NotTo(HaveOccurred())
+		defer events.Stop()
+		Expect(envTest.Delete(ctx, foreign)).To(Succeed())
+		foreign = nil
+
+		var event watch.Event
+		Eventually(events.ResultChan()).WithContext(ctx).Should(Receive(&event, SatisfyAll(
+			HaveField("Type", watch.Added), HaveField("Object", BeOwnedBy(svc)),
+		)))
+		first, ok := event.Object.(*gwapiv1.HTTPRoute)
+		Expect(ok).To(BeTrue())
+		Expect(first.Generation).To(Equal(int64(1)))
+		refs := groupRoutingBackendRefs(first, svc)
+		Expect(refs).To(ConsistOf(
+			SatisfyAll(HaveField("Name", gwapiv1.ObjectName("canary-inference-pool")), HaveBackendWeight(20)),
+			inferencePoolBackendRef(stable.Name, 80),
+		))
 	})
 
 	Context("Member route re-acceptance", func() {
@@ -1306,12 +1387,19 @@ func withStaleRouteAcceptance(route *gwapiv1.HTTPRoute) {
 // setGroupWeight changes a member's weight, which fans out to its group peers.
 func setGroupWeight(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, weight int32) {
 	GinkgoHelper()
+	updateGroupMember(ctx, llmSvc, WithWeight(weight))
+}
+
+func updateGroupMember(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, changes ...LLMInferenceServiceOption) {
+	GinkgoHelper()
 	Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		current := &v1alpha2.LLMInferenceService{}
 		if err := envTest.Get(ctx, client.ObjectKeyFromObject(llmSvc), current); err != nil {
 			return err
 		}
-		current.Spec.Router.Route.Weight = new(weight)
+		for _, change := range changes {
+			change(current)
+		}
 		return envTest.Update(ctx, current)
 	})).To(Succeed())
 }

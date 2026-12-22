@@ -13,8 +13,12 @@
 # limitations under the License.
 
 from http import HTTPStatus
-from .logging import logger
+
+import grpc
+import httpx
 from fastapi.responses import JSONResponse
+
+from .logging import logger
 
 
 class ModelMissingError(Exception):
@@ -145,6 +149,64 @@ async def generic_exception_handler(_, exc):
         status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
         content={"error": f"{type(exc).__name__} : {str(exc)}"},
     )
+
+
+async def upstream_http_status_error_handler(_, exc: httpx.HTTPStatusError):
+    """Return the status of a failed call to an upstream service, such as a
+    transformer's predictor, instead of turning every upstream error into a 500.
+    """
+    logger.error("Exception:", exc_info=exc)
+    status = exc.response.status_code
+    if not 400 <= status <= 599:
+        status = HTTPStatus.BAD_GATEWAY
+    return JSONResponse(status_code=status, content={"error": str(exc)})
+
+
+async def upstream_timeout_handler(_, exc: httpx.TimeoutException):
+    logger.error("Exception:", exc_info=exc)
+    return JSONResponse(
+        status_code=HTTPStatus.GATEWAY_TIMEOUT,
+        content={"error": f"Timed out waiting for upstream service: {exc}"},
+    )
+
+
+async def upstream_transport_error_handler(_, exc: httpx.TransportError):
+    logger.error("Exception:", exc_info=exc)
+    return JSONResponse(
+        status_code=HTTPStatus.BAD_GATEWAY,
+        content={"error": f"Failed to reach upstream service: {exc}"},
+    )
+
+
+_GRPC_TO_HTTP_STATUS = {
+    grpc.StatusCode.INVALID_ARGUMENT: HTTPStatus.BAD_REQUEST,
+    grpc.StatusCode.OUT_OF_RANGE: HTTPStatus.BAD_REQUEST,
+    grpc.StatusCode.FAILED_PRECONDITION: HTTPStatus.BAD_REQUEST,
+    grpc.StatusCode.UNAUTHENTICATED: HTTPStatus.UNAUTHORIZED,
+    grpc.StatusCode.PERMISSION_DENIED: HTTPStatus.FORBIDDEN,
+    grpc.StatusCode.NOT_FOUND: HTTPStatus.NOT_FOUND,
+    grpc.StatusCode.ALREADY_EXISTS: HTTPStatus.CONFLICT,
+    grpc.StatusCode.ABORTED: HTTPStatus.CONFLICT,
+    grpc.StatusCode.RESOURCE_EXHAUSTED: HTTPStatus.TOO_MANY_REQUESTS,
+    grpc.StatusCode.CANCELLED: HTTPStatus.GATEWAY_TIMEOUT,
+    grpc.StatusCode.DEADLINE_EXCEEDED: HTTPStatus.GATEWAY_TIMEOUT,
+    grpc.StatusCode.UNIMPLEMENTED: HTTPStatus.NOT_IMPLEMENTED,
+    grpc.StatusCode.UNAVAILABLE: HTTPStatus.SERVICE_UNAVAILABLE,
+}
+
+
+async def upstream_grpc_error_handler(_, exc: grpc.RpcError):
+    """Map the status of a failed gRPC call to an upstream service, such as a
+    transformer's predictor, to the matching HTTP status.
+    """
+    logger.error("Exception:", exc_info=exc)
+    code = exc.code() if callable(getattr(exc, "code", None)) else None
+    details = exc.details() if callable(getattr(exc, "details", None)) else None
+    status = _GRPC_TO_HTTP_STATUS.get(code, HTTPStatus.INTERNAL_SERVER_ERROR)
+    message = details or str(exc)
+    if code is not None:
+        message = f"{code.name}: {message}"
+    return JSONResponse(status_code=status, content={"error": message})
 
 
 async def model_not_found_handler(_, exc):

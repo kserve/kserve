@@ -18,7 +18,10 @@ package reconcilers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"sync"
@@ -32,7 +35,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -343,6 +349,56 @@ func TestCollectCacheConsumersWithoutInferenceServiceCRD(t *testing.T) {
 	if len(consumers.isvcs) != 0 || len(consumers.llmSvcs) != 1 || consumers.llmSvcs[0].Name != "llm" {
 		t.Fatalf("collectCacheConsumers() = %#v, want only the LLMInferenceService", consumers)
 	}
+}
+
+// On a cluster without the InferenceService CRD a reconcile must not list InferenceServices.
+func TestReconcileWithoutInferenceServiceCRD(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(&corev1.ConfigMap{
+			TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
+			Data:     map[string]string{"localModel": `{"enabled": true, "disableVolumeManagement": true}`},
+		})
+	}))
+	defer server.Close()
+	clientset, err := kubernetes.NewForConfig(&rest.Config{Host: server.URL})
+	if err != nil {
+		t.Fatalf("build clientset: %v", err)
+	}
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{v1alpha1.AddToScheme, corev1.AddToScheme, batchv1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatalf("add scheme: %v", err)
+		}
+	}
+	nodeGroup := &v1alpha1.LocalModelNodeGroup{ObjectMeta: metav1.ObjectMeta{Name: "gpu"}}
+	clusterCache := &v1alpha1.LocalModelCache{
+		ObjectMeta: metav1.ObjectMeta{Name: "cache"},
+		Spec:       v1alpha1.LocalModelCacheSpec{SourceModelUri: "s3://bucket/model", NodeGroups: []string{"gpu"}},
+	}
+	namespaceCache := &v1alpha1.LocalModelNamespaceCache{
+		ObjectMeta: metav1.ObjectMeta{Name: "cache", Namespace: "ns"},
+		Spec:       v1alpha1.LocalModelNamespaceCacheSpec{SourceModelUri: "s3://bucket/model", NodeGroups: []string{"gpu"}},
+	}
+	cl := &consumerListErrorClient{
+		Client: fake.NewClientBuilder().WithScheme(scheme).
+			WithStatusSubresource(clusterCache, namespaceCache).
+			WithObjects(nodeGroup, clusterCache, namespaceCache).Build(),
+		err: errors.New("InferenceService CRD not installed"),
+	}
+
+	t.Run("LocalModelCache", func(t *testing.T) {
+		reconciler := &LocalModelReconciler{Client: cl, Clientset: clientset, Scheme: scheme, Log: logr.Discard()}
+		if _, err := reconciler.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: "cache"}}); err != nil {
+			t.Fatalf("Reconcile() error = %v", err)
+		}
+	})
+	t.Run("LocalModelNamespaceCache", func(t *testing.T) {
+		reconciler := &LocalModelNamespaceCacheReconciler{Client: cl, Clientset: clientset, Scheme: scheme, Log: logr.Discard()}
+		if _, err := reconciler.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: "cache", Namespace: "ns"}}); err != nil {
+			t.Fatalf("Reconcile() error = %v", err)
+		}
+	})
 }
 
 func TestValidateExistingImportJobUsesForegroundDeletion(t *testing.T) {
@@ -1076,6 +1132,40 @@ func TestReconcileSharedPVCReimportsOnceConsumersRemoved(t *testing.T) {
 	}
 	if jobs := listImportJobs(t, cl); len(jobs) != 1 {
 		t.Fatalf("expected the single Job to be reused, got %d", len(jobs))
+	}
+}
+
+// A CacheRequired InferenceService created while the re-import was blocked is
+// bound to the cache only as a wait intent: defaulting recorded the intent
+// (the internal wait-intent annotation) because the cache was not Ready to
+// serve it, and the pod mutator holds its pods. Waiting for the import is the
+// reason to run it, so the service must not hold the import up once the
+// original consumers leave: only services that actually used the claim count.
+func TestReconcileSharedPVCReimportNotBlockedByWaitIntentISVC(t *testing.T) {
+	cache := importedSharedCache("pvc-uid")
+	pvc := boundSharedPVC("pvc-uid")
+	cl, scheme := sharedPVCFixture(t, cache, pvc)
+	reconciler := &LocalModelNamespaceCacheReconciler{Client: cl, Scheme: scheme}
+
+	waitingConsumers := cacheConsumers{isvcs: []v1beta1.InferenceService{{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "waiting",
+			Namespace: "ns",
+			Annotations: map[string]string{
+				constants.LocalModelCachePolicyInternalAnnotationKey:     constants.LocalModelCachePolicyCacheRequired,
+				constants.LocalModelCacheWaitIntentInternalAnnotationKey: constants.LocalModelCacheWaitIntentValue,
+			},
+		},
+	}}}
+	if _, err := reconciler.reconcileSharedPVC(context.Background(), cache, &corev1.ConfigMap{}, &v1beta1.LocalModelConfig{}, waitingConsumers); err != nil {
+		t.Fatalf("reconcile with only a wait-intent consumer error = %v", err)
+	}
+	if jobs := listImportJobs(t, cl); len(jobs) != 1 {
+		t.Fatalf("expected exactly one replacement import Job despite the wait-intent InferenceService, got %d", len(jobs))
+	}
+	condition := cache.Status.GetCondition(v1alpha1.LocalModelCacheReady)
+	if condition == nil || condition.Reason != v1alpha1.ReasonImportPending {
+		t.Fatalf("cache Ready condition = %#v, want %s", condition, v1alpha1.ReasonImportPending)
 	}
 }
 
