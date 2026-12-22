@@ -17,6 +17,9 @@ limitations under the License.
 package llmisvc
 
 import (
+	"slices"
+	"strings"
+
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/utils/ptr"
 
@@ -125,7 +128,7 @@ func injectServerTracing(t *v1alpha2.TracingSpec, namespace, llmisvcName, roleSu
 
 	// The Rust frontend exits at startup on both tracing args
 	// (rust/src/cmd/src/cli/unsupported.rs), so a container that selects it
-	// gets the OTEL_* env vars only; the engine behind it still reads them.
+	// gets the OTEL_* env vars only and sends no traces.
 	if rustFrontendSelected(container) {
 		return true
 	}
@@ -136,6 +139,30 @@ func injectServerTracing(t *v1alpha2.TracingSpec, namespace, llmisvcName, roleSu
 		container.Args = append(container.Args, "--collect-detailed-traces", "all")
 	}
 	return true
+}
+
+// warnRustFrontendTracing emits a Warning event naming the engine roles that force
+// the vLLM Rust frontend while spec.tracing is set: it has no tracing
+// (https://github.com/vllm-project/vllm/issues/44757). Like rustFrontendSelected, it
+// sees literal env values only; the launch script logs the same for the others.
+func (r *LLMISVCReconciler) warnRustFrontendTracing(llmSvc *v1alpha2.LLMInferenceService) {
+	if llmSvc.Spec.Tracing == nil || ptr.Deref(llmSvc.Spec.Tracing.ExporterEndpoint, "") == "" {
+		return
+	}
+
+	var roles []string
+	for role, podSpec := range engineTemplates(llmSvc.Spec) {
+		if rustFrontendSelected(utils.GetContainerWithName(podSpec, mainContainerName)) {
+			roles = append(roles, role)
+		}
+	}
+	if len(roles) == 0 {
+		return
+	}
+	slices.Sort(roles)
+	r.Eventf(llmSvc, corev1.EventTypeWarning, "TracingNotSupported",
+		"vLLM sends no traces from %s: %s forces its Rust frontend, which does not support tracing (https://github.com/vllm-project/vllm/issues/44757); set it to 0 to use the Python frontend",
+		strings.Join(roles, ", "), vllmRustFrontendEnv)
 }
 
 // injectTokenizerTracing injects tracing into the tokenizer's container. The

@@ -104,6 +104,29 @@ var _ = Describe("LLMInferenceService Controller", func() {
 			})).WithContext(ctx).Should(Succeed())
 		})
 
+		It("should warn that vLLM sends no traces when spec.tracing meets a forced Rust frontend", func(ctx SpecContext) {
+			// given - the exporter endpoint comes from the tracing preset
+			testNs := NewTestNamespace(ctx, envTest)
+			llmSvc := LLMInferenceService("test-llm-rust-tracing",
+				InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
+				WithModelURI("hf://facebook/opt-125m"),
+				WithTemplate(&corev1.PodSpec{Containers: []corev1.Container{{
+					Name: "main",
+					Env:  []corev1.EnvVar{{Name: "VLLM_USE_RUST_FRONTEND", Value: "1"}},
+				}}}),
+			)
+			llmSvc.Spec.Tracing = &v1alpha2.TracingSpec{}
+
+			// when
+			Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
+			defer func() {
+				testNs.DeleteAndWait(ctx, llmSvc)
+			}()
+
+			// then
+			expectEvent(ctx, llmSvc, "TracingNotSupported")
+		})
+
 		It("should preserve pinned config annotations across reconciliations", func(ctx SpecContext) {
 			// given
 			svcName := "test-llm-pinning-stable"

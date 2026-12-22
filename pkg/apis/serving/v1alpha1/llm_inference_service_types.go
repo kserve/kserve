@@ -143,6 +143,9 @@ type LLMInferenceServiceSpec struct {
 	// Tracing configuration for distributed tracing across all managed components.
 	// When present (even as `{}`), distributed tracing is enabled with defaults.
 	// When omitted, no tracing instrumentation is injected.
+	// An inference server container that forces the vLLM Rust frontend with VLLM_USE_RUST_FRONTEND sends no traces,
+	// because that frontend does not support tracing (https://github.com/vllm-project/vllm/issues/44757).
+	// Set the variable to 0 to get them.
 	// +optional
 	Tracing *TracingSpec `json:"tracing,omitempty"`
 

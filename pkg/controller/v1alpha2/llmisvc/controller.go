@@ -374,6 +374,7 @@ func (r *LLMISVCReconciler) reconcile(ctx context.Context, llmSvc *v1alpha2.LLMI
 			llmSvc.DetermineWorkloadReadiness()
 			return reconcile.TerminalError(fmt.Errorf("invalid PVC evictor configuration: %w", err))
 		}
+		r.warnRustFrontendTracing(llmSvc)
 	}
 
 	RecordAcceleratorAnnotation(llmSvc)
