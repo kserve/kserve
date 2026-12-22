@@ -100,19 +100,17 @@ def test_v2_predictor_error_status_is_returned(
     assert "predictor rejected the request" in resp.json()["error"]
 
 
-def test_predictor_timeout_returns_504(
-    server, monkeypatch, cleanup, httpx2_mock
-):
+def test_predictor_timeout_returns_504(server, monkeypatch, cleanup, httpx2_mock):
     client = _client(server, monkeypatch, PassThroughTransformer(MODEL_NAME))
-    httpx2_mock.add_exception(httpx2.ReadTimeout("read timed out"), url=PREDICTOR_V1_URL)
+    httpx2_mock.add_exception(
+        httpx2.ReadTimeout("read timed out"), url=PREDICTOR_V1_URL
+    )
     resp = client.post(f"/v1/models/{MODEL_NAME}:predict", json={"instances": [[1]]})
     assert resp.status_code == 504
     assert "read timed out" in resp.json()["error"]
 
 
-def test_unreachable_predictor_returns_502(
-    server, monkeypatch, cleanup, httpx2_mock
-):
+def test_unreachable_predictor_returns_502(server, monkeypatch, cleanup, httpx2_mock):
     client = _client(server, monkeypatch, PassThroughTransformer(MODEL_NAME))
     httpx2_mock.add_exception(
         httpx2.ConnectError("connection refused"), url=PREDICTOR_V1_URL

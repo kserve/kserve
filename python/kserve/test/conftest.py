@@ -102,9 +102,7 @@ class HTTPXMock:
             return self._requests[0]
         if not self._requests:
             return None
-        raise AssertionError(
-            f"Expected at most 1 request, got {len(self._requests)}"
-        )
+        raise AssertionError(f"Expected at most 1 request, got {len(self._requests)}")
 
     def _match(self, request: httpx2.Request) -> Optional[_MockEntry]:
         for idx, entry in enumerate(self._entries):

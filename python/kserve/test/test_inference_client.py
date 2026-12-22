@@ -52,7 +52,9 @@ class TestInferenceRESTClient:
     @pytest_asyncio.fixture(scope="class")
     async def rest_client(self, request, app):
         config = RESTConfig(
-            transport=httpx2.ASGITransport(app=app), verbose=True, protocol=request.param
+            transport=httpx2.ASGITransport(app=app),
+            verbose=True,
+            protocol=request.param,
         )
         client = InferenceRESTClient(config=config)
         yield client
