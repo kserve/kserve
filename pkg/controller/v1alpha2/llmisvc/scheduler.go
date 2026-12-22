@@ -2280,10 +2280,11 @@ func migrateProducerParams(oldPlugin map[string]interface{}) map[string]interfac
 }
 
 // withInjectTokenProducerConfig ensures any existing token-producer plugin in
-// the config has modelName and vllm.url set to the standalone tokenizer
-// Service. This handles the clean-path case where the user declares
-// token-producer in inline config without parameters — the controller fills
-// in the connection details for the managed tokenizer deployment.
+// the config has modelName and, unless vLLM endpoint discovery is configured,
+// vllm.url set to the standalone tokenizer Service. This handles the clean-path
+// case where the user declares token-producer in inline config without
+// parameters — the controller fills in the connection details for the managed
+// tokenizer deployment.
 func withInjectTokenProducerConfig(tokenizerURL string) mutateSchedulerConfigFunc {
 	return func(_ context.Context, u *unstructured.Unstructured) error {
 		val, found, err := unstructured.NestedFieldNoCopy(u.Object, "plugins")
@@ -2314,7 +2315,7 @@ func withInjectTokenProducerConfig(tokenizerURL string) mutateSchedulerConfigFun
 				vllmParams = make(map[string]interface{})
 				params["vllm"] = vllmParams
 			}
-			if _, ok := vllmParams["url"]; !ok {
+			if _, ok := vllmParams["url"]; !ok && !hasUsableVLLMEndpointDiscovery(vllmParams) {
 				vllmParams["url"] = tokenizerURL
 			}
 		}

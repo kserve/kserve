@@ -81,6 +81,73 @@ func TestIsTokenizerEnabled(t *testing.T) {
 			want: true,
 		},
 		{
+			name: "token-producer uses vLLM endpoint discovery",
+			spec: v1alpha2.LLMInferenceServiceSpec{
+				Router: &v1alpha2.RouterSpec{
+					Scheduler: &v1alpha2.SchedulerSpec{
+						Config: &v1alpha2.SchedulerConfigSpec{
+							Inline: &runtime.RawExtension{
+								Raw: []byte(`{"plugins":[{"type":"token-producer","parameters":{"vllm":{"endpointDiscovery":{"portRules":[{"basePort":8000,"selector":{"matchLabels":{"llm-d.ai/role":"prefill"}}}]}}}}]}`),
+							},
+						},
+					},
+				},
+			},
+			want: false,
+		},
+		{
+			name: "token-producer uses endpoint discovery from template args",
+			spec: v1alpha2.LLMInferenceServiceSpec{
+				Router: &v1alpha2.RouterSpec{
+					Scheduler: &v1alpha2.SchedulerSpec{
+						Template: &corev1.PodSpec{
+							Containers: []corev1.Container{
+								{
+									Name: "main",
+									Args: []string{
+										"--config-text",
+										`{"plugins":[{"type":"token-producer","parameters":{"vllm":{"endpointDiscovery":{"portRules":[{"basePort":8000}]}}}}]}`,
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			want: false,
+		},
+		{
+			name: "empty endpoint discovery still requires managed tokenizer",
+			spec: v1alpha2.LLMInferenceServiceSpec{
+				Router: &v1alpha2.RouterSpec{
+					Scheduler: &v1alpha2.SchedulerSpec{
+						Config: &v1alpha2.SchedulerConfigSpec{
+							Inline: &runtime.RawExtension{
+								Raw: []byte(`{"plugins":[{"type":"token-producer","parameters":{"vllm":{"endpointDiscovery":{"portRules":[]}}}}]}`),
+							},
+						},
+					},
+				},
+			},
+			want: true,
+		},
+		{
+			name: "explicit tokenizer remains enabled with endpoint discovery",
+			spec: v1alpha2.LLMInferenceServiceSpec{
+				Router: &v1alpha2.RouterSpec{
+					Scheduler: &v1alpha2.SchedulerSpec{
+						Tokenizer: &v1alpha2.TokenizerSpec{},
+						Config: &v1alpha2.SchedulerConfigSpec{
+							Inline: &runtime.RawExtension{
+								Raw: []byte(`{"plugins":[{"type":"token-producer","parameters":{"vllm":{"endpointDiscovery":{"portRules":[{"basePort":8000}]}}}}]}`),
+							},
+						},
+					},
+				},
+			},
+			want: true,
+		},
+		{
 			name: "legacy precise-prefix-cache-scorer present",
 			spec: v1alpha2.LLMInferenceServiceSpec{
 				Router: &v1alpha2.RouterSpec{
@@ -657,6 +724,47 @@ plugins:
 			}
 		})
 	}
+}
+
+func TestInjectTokenProducerConfigPreservesEndpointDiscovery(t *testing.T) {
+	g := NewGomegaWithT(t)
+	deployment := &appsv1.Deployment{
+		Spec: appsv1.DeploymentSpec{
+			Template: corev1.PodTemplateSpec{
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{
+						{
+							Name: "main",
+							Args: []string{
+								"--config-text",
+								`apiVersion: inference.networking.x-k8s.io/v1alpha1
+kind: EndpointPickerConfig
+plugins:
+- type: token-producer
+  parameters:
+    vllm:
+      endpointDiscovery:
+        portRules:
+        - basePort: 8000
+          selector:
+            matchLabels:
+              llm-d.ai/role: prefill
+`,
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	g.Expect(mutateSchedulerConfig(context.Background(), deployment, withInjectTokenProducerConfig("http://managed-tokenizer:8000"))).To(Succeed())
+
+	configText := deployment.Spec.Template.Spec.Containers[0].Args[1]
+	g.Expect(configText).To(ContainSubstring("modelName: /mnt/models/base"))
+	g.Expect(configText).To(ContainSubstring("endpointDiscovery:"))
+	g.Expect(configText).To(ContainSubstring("basePort: 8000"))
+	g.Expect(configText).NotTo(ContainSubstring("http://managed-tokenizer:8000"))
 }
 
 func TestExpectedTokenizerDeploymentTracing(t *testing.T) {
