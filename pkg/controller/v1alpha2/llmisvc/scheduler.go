@@ -17,6 +17,7 @@ limitations under the License.
 package llmisvc
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -607,11 +608,17 @@ func (r *LLMISVCReconciler) expectedSchedulerDeployment(ctx context.Context, llm
 		if err != nil {
 			return d, fmt.Errorf("failed to load config for scheduler transform: %w", err)
 		}
+		// schedulerTransform strips the flag, so the reason has to be read first.
+		droppedPortReason := droppedMetricsPortReason(d, llmSvc)
 		if err := schedulerTransform(ctx, d, llmSvc, reconcilerCfg.EnableTLS); err != nil {
 			return d, fmt.Errorf("failed to apply scheduler migrations: %w", err)
 		}
 		if err := r.checkRoleFiltersOnLegacyBothWorkload(ctx, d, llmSvc); err != nil {
 			return d, err
+		}
+		if droppedPortReason != "" {
+			r.Eventf(llmSvc, corev1.EventTypeWarning, "MetricsPortNotApplied",
+				"--model-server-metrics-port is dropped: %s", droppedPortReason)
 		}
 	}
 
@@ -1493,6 +1500,22 @@ func hasWritableConfigText(d *appsv1.Deployment) bool {
 	return false
 }
 
+// hasParsableConfigText reports whether mutateSchedulerConfig can edit the inline
+// config-text. It cannot edit a reference such as $(EPP_CONFIG), which Kubernetes
+// expands when the container starts.
+func hasParsableConfigText(d *appsv1.Deployment) bool {
+	c := utils.GetContainerWithName(&d.Spec.Template.Spec, "main")
+	if c == nil {
+		return false
+	}
+	for i := range len(c.Args) - 1 {
+		if _, ok := inlineConfigTextFlags[c.Args[i]]; ok {
+			return yaml.Unmarshal([]byte(c.Args[i+1]), &unstructured.Unstructured{}) == nil
+		}
+	}
+	return false
+}
+
 // schedulerConfigUsedPluginTypes returns the plugin types from pluginTypes that
 // the scheduler's inline config (--config-text) actually runs.
 //
@@ -1641,10 +1664,9 @@ var deprecatedMetricFlagNames = map[string]bool{
 }
 
 // Deprecated EPP CLI flags (without leading dashes) removed in llm-d-router 0.10.
-// --model-server-metrics-scheme, --model-server-metrics-path, and --model-server-metrics-https-insecure-skip-verify
-// are superseded in EndpointPickerConfig's metrics-data-source plugin, by scheme, path, and insecureSkipVerify parameters
-// --model-server-metrics-port has no plugin parameter: the scrape port is always the InferencePool target port,
-// so the flag is only stripped, never re-injected.
+// --model-server-metrics-scheme, --model-server-metrics-path, --model-server-metrics-port, and
+// --model-server-metrics-https-insecure-skip-verify are superseded in EndpointPickerConfig's
+// metrics-data-source plugin, by scheme, path, port, and insecureSkipVerify parameters.
 const (
 	modelServerMetricsSchemeFlag             = "model-server-metrics-scheme"
 	modelServerMetricsPathFlag               = "model-server-metrics-path"
@@ -1708,9 +1730,9 @@ func hasDeprecatedMetricFlags(d *appsv1.Deployment) bool {
 //  5. withCoreMetricsExtractorPlugin – inject core-metrics-extractor with extracted flag values
 //  6. withMigrateCoreMetricsExtractor – rename model-server-protocol-metrics → core-metrics-extractor
 //     (v0.8.0 only, runs after injection so freshly injected plugins are also renamed)
-//  7. withMetricsDataSourceParams – move --model-server-metrics-{scheme,path,
+//  7. withMetricsDataSourceParams – move --model-server-metrics-{scheme,path,port,
 //     https-insecure-skip-verify} into the metrics-data-source plugin parameters
-//     and strip --model-server-metrics-port (v0.10.0+, flags removed in llm-d-router)
+//     (v0.10.0+, flags removed in llm-d-router)
 //  8. WithRemovePlugin – strip disagg-headers-handler, prefill-header-handler,
 //     and pd-profile-handler (v0.11.0+, disagg-headers-handler removed from
 //     llm-d-router; the other two are legacy names from prior renames)
@@ -1770,6 +1792,12 @@ func schedulerTransform(ctx context.Context, d *appsv1.Deployment, llmSvc *v1alp
 		opts = append(opts, withCoreMetricsExtractorPlugin(extracted))
 	}
 
+	// The port parameter exists from llm-d-router v0.10.0. Earlier versions
+	// decode plugin parameters strictly and do not start with it.
+	if v.LessThan(*metricsDataSourceMinVersion) && !hasSchedulerEPPConfig(llmSvc.Spec) {
+		opts = append(opts, withoutMetricsDataSourcePort)
+	}
+
 	// v0.8.0 plugin rename runs AFTER injection so freshly injected plugins
 	// (using the v0.7.x name) are also renamed to the v0.8.0+ name.
 	if v.Compare(*semver.New("0.8.0")) >= 0 {
@@ -1793,15 +1821,29 @@ func schedulerTransform(ctx context.Context, d *appsv1.Deployment, llmSvc *v1alp
 
 	// llm-d-router v0.10.0 removes the --model-server-metrics-* flags. Stripping
 	// them from Command/Args never touches the config, so it is always safe;
-	// extractModelServerMetricsFlags does that and returns only the
-	// re-injectable values (scheme, path, insecureSkipVerify). --model-server-metrics-port
-	// has no plugin parameter, so it is dropped in place and never appears here.
-	// Re-injecting the surviving values requires a writable inline config-text;
-	// abort only in that case so their values are not silently lost.
-	// Extraction runs before the writable check so --model-server-metrics-port is
-	// always stripped; on the error path d is discarded, so the early mutation is safe.
+	// extractModelServerMetricsFlags does that and returns their values.
+	// Re-injecting scheme, path and insecureSkipVerify requires a writable inline
+	// config-text; abort only in that case so their values are not silently lost.
+	// On the error path d is discarded, so the early mutation is safe.
+	// A port that cannot be moved is dropped instead and never fails the reconcile.
 	if v.Compare(*metricsDataSourceMinVersion) >= 0 {
-		if params := extractModelServerMetricsFlags(ctx, d); len(params) > 0 {
+		params := extractModelServerMetricsFlags(d)
+		if value, ok := params[modelServerMetricsPortFlag]; ok {
+			port, reason := metricsPortToMigrate(value, llmSvc, hasParsableConfigText(d))
+			if port == "" {
+				log.FromContext(ctx).Info("Dropped --model-server-metrics-port", "value", value,
+					"reason", cmp.Or(reason, "it does not change the port the scheduler scrapes"))
+				delete(params, modelServerMetricsPortFlag)
+			} else {
+				params[modelServerMetricsPortFlag] = port
+			}
+		}
+		// Without a scheduler config of its own, the service runs the default or the
+		// config carried forward from the Deployment, where the port follows the flag.
+		// A port left there by a config the service no longer declares is removed too.
+		portFollowsFlag := !hasSchedulerEPPConfig(llmSvc.Spec)
+		parameters := map[string]interface{}{}
+		if len(params) > 0 {
 			if !writable {
 				flags := make([]string, 0, len(params))
 				for name := range params {
@@ -1816,13 +1858,13 @@ func schedulerTransform(ctx context.Context, d *appsv1.Deployment, llmSvc *v1alp
 					d.GetNamespace(), d.GetName(), strings.Join(flags, ", "),
 				)
 			}
-			parameters, err := metricsDataSourceParameters(params)
+			parameters, err = metricsDataSourceParameters(params)
 			if err != nil {
 				return err
 			}
-			if len(parameters) > 0 {
-				opts = append(opts, withMetricsDataSourceParams(parameters))
-			}
+		}
+		if len(parameters) > 0 || portFollowsFlag {
+			opts = append(opts, withMetricsDataSourceParams(parameters, portFollowsFlag))
 		}
 	}
 
@@ -2512,13 +2554,12 @@ func extractDeprecatedMetricFlags(d *appsv1.Deployment) map[string]string {
 }
 
 // extractModelServerMetricsFlags strips the deprecated --model-server-metrics-*
-// flags from every container's Command and Args and returns the re-injectable
-// values keyed by flag name. The scheduler preset carries the flags on Command,
+// flags from every container's Command and Args and returns their values keyed
+// by flag name. The scheduler preset carries the flags on Command,
 // but a user-supplied SchedulerSpec.Template may place them on Args instead;
 // both work on the old image (kube concatenates Command+Args) but are rejected
-// by llm-d-router v0.10.0, so both lists must be scrubbed. --model-server-metrics-port
-// has no plugin parameter: it is stripped and logged, never returned.
-func extractModelServerMetricsFlags(ctx context.Context, d *appsv1.Deployment) map[string]string {
+// by llm-d-router v0.10.0, so both lists must be scrubbed.
+func extractModelServerMetricsFlags(d *appsv1.Deployment) map[string]string {
 	params := map[string]string{}
 	for ci := range d.Spec.Template.Spec.Containers {
 		c := &d.Spec.Template.Spec.Containers[ci]
@@ -2531,15 +2572,58 @@ func extractModelServerMetricsFlags(ctx context.Context, d *appsv1.Deployment) m
 			maps.Copy(params, extracted)
 		}
 	}
-	// remove port flag to keep other 3 flags if were set
-	if port, ok := params[modelServerMetricsPortFlag]; ok {
-		log.FromContext(ctx).Info(
-			"Dropped --model-server-metrics-port; llm-d-router v0.10.0 scrapes metrics "+
-				"on the InferencePool target port", "droppedPort", port,
-		)
-		delete(params, modelServerMetricsPortFlag)
-	}
 	return params
+}
+
+// metricsPortToMigrate returns the port a --model-server-metrics-port value moves
+// into the metrics-data-source plugin, or "" when there is none. A reason is set
+// when the value would change what the router scrapes and cannot be moved.
+func metricsPortToMigrate(value string, llmSvc *v1alpha2.LLMInferenceService, writable bool) (port string, reason string) {
+	var targetPorts []igwapi.Port
+	if router := llmSvc.Spec.Router; router != nil && router.Scheduler != nil &&
+		router.Scheduler.Pool != nil && router.Scheduler.Pool.Spec != nil {
+		targetPorts = router.Scheduler.Pool.Spec.TargetPorts
+	}
+	// llm-d-router v0.9.0 ignored the flag on pools with several target ports.
+	if value == "" || len(targetPorts) > 1 {
+		return "", ""
+	}
+	n, err := strconv.ParseInt(value, 0, 64)
+	switch {
+	case err != nil:
+		return "", fmt.Sprintf("%q is not a port number", value)
+	case n == 0 || len(targetPorts) == 1 && n == int64(targetPorts[0].Number):
+		return "", ""
+	case n < 1 || n > 65535:
+		return "", fmt.Sprintf("%d is not a valid port", n)
+	case !writable:
+		return "", "the scheduler config is not an inline --config-text the controller can edit; set port on its metrics-data-source plugin and remove the flag"
+	}
+	return strconv.FormatInt(n, 10), ""
+}
+
+// droppedMetricsPortReason says why schedulerTransform will not carry the
+// --model-server-metrics-port of d into the scheduler config. It is empty when
+// the port is carried or the flag changes nothing. d is not modified.
+func droppedMetricsPortReason(d *appsv1.Deployment, llmSvc *v1alpha2.LLMInferenceService) string {
+	v, err := semver.NewVersion(d.Spec.Template.Annotations["app.kubernetes.io/version"])
+	if err != nil || v.LessThan(*metricsDataSourceMinVersion) {
+		return ""
+	}
+	names := map[string]bool{modelServerMetricsPortFlag: true}
+	value, found := "", false
+	for _, c := range d.Spec.Template.Spec.Containers {
+		for _, args := range [][]string{c.Command, c.Args} {
+			if _, extracted := filterArgs(args, names); len(extracted) > 0 {
+				value, found = extracted[modelServerMetricsPortFlag], true
+			}
+		}
+	}
+	if !found {
+		return ""
+	}
+	_, reason := metricsPortToMigrate(value, llmSvc, hasParsableConfigText(d))
+	return reason
 }
 
 // dropEPPMaxRequestBodySizeFlag removes --max-request-body-size from the
@@ -2647,7 +2731,8 @@ func withCoreMetricsExtractorPlugin(extracted map[string]string) mutateScheduler
 // flag values into metrics-data-source plugin parameters, validating them.
 // A bare --model-server-metrics-https-insecure-skip-verify (empty value) means true;
 // any other value must parse as a boolean, matching the router's flag parsing.
-// Empty scheme/path values are dropped; the returned map may be empty.
+// The port must be between 1 and 65535, the range the plugin accepts.
+// Empty scheme/path/port values are dropped; the returned map may be empty.
 func metricsDataSourceParameters(extracted map[string]string) (map[string]interface{}, error) {
 	parameters := map[string]interface{}{}
 	if scheme := extracted[modelServerMetricsSchemeFlag]; scheme != "" {
@@ -2655,6 +2740,13 @@ func metricsDataSourceParameters(extracted map[string]string) (map[string]interf
 	}
 	if p := extracted[modelServerMetricsPathFlag]; p != "" {
 		parameters["path"] = p
+	}
+	if v := extracted[modelServerMetricsPortFlag]; v != "" {
+		port, err := strconv.ParseInt(v, 0, 64)
+		if err != nil || port < 1 || port > 65535 {
+			return nil, fmt.Errorf("invalid value %q for --%s: must be a port between 1 and 65535", v, modelServerMetricsPortFlag)
+		}
+		parameters["port"] = port
 	}
 	if v, ok := extracted[modelServerMetricsInsecureSkipVerifyFlag]; ok {
 		if v == "" {
@@ -2670,12 +2762,12 @@ func metricsDataSourceParameters(extracted map[string]string) (map[string]interf
 	return parameters, nil
 }
 
-// withMetricsDataSourceParams returns a mutateSchedulerConfigFunc that injects a
-// metrics-data-source plugin carrying the given parameters (scheme, path, and
-// insecureSkipVerify) previously passed via the --model-server-metrics-* CLI flags.
-// Callers pass a non-empty, already-validated parameter map (see
-// metricsDataSourceParameters). No-op if a metrics-data-source plugin is already declared.
-func withMetricsDataSourceParams(parameters map[string]interface{}) mutateSchedulerConfigFunc {
+// withMetricsDataSourceParams injects a metrics-data-source plugin with the given
+// parameters. A plugin that is already declared keeps what it sets and gains what it
+// leaves out, as the flags did up to llm-d-router v0.9.0, unless it sets its own port.
+// With portFollowsFlag its port is replaced by the one in parameters, or removed when
+// parameters has none, and what it set for the old port goes with it.
+func withMetricsDataSourceParams(parameters map[string]interface{}, portFollowsFlag bool) mutateSchedulerConfigFunc {
 	return func(_ context.Context, u *unstructured.Unstructured) error {
 		val, _, err := unstructured.NestedFieldNoCopy(u.Object, "plugins")
 		if err != nil {
@@ -2683,10 +2775,37 @@ func withMetricsDataSourceParams(parameters map[string]interface{}) mutateSchedu
 		}
 		plugins, _ := val.([]interface{})
 
+		declared := false
 		for _, plugin := range plugins {
-			if pluginMap, ok := plugin.(map[string]interface{}); ok && pluginMap["type"] == metricsDataSourcePlugin {
-				return nil
+			pluginMap, ok := plugin.(map[string]interface{})
+			if !ok || pluginMap["type"] != metricsDataSourcePlugin {
+				continue
 			}
+			declared = true
+			if pluginMap["parameters"] == nil && len(parameters) > 0 {
+				pluginMap["parameters"] = map[string]interface{}{}
+			}
+			declaredParams, ok := pluginMap["parameters"].(map[string]interface{})
+			if !ok {
+				continue
+			}
+			if port, ok := declaredParams["port"]; ok {
+				// The port parameter exists from llm-d-router v0.10.0, where the flags are gone.
+				if !portFollowsFlag {
+					continue
+				}
+				if port != parameters["port"] {
+					clear(declaredParams)
+				}
+			}
+			for name, value := range parameters {
+				if _, set := declaredParams[name]; !set {
+					declaredParams[name] = value
+				}
+			}
+		}
+		if declared || len(parameters) == 0 {
+			return nil
 		}
 
 		pluginEntry := map[string]interface{}{
@@ -2697,6 +2816,28 @@ func withMetricsDataSourceParams(parameters map[string]interface{}) mutateSchedu
 		plugins = append(plugins, pluginEntry)
 		return unstructured.SetNestedSlice(u.Object, plugins, "plugins")
 	}
+}
+
+// withoutMetricsDataSourcePort removes the port from every metrics-data-source plugin,
+// with the parameters set for it.
+func withoutMetricsDataSourcePort(_ context.Context, u *unstructured.Unstructured) error {
+	val, _, err := unstructured.NestedFieldNoCopy(u.Object, "plugins")
+	if err != nil {
+		return err
+	}
+	plugins, _ := val.([]interface{})
+	for _, plugin := range plugins {
+		pluginMap, ok := plugin.(map[string]interface{})
+		if !ok || pluginMap["type"] != metricsDataSourcePlugin {
+			continue
+		}
+		if declaredParams, ok := pluginMap["parameters"].(map[string]interface{}); ok {
+			if _, ok := declaredParams["port"]; ok {
+				clear(declaredParams)
+			}
+		}
+	}
+	return nil
 }
 
 func semanticServiceIsEqual(expected *corev1.Service, current *corev1.Service) bool {
