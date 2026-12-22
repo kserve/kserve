@@ -608,8 +608,9 @@ func (r *LLMISVCReconciler) expectedSchedulerDeployment(ctx context.Context, llm
 		if err != nil {
 			return d, fmt.Errorf("failed to load config for scheduler transform: %w", err)
 		}
-		// schedulerTransform strips the flag, so the reason has to be read first.
+		// schedulerTransform strips the flags, so they have to be read first.
 		droppedPortReason := droppedMetricsPortReason(d, llmSvc)
+		metricsScheme, _ := strippedMetricsFlag(d, modelServerMetricsSchemeFlag)
 		if err := schedulerTransform(ctx, d, llmSvc, reconcilerCfg.EnableTLS); err != nil {
 			return d, fmt.Errorf("failed to apply scheduler migrations: %w", err)
 		}
@@ -619,6 +620,13 @@ func (r *LLMISVCReconciler) expectedSchedulerDeployment(ctx context.Context, llm
 		if droppedPortReason != "" {
 			r.Eventf(llmSvc, corev1.EventTypeWarning, "MetricsPortNotApplied",
 				"--model-server-metrics-port is dropped: %s", droppedPortReason)
+		}
+		// The preset adds the flag on every reconcile and the controller cannot read the file,
+		// so warn only when the scheduler's command line changes.
+		if metricsScheme == "https" && !hasWritableConfigText(d) && !slices.Equal(schedulerCommandLine(d), schedulerCommandLine(curr)) {
+			r.Eventf(llmSvc, corev1.EventTypeWarning, "MetricsSchemeNotApplied",
+				"--model-server-metrics-scheme=https is dropped: the scheduler config is a file the controller cannot edit; "+
+					"set scheme https on its metrics-data-source plugin")
 		}
 	}
 
@@ -771,8 +779,10 @@ plugins:
 // Priority:
 //  1. Explicit inline config (including resolved ConfigMap refs) - always wins.
 //  2. Config flag already present in the template args - kept as-is (return nil).
-//  3. Config flag found in the current deployment - preserved across upgrades.
-//  4. No config anywhere - a fresh default is generated via schedulerConfigText().
+//  3. --config-text in the current deployment - copied, so an upgrade keeps the running config.
+//  4. Otherwise a fresh default is generated via schedulerConfigText(). That includes a
+//     --config-file the owner removed from the template: the current deployment still has
+//     its path, but the new pod may no longer mount the file.
 func preserveSchedulerConfig(llmSvc *v1alpha2.LLMInferenceService, curr *appsv1.Deployment) []string {
 	if llmSvc.Spec.Router != nil &&
 		llmSvc.Spec.Router.Scheduler != nil &&
@@ -787,24 +797,36 @@ func preserveSchedulerConfig(llmSvc *v1alpha2.LLMInferenceService, curr *appsv1.
 		}
 	}
 
-	if pair := configFlagFromContainers(curr.Spec.Template.Spec.Containers); pair != nil {
-		return pair
+	if c := utils.GetContainerWithName(&curr.Spec.Template.Spec, "main"); c != nil {
+		for i := range len(c.Args) - 1 {
+			if _, ok := inlineConfigTextFlags[c.Args[i]]; ok {
+				return []string{c.Args[i], c.Args[i+1]}
+			}
+		}
 	}
 
 	return []string{"--config-text", schedulerConfigText(llmSvc)}
 }
 
 // configFlagFromContainers scans the "main" container for a config flag and
-// returns {flag, value} if found, nil otherwise.
+// returns {flag, value} if found, nil otherwise. It skips --config-text=<yaml>:
+// the config migrations edit only a value passed as its own arg.
 func configFlagFromContainers(containers []corev1.Container) []string {
 	for i := range containers {
 		c := &containers[i]
 		if c.Name != "main" {
 			continue
 		}
-		for j := 0; j+1 < len(c.Args); j++ {
-			if _, ok := schedulerConfigFlags[c.Args[j]]; ok {
-				return []string{c.Args[j], c.Args[j+1]}
+		for j, arg := range c.Args {
+			name, value, inline := strings.Cut(arg, "=")
+			if _, ok := schedulerConfigFlags[name]; !ok {
+				continue
+			}
+			if !inline && j+1 < len(c.Args) {
+				return []string{name, c.Args[j+1]}
+			}
+			if _, isText := inlineConfigTextFlags[name]; !isText && value != "" {
+				return []string{name, value}
 			}
 		}
 		break // done with main
@@ -1825,7 +1847,8 @@ func schedulerTransform(ctx context.Context, d *appsv1.Deployment, llmSvc *v1alp
 	// Re-injecting scheme, path and insecureSkipVerify requires a writable inline
 	// config-text; abort only in that case so their values are not silently lost.
 	// On the error path d is discarded, so the early mutation is safe.
-	// A port that cannot be moved is dropped instead and never fails the reconcile.
+	// A port that cannot be moved, or the https scheme with TLS on, is dropped instead
+	// and never fails the reconcile.
 	if v.Compare(*metricsDataSourceMinVersion) >= 0 {
 		params := extractModelServerMetricsFlags(d)
 		if value, ok := params[modelServerMetricsPortFlag]; ok {
@@ -1837,6 +1860,11 @@ func schedulerTransform(ctx context.Context, d *appsv1.Deployment, llmSvc *v1alp
 			} else {
 				params[modelServerMetricsPortFlag] = port
 			}
+		}
+		// With TLS on, the preset always sets the scheme to https. The controller cannot write it
+		// into a --config-file, so it drops the flag and the file has to set the scheme.
+		if !writable && enableTLS && params[modelServerMetricsSchemeFlag] == "https" {
+			delete(params, modelServerMetricsSchemeFlag)
 		}
 		// Without a scheduler config of its own, the service runs the default or the
 		// config carried forward from the Deployment, where the port follows the flag.
@@ -2597,7 +2625,7 @@ func metricsPortToMigrate(value string, llmSvc *v1alpha2.LLMInferenceService, wr
 	case n < 1 || n > 65535:
 		return "", fmt.Sprintf("%d is not a valid port", n)
 	case !writable:
-		return "", "the scheduler config is not an inline --config-text the controller can edit; set port on its metrics-data-source plugin and remove the flag"
+		return "", "the scheduler config is not an inline --config-text the controller can edit; set port, and scheme https when TLS is on, on its metrics-data-source plugin and remove the flag"
 	}
 	return strconv.FormatInt(n, 10), ""
 }
@@ -2606,24 +2634,39 @@ func metricsPortToMigrate(value string, llmSvc *v1alpha2.LLMInferenceService, wr
 // --model-server-metrics-port of d into the scheduler config. It is empty when
 // the port is carried or the flag changes nothing. d is not modified.
 func droppedMetricsPortReason(d *appsv1.Deployment, llmSvc *v1alpha2.LLMInferenceService) string {
-	v, err := semver.NewVersion(d.Spec.Template.Annotations["app.kubernetes.io/version"])
-	if err != nil || v.LessThan(*metricsDataSourceMinVersion) {
-		return ""
-	}
-	names := map[string]bool{modelServerMetricsPortFlag: true}
-	value, found := "", false
-	for _, c := range d.Spec.Template.Spec.Containers {
-		for _, args := range [][]string{c.Command, c.Args} {
-			if _, extracted := filterArgs(args, names); len(extracted) > 0 {
-				value, found = extracted[modelServerMetricsPortFlag], true
-			}
-		}
-	}
+	value, found := strippedMetricsFlag(d, modelServerMetricsPortFlag)
 	if !found {
 		return ""
 	}
 	_, reason := metricsPortToMigrate(value, llmSvc, hasParsableConfigText(d))
 	return reason
+}
+
+// strippedMetricsFlag returns the value of a --model-server-metrics-* flag that
+// schedulerTransform strips from d. d is not modified.
+func strippedMetricsFlag(d *appsv1.Deployment, name string) (value string, found bool) {
+	v, err := semver.NewVersion(d.Spec.Template.Annotations["app.kubernetes.io/version"])
+	if err != nil || v.LessThan(*metricsDataSourceMinVersion) {
+		return "", false
+	}
+	names := map[string]bool{name: true}
+	for _, c := range d.Spec.Template.Spec.Containers {
+		for _, args := range [][]string{c.Command, c.Args} {
+			if _, extracted := filterArgs(args, names); len(extracted) > 0 {
+				value, found = extracted[name], true
+			}
+		}
+	}
+	return value, found
+}
+
+// schedulerCommandLine returns command and args of the "main" container.
+func schedulerCommandLine(d *appsv1.Deployment) []string {
+	c := utils.GetContainerWithName(&d.Spec.Template.Spec, "main")
+	if c == nil {
+		return nil
+	}
+	return slices.Concat(c.Command, c.Args)
 }
 
 // dropEPPMaxRequestBodySizeFlag removes --max-request-body-size from the
