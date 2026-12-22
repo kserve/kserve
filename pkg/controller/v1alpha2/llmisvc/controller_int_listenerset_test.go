@@ -88,18 +88,19 @@ var _ = Describe("ListenerSet route parents", func() {
 	}
 
 	// markPoolAcceptedBy writes the pool status a Gateway controller writes. For a route
-	// attached through a ListenerSet, agentgateway names the Gateway and Istio the ListenerSet.
-	markPoolAcceptedBy := func(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, gatewayName, gatewayNamespace string) {
+	// attached through a ListenerSet, agentgateway names the Gateway and Istio the
+	// ListenerSet, under kind Gateway of its own API group.
+	markPoolAcceptedBy := func(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, group, name, namespace string) {
 		Eventually(func(g Gomega, ctx context.Context) {
 			pools, err := managedInferencePools(ctx, llmSvc)
 			g.Expect(err).ToNot(HaveOccurred())
 			g.Expect(pools.Items).To(HaveLen(1))
 			pool := pools.Items[0].DeepCopy()
 			WithInferencePoolReadyStatus(igwapi.ParentReference{
-				Group:     ptr.To(igwapi.Group(gwapiv1.GroupName)),
+				Group:     ptr.To(igwapi.Group(group)),
 				Kind:      "Gateway",
-				Name:      igwapi.ObjectName(gatewayName),
-				Namespace: igwapi.Namespace(gatewayNamespace),
+				Name:      igwapi.ObjectName(name),
+				Namespace: igwapi.Namespace(namespace),
 			})(pool)
 			g.Expect(envTest.Client.Status().Update(ctx, pool)).To(Succeed())
 		}).WithContext(ctx).Should(Succeed())
@@ -146,7 +147,7 @@ var _ = Describe("ListenerSet route parents", func() {
 		defer testNs.DeleteAndWait(ctx, llmSvc)
 
 		markWorkloadsReady(ctx, llmSvc)
-		markPoolAcceptedBy(ctx, llmSvc, gateway.Name, gateway.Namespace)
+		markPoolAcceptedBy(ctx, llmSvc, gwapiv1.GroupName, gateway.Name, gateway.Namespace)
 
 		Eventually(LLMInferenceServiceIsReady(llmSvc, func(g Gomega, current *v1alpha2.LLMInferenceService) {
 			g.Expect(current.Status).To(HaveCondition(string(v1alpha2.InferencePoolReady), "True"))
@@ -167,7 +168,7 @@ var _ = Describe("ListenerSet route parents", func() {
 		defer testNs.DeleteAndWait(ctx, route)
 		defer testNs.DeleteAndWait(ctx, llmSvc)
 
-		markPoolAcceptedBy(ctx, llmSvc, "other-gateway", testNs.Name)
+		markPoolAcceptedBy(ctx, llmSvc, gwapiv1.GroupName, "other-gateway", testNs.Name)
 
 		waitingForGateway := func(g Gomega, ctx context.Context) {
 			current := &v1alpha2.LLMInferenceService{}
@@ -181,7 +182,7 @@ var _ = Describe("ListenerSet route parents", func() {
 		waitForSettledStatus(ctx, llmSvc)
 		Consistently(waitingForGateway).WithContext(ctx).WithTimeout(3 * time.Second).Should(Succeed())
 
-		markPoolAcceptedBy(ctx, llmSvc, gateway.Name, gateway.Namespace)
+		markPoolAcceptedBy(ctx, llmSvc, gwapiv1.GroupName, gateway.Name, gateway.Namespace)
 
 		Eventually(func(g Gomega, ctx context.Context) {
 			current := &v1alpha2.LLMInferenceService{}
@@ -199,7 +200,7 @@ var _ = Describe("ListenerSet route parents", func() {
 		defer testNs.DeleteAndWait(ctx, route)
 		defer testNs.DeleteAndWait(ctx, llmSvc)
 
-		markPoolAcceptedBy(ctx, llmSvc, listenerSet.Name, listenerSet.Namespace)
+		markPoolAcceptedBy(ctx, llmSvc, "networking.istio.io", listenerSet.Name, listenerSet.Namespace)
 
 		Eventually(func(g Gomega, ctx context.Context) {
 			current := &v1alpha2.LLMInferenceService{}
@@ -221,7 +222,7 @@ var _ = Describe("ListenerSet route parents", func() {
 		defer testNs.DeleteAndWait(ctx, llmSvc)
 
 		markWorkloadsReady(ctx, llmSvc)
-		markPoolAcceptedBy(ctx, llmSvc, gateway.Name, gateway.Namespace)
+		markPoolAcceptedBy(ctx, llmSvc, gwapiv1.GroupName, gateway.Name, gateway.Namespace)
 		Eventually(func(g Gomega, ctx context.Context) {
 			current := &v1alpha2.LLMInferenceService{}
 			g.Expect(envTest.Get(ctx, client.ObjectKeyFromObject(llmSvc), current)).To(Succeed())
@@ -292,7 +293,7 @@ var _ = Describe("ListenerSet route parents", func() {
 		// ListenerSet as the pool parent, and this spec covers the Gateway.
 		ensureHTTPRouteReady(ctx, envTest.Client, &routes[0])
 		markWorkloadsReady(ctx, llmSvc)
-		markPoolAcceptedBy(ctx, llmSvc, gateway.Name, gateway.Namespace)
+		markPoolAcceptedBy(ctx, llmSvc, gwapiv1.GroupName, gateway.Name, gateway.Namespace)
 
 		Eventually(LLMInferenceServiceIsReady(llmSvc, func(g Gomega, current *v1alpha2.LLMInferenceService) {
 			g.Expect(current.Status.URL.String()).To(Equal("https://managed.tenant.example.com/"))

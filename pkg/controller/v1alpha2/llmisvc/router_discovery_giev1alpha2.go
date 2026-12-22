@@ -20,9 +20,12 @@ limitations under the License.
 package llmisvc
 
 import (
+	"slices"
+
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	igwapiv1alpha2 "github.com/kserve/kserve/pkg/apis/gie/v1alpha2pool"
@@ -104,7 +107,10 @@ func IsInferencePoolV1Alpha2ReadyForGateways(pool *igwapiv1alpha2.InferencePool,
 // v1alpha2GatewayKeys returns the resolvedGatewayKeys to match against the parents of pool.
 func v1alpha2GatewayKeys(pool *igwapiv1alpha2.InferencePool, resolved []ResolvedGateway) []types.NamespacedName {
 	return resolvedGatewayKeys(resolved, func(key types.NamespacedName) bool {
-		return hasMatchingV1Alpha2PoolParent(key, pool.Status.Parents, pool.Namespace)
+		return slices.ContainsFunc(pool.Status.Parents, func(parent igwapiv1alpha2.PoolStatus) bool {
+			return v1alpha2ParentKey(parent, pool.Namespace) == key &&
+				!isGatewayAPIGateway(string(ptr.Deref(parent.GatewayRef.Group, "")), string(ptr.Deref(parent.GatewayRef.Kind, "")))
+		})
 	})
 }
 

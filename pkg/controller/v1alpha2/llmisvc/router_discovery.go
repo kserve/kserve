@@ -961,8 +961,18 @@ func resolvedGatewayKeys(resolved []ResolvedGateway, listed func(types.Namespace
 // v1GatewayKeys returns the resolvedGatewayKeys to match against the parents of pool.
 func v1GatewayKeys(pool *igwapi.InferencePool, resolved []ResolvedGateway) []types.NamespacedName {
 	return resolvedGatewayKeys(resolved, func(key types.NamespacedName) bool {
-		return hasMatchingV1PoolParent(key, pool.Status.Parents, pool.Namespace)
+		return slices.ContainsFunc(pool.Status.Parents, func(parent igwapi.ParentStatus) bool {
+			return v1ParentKey(parent, pool.Namespace) == key &&
+				!isGatewayAPIGateway(string(ptr.Deref(parent.ParentRef.Group, "")), string(parent.ParentRef.Kind))
+		})
 	})
+}
+
+// isGatewayAPIGateway reports whether a pool parent's group and kind, empty meaning the
+// default, are those of a Gateway API Gateway. Such an entry never names a ListenerSet:
+// Istio, which puts ListenerSet names under kind Gateway, uses group networking.istio.io.
+func isGatewayAPIGateway(group, kind string) bool {
+	return cmp.Or(group, gwapiv1.GroupName) == gwapiv1.GroupName && cmp.Or(kind, "Gateway") == "Gateway"
 }
 
 func gatewaySet(gateways []types.NamespacedName) map[types.NamespacedName]struct{} {

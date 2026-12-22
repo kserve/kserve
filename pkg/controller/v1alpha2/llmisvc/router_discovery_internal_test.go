@@ -99,7 +99,12 @@ func TestResolvedGatewayKeys(t *testing.T) {
 
 // Istio names the ListenerSet as the pool parent, agentgateway the Gateway behind it.
 func TestPoolReadinessWithListenerSetParents(t *testing.T) {
-	const ns = "ingress"
+	const (
+		ns           = "ingress"
+		istio        = "networking.istio.io"
+		gatewayAPI   = gwapiv1.GroupName
+		defaultGroup = ""
+	)
 	gateway := &gwapiv1.Gateway{ObjectMeta: metav1.ObjectMeta{Name: "shared-gw", Namespace: ns}}
 	viaGateway := ResolvedGateway{Gateway: gateway, ParentRef: gwapiv1.ParentReference{Name: "shared-gw"}}
 	via := func(listenerSet string) ResolvedGateway {
@@ -111,6 +116,7 @@ func TestPoolReadinessWithListenerSetParents(t *testing.T) {
 	}
 
 	type poolParent struct {
+		group    string
 		name     string
 		accepted metav1.ConditionStatus
 	}
@@ -123,57 +129,73 @@ func TestPoolReadinessWithListenerSetParents(t *testing.T) {
 		{
 			name:     "pool parent names the Gateway",
 			resolved: []ResolvedGateway{via("tenant-a")},
-			parents:  []poolParent{{"shared-gw", metav1.ConditionTrue}},
+			parents:  []poolParent{{gatewayAPI, "shared-gw", metav1.ConditionTrue}},
 			want:     true,
 		},
 		{
 			name:     "pool parent names the ListenerSet",
 			resolved: []ResolvedGateway{via("tenant-a")},
-			parents:  []poolParent{{"tenant-a", metav1.ConditionTrue}},
+			parents:  []poolParent{{istio, "tenant-a", metav1.ConditionTrue}},
 			want:     true,
 		},
 		{
 			name:     "pool rejected under the ListenerSet's name",
 			resolved: []ResolvedGateway{via("tenant-a")},
-			parents:  []poolParent{{"shared-gw", metav1.ConditionTrue}, {"tenant-a", metav1.ConditionFalse}},
+			parents:  []poolParent{{istio, "shared-gw", metav1.ConditionTrue}, {istio, "tenant-a", metav1.ConditionFalse}},
 		},
 		{
 			name:     "Gateway entry left from an earlier direct attachment is out of scope",
 			resolved: []ResolvedGateway{via("tenant-a")},
-			parents:  []poolParent{{"shared-gw", metav1.ConditionFalse}, {"tenant-a", metav1.ConditionTrue}},
+			parents:  []poolParent{{istio, "shared-gw", metav1.ConditionFalse}, {istio, "tenant-a", metav1.ConditionTrue}},
 			want:     true,
 		},
 		{
 			name:     "pool parent names an unrelated ListenerSet",
 			resolved: []ResolvedGateway{via("tenant-a")},
-			parents:  []poolParent{{"tenant-b", metav1.ConditionTrue}},
+			parents:  []poolParent{{istio, "tenant-b", metav1.ConditionTrue}},
 		},
 		{
 			name:     "a Gateway parent is not satisfied by a ListenerSet's name",
 			resolved: []ResolvedGateway{viaGateway, via("tenant-a")},
-			parents:  []poolParent{{"tenant-a", metav1.ConditionTrue}},
+			parents:  []poolParent{{istio, "tenant-a", metav1.ConditionTrue}},
 		},
 		{
 			name:     "two ListenerSets on one Gateway, both named",
 			resolved: []ResolvedGateway{via("tenant-a"), via("tenant-b")},
-			parents:  []poolParent{{"tenant-a", metav1.ConditionTrue}, {"tenant-b", metav1.ConditionTrue}},
+			parents:  []poolParent{{istio, "tenant-a", metav1.ConditionTrue}, {istio, "tenant-b", metav1.ConditionTrue}},
 			want:     true,
 		},
 		{
 			name:     "two ListenerSets on one Gateway, the second not named yet",
 			resolved: []ResolvedGateway{via("tenant-a"), via("tenant-b")},
-			parents:  []poolParent{{"tenant-a", metav1.ConditionTrue}},
+			parents:  []poolParent{{istio, "tenant-a", metav1.ConditionTrue}},
 		},
 		{
 			name:     "two ListenerSets on one Gateway, the second rejected",
 			resolved: []ResolvedGateway{via("tenant-a"), via("tenant-b")},
-			parents:  []poolParent{{"tenant-a", metav1.ConditionTrue}, {"tenant-b", metav1.ConditionFalse}},
+			parents:  []poolParent{{istio, "tenant-a", metav1.ConditionTrue}, {istio, "tenant-b", metav1.ConditionFalse}},
 		},
 		{
 			name:     "two ListenerSets on one Gateway, the Gateway named",
 			resolved: []ResolvedGateway{via("tenant-a"), via("tenant-b")},
-			parents:  []poolParent{{"shared-gw", metav1.ConditionTrue}},
+			parents:  []poolParent{{gatewayAPI, "shared-gw", metav1.ConditionTrue}},
 			want:     true,
+		},
+		{
+			name:     "rejected Gateway sharing the ListenerSet's name is out of scope",
+			resolved: []ResolvedGateway{via("tenant-a")},
+			parents:  []poolParent{{gatewayAPI, "tenant-a", metav1.ConditionFalse}, {gatewayAPI, "shared-gw", metav1.ConditionTrue}},
+			want:     true,
+		},
+		{
+			name:     "accepted Gateway sharing the ListenerSet's name does not hide a rejection",
+			resolved: []ResolvedGateway{via("tenant-a")},
+			parents:  []poolParent{{gatewayAPI, "tenant-a", metav1.ConditionTrue}, {gatewayAPI, "shared-gw", metav1.ConditionFalse}},
+		},
+		{
+			name:     "accepted Gateway sharing the ListenerSet's name does not stand in for its Gateway",
+			resolved: []ResolvedGateway{via("tenant-a")},
+			parents:  []poolParent{{defaultGroup, "tenant-a", metav1.ConditionTrue}},
 		},
 	}
 
@@ -185,13 +207,14 @@ func TestPoolReadinessWithListenerSetParents(t *testing.T) {
 				conditions := []metav1.Condition{{Type: string(igwapi.InferencePoolConditionAccepted), Status: p.accepted}}
 				v1Pool.Status.Parents = append(v1Pool.Status.Parents, igwapi.ParentStatus{
 					ParentRef: igwapi.ParentReference{
-						Group: ptr.To(igwapi.Group("networking.istio.io")), Kind: "Gateway",
+						Group: ptr.To(igwapi.Group(p.group)), Kind: "Gateway",
 						Name: igwapi.ObjectName(p.name), Namespace: ns,
 					},
 					Conditions: conditions,
 				})
 				v1alpha2Pool.Status.Parents = append(v1alpha2Pool.Status.Parents, igwapiv1alpha2.PoolStatus{
 					GatewayRef: igwapiv1alpha2.ParentGatewayReference{
+						Group: ptr.To(igwapiv1alpha2.Group(p.group)), Kind: ptr.To(igwapiv1alpha2.Kind("Gateway")),
 						Name: igwapiv1alpha2.ObjectName(p.name), Namespace: ptr.To(igwapiv1alpha2.Namespace(ns)),
 					},
 					Conditions: conditions,
