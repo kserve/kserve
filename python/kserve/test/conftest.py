@@ -13,7 +13,7 @@
 # limitations under the License.
 
 import re
-from typing import Any, Callable, Optional, Union
+from typing import Any, Callable, Generator, Optional, Union
 
 import httpx2
 import pytest
@@ -50,6 +50,7 @@ class _MockEntry:
         self.response_factory = response_factory
         self.exception = exception
         self.is_reusable = is_reusable
+        self.matched = False
 
     def matches(self, request: httpx2.Request) -> bool:
         if self.method is not None and request.method.upper() != self.method:
@@ -127,15 +128,27 @@ class HTTPXMock:
     def _match(self, request: httpx2.Request) -> Optional[_MockEntry]:
         for idx, entry in enumerate(self._entries):
             if entry.matches(request):
+                entry.matched = True
                 self._requests.append(request)
                 if entry.is_reusable:
                     return entry
                 return self._entries.pop(idx)
         return None
 
+    def _assert_all_matched(self) -> None:
+        unmatched = [
+            f"{entry.method or 'ANY'} {entry.url.pattern if isinstance(entry.url, re.Pattern) else (entry.url or '*')}"
+            for entry in self._entries
+            if not entry.matched
+        ]
+        if unmatched:
+            raise AssertionError(f"Unused httpx2_mock entries: {', '.join(unmatched)}")
+
 
 @pytest.fixture
-def httpx2_mock(monkeypatch: pytest.MonkeyPatch) -> HTTPXMock:
+def httpx2_mock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Generator[HTTPXMock, None, None]:
     mock = HTTPXMock()
 
     def _resolve(request: httpx2.Request) -> httpx2.Response:
@@ -165,4 +178,5 @@ def httpx2_mock(monkeypatch: pytest.MonkeyPatch) -> HTTPXMock:
         "handle_async_request",
         mocked_handle_async_request,
     )
-    return mock
+    yield mock
+    mock._assert_all_matched()
