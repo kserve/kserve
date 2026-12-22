@@ -647,14 +647,9 @@ func RouterLabels(llmSvc *v1alpha2.LLMInferenceService) map[string]string {
 }
 
 func semanticHTTPRouteIsEqual(e *gwapiv1.HTTPRoute, c *gwapiv1.HTTPRoute) bool {
-	// Rules are fully controller-generated. Compare them exactly so removed LoRA
-	// matches and group backends are removed from the stored route.
-	//
-	// ParentRefs and Hostnames require a subset comparison because the API server
-	// may default fields such as ParentRef.Namespace.
-	return equality.Semantic.DeepEqual(e.Spec.Rules, c.Spec.Rules) &&
-		equality.Semantic.DeepDerivative(e.Spec.ParentRefs, c.Spec.ParentRefs) &&
-		equality.Semantic.DeepDerivative(e.Spec.Hostnames, c.Spec.Hostnames) &&
+	// Compare exactly so removals reach the stored route. Update dry-runs the
+	// expected route first, so it already carries the API server's defaults.
+	return equality.Semantic.DeepEqual(e.Spec, c.Spec) &&
 		equality.Semantic.DeepDerivative(e.Labels, c.Labels) &&
 		!hasStaleControllerLabels(e.Labels, c.Labels) &&
 		equality.Semantic.DeepDerivative(e.Annotations, c.Annotations)

@@ -21,6 +21,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/kserve/kserve/pkg/constants"
@@ -248,6 +249,87 @@ func TestSemanticHTTPRouteIsEqual_StaleAdapterMatches(t *testing.T) {
 			expected: route(base, adapterA, adapterB),
 			current:  route(base, adapterA),
 			wantEq:   false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.wantEq, semanticHTTPRouteIsEqual(tt.expected, tt.current))
+		})
+	}
+}
+
+func TestSemanticHTTPRouteIsEqual_SpecRemovals(t *testing.T) {
+	plain := gwapiv1.ParentReference{Name: "gw-a", Namespace: ptr.To(gwapiv1.Namespace("infra"))}
+	sectioned := *plain.DeepCopy()
+	sectioned.SectionName = ptr.To(gwapiv1.SectionName("https"))
+	other := gwapiv1.ParentReference{Name: "gw-b"}
+
+	route := func(hostnames []gwapiv1.Hostname, parents ...gwapiv1.ParentReference) *gwapiv1.HTTPRoute {
+		return &gwapiv1.HTTPRoute{
+			Spec: gwapiv1.HTTPRouteSpec{
+				CommonRouteSpec: gwapiv1.CommonRouteSpec{ParentRefs: parents},
+				Hostnames:       hostnames,
+			},
+		}
+	}
+
+	withDefaultGateways := route(nil, plain)
+	withDefaultGateways.Spec.UseDefaultGateways = gwapiv1.GatewayDefaultScopeAll
+
+	tests := []struct {
+		name     string
+		expected *gwapiv1.HTTPRoute
+		current  *gwapiv1.HTTPRoute
+		wantEq   bool
+	}{
+		{
+			name:     "useDefaultGateways removed - update",
+			expected: route(nil, plain),
+			current:  withDefaultGateways,
+			wantEq:   false,
+		},
+		{
+			name:     "last parent removed - update",
+			expected: route(nil, plain),
+			current:  route(nil, plain, other),
+			wantEq:   false,
+		},
+		{
+			name:     "every parent removed - update",
+			expected: route(nil),
+			current:  route(nil, plain),
+			wantEq:   false,
+		},
+		{
+			name:     "sectionName removed - update",
+			expected: route(nil, plain),
+			current:  route(nil, sectioned),
+			wantEq:   false,
+		},
+		{
+			name:     "last hostname removed - update",
+			expected: route([]gwapiv1.Hostname{"a.example.com"}, plain),
+			current:  route([]gwapiv1.Hostname{"a.example.com", "b.example.com"}, plain),
+			wantEq:   false,
+		},
+		{
+			name:     "every hostname removed - update",
+			expected: route(nil, plain),
+			current:  route([]gwapiv1.Hostname{"a.example.com"}, plain),
+			wantEq:   false,
+		},
+		{
+			name:     "unchanged - no update",
+			expected: route([]gwapiv1.Hostname{"a.example.com"}, sectioned, other),
+			current:  route([]gwapiv1.Hostname{"a.example.com"}, sectioned, other),
+			wantEq:   true,
+		},
+		{
+			name:     "empty and nil lists - no update",
+			expected: route([]gwapiv1.Hostname{}, []gwapiv1.ParentReference{}...),
+			current:  route(nil),
+			wantEq:   true,
 		},
 	}
 

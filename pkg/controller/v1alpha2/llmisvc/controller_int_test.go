@@ -1917,6 +1917,100 @@ var _ = Describe("LLMInferenceService Controller", func() {
 		})
 	})
 
+	Context("Removals from the managed HTTPRoute", func() {
+		const (
+			keptGateway    = "kept-gateway"
+			removedGateway = "removed-gateway"
+			listener       = "http"
+			keptHost       = "kept.example.com"
+			removedHost    = "removed.example.com"
+		)
+
+		DescribeTable("should reach the stored route",
+			func(ctx SpecContext, svcName string, remove func(*v1alpha2.RouterSpec), removed func(Gomega, gwapiv1.HTTPRouteSpec)) {
+				// given
+				testNs := NewTestNamespace(ctx, envTest)
+				for _, name := range []string{keptGateway, removedGateway} {
+					gateway := Gateway(name,
+						InNamespace[*gwapiv1.Gateway](testNs.Name),
+						WithListeners(gwapiv1.Listener{Name: listener, Port: 80, Protocol: gwapiv1.HTTPProtocolType}),
+						WithAddresses("203.0.113.42"),
+					)
+					Expect(envTest.Client.Create(ctx, gateway)).To(Succeed())
+					ensureGatewayReady(ctx, envTest.Client, gateway)
+				}
+
+				routeSpec := HTTPRoute("inline",
+					WithHostnames(keptHost, removedHost),
+					WithHTTPRouteRule(HTTPRouteRuleWithBackendAndTimeouts("my-backend", 8000, "/", "0s", "0s")),
+				).Spec
+				llmSvc := LLMInferenceService(svcName,
+					InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
+					WithModelURI("hf://facebook/opt-125m"),
+					WithHTTPRouteSpec(&routeSpec),
+					WithGatewayRefs(
+						LLMGatewayRefWithSection(keptGateway, testNs.Name, listener),
+						LLMGatewayRef(removedGateway, testNs.Name),
+					),
+				)
+				Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
+				defer func() {
+					testNs.DeleteAndWait(ctx, llmSvc)
+				}()
+
+				Eventually(func(g Gomega, ctx context.Context) {
+					routes, errList := managedRoutes(ctx, llmSvc)
+					g.Expect(errList).ToNot(HaveOccurred())
+					g.Expect(routes).To(HaveLen(1))
+					g.Expect(routes[0].Spec.ParentRefs).To(HaveLen(2))
+					g.Expect(routes[0].Spec.ParentRefs[0].SectionName).To(HaveValue(BeEquivalentTo(listener)))
+					g.Expect(routes[0].Spec.Hostnames).To(HaveLen(2))
+				}).WithContext(ctx).Should(Succeed(), "route should carry everything before the removal")
+
+				// when
+				Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+					_, errUpdate := ctrl.CreateOrUpdate(ctx, envTest.Client, llmSvc, func() error {
+						remove(llmSvc.Spec.Router)
+						return nil
+					})
+					return errUpdate
+				})).To(Succeed())
+
+				// then
+				Eventually(func(g Gomega, ctx context.Context) {
+					routes, errList := managedRoutes(ctx, llmSvc)
+					g.Expect(errList).ToNot(HaveOccurred())
+					g.Expect(routes).To(HaveLen(1))
+					removed(g, routes[0].Spec)
+				}).WithContext(ctx).Should(Succeed(), "removal should reach the stored route")
+
+				expectRouteConverged(ctx, llmSvc)
+			},
+			Entry("when the last gateway ref is removed", "test-llm-drop-gateway-ref",
+				func(router *v1alpha2.RouterSpec) { router.Gateway.Refs = router.Gateway.Refs[:1] },
+				func(g Gomega, route gwapiv1.HTTPRouteSpec) {
+					g.Expect(route.ParentRefs).To(HaveLen(1))
+					g.Expect(route.ParentRefs[0].Name).To(BeEquivalentTo(keptGateway))
+				},
+			),
+			Entry("when a gateway ref drops its sectionName", "test-llm-drop-section-name",
+				func(router *v1alpha2.RouterSpec) { router.Gateway.Refs[0].SectionName = nil },
+				func(g Gomega, route gwapiv1.HTTPRouteSpec) {
+					g.Expect(route.ParentRefs).To(HaveLen(2))
+					g.Expect(route.ParentRefs[0].SectionName).To(BeNil())
+				},
+			),
+			Entry("when the last hostname is removed", "test-llm-drop-hostname",
+				func(router *v1alpha2.RouterSpec) {
+					router.Route.HTTP.Spec.Hostnames = router.Route.HTTP.Spec.Hostnames[:1]
+				},
+				func(g Gomega, route gwapiv1.HTTPRouteSpec) {
+					g.Expect(route.Hostnames).To(Equal([]gwapiv1.Hostname{keptHost}))
+				},
+			),
+		)
+	})
+
 	Context("Reference validation", func() {
 		When("referenced Gateway does not exist", func() {
 			It("should mark RouterReady condition as False with InvalidRefs reason", func(ctx SpecContext) {
@@ -2561,23 +2655,23 @@ func modelRoutingHeaderValues(route *gwapiv1.HTTPRoute, headerName string) []str
 	return values
 }
 
-// expectRouteConverged verifies that reconciliation stops updating the route spec.
-// The generation changes only when the spec changes.
+// expectRouteConverged checks that a further pass does not write the managed HTTPRoute.
+// It counts Updated Events because the API server drops an identical write, which
+// leaves the generation and resourceVersion unchanged.
+// Call it after a change that updated the route.
 func expectRouteConverged(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService) {
-	routes, err := managedRoutes(ctx, llmSvc)
-	Expect(err).ToNot(HaveOccurred())
-	Expect(routes).To(HaveLen(1))
-	generation := routes[0].Generation
+	GinkgoHelper()
 
-	Consistently(func(g Gomega, ctx context.Context) error {
-		current, errList := managedRoutes(ctx, llmSvc)
-		g.Expect(errList).ToNot(HaveOccurred())
-		g.Expect(current).To(HaveLen(1))
-		g.Expect(current[0].Generation).To(Equal(generation))
+	routeWrites := func() int32 {
+		return eventCount(ctx, envTest.Client, llmSvc, "Updated", "HTTPRoute")
+	}
+	Eventually(routeWrites).WithContext(ctx).Should(BeNumerically(">", 0), "the change should have updated the HTTPRoute")
+	writes := routeWrites()
 
-		return nil
-	}).WithContext(ctx).WithTimeout(2*time.Second).WithPolling(250*time.Millisecond).
-		Should(Succeed(), "HTTPRoute should converge instead of being rewritten on every reconcile")
+	forceObservedPass(ctx, llmSvc)
+
+	Consistently(routeWrites).WithContext(ctx).WithTimeout(2*time.Second).WithPolling(250*time.Millisecond).
+		Should(Equal(writes), "HTTPRoute should converge instead of being rewritten on every reconcile")
 }
 
 func ignoreNoMatch(err error) error {
