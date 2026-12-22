@@ -17,6 +17,7 @@ limitations under the License.
 package llmisvc
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
@@ -141,27 +142,26 @@ func injectServerTracing(t *v1alpha2.TracingSpec, namespace, llmisvcName, roleSu
 	return true
 }
 
-// warnRustFrontendTracing emits a Warning event naming the engine roles that force
-// the vLLM Rust frontend while spec.tracing is set: it has no tracing
+// rustFrontendTracingWarning names the engine roles that force the vLLM Rust frontend
+// while spec.tracing is set, or returns "" when none does: that frontend has no tracing
 // (https://github.com/vllm-project/vllm/issues/44757). Like rustFrontendSelected, it
 // sees literal env values only; the launch script logs the same for the others.
-func (r *LLMISVCReconciler) warnRustFrontendTracing(llmSvc *v1alpha2.LLMInferenceService) {
-	if llmSvc.Spec.Tracing == nil || ptr.Deref(llmSvc.Spec.Tracing.ExporterEndpoint, "") == "" {
-		return
+func rustFrontendTracingWarning(spec v1alpha2.LLMInferenceServiceSpec) string {
+	if spec.Tracing == nil || ptr.Deref(spec.Tracing.ExporterEndpoint, "") == "" {
+		return ""
 	}
 
 	var roles []string
-	for role, podSpec := range engineTemplates(llmSvc.Spec) {
+	for role, podSpec := range engineTemplates(spec) {
 		if rustFrontendSelected(utils.GetContainerWithName(podSpec, mainContainerName)) {
 			roles = append(roles, role)
 		}
 	}
 	if len(roles) == 0 {
-		return
+		return ""
 	}
 	slices.Sort(roles)
-	r.Eventf(llmSvc, corev1.EventTypeWarning, "TracingNotSupported",
-		"vLLM sends no traces from %s: %s forces its Rust frontend, which does not support tracing (https://github.com/vllm-project/vllm/issues/44757); set it to 0 to use the Python frontend",
+	return fmt.Sprintf("vLLM sends no traces from %s: %s forces its Rust frontend, which does not support tracing (https://github.com/vllm-project/vllm/issues/44757); set it to 0 to use the Python frontend",
 		strings.Join(roles, ", "), vllmRustFrontendEnv)
 }
 

@@ -125,6 +125,11 @@ var _ = Describe("LLMInferenceService Controller", func() {
 
 			// then
 			expectEvent(ctx, llmSvc, "TracingNotSupported")
+
+			// and - later passes don't repeat it
+			forceObservedPass(ctx, llmSvc)
+			Consistently(eventCount).WithContext(ctx).WithArguments(envTest.Client, llmSvc, "TracingNotSupported", "template").
+				WithTimeout(500 * time.Millisecond).Should(Equal(int32(1)))
 		})
 
 		It("should preserve pinned config annotations across reconciliations", func(ctx SpecContext) {

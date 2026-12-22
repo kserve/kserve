@@ -21,7 +21,6 @@ import (
 
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/client-go/tools/record"
 	"k8s.io/utils/ptr"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
@@ -220,7 +219,7 @@ func TestInjectServerTracing_RustFrontendSkipsCLIArgs(t *testing.T) {
 	})
 }
 
-func TestWarnRustFrontendTracing(t *testing.T) {
+func TestRustFrontendTracingWarning(t *testing.T) {
 	pod := func(rustFrontend string) *corev1.PodSpec {
 		return &corev1.PodSpec{Containers: []corev1.Container{
 			{Name: "main", Env: []corev1.EnvVar{{Name: vllmRustFrontendEnv, Value: rustFrontend}}},
@@ -230,7 +229,7 @@ func TestWarnRustFrontendTracing(t *testing.T) {
 
 	tests := map[string]struct {
 		spec v1alpha2.LLMInferenceServiceSpec
-		want string // roles named in the event, empty for no event
+		want string // roles named in the warning, empty for no warning
 	}{
 		"main workload":   {want: "template", spec: v1alpha2.LLMInferenceServiceSpec{Tracing: tracing, WorkloadSpec: v1alpha2.WorkloadSpec{Template: pod("1")}}},
 		"worker only":     {want: "worker", spec: v1alpha2.LLMInferenceServiceSpec{Tracing: tracing, WorkloadSpec: v1alpha2.WorkloadSpec{Template: pod("0"), Worker: pod("1")}}},
@@ -243,14 +242,12 @@ func TestWarnRustFrontendTracing(t *testing.T) {
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			g := NewGomegaWithT(t)
-			recorder := record.NewFakeRecorder(5)
-			(&LLMISVCReconciler{EventRecorder: recorder}).warnRustFrontendTracing(&v1alpha2.LLMInferenceService{Spec: tc.spec})
+			got := rustFrontendTracingWarning(tc.spec)
 			if tc.want == "" {
-				g.Expect(recorder.Events).To(BeEmpty())
+				g.Expect(got).To(BeEmpty())
 				return
 			}
-			g.Expect(recorder.Events).To(HaveLen(1))
-			g.Expect(<-recorder.Events).To(HavePrefix("Warning TracingNotSupported vLLM sends no traces from " + tc.want + ": "))
+			g.Expect(got).To(HavePrefix("vLLM sends no traces from " + tc.want + ": "))
 		})
 	}
 }
