@@ -2744,6 +2744,37 @@ schedulingProfiles:
 
 			expectEvent(ctx, llmSvc, "MetricsPortNotApplied")
 		})
+
+		It("should not claim the port is dropped when the reconcile fails", func(ctx SpecContext) {
+			svcName := "test-llm-metrics-port-failure"
+			testNs := NewTestNamespace(ctx, envTest)
+
+			llmSvc := LLMInferenceService(svcName,
+				InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
+				WithModelURI("hf://facebook/opt-125m"),
+				WithManagedRoute(),
+				WithManagedGateway(),
+				WithManagedScheduler(),
+			)
+			// The scheme cannot be moved into a file, so the Deployment is never updated.
+			llmSvc.Spec.Router.Scheduler.Template = &corev1.PodSpec{
+				Containers: []corev1.Container{{
+					Name: "main",
+					Args: []string{
+						"--config-file", "/etc/scheduler/config.yaml",
+						"--model-server-metrics-scheme=https",
+						"--model-server-metrics-port=8002",
+					},
+				}},
+			}
+			Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
+			defer testNs.DeleteAndWait(ctx, llmSvc)
+
+			expectEvent(ctx, llmSvc, "Error")
+			Consistently(func(ctx context.Context) *corev1.Event {
+				return findEvent(ctx, envTest.Client, llmSvc, "MetricsPortNotApplied")
+			}).WithContext(ctx).WithTimeout(2 * time.Second).Should(BeNil())
+		})
 	})
 })
 
