@@ -22,7 +22,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
+	"time"
 
 	. "github.com/onsi/gomega"
 )
@@ -447,4 +449,35 @@ func TestCSVMarshallerHandlerSpecialCharacters(t *testing.T) {
 			g.Expect(records[1]).To(Equal(expectedData))
 		})
 	}
+}
+
+func TestCSVMarshallerHandlerKeepsOccurrenceTimeAndStatusCode(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	requestTime := time.Date(2026, 12, 17, 8, 30, 0, 123456789, time.UTC)
+	responseTime := requestTime.Add(250 * time.Millisecond)
+	batch := []LogRequest{
+		{ReqType: CEInferenceRequest, Id: "id-1", OccurrenceTime: requestTime},
+		{ReqType: CEInferenceResponse, Id: "id-1", OccurrenceTime: responseTime, StatusCode: http.StatusServiceUnavailable},
+	}
+	batchJSON, err := json.Marshal(batch)
+	g.Expect(err).ToNot(HaveOccurred())
+
+	rr := httptest.NewRecorder()
+	NewCSVMarshallerHandler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/marshal", bytes.NewReader(batchJSON)))
+	g.Expect(rr.Code).To(Equal(http.StatusOK))
+
+	records, err := csv.NewReader(rr.Body).ReadAll()
+	g.Expect(err).ToNot(HaveOccurred())
+	g.Expect(records).To(HaveLen(3))
+	header := records[0]
+	g.Expect(header).To(ContainElements("occurrenceTime", "statusCode"))
+	column := func(row []string, name string) string {
+		return row[slices.Index(header, name)]
+	}
+
+	g.Expect(column(records[1], "occurrenceTime")).To(Equal("2026-12-17T08:30:00.123456789Z"))
+	g.Expect(column(records[1], "statusCode")).To(BeEmpty())
+	g.Expect(column(records[2], "occurrenceTime")).To(Equal("2026-12-17T08:30:00.373456789Z"))
+	g.Expect(column(records[2], "statusCode")).To(Equal("503"))
 }
