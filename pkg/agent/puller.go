@@ -152,8 +152,9 @@ func (p *Puller) modelProcessor(modelName string, ops <-chan *ModelOp) {
 			p.logger.Infof("Downloading model from %s", modelOp.Spec.StorageURI)
 			err := p.Downloader.DownloadModel(modelName, modelOp.Spec)
 			if err != nil {
-				// If there is an error, we will NOT send a request. As such, to know about errors, you will
-				// need to call the error endpoint of the puller
+				// The model is not loaded and no request is sent. The error is
+				// logged here; there is no error endpoint on the puller to
+				// query, so this log line is the record.
 				p.logger.Errorf("Failed to download model %s with err %v", modelName, err)
 				break
 			}
