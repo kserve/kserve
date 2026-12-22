@@ -1792,10 +1792,11 @@ func schedulerTransform(ctx context.Context, d *appsv1.Deployment, llmSvc *v1alp
 		opts = append(opts, withCoreMetricsExtractorPlugin(extracted))
 	}
 
-	// The port parameter exists from llm-d-router v0.10.0. Earlier versions
-	// decode plugin parameters strictly and do not start with it.
+	// Below llm-d-router v0.10.0 the flags are still read and a parameter in the
+	// plugin overrides its flag. The port is not a parameter there: v0.9.0 decodes
+	// plugin parameters strictly and does not start with it.
 	if v.LessThan(*metricsDataSourceMinVersion) && !hasSchedulerEPPConfig(llmSvc.Spec) {
-		opts = append(opts, withoutMetricsDataSourcePort)
+		opts = append(opts, withoutMetricsDataSourceFlagParameters)
 	}
 
 	// v0.8.0 plugin rename runs AFTER injection so freshly injected plugins
@@ -1839,9 +1840,9 @@ func schedulerTransform(ctx context.Context, d *appsv1.Deployment, llmSvc *v1alp
 			}
 		}
 		// Without a scheduler config of its own, the service runs the default or the
-		// config carried forward from the Deployment, where the port follows the flag.
-		// A port left there by a config the service no longer declares is removed too.
-		portFollowsFlag := !hasSchedulerEPPConfig(llmSvc.Spec)
+		// config carried forward from the Deployment, where these settings follow the
+		// flags. One left there by a config the service no longer declares is removed too.
+		followFlags := !hasSchedulerEPPConfig(llmSvc.Spec)
 		parameters := map[string]interface{}{}
 		if len(params) > 0 {
 			if !writable {
@@ -1863,8 +1864,8 @@ func schedulerTransform(ctx context.Context, d *appsv1.Deployment, llmSvc *v1alp
 				return err
 			}
 		}
-		if len(parameters) > 0 || portFollowsFlag {
-			opts = append(opts, withMetricsDataSourceParams(parameters, portFollowsFlag))
+		if len(parameters) > 0 || followFlags {
+			opts = append(opts, withMetricsDataSourceParams(parameters, followFlags))
 		}
 	}
 
@@ -2762,12 +2763,16 @@ func metricsDataSourceParameters(extracted map[string]string) (map[string]interf
 	return parameters, nil
 }
 
+// metricsDataSourceFlagParameters are the metrics-data-source parameters the
+// --model-server-metrics-* flags map to.
+var metricsDataSourceFlagParameters = []string{"scheme", "path", "port", "insecureSkipVerify"}
+
 // withMetricsDataSourceParams injects a metrics-data-source plugin with the given
 // parameters. A plugin that is already declared keeps what it sets and gains what it
 // leaves out, as the flags did up to llm-d-router v0.9.0, unless it sets its own port.
-// With portFollowsFlag its port is replaced by the one in parameters, or removed when
-// parameters has none, and what it set for the old port goes with it.
-func withMetricsDataSourceParams(parameters map[string]interface{}, portFollowsFlag bool) mutateSchedulerConfigFunc {
+// With followFlags each parameter a flag maps to is replaced by the one in parameters,
+// or removed when parameters has none, and a plugin whose port changes loses the rest.
+func withMetricsDataSourceParams(parameters map[string]interface{}, followFlags bool) mutateSchedulerConfigFunc {
 	return func(_ context.Context, u *unstructured.Unstructured) error {
 		val, _, err := unstructured.NestedFieldNoCopy(u.Object, "plugins")
 		if err != nil {
@@ -2791,7 +2796,7 @@ func withMetricsDataSourceParams(parameters map[string]interface{}, portFollowsF
 			}
 			if port, ok := declaredParams["port"]; ok {
 				// The port parameter exists from llm-d-router v0.10.0, where the flags are gone.
-				if !portFollowsFlag {
+				if !followFlags {
 					continue
 				}
 				if port != parameters["port"] {
@@ -2799,8 +2804,21 @@ func withMetricsDataSourceParams(parameters map[string]interface{}, portFollowsF
 				}
 			}
 			for name, value := range parameters {
-				if _, set := declaredParams[name]; !set {
+				if _, set := declaredParams[name]; !set || followFlags {
 					declaredParams[name] = value
+				}
+			}
+			if followFlags {
+				caCertPath, _ := declaredParams["caCertPath"].(string)
+				for _, name := range metricsDataSourceFlagParameters {
+					if _, ok := parameters[name]; ok {
+						continue
+					}
+					// Without it llm-d-router skips verification and ignores the CA.
+					if name == "insecureSkipVerify" && declaredParams[name] == false && caCertPath != "" {
+						continue
+					}
+					delete(declaredParams, name)
 				}
 			}
 		}
@@ -2818,9 +2836,10 @@ func withMetricsDataSourceParams(parameters map[string]interface{}, portFollowsF
 	}
 }
 
-// withoutMetricsDataSourcePort removes the port from every metrics-data-source plugin,
-// with the parameters set for it.
-func withoutMetricsDataSourcePort(_ context.Context, u *unstructured.Unstructured) error {
+// withoutMetricsDataSourceFlagParameters removes the parameters the
+// --model-server-metrics-* flags map to from every metrics-data-source plugin.
+// A plugin with a port loses the parameters set for it too.
+func withoutMetricsDataSourceFlagParameters(_ context.Context, u *unstructured.Unstructured) error {
 	val, _, err := unstructured.NestedFieldNoCopy(u.Object, "plugins")
 	if err != nil {
 		return err
@@ -2834,6 +2853,9 @@ func withoutMetricsDataSourcePort(_ context.Context, u *unstructured.Unstructure
 		if declaredParams, ok := pluginMap["parameters"].(map[string]interface{}); ok {
 			if _, ok := declaredParams["port"]; ok {
 				clear(declaredParams)
+			}
+			for _, name := range metricsDataSourceFlagParameters {
+				delete(declaredParams, name)
 			}
 		}
 	}

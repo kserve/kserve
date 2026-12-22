@@ -2819,11 +2819,11 @@ func TestMetricsDataSourceParameters(t *testing.T) {
 
 func TestWithMetricsDataSourceParams(t *testing.T) {
 	tests := []struct {
-		name            string
-		configYAML      string
-		parameters      map[string]interface{}
-		portFollowsFlag bool
-		validate        func(g Gomega, obj map[string]interface{})
+		name        string
+		configYAML  string
+		parameters  map[string]interface{}
+		followFlags bool
+		validate    func(g Gomega, obj map[string]interface{})
 	}{
 		{
 			name: "injects plugin with the given parameters",
@@ -2924,8 +2924,8 @@ plugins:
   parameters:
     port: 8002
 `,
-			parameters:      map[string]interface{}{"scheme": "https", "port": int64(8002)},
-			portFollowsFlag: true,
+			parameters:  map[string]interface{}{"scheme": "https", "port": int64(8002)},
+			followFlags: true,
 			validate: func(g Gomega, obj map[string]interface{}) {
 				pluginMap := obj["plugins"].([]interface{})[0].(map[string]interface{})
 				g.Expect(pluginMap["parameters"]).To(Equal(map[string]interface{}{"scheme": "https", "port": int64(8002)}))
@@ -2940,8 +2940,8 @@ plugins:
     scheme: https
     port: 8002
 `,
-			parameters:      map[string]interface{}{"port": int64(8003)},
-			portFollowsFlag: true,
+			parameters:  map[string]interface{}{"port": int64(8003)},
+			followFlags: true,
 			validate: func(g Gomega, obj map[string]interface{}) {
 				pluginMap := obj["plugins"].([]interface{})[0].(map[string]interface{})
 				g.Expect(pluginMap["parameters"]).To(Equal(map[string]interface{}{"port": int64(8003)}))
@@ -2956,11 +2956,102 @@ plugins:
     scheme: https
     port: 8002
 `,
-			parameters:      map[string]interface{}{},
-			portFollowsFlag: true,
+			parameters:  map[string]interface{}{},
+			followFlags: true,
 			validate: func(g Gomega, obj map[string]interface{}) {
 				pluginMap := obj["plugins"].([]interface{})[0].(map[string]interface{})
 				g.Expect(pluginMap["parameters"]).To(BeEmpty())
+			},
+		},
+		{
+			name: "replaces the values that follow the flags",
+			configYAML: `
+plugins:
+- type: metrics-data-source
+  parameters:
+    scheme: http
+    path: /old/metrics
+`,
+			parameters:  map[string]interface{}{"scheme": "https"},
+			followFlags: true,
+			validate: func(g Gomega, obj map[string]interface{}) {
+				pluginMap := obj["plugins"].([]interface{})[0].(map[string]interface{})
+				g.Expect(pluginMap["parameters"]).To(Equal(map[string]interface{}{"scheme": "https"}))
+			},
+		},
+		{
+			name: "without flags removes their values and keeps the other parameters",
+			configYAML: `
+plugins:
+- type: metrics-data-source
+  parameters:
+    scheme: https
+    path: /custom/metrics
+    insecureSkipVerify: false
+    clientCertPath: /etc/tls/tls.crt
+`,
+			parameters:  map[string]interface{}{},
+			followFlags: true,
+			validate: func(g Gomega, obj map[string]interface{}) {
+				pluginMap := obj["plugins"].([]interface{})[0].(map[string]interface{})
+				g.Expect(pluginMap["parameters"]).To(Equal(map[string]interface{}{"clientCertPath": "/etc/tls/tls.crt"}))
+			},
+		},
+		{
+			// llm-d-router skips verification by default and then ignores the CA.
+			name: "keeps certificate verification on next to a caCertPath",
+			configYAML: `
+plugins:
+- type: metrics-data-source
+  parameters:
+    scheme: https
+    insecureSkipVerify: false
+    caCertPath: /etc/ca/ca.crt
+`,
+			parameters:  map[string]interface{}{"scheme": "https"},
+			followFlags: true,
+			validate: func(g Gomega, obj map[string]interface{}) {
+				pluginMap := obj["plugins"].([]interface{})[0].(map[string]interface{})
+				g.Expect(pluginMap["parameters"]).To(Equal(map[string]interface{}{
+					"scheme": "https", "insecureSkipVerify": false, "caCertPath": "/etc/ca/ca.crt",
+				}))
+			},
+		},
+		{
+			name: "lets the flag turn certificate verification off next to a caCertPath",
+			configYAML: `
+plugins:
+- type: metrics-data-source
+  parameters:
+    scheme: https
+    insecureSkipVerify: false
+    caCertPath: /etc/ca/ca.crt
+`,
+			parameters:  map[string]interface{}{"scheme": "https", "insecureSkipVerify": true},
+			followFlags: true,
+			validate: func(g Gomega, obj map[string]interface{}) {
+				pluginMap := obj["plugins"].([]interface{})[0].(map[string]interface{})
+				g.Expect(pluginMap["parameters"]).To(Equal(map[string]interface{}{
+					"scheme": "https", "insecureSkipVerify": true, "caCertPath": "/etc/ca/ca.crt",
+				}))
+			},
+		},
+		{
+			name: "a plugin whose port changes loses the rest",
+			configYAML: `
+plugins:
+- type: metrics-data-source
+  parameters:
+    scheme: https
+    port: 8002
+    insecureSkipVerify: false
+    caCertPath: /etc/ca/ca.crt
+`,
+			parameters:  map[string]interface{}{"scheme": "https", "port": int64(8003)},
+			followFlags: true,
+			validate: func(g Gomega, obj map[string]interface{}) {
+				pluginMap := obj["plugins"].([]interface{})[0].(map[string]interface{})
+				g.Expect(pluginMap["parameters"]).To(Equal(map[string]interface{}{"scheme": "https", "port": int64(8003)}))
 			},
 		},
 		{
@@ -2969,8 +3060,8 @@ plugins:
 plugins:
 - type: metrics-data-source
 `,
-			parameters:      map[string]interface{}{},
-			portFollowsFlag: true,
+			parameters:  map[string]interface{}{},
+			followFlags: true,
 			validate: func(g Gomega, obj map[string]interface{}) {
 				g.Expect(obj["plugins"].([]interface{})[0]).To(Equal(map[string]interface{}{"type": "metrics-data-source"}))
 			},
@@ -2981,8 +3072,8 @@ plugins:
 plugins:
 - type: queue-scorer
 `,
-			parameters:      map[string]interface{}{},
-			portFollowsFlag: true,
+			parameters:  map[string]interface{}{},
+			followFlags: true,
 			validate: func(g Gomega, obj map[string]interface{}) {
 				g.Expect(obj["plugins"].([]interface{})).To(HaveLen(1))
 			},
@@ -2995,7 +3086,7 @@ plugins:
 			var obj map[string]interface{}
 			g.Expect(yaml.Unmarshal([]byte(tt.configYAML), &obj)).To(Succeed())
 			u := unstructured.Unstructured{Object: obj}
-			fn := withMetricsDataSourceParams(tt.parameters, tt.portFollowsFlag)
+			fn := withMetricsDataSourceParams(tt.parameters, tt.followFlags)
 			g.Expect(fn(context.Background(), &u)).To(Succeed())
 			tt.validate(g, u.Object)
 		})
@@ -3248,11 +3339,11 @@ plugins:
 			expectParams: map[string]interface{}{"port": float64(8002)},
 		},
 		{
-			// also the config carried forward from a Deployment whose port was
+			// the config carried forward from a Deployment whose port was
 			// dropped by an earlier controller version.
-			name:         "0.10.0 adds port to a declared plugin without one",
+			name:         "0.10.0 adds port to a carried-forward plugin without one",
 			version:      "0.10.0",
-			command:      []string{"/app/epp", "--model-server-metrics-port=8002"},
+			command:      []string{"/app/epp", "--model-server-metrics-scheme=https", "--model-server-metrics-port=8002"},
 			args:         []string{"--config-text", configWithSchemeYAML},
 			targetPorts:  []igwapi.Port{{Number: 8000}},
 			flag:         "--model-server-metrics-port=8002",
@@ -3306,13 +3397,40 @@ plugins:
 			expectParams: map[string]interface{}{"scheme": "https", "port": float64(8002)},
 		},
 		{
-			name:         "0.10.0 keeps the scheme of a carried-forward port that equals the flag",
+			name:         "0.10.0 makes the scheme of a carried-forward port that equals the flag follow its flag",
 			version:      "0.10.0",
 			command:      []string{"/app/epp", "--model-server-metrics-scheme=https", "--model-server-metrics-port=8003"},
 			args:         []string{"--config-text", configWithHTTPPortYAML},
 			targetPorts:  []igwapi.Port{{Number: 8000}},
 			flag:         "--model-server-metrics-port=8003",
-			expectParams: map[string]interface{}{"scheme": "http", "port": float64(8003)},
+			expectParams: map[string]interface{}{"scheme": "https", "port": float64(8003)},
+		},
+		{
+			// cluster-wide TLS turned off: the preset no longer renders the scheme flag.
+			name:         "0.10.0 removes the scheme of a carried-forward port when the scheme flag is gone",
+			version:      "0.10.0",
+			command:      []string{"/app/epp", "--model-server-metrics-port=8003"},
+			args:         []string{"--config-text", configWithPortYAML},
+			targetPorts:  []igwapi.Port{{Number: 8000}},
+			flag:         "--model-server-metrics-port=8003",
+			expectParams: map[string]interface{}{"port": float64(8003)},
+		},
+		{
+			name:         "0.10.0 removes a carried-forward scheme when the flag is gone",
+			version:      "0.10.0",
+			command:      []string{"/app/epp"},
+			args:         []string{"--config-text", configWithSchemeYAML},
+			targetPorts:  []igwapi.Port{{Number: 8000}},
+			expectParams: map[string]interface{}{},
+		},
+		{
+			name:         "0.10.0 keeps the scheme the service declares when the flag is gone",
+			version:      "0.10.0",
+			command:      []string{"/app/epp"},
+			args:         []string{"--config-text", configWithSchemeYAML},
+			targetPorts:  []igwapi.Port{{Number: 8000}},
+			specConfig:   true,
+			expectParams: map[string]interface{}{"scheme": "https"},
 		},
 		{
 			name:         "0.10.0 removes a carried-forward port when the flag equals the target port",
@@ -3418,6 +3536,15 @@ plugins:
 			targetPorts:  []igwapi.Port{{Number: 8000}},
 			flag:         "--model-server-metrics-port=8002",
 			expectFlag:   true,
+			expectParams: map[string]interface{}{},
+		},
+		{
+			// up to llm-d-router v0.9.0 a parameter in the plugin overrides its flag.
+			name:         "0.9.0 removes a carried-forward scheme when the flag is gone",
+			version:      "0.9.0",
+			command:      []string{"/app/epp"},
+			args:         []string{"--config-text", configWithSchemeYAML},
+			targetPorts:  []igwapi.Port{{Number: 8000}},
 			expectParams: map[string]interface{}{},
 		},
 		{
@@ -3667,6 +3794,85 @@ func TestSchedulerTransformMetricsPortFollowsFlagAcrossReconciles(t *testing.T) 
 			g.Expect(params).To(Equal(map[string]interface{}{"scheme": "https"}))
 			next, _ := reconcile(g, version, tls, "--model-server-metrics-scheme=https")
 			g.Expect(next.Spec.Template).To(Equal(tls.Spec.Template), "scheduler without the port flag rolls")
+		})
+	}
+}
+
+// The scheduler preset renders --model-server-metrics-scheme=https only while
+// the cluster-wide TLS toggle is on. Below llm-d-router v1.0.0 the config is
+// carried forward from the Deployment, so the scheme written while TLS was on
+// has to go once the flag does.
+func TestSchedulerTransformMetricsSchemeFollowsFlagAcrossReconciles(t *testing.T) {
+	llmSvc := &v1alpha2.LLMInferenceService{
+		Spec: v1alpha2.LLMInferenceServiceSpec{
+			Router: &v1alpha2.RouterSpec{
+				Scheduler: &v1alpha2.SchedulerSpec{
+					Pool: &v1alpha2.InferencePoolSpec{
+						Spec: &igwapi.InferencePoolSpec{TargetPorts: []igwapi.Port{{Number: 8000}}},
+					},
+				},
+			},
+		},
+	}
+	reconcile := func(g Gomega, version string, curr *appsv1.Deployment, flags ...string) (*appsv1.Deployment, interface{}) {
+		d := &appsv1.Deployment{
+			Spec: appsv1.DeploymentSpec{
+				Template: corev1.PodTemplateSpec{
+					ObjectMeta: metav1.ObjectMeta{
+						Annotations: map[string]string{"app.kubernetes.io/version": version},
+					},
+					Spec: corev1.PodSpec{
+						Containers: []corev1.Container{
+							{
+								Name:    "main",
+								Command: append([]string{"/app/epp"}, flags...),
+								Args:    preserveSchedulerConfig(llmSvc, curr),
+							},
+						},
+					},
+				},
+			},
+		}
+		g.Expect(schedulerTransform(context.Background(), d, llmSvc, true)).To(Succeed())
+
+		args := d.Spec.Template.Spec.Containers[0].Args
+		var cfg map[string]interface{}
+		g.Expect(yaml.Unmarshal([]byte(args[len(args)-1]), &cfg)).To(Succeed())
+		plugins, _ := cfg["plugins"].([]interface{})
+		for _, p := range plugins {
+			if pm, ok := p.(map[string]interface{}); ok && pm["type"] == metricsDataSourcePlugin {
+				return d, pm["parameters"]
+			}
+		}
+		return d, nil
+	}
+
+	const (
+		scheme     = "--model-server-metrics-scheme=https"
+		path       = "--model-server-metrics-path=/custom/metrics"
+		skipVerify = "--model-server-metrics-https-insecure-skip-verify=false"
+	)
+	for _, version := range []string{"0.10.0", "0.11.0"} {
+		t.Run(version, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+
+			tlsOn, params := reconcile(g, version, &appsv1.Deployment{}, scheme, path, skipVerify)
+			g.Expect(params).To(Equal(map[string]interface{}{
+				"scheme": "https", "path": "/custom/metrics", "insecureSkipVerify": false,
+			}))
+
+			tlsOff, params := reconcile(g, version, tlsOn)
+			g.Expect(params).To(BeEmpty(), "TLS turned off: no flag is left")
+
+			_, params = reconcile(g, version, tlsOff, scheme)
+			g.Expect(params).To(Equal(map[string]interface{}{"scheme": "https"}), "TLS turned on again")
+
+			_, params = reconcile(g, version, tlsOn, scheme, "--model-server-metrics-path=/metrics")
+			g.Expect(params).To(Equal(map[string]interface{}{"scheme": "https", "path": "/metrics"}), "path changed, skip-verify removed")
+
+			downgraded, params := reconcile(g, "0.9.0", tlsOn, scheme, path, skipVerify)
+			g.Expect(params).To(BeEmpty(), "back on 0.9.0 the flags are read again")
+			g.Expect(downgraded.Spec.Template.Spec.Containers[0].Command).To(ContainElements(scheme, path, skipVerify))
 		})
 	}
 }
