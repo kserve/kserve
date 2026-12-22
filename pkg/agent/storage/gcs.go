@@ -23,6 +23,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	gstorage "cloud.google.com/go/storage"
@@ -56,6 +57,59 @@ func (p *GCSProvider) DownloadModel(modelDir string, modelName string, storageUr
 	}
 	if err := gcsObjectDownloader.Download(ctx, p.Client, it); err != nil {
 		return fmt.Errorf("unable to download object/s because: %w", err)
+	}
+	return nil
+}
+
+// DownloadModelGeneration downloads one exact GCS object generation to modelDir/modelName.
+func (p *GCSProvider) DownloadModelGeneration(ctx context.Context, modelDir, modelName, storageURI, generation string) error {
+	gen, err := strconv.ParseInt(generation, 10, 64)
+	if err != nil || gen <= 0 || strings.HasPrefix(generation, "+") {
+		return fmt.Errorf("GCS generation must be a positive decimal int64: %q", generation)
+	}
+
+	source, isGCS := strings.CutPrefix(storageURI, string(GCS))
+	bucket, key, hasObject := strings.Cut(source, "/")
+	if !isGCS || !hasObject || bucket == "" || key == "" || strings.HasSuffix(key, "/") {
+		return fmt.Errorf("GCS generation requires an exact object URI: %q", storageURI)
+	}
+
+	reader, err := p.Client.Bucket(bucket).Object(key).Generation(gen).NewReader(ctx)
+	if err != nil {
+		return fmt.Errorf("open GCS object %q in bucket %q at generation %d: %w", key, bucket, gen, err)
+	}
+	defer func() {
+		if err := reader.Close(); err != nil {
+			log.Error(err, "failed to close reader")
+		}
+	}()
+
+	destination := filepath.Join(modelDir, modelName)
+	parent := filepath.Dir(destination)
+	if err := os.MkdirAll(parent, os.ModePerm); err != nil { //nolint:gosec // Match Create's permissions for the shared model volume.
+		return fmt.Errorf("create GCS model directory: %w", err)
+	}
+	// Stage on the destination filesystem so a failed read leaves any existing model intact.
+	stagingDir, err := os.MkdirTemp(parent, ".gcs-download-*")
+	if err != nil {
+		return fmt.Errorf("create GCS staging directory: %w", err)
+	}
+	defer func() {
+		if err := os.RemoveAll(stagingDir); err != nil {
+			log.Error(err, "failed to remove GCS staging directory")
+		}
+	}()
+
+	file, err := Create(filepath.Join(stagingDir, "model"))
+	if err != nil {
+		return fmt.Errorf("create GCS staging file: %w", err)
+	}
+	_, copyErr := io.Copy(file, reader)
+	if err := errors.Join(copyErr, file.Close()); err != nil {
+		return fmt.Errorf("write GCS object %q in bucket %q at generation %d: %w", key, bucket, gen, err)
+	}
+	if err := os.Rename(file.Name(), destination); err != nil {
+		return fmt.Errorf("publish GCS model file: %w", err)
 	}
 	return nil
 }
