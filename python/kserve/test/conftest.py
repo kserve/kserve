@@ -41,13 +41,15 @@ class _MockEntry:
         self,
         url: Optional[Union[str, re.Pattern]] = None,
         method: Optional[str] = None,
-        response: Optional[httpx2.Response] = None,
+        response_factory: Optional[Callable[[], httpx2.Response]] = None,
         exception: Optional[Exception] = None,
+        is_reusable: bool = False,
     ):
         self.url = url
         self.method = method.upper() if method is not None else None
-        self.response = response
+        self.response_factory = response_factory
         self.exception = exception
+        self.is_reusable = is_reusable
 
     def matches(self, request: httpx2.Request) -> bool:
         if self.method is not None and request.method.upper() != self.method:
@@ -77,22 +79,40 @@ class HTTPXMock:
         json: Any = None,
         content: Any = None,
         headers: Optional[dict[str, str]] = None,
+        is_reusable: bool = False,
     ) -> None:
-        response = httpx2.Response(
-            status_code=status_code,
-            json=json,
-            content=content,
-            headers=headers,
+        def _build_response() -> httpx2.Response:
+            return httpx2.Response(
+                status_code=status_code,
+                json=json,
+                content=content,
+                headers=headers,
+            )
+
+        self._entries.append(
+            _MockEntry(
+                url=url,
+                method=method,
+                response_factory=_build_response,
+                is_reusable=is_reusable,
+            )
         )
-        self._entries.append(_MockEntry(url=url, method=method, response=response))
 
     def add_exception(
         self,
         exception: Exception,
         url: Optional[Union[str, re.Pattern]] = None,
         method: Optional[str] = None,
+        is_reusable: bool = False,
     ) -> None:
-        self._entries.append(_MockEntry(url=url, method=method, exception=exception))
+        self._entries.append(
+            _MockEntry(
+                url=url,
+                method=method,
+                exception=exception,
+                is_reusable=is_reusable,
+            )
+        )
 
     def get_requests(self) -> list[httpx2.Request]:
         return list(self._requests)
@@ -108,6 +128,8 @@ class HTTPXMock:
         for idx, entry in enumerate(self._entries):
             if entry.matches(request):
                 self._requests.append(request)
+                if entry.is_reusable:
+                    return entry
                 return self._entries.pop(idx)
         return None
 
@@ -115,37 +137,27 @@ class HTTPXMock:
 @pytest.fixture
 def httpx2_mock(monkeypatch: pytest.MonkeyPatch) -> HTTPXMock:
     mock = HTTPXMock()
-    real_handle_request = httpx2.HTTPTransport.handle_request
-    real_handle_async_request = httpx2.AsyncHTTPTransport.handle_async_request
 
-    def _handle(
-        transport: httpx2.HTTPTransport,
-        request: httpx2.Request,
-        fallback: Callable[..., httpx2.Response],
-    ) -> httpx2.Response:
+    def _resolve(request: httpx2.Request) -> httpx2.Response:
         entry = mock._match(request)
         if entry is None:
-            return fallback(transport, request)
+            raise AssertionError(
+                f"Unexpected {request.method} request to {request.url}"
+            )
         if entry.exception is not None:
             raise entry.exception
-        assert entry.response is not None
-        return entry.response
+        assert entry.response_factory is not None
+        return entry.response_factory()
 
     def mocked_handle_request(
         transport: httpx2.HTTPTransport, request: httpx2.Request
     ) -> httpx2.Response:
-        return _handle(transport, request, real_handle_request)
+        return _resolve(request)
 
     async def mocked_handle_async_request(
         transport: httpx2.AsyncHTTPTransport, request: httpx2.Request
     ) -> httpx2.Response:
-        entry = mock._match(request)
-        if entry is None:
-            return await real_handle_async_request(transport, request)
-        if entry.exception is not None:
-            raise entry.exception
-        assert entry.response is not None
-        return entry.response
+        return _resolve(request)
 
     monkeypatch.setattr(httpx2.HTTPTransport, "handle_request", mocked_handle_request)
     monkeypatch.setattr(
