@@ -77,34 +77,32 @@ func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMIn
 	logger := log.FromContext(ctx)
 	logger.Info("Validating LLMInferenceService v1alpha2", "name", llmSvc.Name, "namespace", llmSvc.Namespace)
 
-	var allErrs field.ErrorList
-	var warnings admission.Warnings
-
 	routerWarnings, routerErrs := l.validateRouterCrossFieldConstraints(llmSvc)
-	warnings = append(warnings, routerWarnings...)
-	allErrs = append(allErrs, routerErrs...)
-
-	allErrs = append(allErrs, l.validateTrafficFields(llmSvc)...)
-
-	allErrs = append(allErrs, l.validateParallelismConstraints(llmSvc)...)
-	allErrs = append(allErrs, l.validateSchedulerConfig(llmSvc)...)
-	allErrs = append(allErrs, l.validateWVAConfig(prev, llmSvc)...)
-
-	allErrs = append(allErrs, l.validateScaling(llmSvc)...)
-	allErrs = append(allErrs, l.validateLoRAAdapters(llmSvc)...)
-	allErrs = append(allErrs, l.validateKVCacheOffloading(llmSvc)...)
-	allErrs = append(allErrs, l.validateRolloutStrategy(llmSvc)...)
-	allErrs = append(allErrs, l.validateManagedDRAAnnotations(llmSvc)...)
-	allErrs = append(allErrs, l.validateModelExpress(llmSvc)...)
-	allErrs = append(allErrs, l.validateLoRAModelRoutingStrategyAnnotation(llmSvc)...)
-	allErrs = append(allErrs, l.validateRouteRuleNamingAnnotation(llmSvc)...)
-	allErrs = append(allErrs, l.validateDisaggregatedSetAnnotation(llmSvc)...)
-
-	allErrs = append(allErrs, l.validateImmutable(prev, llmSvc)...)
-
 	confidentialWarnings, confidentialErrs := l.validateConfidential(llmSvc)
+
+	warnings := make(admission.Warnings, 0, len(routerWarnings)+len(confidentialWarnings))
+	warnings = append(warnings, routerWarnings...)
 	warnings = append(warnings, confidentialWarnings...)
-	allErrs = append(allErrs, confidentialErrs...)
+
+	allErrs := slices.Concat(
+		routerErrs,
+		l.validateTrafficFields(llmSvc),
+		l.validateParallelismConstraints(llmSvc),
+		l.validateSchedulerConfig(llmSvc),
+		l.validateWVAConfig(prev, llmSvc),
+		l.validateScaling(llmSvc),
+		l.validateLoRAAdapters(llmSvc),
+		l.validateKVCacheOffloading(llmSvc),
+		l.validateRolloutStrategy(llmSvc),
+		l.validateManagedDRAAnnotations(llmSvc),
+		l.validateModelExpress(llmSvc),
+		l.validateLoRAModelRoutingStrategyAnnotation(llmSvc),
+		l.validateRouteRuleNamingAnnotation(llmSvc),
+		kservevalidation.ValidateLocalModelCachePolicyAnnotation(llmSvc.Annotations, field.NewPath("metadata", "annotations")),
+		l.validateDisaggregatedSetAnnotation(llmSvc),
+		l.validateImmutable(prev, llmSvc),
+		confidentialErrs,
+	)
 
 	if len(allErrs) == 0 {
 		logger.V(2).Info("LLMInferenceService v1alpha2 is valid", "llmisvc", llmSvc)
@@ -713,7 +711,27 @@ func (l *LLMInferenceServiceValidator) validateModelExpress(llmSvc *LLMInference
 			loraURIs = append(loraURIs, a.URI.String())
 		}
 	}
-	return kservevalidation.ValidateModelExpress(llmSvc.GetAnnotations(), llmSvc.Spec.Model.URI.String(), loraURIs)
+	errs := kservevalidation.ValidateModelExpress(llmSvc.GetAnnotations(), llmSvc.Spec.Model.URI.String(), loraURIs)
+	// Native ModelExpress hands weight loading entirely to ModelExpress: the
+	// resolved model URI stays an s3:// / hf:// source the workload downloads
+	// from, the shared-PVC cache path is skipped in the workload reconciler
+	// (nativeModelExpress), and the pod mutator's gate never sees a source-URI
+	// annotation for the pod. The CacheRequired policy therefore cannot be
+	// enforced for a native workload — reject the combination rather than let
+	// it silently write model files onto the node.
+	if mode, _ := kservevalidation.ModelExpressModeFromAnnotations(llmSvc.GetAnnotations()); mode == kservevalidation.ModelExpressModeNative {
+		if required, _ := kservevalidation.LocalModelCachePolicyRequired(llmSvc.GetAnnotations()); required {
+			errs = append(errs, field.Invalid(
+				field.NewPath("metadata", "annotations").Key(constants.LocalModelCachePolicyAnnotationKey),
+				llmSvc.GetAnnotations()[constants.LocalModelCachePolicyAnnotationKey],
+				fmt.Sprintf("%s=%s bypasses the local model cache, so it cannot honor annotation %s: %s; use %s instead or drop the cache policy",
+					constants.ModelExpressModeAnnotationKey, kservevalidation.ModelExpressModeNative,
+					constants.LocalModelCachePolicyAnnotationKey,
+					constants.LocalModelCachePolicyCacheRequired, kservevalidation.ModelExpressModeLayered),
+			))
+		}
+	}
+	return errs
 }
 
 // validateKVCacheOffloading validates KVCacheOffloading secondary tier specs.

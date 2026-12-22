@@ -446,6 +446,21 @@ func propagatePodTemplateMetadata(llmSvc *v1alpha2.LLMInferenceService, template
 	utils.PropagatePrefixedMap(llmSvc.GetLabels(), &template.Labels, deploymentApprovedLabelPrefixes...)
 }
 
+// propagateLocalModelCacheMetadata propagates only the local-model-cache
+// annotations and labels from the LLMInferenceService to a pod template that
+// mounts the base-model cache (standalone tokenizer, and scheduler with a
+// tokenizer sidecar). The internal cache-policy and wait-intent annotations
+// plus the base-model cache labels let the pod mutator's shared-PVC cache
+// gate hold a replacement pod until the cache import completes, instead of
+// mounting an incomplete claim. The LoRA binding annotation is stripped: these
+// pods never mount adapters (LLMISVCSchedulerAttachesLoRA is false), so the
+// gate must not hold them on an adapter claim they do not use.
+func propagateLocalModelCacheMetadata(llmSvc *v1alpha2.LLMInferenceService, template *corev1.PodTemplateSpec) {
+	utils.PropagatePrefixedMap(llmSvc.GetAnnotations(), &template.Annotations, constants.LocalModelLabel)
+	utils.PropagatePrefixedMap(llmSvc.GetLabels(), &template.Labels, constants.LocalModelLabel)
+	delete(template.Annotations, constants.LocalModelLoRAAnnotationKey)
+}
+
 // deployedDeploymentPodSpec returns the pod spec of the Deployment named key, or an
 // empty spec when it does not exist.
 func (r *LLMISVCReconciler) deployedDeploymentPodSpec(ctx context.Context, key types.NamespacedName) (corev1.PodSpec, error) {

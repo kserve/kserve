@@ -467,7 +467,7 @@ plugins:
 		c := roleTestClient(t, roleTestInferenceServiceConfigMap(), workloadBoth, oldScheduler(svc))
 		r := &LLMISVCReconciler{Client: c, EventRecorder: recorder}
 
-		err := r.reconcileSchedulerDeployment(t.Context(), svc)
+		_, err := r.reconcileSchedulerDeployment(t.Context(), svc)
 
 		g.Expect(err).To(MatchError(ContainSubstring("decode-filter")))
 		g.Expect(recorder.Events).To(Receive(ContainSubstring("decode-filter")))
@@ -486,7 +486,7 @@ plugins:
 		c := roleTestClient(t, roleTestInferenceServiceConfigMap(), old)
 		r := &LLMISVCReconciler{Client: c, EventRecorder: recorder}
 
-		err := r.reconcileSchedulerDeployment(t.Context(), svc)
+		_, err := r.reconcileSchedulerDeployment(t.Context(), svc)
 
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(c.Get(t.Context(), client.ObjectKeyFromObject(old), &appsv1.Deployment{})).To(MatchError(ContainSubstring("not found")))

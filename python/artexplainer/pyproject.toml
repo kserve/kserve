@@ -3,7 +3,7 @@ authors = [
     {name = "Andrew Butler", email = "Andrew.Butler@ibm.com"},
 ]
 license = {text = "Apache-2.0"}
-requires-python = "<3.14,>=3.10"
+requires-python = ">=3.11,<3.14"
 dependencies = [
     "kserve @ file:///${PROJECT_ROOT}/../kserve",
     "adversarial-robustness-toolbox[keras]<2.0.0,>=1.18.1",
@@ -11,7 +11,7 @@ dependencies = [
     "h5py>=3.12,<4.0.0",
 ]
 name = "artserver"
-version = "0.22.0rc0"
+version = "0.22.0rc1"
 description = "Model Server implementation for AI Robustness Toolbox. Not intended for use outside KServe Frameworks Images."
 readme = "README.md"
 

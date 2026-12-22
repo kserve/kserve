@@ -10,3 +10,7 @@ To install the chart, run the following:
 ```console
 $ helm install kserve-llmisvc-crd-minimal oci://ghcr.io/kserve/charts/kserve-llmisvc-crd-minimal --version {{ template "chart.version" . }}
 ```
+
+Install it in the namespace of `kserve-llmisvc-resources`, or set `webhookNamespace` to that namespace.
+
+{{ template "chart.valuesSection" . }}

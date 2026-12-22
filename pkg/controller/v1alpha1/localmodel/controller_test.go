@@ -865,8 +865,8 @@ func newManagerWithoutInferenceService(cacheSyncTimeout time.Duration) ctrl.Mana
 var _ = Describe("LocalModel controllers without the InferenceService CRD", func() {
 	const cacheSyncTimeout = 5 * time.Second
 
-	It("Should set up both cache reconcilers", func() {
-		mgr := newManagerWithoutInferenceService(cacheSyncTimeout)
+	It("Should start both cache reconcilers", func(ctx SpecContext) {
+		mgr := newManagerWithoutInferenceService(2 * time.Second)
 		clientset, err := kubernetes.NewForConfig(cfg)
 		Expect(err).NotTo(HaveOccurred())
 
@@ -882,6 +882,19 @@ var _ = Describe("LocalModel controllers without the InferenceService CRD", func
 			Scheme:    mgr.GetScheme(),
 			Log:       ctrl.Log.WithName("LocalModelNamespaceCacheWithoutInferenceService"),
 		}).SetupWithManager(mgr)).To(Succeed())
+
+		mgrCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- mgr.Start(mgrCtx)
+		}()
+		defer func() {
+			cancel()
+			Eventually(errCh, 10*time.Second).Should(Receive(Succeed()))
+		}()
+
+		Expect(mgr.GetCache().WaitForCacheSync(mgrCtx)).To(BeTrue())
+		Consistently(errCh, 3*time.Second).ShouldNot(Receive())
 	})
 
 	It("Should start the KernelCache capture controllers", func() {

@@ -219,7 +219,247 @@ var _ = Describe("LocalModelNamespaceCache shared-PVC controller", func() {
 			}, timeout, interval).Should(BeTrue(), "shared cache status should clear removed ISVC consumer")
 		})
 
-		It("Should track an LLMInferenceService referenced only through LoRA", func() {
+		It("Should bind a CacheRequired InferenceService created before its shared cache, then release the wait intent once Ready", func() {
+			ctx, cancel := context.WithCancel(context.Background())
+			DeferCleanup(cancel)
+
+			ns := fmt.Sprintf("test-shared-bind-waiting-%d", time.Now().UnixNano())
+			defer k8sClient.Delete(ctx, createTestNamespace(ctx, ns))
+
+			pvc := makeRWXPVC("bind-waiting-pvc", ns)
+			Expect(k8sClient.Create(ctx, pvc)).Should(Succeed())
+			defer k8sClient.Delete(ctx, pvc)
+
+			// The CacheRequired InferenceService is admitted before any cache
+			// exists: defaulting found no match, preserved the opt-in through
+			// the internal policy mirror, and the pod mutator holds its pods.
+			// No defaulting webhook runs in this suite, so the state defaulting
+			// persists is created directly.
+			isvc := &v1beta1.InferenceService{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "bind-waiting",
+					Namespace: ns,
+					Annotations: map[string]string{
+						constants.LocalModelCachePolicyAnnotationKey:         constants.LocalModelCachePolicyCacheRequired,
+						constants.LocalModelCachePolicyInternalAnnotationKey: constants.LocalModelCachePolicyCacheRequired,
+					},
+				},
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{StorageURI: ptr.To(sourceModelUri)},
+							ModelFormat:            v1beta1.ModelFormat{Name: "sklearn"},
+						},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, isvc)).Should(Succeed())
+			defer k8sClient.Delete(ctx, isvc)
+
+			// When the matching cache appears, the cache reconciler re-runs the
+			// selection and binds the waiting service without any edit to it.
+			cache := makeSharedCache("bind-waiting-cache", ns, pvc.Name)
+			Expect(k8sClient.Create(ctx, cache)).Should(Succeed())
+			defer k8sClient.Delete(ctx, cache)
+
+			isvcKey := types.NamespacedName{Name: isvc.Name, Namespace: ns}
+			Eventually(func(g Gomega) {
+				current := &v1beta1.InferenceService{}
+				g.Expect(k8sClient.Get(ctx, isvcKey, current)).Should(Succeed())
+				g.Expect(current.Labels).To(HaveKeyWithValue(constants.LocalModelLabel, cache.Name))
+				g.Expect(current.Labels).To(HaveKeyWithValue(constants.LocalModelNamespaceLabel, ns))
+				g.Expect(current.Annotations).To(HaveKeyWithValue(constants.LocalModelPVCNameAnnotationKey, pvc.Name))
+				// The cache is not Ready yet: the binding is a wait intent.
+				g.Expect(current.Annotations).To(HaveKeyWithValue(
+					constants.LocalModelCacheWaitIntentInternalAnnotationKey, constants.LocalModelCacheWaitIntentValue))
+			}, timeout, interval).Should(Succeed(), "cache reconciler should bind the waiting CacheRequired InferenceService")
+
+			// When the import completes and the cache turns Ready, the wait
+			// intent is cleared so the held pods are released.
+			jobKey := types.NamespacedName{Name: cache.Name + "-import", Namespace: ns}
+			markJobCondition(ctx, jobKey, batchv1.JobComplete)
+
+			Eventually(func(g Gomega) {
+				current := &v1beta1.InferenceService{}
+				g.Expect(k8sClient.Get(ctx, isvcKey, current)).Should(Succeed())
+				g.Expect(current.Labels).To(HaveKeyWithValue(constants.LocalModelLabel, cache.Name))
+				g.Expect(current.Annotations).ToNot(HaveKey(constants.LocalModelCacheWaitIntentInternalAnnotationKey))
+			}, timeout, interval).Should(Succeed(), "wait intent should be cleared once the cache is Ready")
+		})
+
+		It("Should keep a CacheRequired InferenceService's wait intent while its ReimportBlocked cache holds the import record, then release it once Ready", func() {
+			ctx, cancel := context.WithCancel(context.Background())
+			DeferCleanup(cancel)
+
+			ns := fmt.Sprintf("test-shared-reimport-waiting-%d", time.Now().UnixNano())
+			defer k8sClient.Delete(ctx, createTestNamespace(ctx, ns))
+
+			pvc := makeRWXPVC("reimport-waiting-pvc", ns)
+			Expect(k8sClient.Create(ctx, pvc)).Should(Succeed())
+			defer k8sClient.Delete(ctx, pvc)
+
+			cache := makeSharedCache("reimport-waiting-cache", ns, pvc.Name)
+			Expect(k8sClient.Create(ctx, cache)).Should(Succeed())
+			defer k8sClient.Delete(ctx, cache)
+
+			// The import completes, so the cache turns Ready and records the
+			// import onto the live claim.
+			jobKey := types.NamespacedName{Name: cache.Name + "-import", Namespace: ns}
+			markJobCondition(ctx, jobKey, batchv1.JobComplete)
+			cacheKey := types.NamespacedName{Name: cache.Name, Namespace: ns}
+			Eventually(func() bool {
+				current := &v1alpha1.LocalModelNamespaceCache{}
+				if err := k8sClient.Get(ctx, cacheKey, current); err != nil {
+					return false
+				}
+				return current.IsReady()
+			}, timeout, interval).Should(BeTrue(), "cache should turn Ready after the import completes")
+
+			// A consumer bound to the Ready cache (no wait intent: it serves
+			// from the recorded claim) is created directly, mirroring the
+			// metadata defaulting persists.
+			consumer := &v1beta1.InferenceService{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "reimport-servicing",
+					Namespace: ns,
+					Labels: map[string]string{
+						constants.LocalModelLabel:          cache.Name,
+						constants.LocalModelNamespaceLabel: ns,
+					},
+					Annotations: map[string]string{constants.LocalModelPVCNameAnnotationKey: pvc.Name},
+				},
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{StorageURI: ptr.To(sourceModelUri)},
+							ModelFormat:            v1beta1.ModelFormat{Name: "sklearn"},
+						},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, consumer)).Should(Succeed())
+			defer k8sClient.Delete(ctx, consumer)
+
+			// Wait for the reconciler's informer cache to reflect the consumer
+			// before dropping the Job: otherwise the re-import gate can run
+			// before the InferenceService is indexed and start the replacement
+			// import the test means to block.
+			Eventually(func(g Gomega) {
+				current := &v1alpha1.LocalModelNamespaceCache{}
+				g.Expect(k8sClient.Get(ctx, cacheKey, current)).Should(Succeed())
+				g.Expect(current.Status.InferenceServices).To(ContainElement(
+					v1alpha1.NamespacedName{Name: consumer.Name, Namespace: ns}))
+			}, timeout, interval).Should(Succeed(), "cache status should list the servicing consumer")
+
+			// The import Job disappears (evicted, namespace drained) while the
+			// record still attests the claim: with a consumer still reading
+			// the destination the cache goes ReimportBlocked instead of
+			// starting a replacement import. Jobs default to foreground
+			// cascading deletion and envtest runs no garbage collector, so the
+			// delete uses background policy to make the Job vanish outright.
+			goneJob := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: jobKey.Name, Namespace: jobKey.Namespace}}
+			Expect(k8sClient.Delete(ctx, goneJob, client.PropagationPolicy(metav1.DeletePropagationBackground))).Should(Succeed())
+			Eventually(func() bool {
+				return errors.IsNotFound(k8sClient.Get(ctx, jobKey, goneJob))
+			}, timeout, interval).Should(BeTrue(), "import Job should be gone")
+			Eventually(func(g Gomega) {
+				current := &v1alpha1.LocalModelNamespaceCache{}
+				g.Expect(k8sClient.Get(ctx, cacheKey, current)).Should(Succeed())
+				cond := current.Status.GetCondition(v1alpha1.LocalModelCacheReady)
+				g.Expect(cond).NotTo(BeNil(), "ready condition should exist")
+				g.Expect(fmt.Sprintf("%s: %s", cond.Reason, cond.Message)).
+					To(ContainSubstring(string(v1alpha1.ReasonReimportBlocked)))
+			}, timeout, interval).Should(Succeed(), "cache should report ReimportBlocked")
+
+			// A CacheRequired InferenceService created during the degraded
+			// window is bound with a wait intent: it has never served from
+			// the claim, so it must not count as a consumer.
+			waiting := &v1beta1.InferenceService{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "reimport-waiting",
+					Namespace: ns,
+					Annotations: map[string]string{
+						constants.LocalModelCachePolicyAnnotationKey:         constants.LocalModelCachePolicyCacheRequired,
+						constants.LocalModelCachePolicyInternalAnnotationKey: constants.LocalModelCachePolicyCacheRequired,
+					},
+				},
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{StorageURI: ptr.To(sourceModelUri)},
+							ModelFormat:            v1beta1.ModelFormat{Name: "sklearn"},
+						},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, waiting)).Should(Succeed())
+			defer k8sClient.Delete(ctx, waiting)
+			waitingKey := types.NamespacedName{Name: waiting.Name, Namespace: ns}
+
+			// No defaulting webhook runs in this suite (in a cluster the wait
+			// intent is written at admission), and an unbound InferenceService
+			// does not enqueue the cache, so wake the reconciler: any cache
+			// update re-runs bindWaitingInferenceServices for the namespace.
+			wakeCache := &v1alpha1.LocalModelNamespaceCache{}
+			Expect(k8sClient.Get(ctx, cacheKey, wakeCache)).Should(Succeed())
+			wakePatch := client.MergeFrom(wakeCache.DeepCopy())
+			if wakeCache.Annotations == nil {
+				wakeCache.Annotations = map[string]string{}
+			}
+			wakeCache.Annotations["test.kserve.io/bind-wakeup"] = "1"
+			Expect(k8sClient.Patch(ctx, wakeCache, wakePatch)).Should(Succeed())
+
+			Eventually(func(g Gomega) {
+				current := &v1beta1.InferenceService{}
+				g.Expect(k8sClient.Get(ctx, waitingKey, current)).Should(Succeed())
+				g.Expect(current.Labels).To(HaveKeyWithValue(constants.LocalModelLabel, cache.Name))
+				g.Expect(current.Labels).To(HaveKeyWithValue(constants.LocalModelNamespaceLabel, ns))
+				g.Expect(current.Annotations).To(HaveKeyWithValue(
+					constants.LocalModelCacheWaitIntentInternalAnnotationKey, constants.LocalModelCacheWaitIntentValue))
+			}, timeout, interval).Should(Succeed(), "cache reconciler should bind the waiting CacheRequired InferenceService")
+
+			// The wait intent must survive the cache reconciler's re-runs: the
+			// import record still exists, so without the sticky intent the
+			// waiting service would become a consumer and permanently block
+			// the replacement import it is waiting for.
+			Consistently(func(g Gomega) {
+				current := &v1beta1.InferenceService{}
+				g.Expect(k8sClient.Get(ctx, waitingKey, current)).Should(Succeed())
+				g.Expect(current.Annotations).To(HaveKeyWithValue(
+					constants.LocalModelCacheWaitIntentInternalAnnotationKey, constants.LocalModelCacheWaitIntentValue))
+				cond := func() metav1.ConditionStatus {
+					cache := &v1alpha1.LocalModelNamespaceCache{}
+					if err := k8sClient.Get(ctx, cacheKey, cache); err != nil {
+						return ""
+					}
+					c := cache.Status.GetCondition(v1alpha1.LocalModelCacheReady)
+					if c == nil {
+						return ""
+					}
+					return c.Status
+				}
+				g.Expect(cond()).To(Equal(metav1.ConditionFalse), "cache should stay ReimportBlocked while the wait intent holds")
+			}, duration, interval).Should(Succeed(), "wait intent should persist while the re-import is blocked")
+
+			// Once the last true consumer is gone the replacement import
+			// starts; when it completes and the cache turns Ready the wait
+			// intent is released.
+			Expect(k8sClient.Delete(ctx, consumer)).Should(Succeed())
+			Eventually(func() error {
+				job := &batchv1.Job{}
+				return k8sClient.Get(ctx, jobKey, job)
+			}, timeout, interval).Should(Succeed(), "replacement import Job should be created")
+			markJobCondition(ctx, jobKey, batchv1.JobComplete)
+
+			Eventually(func(g Gomega) {
+				current := &v1beta1.InferenceService{}
+				g.Expect(k8sClient.Get(ctx, waitingKey, current)).Should(Succeed())
+				g.Expect(current.Labels).To(HaveKeyWithValue(constants.LocalModelLabel, cache.Name))
+				g.Expect(current.Annotations).ToNot(HaveKey(constants.LocalModelCacheWaitIntentInternalAnnotationKey))
+			}, timeout, interval).Should(Succeed(), "wait intent should be cleared once the cache is Ready again")
+		})
+
+		It("Should track a LLMInferenceService referenced only through LoRA", func() {
 			ctx, cancel := context.WithCancel(context.Background())
 			DeferCleanup(cancel)
 
