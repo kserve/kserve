@@ -17,21 +17,25 @@ limitations under the License.
 package llmisvc
 
 import (
-	"context"
+	"path/filepath"
 	"slices"
 	"testing"
 
-	"k8s.io/apimachinery/pkg/api/meta"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/utils/ptr"
-	"sigs.k8s.io/controller-runtime/pkg/client"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
-	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
+	kservescheme "github.com/kserve/kserve/pkg/scheme"
+	pkgtest "github.com/kserve/kserve/pkg/testing"
+	"github.com/kserve/kserve/pkg/utils"
 )
 
 func newLLMISVC(name string, opts ...func(*v1alpha2.LLMInferenceService)) v1alpha2.LLMInferenceService {
@@ -399,16 +403,37 @@ func TestValidateParentRef(t *testing.T) {
 			}
 		})
 	}
+}
 
-	t.Run("ListenerSet parent without the ListenerSet CRD", func(t *testing.T) {
-		noCRD := &LLMISVCReconciler{Client: interceptor.NewClient(fake.NewClientBuilder().WithScheme(scheme).Build(), interceptor.Funcs{
-			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-				return &meta.NoKindMatchError{GroupKind: schema.GroupKind{Group: gwapiv1.GroupName, Kind: "ListenerSet"}}
-			},
-		})}
-		want := "ListenerSet ingress/tenant-https, but the ListenerSet CRD is not installed"
-		if err := noCRD.validateParentRef(t.Context(), listenerSetRef("tenant-https"), "tenant"); !IsValidationError(err) || err.Error() != want {
-			t.Errorf("validateParentRef() = %v, want validation error %q", err, want)
-		}
+// The client is built as in production: a fake cannot show that a read of an uncached
+// kind stops at ErrResourceNotCached before the API server reports the missing CRD.
+func TestValidateParentRef_ListenerSetCRDNotInstalled(t *testing.T) {
+	pkgtest.SetupTestLogger()
+	utils.ResetAPIResourceDiscoveryCacheForTest()
+	t.Cleanup(utils.ResetAPIResourceDiscoveryCacheForTest)
+	env := pkgtest.Configure(
+		pkgtest.WithCRDs(filepath.Join(pkgtest.ProjectRoot(), "test", "crds", "gatewayapi_gateway.yaml")),
+		pkgtest.WithScheme(clientgoscheme.AddToScheme, kservescheme.AddLLMISVCAPIs),
+	).BuildEnvironment()
+	env.ControlPlane.GetAPIServer().Configure().
+		Set("advertise-address", "127.0.0.1").
+		Set("endpoint-reconciler-type", "none")
+	cfg, err := env.Start()
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, env.Stop()) })
+
+	opts, err := NewClientOptions(cfg)
+	require.NoError(t, err)
+	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
+		Scheme: env.Scheme, Cache: NewCacheOptions(opts), Client: opts,
+		Metrics: metricsserver.Options{BindAddress: "0"},
 	})
+	require.NoError(t, err)
+
+	r := &LLMISVCReconciler{Client: mgr.GetClient()}
+	err = r.validateParentRef(t.Context(), gwapiv1.ParentReference{
+		Kind: ptr.To(gwapiv1.Kind("ListenerSet")), Name: "tenant-https", Namespace: ptr.To(gwapiv1.Namespace("ingress")),
+	}, "tenant")
+	require.EqualError(t, err, "ListenerSet ingress/tenant-https, but the ListenerSet CRD is not installed")
+	assert.True(t, IsValidationError(err))
 }

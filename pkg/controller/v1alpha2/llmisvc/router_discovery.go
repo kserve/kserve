@@ -935,13 +935,18 @@ func IsInferencePoolReadyForGateways(pool *igwapi.InferencePool, gateways []type
 
 // resolvedGatewayKeys extracts gateway name+namespace pairs from resolved gateways,
 // resolving nil parentRef namespaces to the gateway object's actual namespace.
-// A ListenerSet parent is keyed by its Gateway: Gateway controllers record the
-// Gateway, never the ListenerSet, as the InferencePool parent.
-func resolvedGatewayKeys(resolved []ResolvedGateway) []types.NamespacedName {
+// Gateway controllers differ on the InferencePool parent of a ListenerSet-attached route:
+// Istio names the ListenerSet, agentgateway its Gateway. A ListenerSet parent is keyed by
+// the ListenerSet when listed reports the pool names it, and by its Gateway otherwise.
+func resolvedGatewayKeys(resolved []ResolvedGateway, listed func(types.NamespacedName) bool) []types.NamespacedName {
 	keys := make([]types.NamespacedName, 0, len(resolved))
 	for _, rg := range resolved {
 		if rg.ListenerSet != nil {
-			keys = append(keys, types.NamespacedName{Namespace: rg.Gateway.Namespace, Name: rg.Gateway.Name})
+			key := client.ObjectKeyFromObject(rg.ListenerSet)
+			if !listed(key) {
+				key = client.ObjectKeyFromObject(rg.Gateway)
+			}
+			keys = append(keys, key)
 			continue
 		}
 		ns := rg.Gateway.Namespace
@@ -951,6 +956,13 @@ func resolvedGatewayKeys(resolved []ResolvedGateway) []types.NamespacedName {
 		keys = append(keys, types.NamespacedName{Name: string(rg.ParentRef.Name), Namespace: ns})
 	}
 	return keys
+}
+
+// v1GatewayKeys returns the resolvedGatewayKeys to match against the parents of pool.
+func v1GatewayKeys(pool *igwapi.InferencePool, resolved []ResolvedGateway) []types.NamespacedName {
+	return resolvedGatewayKeys(resolved, func(key types.NamespacedName) bool {
+		return hasMatchingV1PoolParent(key, pool.Status.Parents, pool.Namespace)
+	})
 }
 
 func gatewaySet(gateways []types.NamespacedName) map[types.NamespacedName]struct{} {
@@ -1058,14 +1070,19 @@ func v1ParentKey(parent igwapi.ParentStatus, defaultNS string) types.NamespacedN
 	return key
 }
 
-// uniqueResolvedGateways keeps the first entry for each Gateway. A Gateway reached
-// through several parentRefs or gateway refs, one per listener, resolves once per
-// reference, but readiness evaluation must see it only once.
+// uniqueResolvedGateways keeps the first entry for each Gateway and ListenerSet pair.
+// A Gateway reached through several parentRefs or gateway refs, one per listener,
+// resolves once per reference, but readiness evaluation must see it only once. Each
+// ListenerSet stays, since a pool can list every one of them as a parent.
 func uniqueResolvedGateways(resolved []ResolvedGateway) []ResolvedGateway {
-	seen := make(map[types.NamespacedName]struct{}, len(resolved))
+	type parent struct{ gateway, listenerSet types.NamespacedName }
+	seen := make(map[parent]struct{}, len(resolved))
 	unique := make([]ResolvedGateway, 0, len(resolved))
 	for _, rg := range resolved {
-		key := types.NamespacedName{Namespace: rg.Gateway.Namespace, Name: rg.Gateway.Name}
+		key := parent{gateway: client.ObjectKeyFromObject(rg.Gateway)}
+		if rg.ListenerSet != nil {
+			key.listenerSet = client.ObjectKeyFromObject(rg.ListenerSet)
+		}
 		if _, ok := seen[key]; !ok {
 			seen[key] = struct{}{}
 			unique = append(unique, rg)

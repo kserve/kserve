@@ -698,8 +698,14 @@ func (r *LLMISVCReconciler) EvaluateGatewayConditions(ctx context.Context, llmSv
 	}
 
 	gateways := make([]*gwapiv1.Gateway, 0, len(resolved))
+	seen := make(map[types.NamespacedName]struct{}, len(resolved))
 	for _, resolvedGateway := range resolved {
-		gateways = append(gateways, resolvedGateway.Gateway)
+		// Several ListenerSets can lead to the same Gateway.
+		key := client.ObjectKeyFromObject(resolvedGateway.Gateway)
+		if _, ok := seen[key]; !ok {
+			seen[key] = struct{}{}
+			gateways = append(gateways, resolvedGateway.Gateway)
+		}
 	}
 
 	notReadyGateways := EvaluateGatewayReadiness(ctx, gateways)
@@ -862,12 +868,7 @@ func (r *LLMISVCReconciler) EvaluateInferencePoolConditions(ctx context.Context,
 
 	// resolvedGWs comes from the HTTPRoute parentRefs when a route exists, and from
 	// spec.router.gateway.refs when none does.
-	gatewayKeys := resolvedGatewayKeys(resolvedGWs)
 	routeless := llmSvc.Spec.Router.Route == nil
-	var inScope map[types.NamespacedName]struct{}
-	if routeless {
-		inScope = gatewaySet(gatewayKeys)
-	}
 
 	// For referenced pools (external), only check that pool
 	if llmSvc.Spec.Router.Scheduler.Pool != nil && llmSvc.Spec.Router.Scheduler.Pool.Ref != nil && llmSvc.Spec.Router.Scheduler.Pool.Ref.Name != "" {
@@ -897,8 +898,9 @@ func (r *LLMISVCReconciler) EvaluateInferencePoolConditions(ctx context.Context,
 			picker,
 			nil,
 		)
+		gatewayKeys := v1GatewayKeys(curr, resolvedGWs)
 		if routeless {
-			evaluateRoutelessPool(ctx, llmSvc, curr.Namespace, curr.Name, v1PoolParents(curr, inScope))
+			evaluateRoutelessPool(ctx, llmSvc, curr.Namespace, curr.Name, v1PoolParents(curr, gatewaySet(gatewayKeys)))
 			return nil
 		}
 		return r.evaluateInferencePoolCondition(ctx, llmSvc, curr, gatewayKeys)
@@ -915,15 +917,16 @@ func (r *LLMISVCReconciler) EvaluateInferencePoolConditions(ctx context.Context,
 	// stale parent entries from previously-referenced gateways can block readiness.
 	v1Pool := &igwapi.InferencePool{}
 	v1Err := r.Get(ctx, types.NamespacedName{Namespace: poolNamespace, Name: poolName}, v1Pool)
+	v1Keys := v1GatewayKeys(v1Pool, resolvedGWs)
 	var v1Parents []poolParent
 	v1Ready := false
 	switch {
 	case v1Err != nil:
 	case routeless:
-		v1Parents = v1PoolParents(v1Pool, inScope)
+		v1Parents = v1PoolParents(v1Pool, gatewaySet(v1Keys))
 		v1Ready = allAccepted(v1Parents)
 	default:
-		v1Ready = IsInferencePoolReadyForGateways(v1Pool, gatewayKeys)
+		v1Ready = IsInferencePoolReadyForGateways(v1Pool, v1Keys)
 	}
 
 	// A ready legacy pool cannot establish readiness for multiple target ports.
@@ -945,21 +948,22 @@ func (r *LLMISVCReconciler) EvaluateInferencePoolConditions(ctx context.Context,
 			evaluateRoutelessPool(ctx, llmSvc, poolNamespace, poolName, v1Parents)
 			return nil
 		}
-		return r.evaluateInferencePoolCondition(ctx, llmSvc, v1Pool, gatewayKeys)
+		return r.evaluateInferencePoolCondition(ctx, llmSvc, v1Pool, v1Keys)
 	}
 
 	// Check v1alpha2 pool - treat CRD-not-installed as "version unavailable" (not an error)
 	v1alpha2Pool := &igwapiv1alpha2.InferencePool{}
 	v1alpha2Err := r.Get(ctx, types.NamespacedName{Namespace: poolNamespace, Name: poolName}, v1alpha2Pool)
+	v1alpha2Keys := v1alpha2GatewayKeys(v1alpha2Pool, resolvedGWs)
 	var v1alpha2Parents []poolParent
 	v1alpha2Ready := false
 	switch {
 	case v1alpha2Err != nil:
 	case routeless:
-		v1alpha2Parents = v1alpha2PoolParents(v1alpha2Pool, inScope)
+		v1alpha2Parents = v1alpha2PoolParents(v1alpha2Pool, gatewaySet(v1alpha2Keys))
 		v1alpha2Ready = allAccepted(v1alpha2Parents)
 	default:
-		v1alpha2Ready = IsInferencePoolV1Alpha2ReadyForGateways(v1alpha2Pool, gatewayKeys)
+		v1alpha2Ready = IsInferencePoolV1Alpha2ReadyForGateways(v1alpha2Pool, v1alpha2Keys)
 	}
 
 	// Record the pool and EPP service refs in status - the pool name is deterministic
@@ -1011,17 +1015,17 @@ func (r *LLMISVCReconciler) EvaluateInferencePoolConditions(ctx context.Context,
 
 	// Neither is ready - report status from the one that exists (prefer v1 since it's the target)
 	if v1Err == nil {
-		return r.evaluateInferencePoolCondition(ctx, llmSvc, v1Pool, gatewayKeys)
+		return r.evaluateInferencePoolCondition(ctx, llmSvc, v1Pool, v1Keys)
 	}
 
 	if v1alpha2Err == nil {
-		relevant := filterRelevantV1Alpha2Parents(v1alpha2Pool.Status.Parents, gatewayKeys, v1alpha2Pool.Namespace)
+		relevant := filterRelevantV1Alpha2Parents(v1alpha2Pool.Status.Parents, v1alpha2Keys, v1alpha2Pool.Namespace)
 		if len(relevant) == 0 {
 			llmSvc.MarkInferencePoolNotReady("WaitingForGateway",
 				"Inference Pool %s/%s exists but no Gateway controller has accepted it yet", poolNamespace, poolName)
 			return nil
 		}
-		for _, gw := range gatewayKeys {
+		for _, gw := range v1alpha2Keys {
 			if !hasMatchingV1Alpha2PoolParent(gw, relevant, v1alpha2Pool.Namespace) {
 				llmSvc.MarkInferencePoolNotReady("WaitingForGateway",
 					"Inference Pool %s/%s is not yet accepted by gateway %s/%s",

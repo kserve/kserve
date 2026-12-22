@@ -88,7 +88,7 @@ var _ = Describe("ListenerSet route parents", func() {
 	}
 
 	// markPoolAcceptedBy writes the pool status a Gateway controller writes. For a route
-	// attached through a ListenerSet the pool parent is the Gateway.
+	// attached through a ListenerSet, agentgateway names the Gateway and Istio the ListenerSet.
 	markPoolAcceptedBy := func(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, gatewayName, gatewayNamespace string) {
 		Eventually(func(g Gomega, ctx context.Context) {
 			pools, err := managedInferencePools(ctx, llmSvc)
@@ -190,6 +190,24 @@ var _ = Describe("ListenerSet route parents", func() {
 		}).WithContext(ctx).Should(Succeed())
 	})
 
+	It("reaches InferencePoolReady when the pool parent names the ListenerSet", func(ctx SpecContext) {
+		testNs := NewTestNamespace(ctx, envTest)
+		gateway, listenerSet := createListenerSetIngress(ctx, testNs.Name)
+		defer testNs.DeleteAndWait(ctx, gateway)
+		defer testNs.DeleteAndWait(ctx, listenerSet)
+		route, llmSvc := createListenerSetRoutedService(ctx, "listenerset-pool-parent", listenerSet)
+		defer testNs.DeleteAndWait(ctx, route)
+		defer testNs.DeleteAndWait(ctx, llmSvc)
+
+		markPoolAcceptedBy(ctx, llmSvc, listenerSet.Name, listenerSet.Namespace)
+
+		Eventually(func(g Gomega, ctx context.Context) {
+			current := &v1alpha2.LLMInferenceService{}
+			g.Expect(envTest.Get(ctx, client.ObjectKeyFromObject(llmSvc), current)).To(Succeed())
+			g.Expect(current.Status).To(HaveCondition(string(v1alpha2.InferencePoolReady), "True"))
+		}).WithContext(ctx).Should(Succeed())
+	})
+
 	It("picks up the Gateway's address when it is published after the service reconciled", func(ctx SpecContext) {
 		testNs := NewTestNamespace(ctx, envTest)
 		gateway, listenerSet := createListenerSetIngress(ctx, testNs.Name)
@@ -270,8 +288,8 @@ var _ = Describe("ListenerSet route parents", func() {
 			g.Expect(err).ToNot(HaveOccurred())
 			g.Expect(routes).To(HaveLen(1))
 		}).WithContext(ctx).Should(Succeed())
-		// Only the route: ensureRouterManagedResourcesAreReady would write a pool
-		// parent named after the ListenerSet, which a wrong pool scope would accept.
+		// Only the route: ensureRouterManagedResourcesAreReady would name the
+		// ListenerSet as the pool parent, and this spec covers the Gateway.
 		ensureHTTPRouteReady(ctx, envTest.Client, &routes[0])
 		markWorkloadsReady(ctx, llmSvc)
 		markPoolAcceptedBy(ctx, llmSvc, gateway.Name, gateway.Namespace)

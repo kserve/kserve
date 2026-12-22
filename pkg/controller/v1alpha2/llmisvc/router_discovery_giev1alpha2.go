@@ -101,6 +101,13 @@ func IsInferencePoolV1Alpha2ReadyForGateways(pool *igwapiv1alpha2.InferencePool,
 	return true
 }
 
+// v1alpha2GatewayKeys returns the resolvedGatewayKeys to match against the parents of pool.
+func v1alpha2GatewayKeys(pool *igwapiv1alpha2.InferencePool, resolved []ResolvedGateway) []types.NamespacedName {
+	return resolvedGatewayKeys(resolved, func(key types.NamespacedName) bool {
+		return hasMatchingV1Alpha2PoolParent(key, pool.Status.Parents, pool.Namespace)
+	})
+}
+
 func v1alpha2PoolParents(pool *igwapiv1alpha2.InferencePool, inScope map[types.NamespacedName]struct{}) []poolParent {
 	var parents []poolParent
 	for _, parent := range pool.Status.Parents {
