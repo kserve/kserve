@@ -17,7 +17,6 @@ import time
 from typing import AsyncGenerator
 
 from fastapi import APIRouter, FastAPI, Request, Response
-from fastapi.responses import ORJSONResponse
 from fastapi.exceptions import RequestValidationError
 from pydantic import TypeAdapter, ValidationError
 from starlette.responses import StreamingResponse
@@ -32,6 +31,7 @@ from kserve.protocol.rest.openai.types import (
     ModelList,
     RerankRequest,
 )
+from kserve.protocol.rest.responses import MeteorJSONResponse
 
 from ....errors import ModelNotReady
 from .dataplane import OpenAIDataPlane
@@ -90,7 +90,7 @@ class OpenAIEndpoints:
             response=response,
         )
         if isinstance(completion, ErrorResponse):
-            return ORJSONResponse(
+            return MeteorJSONResponse(
                 content=completion.model_dump(), status_code=int(completion.error.code)
             )
         elif isinstance(completion, AsyncGenerator):
@@ -135,7 +135,7 @@ class OpenAIEndpoints:
             response=response,
         )
         if isinstance(completion, ErrorResponse):
-            return ORJSONResponse(
+            return MeteorJSONResponse(
                 content=completion.model_dump(), status_code=int(completion.error.code)
             )
         elif isinstance(completion, AsyncGenerator):
@@ -177,7 +177,7 @@ class OpenAIEndpoints:
             response=response,
         )
         if isinstance(embedding, ErrorResponse):
-            return ORJSONResponse(
+            return MeteorJSONResponse(
                 content=embedding.model_dump(), status_code=int(embedding.error.code)
             )
         elif isinstance(embedding, AsyncGenerator):
@@ -218,7 +218,7 @@ class OpenAIEndpoints:
             response=response,
         )
         if isinstance(rerank, ErrorResponse):
-            return ORJSONResponse(
+            return MeteorJSONResponse(
                 content=rerank.model_dump(), status_code=int(rerank.error.code)
             )
         elif isinstance(rerank, AsyncGenerator):

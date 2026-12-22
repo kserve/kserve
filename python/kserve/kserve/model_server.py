@@ -22,7 +22,6 @@ from importlib import metadata
 from typing import Any, Callable, Dict, List, Optional
 
 from fastapi import FastAPI
-from fastapi.responses import ORJSONResponse
 
 from . import context as kserve_context
 from . import logging
@@ -44,6 +43,7 @@ from .protocol.dataplane import DataPlane
 from .protocol.grpc.server import GRPCServer
 from .protocol.model_repository_extension import ModelRepositoryExtension
 from .protocol.rest.multiprocess.server import RESTServerMultiProcess
+from .protocol.rest.responses import MeteorJSONResponse
 from .protocol.rest.server import RESTServer
 from .utils import utils
 from .utils.inference_client_factory import InferenceClientFactory
@@ -229,7 +229,7 @@ app = FastAPI(
     version=metadata.version("kserve"),
     docs_url="/docs" if args.enable_docs_url else None,
     redoc_url=None,
-    default_response_class=ORJSONResponse,
+    default_response_class=MeteorJSONResponse,
 )
 
 
