@@ -15,7 +15,7 @@
 import re
 
 import grpc
-import httpx
+import httpx2
 import numpy as np
 import pytest
 import pytest_asyncio
@@ -52,7 +52,7 @@ class TestInferenceRESTClient:
     @pytest_asyncio.fixture(scope="class")
     async def rest_client(self, request, app):
         config = RESTConfig(
-            transport=httpx.ASGITransport(app=app), verbose=True, protocol=request.param
+            transport=httpx2.ASGITransport(app=app), verbose=True, protocol=request.param
         )
         client = InferenceRESTClient(config=config)
         yield client
@@ -327,13 +327,13 @@ class TestInferenceRESTClient:
     @pytest.mark.parametrize(
         "rest_client", ["v1", "v2", "v3"], indirect=["rest_client"]
     )
-    async def test_infer_graph_endpoint(self, rest_client, httpx_mock):
+    async def test_infer_graph_endpoint(self, rest_client, httpx2_mock):
         request_id = "2ja0ls9j1309"
         model_name = "TestModel"
-        httpx_mock.add_response(
+        httpx2_mock.add_response(
             url="http://test-server-v1", json={"predictions": [1, 2]}
         )
-        httpx_mock.add_response(
+        httpx2_mock.add_response(
             url="http://test-server-v2",
             json={
                 "id": request_id,
@@ -350,7 +350,7 @@ class TestInferenceRESTClient:
             is_reusable=True,
         )
 
-        async with httpx.AsyncClient() as client:
+        async with httpx2.AsyncClient() as client:
             rest_client._client = client
             input_data = {"instances": [1, 2]}
             res = await rest_client.infer(
@@ -415,13 +415,13 @@ class TestInferenceRESTClient:
         [("v1", "v1"), ("v2", "v2"), ("v3", "v3")],
         indirect=["rest_client"],
     )
-    async def test_infer_path_based_routing(self, rest_client, protocol, httpx_mock):
+    async def test_infer_path_based_routing(self, rest_client, protocol, httpx2_mock):
         request_id = "2ja0ls9j1309"
         model_name = "TestModel"
-        async with httpx.AsyncClient() as client:
+        async with httpx2.AsyncClient() as client:
             rest_client._client = client
             if protocol == "v1":
-                httpx_mock.add_response(
+                httpx2_mock.add_response(
                     url=re.compile(r"http://test-server/serving/test/test-isvc/v1/*"),
                     json={"predictions": [1, 2]},
                 )
@@ -435,7 +435,7 @@ class TestInferenceRESTClient:
                 )
                 assert res["predictions"] == [1, 2]
             elif protocol == "v2":
-                httpx_mock.add_response(
+                httpx2_mock.add_response(
                     url=re.compile(r"http://test-server/serving/test/test-isvc/v2/*"),
                     json={
                         "id": request_id,
@@ -562,7 +562,7 @@ class TestInferenceRESTClient:
     @pytest.mark.parametrize("rest_client", ["v2"], indirect=["rest_client"])
     async def test_base_url_with_no_scheme(self, rest_client):
         with pytest.raises(
-            httpx.InvalidURL,
+            httpx2.InvalidURL,
             match="Base url should have 'http://' or 'https://' protocol",
         ):
             await rest_client.is_server_ready(
@@ -585,11 +585,11 @@ async def test_infer_injects_active_trace_context_without_mutating_headers(
 
     async def handler(request):
         captured_headers.update(request.headers)
-        return httpx.Response(200, json={"predictions": [1]})
+        return httpx2.Response(200, json={"predictions": [1]})
 
     client = InferenceRESTClient(
         RESTConfig(
-            transport=httpx.MockTransport(handler),
+            transport=httpx2.MockTransport(handler),
             protocol="v1",
         )
     )
@@ -636,11 +636,11 @@ async def test_infer_does_not_create_trace_context_without_active_span():
 
     async def handler(request):
         captured_headers.update(request.headers)
-        return httpx.Response(200, json={"predictions": [1]})
+        return httpx2.Response(200, json={"predictions": [1]})
 
     client = InferenceRESTClient(
         RESTConfig(
-            transport=httpx.MockTransport(handler),
+            transport=httpx2.MockTransport(handler),
             protocol="v1",
         )
     )

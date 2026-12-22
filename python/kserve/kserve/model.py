@@ -349,8 +349,8 @@ class Model(InferenceModel):
             )
         if self._http_client_instance is None and self.predictor_config.predictor_host:
             # When REQUESTS_CA_BUNDLE is set (e.g. by the controller for
-            # transformer→predictor TLS), use it as the CA bundle for httpx.
-            # httpx/certifi do not honour this env var automatically.
+            # transformer→predictor TLS), use it as the CA bundle for httpx2.
+            # httpx2/certifi do not honour this env var automatically.
             ca_bundle = os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get(
                 "CURL_CA_BUNDLE"
             )

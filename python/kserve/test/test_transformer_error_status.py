@@ -13,11 +13,11 @@
 # limitations under the License.
 
 import grpc
-import httpx
+import httpx2
 import pytest
 from fastapi.testclient import TestClient
 from grpc.aio import AioRpcError, Metadata
-from pytest_httpx import HTTPXMock
+from pytest_httpx2 import HTTPXMock
 
 from kserve import Model
 from kserve import context as kserve_context
@@ -69,10 +69,10 @@ def cleanup(server):
 
 @pytest.mark.parametrize("status", [400, 404, 422, 429, 503])
 def test_v1_predictor_error_status_is_returned(
-    server, monkeypatch, cleanup, httpx_mock: HTTPXMock, status
+    server, monkeypatch, cleanup, httpx2_mock: HTTPXMock, status
 ):
     client = _client(server, monkeypatch, PassThroughTransformer(MODEL_NAME))
-    httpx_mock.add_response(
+    httpx2_mock.add_response(
         method="POST",
         url=PREDICTOR_V1_URL,
         status_code=status,
@@ -85,12 +85,12 @@ def test_v1_predictor_error_status_is_returned(
 
 @pytest.mark.parametrize("status", [400, 503])
 def test_v2_predictor_error_status_is_returned(
-    server, monkeypatch, cleanup, httpx_mock: HTTPXMock, status
+    server, monkeypatch, cleanup, httpx2_mock: HTTPXMock, status
 ):
     client = _client(
         server, monkeypatch, PassThroughTransformer(MODEL_NAME), protocol="v2"
     )
-    httpx_mock.add_response(
+    httpx2_mock.add_response(
         method="POST",
         url=PREDICTOR_V2_URL,
         status_code=status,
@@ -102,21 +102,21 @@ def test_v2_predictor_error_status_is_returned(
 
 
 def test_predictor_timeout_returns_504(
-    server, monkeypatch, cleanup, httpx_mock: HTTPXMock
+    server, monkeypatch, cleanup, httpx2_mock: HTTPXMock
 ):
     client = _client(server, monkeypatch, PassThroughTransformer(MODEL_NAME))
-    httpx_mock.add_exception(httpx.ReadTimeout("read timed out"), url=PREDICTOR_V1_URL)
+    httpx2_mock.add_exception(httpx2.ReadTimeout("read timed out"), url=PREDICTOR_V1_URL)
     resp = client.post(f"/v1/models/{MODEL_NAME}:predict", json={"instances": [[1]]})
     assert resp.status_code == 504
     assert "read timed out" in resp.json()["error"]
 
 
 def test_unreachable_predictor_returns_502(
-    server, monkeypatch, cleanup, httpx_mock: HTTPXMock
+    server, monkeypatch, cleanup, httpx2_mock: HTTPXMock
 ):
     client = _client(server, monkeypatch, PassThroughTransformer(MODEL_NAME))
-    httpx_mock.add_exception(
-        httpx.ConnectError("connection refused"), url=PREDICTOR_V1_URL
+    httpx2_mock.add_exception(
+        httpx2.ConnectError("connection refused"), url=PREDICTOR_V1_URL
     )
     resp = client.post(f"/v1/models/{MODEL_NAME}:predict", json={"instances": [[1]]})
     assert resp.status_code == 502

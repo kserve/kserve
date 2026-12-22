@@ -22,7 +22,7 @@ from typing import List, Optional
 
 import fastapi
 import grpc
-import httpx
+import httpx2
 import uvicorn
 from fastapi import Request, Response
 from fastapi.routing import APIRouter
@@ -238,11 +238,11 @@ class RESTServer:
         app.add_exception_handler(ServerNotLive, server_not_live_handler)
         app.add_exception_handler(ServerNotReady, server_not_ready_handler)
         app.add_exception_handler(
-            httpx.HTTPStatusError, upstream_http_status_error_handler
+            httpx2.HTTPStatusError, upstream_http_status_error_handler
         )
-        app.add_exception_handler(httpx.TimeoutException, upstream_timeout_handler)
+        app.add_exception_handler(httpx2.TimeoutException, upstream_timeout_handler)
         app.add_exception_handler(
-            httpx.TransportError, upstream_transport_error_handler
+            httpx2.TransportError, upstream_transport_error_handler
         )
         app.add_exception_handler(grpc.RpcError, upstream_grpc_error_handler)
         app.add_exception_handler(Exception, generic_exception_handler)

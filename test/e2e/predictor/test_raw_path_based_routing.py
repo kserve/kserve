@@ -24,7 +24,7 @@ import os
 import time
 import uuid
 
-import httpx
+import httpx2
 import pytest
 from kubernetes import client
 from kubernetes.client import V1ResourceRequirements
@@ -102,11 +102,11 @@ def _request_until(
     expected_status: int,
     json_body=None,
     timeout_seconds: int = ROUTE_READY_TIMEOUT_SECONDS,
-) -> httpx.Response:
+) -> httpx2.Response:
     """Send a request until it returns expected_status, to allow the gateway to program routes."""
     deadline = time.monotonic() + timeout_seconds
     response = None
-    with httpx.Client(timeout=60) as http:
+    with httpx2.Client(timeout=60) as http:
         while True:
             try:
                 response = http.request(
@@ -122,7 +122,7 @@ def _request_until(
                 )
                 if response.status_code == expected_status:
                     return response
-            except httpx.HTTPError as e:
+            except httpx2.HTTPError as e:
                 logger.info("%s %s (Host: %s) failed: %s", method, url, host, e)
             if time.monotonic() > deadline:
                 status = response.status_code if response is not None else "no response"
@@ -133,8 +133,8 @@ def _request_until(
             time.sleep(POLL_INTERVAL_SECONDS)
 
 
-def _request_once(method: str, url: str, host: str) -> httpx.Response:
-    with httpx.Client(timeout=60) as http:
+def _request_once(method: str, url: str, host: str) -> httpx2.Response:
+    with httpx2.Client(timeout=60) as http:
         response = http.request(method, url, headers={"Host": host})
     logger.info(
         "%s %s (Host: %s) -> %s server=%s",
@@ -147,7 +147,7 @@ def _request_once(method: str, url: str, host: str) -> httpx.Response:
     return response
 
 
-def _assert_gateway_not_found(response: httpx.Response):
+def _assert_gateway_not_found(response: httpx2.Response):
     """The gateway itself must answer 404: the request must not reach a model server."""
     assert response.status_code == 404
     assert response.headers.get("server", "").lower() != "uvicorn", (

@@ -25,7 +25,7 @@ from typing import (
 )
 from unittest.mock import MagicMock, patch
 
-import httpx
+import httpx2
 import pytest
 
 from fastapi import Request
@@ -166,8 +166,8 @@ def dummy_model(completion: Completion, completion_partial: Completion):
 
 @asynccontextmanager
 async def mocked_openai_proxy_model(handler: Callable):
-    transport = httpx.MockTransport(handler=handler)
-    http_client = httpx.AsyncClient(transport=transport)
+    transport = httpx2.MockTransport(handler=handler)
+    http_client = httpx2.AsyncClient(transport=transport)
     try:
         with (
             patch.object(OpenAIProxyModel, "preprocess_completion_request"),
@@ -333,7 +333,7 @@ class TestOpenAIProxyModelCompletion:
         completion: Completion,
     ):
         def handler(request):
-            raise httpx.ConnectError(
+            raise httpx2.ConnectError(
                 "[Errno 8] nodename nor servname provided, or not known"
             )
 
@@ -353,7 +353,7 @@ class TestOpenAIProxyModelCompletion:
         completion: Completion,
     ):
         def handler(request):
-            return httpx.Response(status_code=400, content="Junk response")
+            return httpx2.Response(status_code=400, content="Junk response")
 
         async with mocked_openai_proxy_model(handler) as model:
             with pytest.raises(OpenAIError) as err_info:
@@ -376,7 +376,7 @@ class TestOpenAIProxyModelCompletion:
         )
 
         def handler(request):
-            return httpx.Response(status_code=400, content=res.model_dump_json())
+            return httpx2.Response(status_code=400, content=res.model_dump_json())
 
         async with mocked_openai_proxy_model(handler) as model:
             with pytest.raises(OpenAIError) as err_info:
@@ -391,7 +391,7 @@ class TestOpenAIProxyModelCompletion:
         completion: Completion,
     ):
         def handler(request):
-            raise httpx.ReadTimeout("Read timed out", request=request)
+            raise httpx2.ReadTimeout("Read timed out", request=request)
 
         async with mocked_openai_proxy_model(handler) as model:
             with pytest.raises(OpenAIError) as err_info:
@@ -409,7 +409,7 @@ class TestOpenAIProxyModelCompletion:
         completion: Completion,
     ):
         def handler(request):
-            raise httpx.RequestError("Some error", request=request)
+            raise httpx2.RequestError("Some error", request=request)
 
         async with mocked_openai_proxy_model(handler) as model:
             with pytest.raises(OpenAIError) as err_info:
@@ -424,7 +424,7 @@ class TestOpenAIProxyModelCompletion:
         completion: Completion,
     ):
         def handler(request):
-            return httpx.Response(
+            return httpx2.Response(
                 200,
                 headers={"Content-type": "application/json"},
                 content=completion.model_dump_json(),
@@ -455,7 +455,7 @@ class TestOpenAIProxyModelCompletion:
         completion_request.stream = True
 
         def handler(request):
-            return httpx.Response(
+            return httpx2.Response(
                 200,
                 headers={"Content-type": "text/event-stream"},
                 content=completion_chunk_stream,
@@ -486,7 +486,7 @@ class TestOpenAIProxyModelCompletion:
         chat_completion: ChatCompletion,
     ):
         def handler(request):
-            return httpx.Response(
+            return httpx2.Response(
                 200,
                 headers={"Content-type": "application/json"},
                 content=chat_completion.model_dump_json(),
@@ -515,7 +515,7 @@ class TestOpenAIProxyModelCompletion:
         chat_completion_request.stream = True
 
         def handler(request):
-            return httpx.Response(
+            return httpx2.Response(
                 200,
                 headers={"Content-type": "text/event-stream"},
                 content=chat_completion_chunk_stream,
@@ -545,10 +545,10 @@ class TestOpenAIProxyModelCompletion:
     async def test_healthcheck_success(self):
         def handler(request):
             if request.url.path == "/health":
-                return httpx.Response(
+                return httpx2.Response(
                     200,
                 )
-            return httpx.Response(
+            return httpx2.Response(
                 503,
             )
 
@@ -560,10 +560,10 @@ class TestOpenAIProxyModelCompletion:
     async def test_healthcheck_failure(self):
         def handler(request):
             if request.url.path == "/health":
-                return httpx.Response(
+                return httpx2.Response(
                     503,
                 )
-            return httpx.Response(
+            return httpx2.Response(
                 200,
             )
 

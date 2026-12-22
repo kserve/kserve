@@ -15,7 +15,7 @@
 from http import HTTPStatus
 
 import grpc
-import httpx
+import httpx2
 from fastapi.responses import JSONResponse
 
 from .logging import logger
@@ -151,7 +151,7 @@ async def generic_exception_handler(_, exc):
     )
 
 
-async def upstream_http_status_error_handler(_, exc: httpx.HTTPStatusError):
+async def upstream_http_status_error_handler(_, exc: httpx2.HTTPStatusError):
     """Return the status of a failed call to an upstream service, such as a
     transformer's predictor, instead of turning every upstream error into a 500.
     """
@@ -162,7 +162,7 @@ async def upstream_http_status_error_handler(_, exc: httpx.HTTPStatusError):
     return JSONResponse(status_code=status, content={"error": str(exc)})
 
 
-async def upstream_timeout_handler(_, exc: httpx.TimeoutException):
+async def upstream_timeout_handler(_, exc: httpx2.TimeoutException):
     logger.error("Exception:", exc_info=exc)
     return JSONResponse(
         status_code=HTTPStatus.GATEWAY_TIMEOUT,
@@ -170,7 +170,7 @@ async def upstream_timeout_handler(_, exc: httpx.TimeoutException):
     )
 
 
-async def upstream_transport_error_handler(_, exc: httpx.TransportError):
+async def upstream_transport_error_handler(_, exc: httpx2.TransportError):
     logger.error("Exception:", exc_info=exc)
     return JSONResponse(
         status_code=HTTPStatus.BAD_GATEWAY,

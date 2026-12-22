@@ -15,8 +15,8 @@
 import subprocess
 import sys
 
-import httpcore
-import httpx
+import httpcore2
+import httpx2
 import pytest
 
 from kserve.inference_client import InferenceRESTClient, RESTConfig
@@ -29,7 +29,7 @@ def test_inference_client_import_without_private_httpx_proxy_helper():
             "-c",
             "import importlib\n"
             "try:\n"
-            "    utils = importlib.import_module('httpx._utils')\n"
+            "    utils = importlib.import_module('httpx2._utils')\n"
             "except ModuleNotFoundError:\n"
             "    pass\n"
             "else:\n"
@@ -54,8 +54,8 @@ def clear_proxy_environment(monkeypatch):
 @pytest.mark.parametrize(
     "core_error, client_error",
     [
-        (httpcore.ConnectError, httpx.ConnectError),
-        (httpcore.ConnectTimeout, httpx.ConnectTimeout),
+        (httpcore2.ConnectError, httpx2.ConnectError),
+        (httpcore2.ConnectTimeout, httpx2.ConnectTimeout),
     ],
 )
 async def test_rest_client_retries_connection_errors(
@@ -71,7 +71,7 @@ async def test_rest_client_retries_connection_errors(
         raise core_error("connection unavailable")
 
     monkeypatch.setattr(
-        httpcore._backends.auto.AutoBackend, "connect_tcp", fail_connect
+        httpcore2._backends.auto.AutoBackend, "connect_tcp", fail_connect
     )
 
     client = InferenceRESTClient(config=RESTConfig(retries=retries))
@@ -141,15 +141,15 @@ async def test_rest_client_retries_with_environment_proxies(
         self, host, port, timeout=None, local_address=None, socket_options=None
     ):
         connected_hosts.append(host)
-        raise httpcore.ConnectError("connection unavailable")
+        raise httpcore2.ConnectError("connection unavailable")
 
     monkeypatch.setattr(
-        httpcore._backends.auto.AutoBackend, "connect_tcp", fail_connect
+        httpcore2._backends.auto.AutoBackend, "connect_tcp", fail_connect
     )
 
     client = InferenceRESTClient(config=RESTConfig(retries=2))
     try:
-        with pytest.raises(httpx.ConnectError):
+        with pytest.raises(httpx2.ConnectError):
             await client.is_server_live(target_url)
         assert connected_hosts == [expected_host] * 3
     finally:
@@ -159,8 +159,8 @@ async def test_rest_client_retries_with_environment_proxies(
 @pytest.mark.asyncio
 async def test_rest_client_preserves_custom_transport(monkeypatch):
     monkeypatch.setenv("HTTP_PROXY", "http://http-proxy.test:8080")
-    transport = httpx.MockTransport(
-        lambda request: httpx.Response(200, json={"live": True})
+    transport = httpx2.MockTransport(
+        lambda request: httpx2.Response(200, json={"live": True})
     )
     config = RESTConfig(transport=transport, retries=2, protocol="v2")
     client = InferenceRESTClient(config=config)
