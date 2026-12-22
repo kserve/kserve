@@ -2988,13 +2988,70 @@ plugins:
     scheme: https
     path: /custom/metrics
     insecureSkipVerify: false
-    caCertPath: /etc/ca/ca.crt
+    clientCertPath: /etc/tls/tls.crt
 `,
 			parameters:  map[string]interface{}{},
 			followFlags: true,
 			validate: func(g Gomega, obj map[string]interface{}) {
 				pluginMap := obj["plugins"].([]interface{})[0].(map[string]interface{})
-				g.Expect(pluginMap["parameters"]).To(Equal(map[string]interface{}{"caCertPath": "/etc/ca/ca.crt"}))
+				g.Expect(pluginMap["parameters"]).To(Equal(map[string]interface{}{"clientCertPath": "/etc/tls/tls.crt"}))
+			},
+		},
+		{
+			// llm-d-router skips verification by default and then ignores the CA.
+			name: "keeps certificate verification on next to a caCertPath",
+			configYAML: `
+plugins:
+- type: metrics-data-source
+  parameters:
+    scheme: https
+    insecureSkipVerify: false
+    caCertPath: /etc/ca/ca.crt
+`,
+			parameters:  map[string]interface{}{"scheme": "https"},
+			followFlags: true,
+			validate: func(g Gomega, obj map[string]interface{}) {
+				pluginMap := obj["plugins"].([]interface{})[0].(map[string]interface{})
+				g.Expect(pluginMap["parameters"]).To(Equal(map[string]interface{}{
+					"scheme": "https", "insecureSkipVerify": false, "caCertPath": "/etc/ca/ca.crt",
+				}))
+			},
+		},
+		{
+			name: "lets the flag turn certificate verification off next to a caCertPath",
+			configYAML: `
+plugins:
+- type: metrics-data-source
+  parameters:
+    scheme: https
+    insecureSkipVerify: false
+    caCertPath: /etc/ca/ca.crt
+`,
+			parameters:  map[string]interface{}{"scheme": "https", "insecureSkipVerify": true},
+			followFlags: true,
+			validate: func(g Gomega, obj map[string]interface{}) {
+				pluginMap := obj["plugins"].([]interface{})[0].(map[string]interface{})
+				g.Expect(pluginMap["parameters"]).To(Equal(map[string]interface{}{
+					"scheme": "https", "insecureSkipVerify": true, "caCertPath": "/etc/ca/ca.crt",
+				}))
+			},
+		},
+		{
+			name: "a plugin whose port changes loses the rest",
+			configYAML: `
+plugins:
+- type: metrics-data-source
+  parameters:
+    scheme: https
+    port: 8002
+    insecureSkipVerify: false
+    caCertPath: /etc/ca/ca.crt
+`,
+			parameters:  map[string]interface{}{"scheme": "https", "port": int64(8003)},
+			followFlags: true,
+			validate: func(g Gomega, obj map[string]interface{}) {
+				pluginMap := obj["plugins"].([]interface{})[0].(map[string]interface{})
+				g.Expect(pluginMap["parameters"]).To(Equal(map[string]interface{}{"scheme": "https", "port": int64(8003)}))
 			},
 		},
 		{

@@ -2809,10 +2809,16 @@ func withMetricsDataSourceParams(parameters map[string]interface{}, followFlags 
 				}
 			}
 			if followFlags {
+				caCertPath, _ := declaredParams["caCertPath"].(string)
 				for _, name := range metricsDataSourceFlagParameters {
-					if _, ok := parameters[name]; !ok {
-						delete(declaredParams, name)
+					if _, ok := parameters[name]; ok {
+						continue
 					}
+					// Without it llm-d-router skips verification and ignores the CA.
+					if name == "insecureSkipVerify" && declaredParams[name] == false && caCertPath != "" {
+						continue
+					}
+					delete(declaredParams, name)
 				}
 			}
 		}
