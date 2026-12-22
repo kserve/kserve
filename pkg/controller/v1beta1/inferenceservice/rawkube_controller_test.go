@@ -19,6 +19,7 @@ package inferenceservice
 import (
 	"context"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 
@@ -38,6 +39,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
 	"knative.dev/pkg/apis"
 	duckv1 "knative.dev/pkg/apis/duck/v1"
@@ -9853,3 +9855,110 @@ func expectedPathHTTPRouteSpec(gateway, serviceKey types.NamespacedName, pathPre
 		},
 	}
 }
+
+var _ = Describe("RawDeployment predictor blocked by its pod", func() {
+	It("reports the pod failure on PredictorReady and Ready through Kubernetes ingress without status churn", func() {
+		ctx := context.Background()
+		namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "raw-pod-blocked"}}
+		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
+		defer k8sClient.Delete(ctx, namespace)
+
+		configMap := createInferenceServiceConfigMap(mergeJSONField(getRawKubeTestConfigs(), "ingress", map[string]interface{}{
+			"enableGatewayApi": false,
+		}))
+		Expect(k8sClient.Create(ctx, configMap)).To(Succeed())
+		defer k8sClient.Delete(ctx, configMap)
+
+		servingRuntime := getServingRuntime("tf-serving-raw", namespace.Name)
+		Expect(k8sClient.Create(ctx, &servingRuntime)).To(Succeed())
+		defer k8sClient.Delete(ctx, &servingRuntime)
+
+		key := types.NamespacedName{Name: "raw-pod-blocked", Namespace: namespace.Name}
+		isvc := &v1beta1.InferenceService{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: key.Name, Namespace: key.Namespace,
+				Annotations: getDefaultAnnotations(constants.AutoscalerClassNone),
+			},
+			Spec: v1beta1.InferenceServiceSpec{
+				Predictor: v1beta1.PredictorSpec{
+					Tensorflow: &v1beta1.TFServingSpec{PredictorExtensionSpec: getCommonPredictorExtensionSpec()},
+				},
+			},
+		}
+		isvc.DefaultInferenceService(nil, nil, &v1beta1.SecurityConfig{AutoMountServiceAccountToken: false}, nil, nil)
+		Expect(k8sClient.Create(ctx, isvc)).To(Succeed())
+		defer k8sClient.Delete(ctx, isvc)
+
+		deploymentKey := types.NamespacedName{Name: constants.PredictorServiceName(key.Name), Namespace: key.Namespace}
+		deployment := &appsv1.Deployment{}
+		Eventually(func() error { return k8sClient.Get(ctx, deploymentKey, deployment) }, timeout, interval).Should(Succeed())
+
+		// envtest runs no Deployment controller or scheduler, so the pod and both statuses are simulated.
+		pod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: key.Name + "-predictor-pod", Namespace: key.Namespace,
+				Labels: maps.Clone(deployment.Spec.Template.Labels),
+			},
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "kserve-container", Image: "example.com/predictor:test"}}},
+		}
+		Expect(k8sClient.Create(ctx, pod)).To(Succeed())
+		defer k8sClient.Delete(ctx, pod)
+		Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), pod); err != nil {
+				return err
+			}
+			pod.Status.Conditions = []corev1.PodCondition{{
+				Type: corev1.PodScheduled, Status: corev1.ConditionFalse,
+				Reason: corev1.PodReasonUnschedulable, Message: "0/1 nodes are available: 1 Insufficient nvidia.com/gpu.",
+			}}
+			return k8sClient.Status().Update(ctx, pod)
+		})).To(Succeed())
+		Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			if err := k8sClient.Get(ctx, deploymentKey, deployment); err != nil {
+				return err
+			}
+			deployment.Status.Conditions = []appsv1.DeploymentCondition{{
+				Type: appsv1.DeploymentAvailable, Status: corev1.ConditionFalse,
+				Reason: "MinimumReplicasUnavailable", Message: "Deployment does not have minimum availability.",
+			}}
+			return k8sClient.Status().Update(ctx, deployment)
+		})).To(Succeed())
+
+		persisted := &v1beta1.InferenceService{}
+		Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, key, persisted)).To(Succeed())
+			for _, conditionType := range []apis.ConditionType{v1beta1.PredictorReady, apis.ConditionReady} {
+				condition := persisted.Status.GetCondition(conditionType)
+				g.Expect(condition).NotTo(BeNil())
+				g.Expect(condition.Status).To(Equal(corev1.ConditionFalse))
+				g.Expect(condition.Reason).To(Equal(corev1.PodReasonUnschedulable))
+				g.Expect(condition.Message).To(Equal("0/1 nodes are available: 1 Insufficient nvidia.com/gpu."))
+			}
+			ingress := persisted.Status.GetCondition(v1beta1.IngressReady)
+			g.Expect(ingress).NotTo(BeNil())
+			g.Expect(ingress.Status).To(Equal(corev1.ConditionFalse))
+			g.Expect(ingress.Reason).To(Equal("Predictor ingress not created"))
+		}, timeout, interval).Should(Succeed())
+
+		Consistently(func(g Gomega) {
+			current := &v1beta1.InferenceService{}
+			g.Expect(k8sClient.Get(ctx, key, current)).To(Succeed())
+			g.Expect(current.ResourceVersion).To(Equal(persisted.ResourceVersion))
+		}, fastTimeout, interval).Should(Succeed())
+
+		By("clearing the pod failure")
+		Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), pod); err != nil {
+				return err
+			}
+			pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionTrue}}
+			return k8sClient.Status().Update(ctx, pod)
+		})).To(Succeed())
+		Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, key, persisted)).To(Succeed())
+			condition := persisted.Status.GetCondition(v1beta1.PredictorReady)
+			g.Expect(condition).NotTo(BeNil())
+			g.Expect(condition.Reason).To(Equal("MinimumReplicasUnavailable"))
+		}, timeout, interval).Should(Succeed())
+	})
+})

@@ -362,6 +362,18 @@ func (ss *InferenceServiceStatus) PropagateRawStatus(
 	deploymentList []*appsv1.Deployment,
 	url *apis.URL,
 ) {
+	ss.PropagateRawStatusWithPodFailure(component, deploymentList, url, "", "")
+}
+
+// PropagateRawStatusWithPodFailure works like PropagateRawStatus, but while the
+// component is not ready a non-empty podReason and podMessage replace the
+// Deployment's reason and message, which name no root cause.
+func (ss *InferenceServiceStatus) PropagateRawStatusWithPodFailure(
+	component ComponentType,
+	deploymentList []*appsv1.Deployment,
+	url *apis.URL,
+	podReason, podMessage string,
+) {
 	if len(ss.Components) == 0 {
 		ss.Components = make(map[ComponentType]ComponentStatusSpec)
 	}
@@ -386,11 +398,13 @@ func (ss *InferenceServiceStatus) PropagateRawStatus(
 		}
 	}
 
+	progressFailed := false
 	progressingCondition := getDeploymentCondition(deploymentList, appsv1.DeploymentProgressing)
 	if progressingCondition != nil {
 		if progressingCondition.IsFalse() {
 			if len(progressingCondition.Message) > 0 {
 				// If there is a message, we assume there was a problem, often the time ProgressDeadlineExceeded
+				progressFailed = true
 				componentReadyCondition = &apis.Condition{
 					Type:    readyCondition,
 					Status:  corev1.ConditionFalse,
@@ -428,7 +442,8 @@ func (ss *InferenceServiceStatus) PropagateRawStatus(
 	}
 
 	// The availableCondition being false is a critical signal that your application is not running as expected.
-	if availableCondition != nil && availableCondition.Status == corev1.ConditionFalse {
+	// A failed rollout explains why the Deployment is unavailable, so its reason is kept.
+	if availableCondition != nil && availableCondition.Status == corev1.ConditionFalse && !progressFailed {
 		componentReadyCondition = &apis.Condition{
 			Type:    readyCondition,
 			Status:  corev1.ConditionFalse,
@@ -444,6 +459,14 @@ func (ss *InferenceServiceStatus) PropagateRawStatus(
 			Status:  corev1.ConditionFalse,
 			Reason:  replicaFailureCondition.Reason,
 			Message: replicaFailureCondition.Message,
+		}
+	}
+	if podReason != "" && componentReadyCondition.Status != corev1.ConditionTrue {
+		componentReadyCondition = &apis.Condition{
+			Type:    readyCondition,
+			Status:  corev1.ConditionFalse,
+			Reason:  podReason,
+			Message: podMessage,
 		}
 	}
 	if componentReadyCondition != nil && componentReadyCondition.Status == corev1.ConditionTrue {
@@ -635,16 +658,34 @@ func (ss *InferenceServiceStatus) PropagateStatus(component ComponentType, servi
 	ss.ObservedGeneration = serviceStatus.ObservedGeneration
 }
 
+// SetCondition sets the condition and recomputes Ready. Messages are stored verbatim.
 func (ss *InferenceServiceStatus) SetCondition(conditionType apis.ConditionType, condition *apis.Condition) {
 	switch {
 	case condition == nil:
 	case condition.Status == corev1.ConditionUnknown:
-		conditionSet.Manage(ss).MarkUnknown(conditionType, condition.Reason, condition.Message)
+		conditionSet.Manage(ss).MarkUnknown(conditionType, condition.Reason, "%s", condition.Message)
 	case condition.Status == corev1.ConditionTrue:
-		conditionSet.Manage(ss).MarkTrueWithReason(conditionType, condition.Reason, condition.Message)
+		conditionSet.Manage(ss).MarkTrueWithReason(conditionType, condition.Reason, "%s", condition.Message)
 	case condition.Status == corev1.ConditionFalse:
-		conditionSet.Manage(ss).MarkFalse(conditionType, condition.Reason, condition.Message)
+		conditionSet.Manage(ss).MarkFalse(conditionType, condition.Reason, "%s", condition.Message)
 	}
+}
+
+// MarkIngressNotReady sets IngressReady to False. While PredictorReady is False,
+// Ready keeps the predictor's reason and message because they name the root cause.
+func (ss *InferenceServiceStatus) MarkIngressNotReady(reason, message string) {
+	predictor := ss.GetCondition(PredictorReady)
+	if predictor == nil || predictor.Status != corev1.ConditionFalse {
+		ss.SetCondition(IngressReady, &apis.Condition{Status: corev1.ConditionFalse, Reason: reason, Message: message})
+		return
+	}
+	manager := conditionSet.Manage(ss)
+	manager.SetCondition(apis.Condition{
+		Type: IngressReady, Status: corev1.ConditionFalse, Reason: reason, Message: message,
+	})
+	manager.SetCondition(apis.Condition{
+		Type: apis.ConditionReady, Status: corev1.ConditionFalse, Reason: predictor.Reason, Message: predictor.Message,
+	})
 }
 
 func (ss *InferenceServiceStatus) ClearCondition(conditionType apis.ConditionType) {

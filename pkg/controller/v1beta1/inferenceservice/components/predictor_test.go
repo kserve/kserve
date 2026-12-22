@@ -20,6 +20,10 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -258,6 +262,110 @@ func TestAdjustStableMinReplicasForCanaries(t *testing.T) {
 			componentExt := isvc.Spec.Predictor.ComponentExtensionSpec
 			adjustStableMinReplicasForCanaries(isvc, &componentExt)
 			assert.Equal(t, tt.expectedStable, *componentExt.MinReplicas)
+		})
+	}
+}
+
+func TestBlockedPodReason(t *testing.T) {
+	const (
+		predictorApp = "isvc.test-predictor"
+		workerApp    = "isvc.test-predictor-worker"
+	)
+	unschedulable := []corev1.PodCondition{{
+		Type: corev1.PodScheduled, Status: corev1.ConditionFalse,
+		Reason: corev1.PodReasonUnschedulable, Message: "0/1 nodes are available: 1 Insufficient nvidia.com/gpu.",
+	}}
+	pod := func(name, isvcName, app string, conditions []corev1.PodCondition) *corev1.Pod {
+		return &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default", Labels: map[string]string{
+				constants.InferenceServicePodLabelKey: isvcName,
+				constants.RawDeploymentAppLabel:       app,
+			}},
+			Status: corev1.PodStatus{Conditions: conditions},
+		}
+	}
+	deployment := func(app string, available corev1.ConditionStatus) *appsv1.Deployment {
+		return &appsv1.Deployment{
+			Spec: appsv1.DeploymentSpec{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{
+				constants.RawDeploymentAppLabel: app,
+			}}},
+			Status: appsv1.DeploymentStatus{Conditions: []appsv1.DeploymentCondition{{
+				Type: appsv1.DeploymentAvailable, Status: available,
+			}}},
+		}
+	}
+	imagePullBackOff := pod("a-pod", "test", predictorApp, nil)
+	imagePullBackOff.Status.ContainerStatuses = []corev1.ContainerStatus{{State: corev1.ContainerState{
+		Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff", Message: "pull failed"},
+	}}}
+	now := metav1.Now()
+	deleting := pod("a-pod", "test", predictorApp, unschedulable)
+	deleting.DeletionTimestamp = &now
+	deleting.Finalizers = []string{"test/finalizer"}
+
+	tests := map[string]struct {
+		pods        []*corev1.Pod
+		deployments []*appsv1.Deployment
+		wantReason  string
+		wantMessage string
+	}{
+		"unschedulable pod of an unavailable Deployment": {
+			pods:        []*corev1.Pod{pod("a-pod", "test", predictorApp, unschedulable)},
+			deployments: []*appsv1.Deployment{deployment(predictorApp, corev1.ConditionFalse)},
+			wantReason:  corev1.PodReasonUnschedulable, wantMessage: unschedulable[0].Message,
+		},
+		"unschedulable worker of a multi-node predictor": {
+			pods: []*corev1.Pod{pod("a-pod", "test", workerApp, unschedulable)},
+			deployments: []*appsv1.Deployment{
+				deployment(predictorApp, corev1.ConditionTrue),
+				deployment(workerApp, corev1.ConditionFalse),
+			},
+			wantReason: corev1.PodReasonUnschedulable, wantMessage: unschedulable[0].Message,
+		},
+		"pods are picked in name order": {
+			pods: []*corev1.Pod{
+				pod("b-pod", "test", predictorApp, unschedulable),
+				imagePullBackOff,
+			},
+			deployments: []*appsv1.Deployment{deployment(predictorApp, corev1.ConditionFalse)},
+			wantReason:  "ImagePullBackOff", wantMessage: "pull failed",
+		},
+		"available Deployment is not inspected": {
+			pods:        []*corev1.Pod{pod("a-pod", "test", predictorApp, unschedulable)},
+			deployments: []*appsv1.Deployment{deployment(predictorApp, corev1.ConditionTrue)},
+		},
+		"pod of another Deployment is ignored": {
+			pods:        []*corev1.Pod{pod("a-pod", "test", "isvc.other-predictor", unschedulable)},
+			deployments: []*appsv1.Deployment{deployment(predictorApp, corev1.ConditionFalse)},
+		},
+		"pod of another InferenceService is ignored": {
+			pods:        []*corev1.Pod{pod("a-pod", "other", predictorApp, unschedulable)},
+			deployments: []*appsv1.Deployment{deployment(predictorApp, corev1.ConditionFalse)},
+		},
+		"deleting pod is ignored": {
+			pods:        []*corev1.Pod{deleting},
+			deployments: []*appsv1.Deployment{deployment(predictorApp, corev1.ConditionFalse)},
+		},
+		"running pod reports nothing": {
+			pods:        []*corev1.Pod{pod("a-pod", "test", predictorApp, nil)},
+			deployments: []*appsv1.Deployment{deployment(predictorApp, corev1.ConditionFalse)},
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			scheme := runtime.NewScheme()
+			require.NoError(t, corev1.AddToScheme(scheme))
+			builder := fake.NewClientBuilder().WithScheme(scheme)
+			for _, p := range tc.pods {
+				builder = builder.WithObjects(p)
+			}
+			predictor := &Predictor{client: builder.Build()}
+			isvc := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"}}
+
+			reason, message, err := predictor.blockedPodReason(context.Background(), isvc, tc.deployments)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantReason, reason)
+			assert.Equal(t, tc.wantMessage, message)
 		})
 	}
 }
