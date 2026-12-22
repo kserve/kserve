@@ -161,6 +161,35 @@ var _ = Describe("Canary deployment controller", func() {
 			Expect(k8sClient.Get(ctx, stableKey, stableDeploy)).Should(Succeed())
 			Expect(stableDeploy.Spec.Template.Annotations[constants.StorageInitializerSourceUriInternalAnnotationKey]).To(Equal("s3://test/model-v1"))
 		})
+
+		It("Should forward minReadySeconds to the canary Deployment", func() {
+			configMap := createInferenceServiceConfigMap(configs)
+			Expect(k8sClient.Create(context.TODO(), configMap)).NotTo(HaveOccurred())
+			defer k8sClient.Delete(context.TODO(), configMap)
+
+			servingRuntime := getServingRuntime("tf-canary-min-ready", "default")
+			Expect(k8sClient.Create(context.TODO(), &servingRuntime)).NotTo(HaveOccurred())
+			defer k8sClient.Delete(context.TODO(), &servingRuntime)
+
+			serviceName := "canary-min-ready-test"
+			ctx := context.Background()
+
+			canary := makeCanary("v2", 25, "s3://test/model-v2")
+			canary.Predictor.MinReadySeconds = ptr.To(int32(30))
+			isvc := makeCanaryISVC(serviceName, "default", "s3://test/model-v1", 1, []v1beta1.CanarySpec{canary})
+			isvc.DefaultInferenceService(nil, nil, &v1beta1.SecurityConfig{AutoMountServiceAccountToken: false}, nil, nil)
+			Expect(k8sClient.Create(ctx, isvc)).Should(Succeed())
+			defer k8sClient.Delete(ctx, isvc)
+
+			canaryKey := types.NamespacedName{Name: constants.PredictorServiceName(serviceName, "v2"), Namespace: "default"}
+			Eventually(func() int32 {
+				deploy := &appsv1.Deployment{}
+				if err := k8sClient.Get(ctx, canaryKey, deploy); err != nil {
+					return -1
+				}
+				return deploy.Spec.MinReadySeconds
+			}, timeout, interval).Should(Equal(int32(30)))
+		})
 	})
 
 	Context("When bumping canary traffic", func() {

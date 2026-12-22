@@ -60,6 +60,22 @@ grep -qF "local_vars_configuration=None${INGRESS_KWONLY}" "${INGRESS_CONFIG_MODE
     exit 1
 }
 
+# Same contract for minReadySeconds: keep the existing positional parameters in
+# place and mark the new field keyword-only.
+for model in v1beta1_component_extension_spec v1beta1_predictor_spec v1beta1_transformer_spec v1beta1_explainer_spec; do
+    file="${SDK_OUTPUT_PATH}/kserve/models/${model}.py"
+    kwonly=", *, min_ready_seconds=None):"
+    sed -i'.bak' -e '/def __init__(.*, local_vars_configuration=None):/{
+        s/, min_ready_seconds=None,/,/
+        s/, local_vars_configuration=None):/, local_vars_configuration=None'"${kwonly}"'/
+    }' "${file}"
+    rm -f "${file}.bak"
+    grep -qF "local_vars_configuration=None${kwonly}" "${file}" || {
+        echo "client-gen: keyword-only patch did not apply to ${file}" >&2
+        exit 1
+    }
+done
+
 # Fix openapi-generator 4.3.1 bug: model references with dots in swagger definition
 # names (e.g. "v1alpha2.LLMInferenceService") are emitted as broken Python expressions
 # like "kserve.models.v1alpha2/llm_inference_service.v1alpha2.LLMInferenceService("
