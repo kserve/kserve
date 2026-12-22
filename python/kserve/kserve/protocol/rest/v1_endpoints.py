@@ -96,7 +96,7 @@ class V1Endpoints:
         if isinstance(response, bytes) or isinstance(response, str):
             return Response(content=response, headers=response_headers)
         if isinstance(response, AsyncIterator):
-            return StreamingResponse(content=response)
+            return StreamingResponse(content=response, headers=response_headers)
         return ORJSONResponse(content=response, headers=response_headers)
 
     async def explain(self, model_name: str, request: Request) -> Union[Response, Dict]:
