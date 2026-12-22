@@ -13,22 +13,23 @@
 # limitations under the License.
 
 import os
+import stat
 import threading
-import time
+from pathlib import Path
 
-from huggingface_hub.utils import tqdm as huggingface_tqdm
+from huggingface_hub.utils import tqdm
 
 from kserve_storage.logging import logger
 
 _HEARTBEAT_SECONDS = 60.0
 
 
-def get_huggingface_repo_size_bytes(
+def get_huggingface_repo_files(
     repo_id: str,
     revision: str | None = None,
     allow_patterns: list[str] | None = None,
     ignore_patterns: list[str] | None = None,
-) -> int | None:
+) -> dict[str, int | None] | None:
     from huggingface_hub import HfApi
     from huggingface_hub.utils import filter_repo_objects
 
@@ -46,114 +47,98 @@ def get_huggingface_repo_size_bytes(
         )
         return None
 
-    siblings = model_info.siblings or []
+    if model_info.siblings is None:
+        return None
+
     selected_files = filter_repo_objects(
-        siblings,
+        model_info.siblings,
         allow_patterns=allow_patterns,
         ignore_patterns=ignore_patterns,
         key=lambda sibling: sibling.rfilename,
     )
-    sizes = [sibling.size for sibling in selected_files]
-    if not sizes or any(size is None for size in sizes):
-        return None
-
-    return sum(sizes)
+    return {sibling.rfilename: sibling.size for sibling in selected_files}
 
 
-def _get_local_size_bytes(local_dir: str) -> int:
+def _get_local_progress(
+    local_dir: Path, repo_files: dict[str, int | None] | None
+) -> tuple[int, int]:
+    cache_dir = local_dir / ".cache" / "huggingface"
     total_bytes = 0
-    directories = [local_dir]
+    completed_files = 0
+    for directory, _, filenames in os.walk(local_dir):
+        directory = Path(directory)
+        in_cache = directory.is_relative_to(cache_dir)
+        for filename in filenames:
+            path = directory / filename
+            # Hub stages downloads here and moves completed files to local_dir.
+            if in_cache:
+                if not filename.endswith(".incomplete"):
+                    continue
+            elif (
+                repo_files is not None
+                and path.relative_to(local_dir).as_posix() not in repo_files
+            ):
+                continue
+            try:
+                info = path.lstat()
+            except OSError:
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                continue
 
-    while directories:
-        directory = directories.pop()
-        try:
-            with os.scandir(directory) as entries:
-                for entry in entries:
-                    try:
-                        if entry.is_dir(follow_symlinks=False):
-                            directories.append(entry.path)
-                        elif entry.is_file(follow_symlinks=False):
-                            stat = entry.stat(follow_symlinks=False)
-                            allocated_blocks = getattr(stat, "st_blocks", None)
-                            total_bytes += (
-                                allocated_blocks * 512
-                                if allocated_blocks is not None
-                                else stat.st_size
-                            )
-                    except OSError:
-                        continue
-        except OSError:
-            continue
-
-    return total_bytes
+            allocated_blocks = getattr(info, "st_blocks", None)
+            total_bytes += (
+                allocated_blocks * 512 if allocated_blocks is not None else info.st_size
+            )
+            if not in_cache:
+                completed_files += 1
+    return total_bytes, completed_files
 
 
-class HuggingFaceLogProgress(huggingface_tqdm):
-    """Render Hugging Face snapshot progress as line-oriented logs."""
-
-    def __init__(
-        self,
-        *args,
-        local_dir: str | None = None,
-        total_size_bytes: int | None = None,
-        **kwargs,
-    ):
-        self.local_dir = local_dir
-        self.total_size_bytes = total_size_bytes
-        self._heartbeat_stop = threading.Event()
-        self._heartbeat_thread = None
-        self._progress_lock = threading.Lock()
-        self._last_log_at = time.monotonic()
-        self._kserve_initialized = False
-        self._kserve_closed = False
-        kwargs.setdefault("mininterval", _HEARTBEAT_SECONDS)
-        kwargs.setdefault("maxinterval", _HEARTBEAT_SECONDS)
-        kwargs.setdefault("leave", False)
+class SilentSnapshotProgress(tqdm):
+    def __init__(self, *args, **kwargs):
+        kwargs["disable"] = True
         super().__init__(*args, **kwargs)
-        self._kserve_initialized = True
 
-        if not self.disable:
-            self._emit_progress("started")
-            self._start_heartbeat()
 
-    def display(self, msg=None, pos=None):
-        if self._kserve_initialized and not self._kserve_closed:
-            self._log_progress_if_due("running")
+class HuggingFaceLogProgress:
+    """Log snapshot progress while the download call is active."""
 
-    def _start_heartbeat(self):
+    def __init__(self, local_dir: str, repo_files: dict[str, int | None] | None):
+        self.local_dir = Path(local_dir)
+        self.repo_files = repo_files
+        self.total_size_bytes = (
+            sum(size for size in repo_files.values() if size is not None)
+            if repo_files is not None and None not in repo_files.values()
+            else None
+        )
+        self._heartbeat_stop = threading.Event()
         self._heartbeat_thread = threading.Thread(
             target=self._heartbeat,
             name="huggingface-download-progress",
             daemon=True,
         )
+
+    def __enter__(self):
+        self._emit_progress("started")
         self._heartbeat_thread.start()
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        self._heartbeat_stop.set()
+        self._heartbeat_thread.join()
+        self._emit_progress("completed" if exc_type is None else "stopped")
 
     def _heartbeat(self):
-        while True:
-            with self._progress_lock:
-                next_log_in = max(
-                    0.0,
-                    _HEARTBEAT_SECONDS - (time.monotonic() - self._last_log_at),
-                )
-            if self._heartbeat_stop.wait(next_log_in):
-                return
+        while not self._heartbeat_stop.wait(_HEARTBEAT_SECONDS):
             self._emit_progress("running")
 
-    def _log_progress_if_due(self, state: str):
-        with self._progress_lock:
-            if time.monotonic() - self._last_log_at < _HEARTBEAT_SECONDS:
-                return
-        self._emit_progress(state)
-
     def _emit_progress(self, state: str):
-        now = time.monotonic()
-        with self._progress_lock:
-            self._last_log_at = now
-        total = self.total if self.total is not None else "unknown"
-        local_size_bytes = (
-            _get_local_size_bytes(self.local_dir) if self.local_dir is not None else 0
+        local_size_bytes, completed_files = _get_local_progress(
+            self.local_dir, self.repo_files
         )
         local_size_gb = local_size_bytes / 1_000_000_000
+        total_files = len(self.repo_files) if self.repo_files is not None else "unknown"
 
         if self.total_size_bytes:
             total_size_gb = self.total_size_bytes / 1_000_000_000
@@ -165,51 +150,15 @@ class HuggingFaceLogProgress(huggingface_tqdm):
                 progress_percent = 100.0
             message = (
                 f"HF progress: {local_size_gb:.2f}/{total_size_gb:.2f}GB "
-                f"({progress_percent:.1f}%), {self.n}/{total} files"
+                f"({progress_percent:.1f}%)"
             )
         else:
-            message = f"HF progress: {local_size_gb:.2f}GB, {self.n}/{total} files"
+            message = f"HF progress: {local_size_gb:.2f}GB"
 
+        message += f", {completed_files}/{total_files} files"
         if state == "completed":
             message += ", complete"
         elif state == "stopped":
             message += ", stopped"
 
         logger.info(message)
-
-    def close(self):
-        if not getattr(self, "_kserve_initialized", False):
-            return super().close()
-        if self._kserve_closed:
-            return
-
-        self._kserve_closed = True
-        self._heartbeat_stop.set()
-        if self._heartbeat_thread is not None:
-            self._heartbeat_thread.join(timeout=1)
-
-        progress_was_disabled = self.disable
-        super().close()
-        if not progress_was_disabled:
-            state = (
-                "completed"
-                if self.total is not None and self.n >= self.total
-                else "stopped"
-            )
-            self._emit_progress(state)
-
-
-def create_huggingface_log_progress(
-    local_dir: str,
-    total_size_bytes: int | None = None,
-) -> type[HuggingFaceLogProgress]:
-    class BoundHuggingFaceLogProgress(HuggingFaceLogProgress):
-        def __init__(self, *args, **kwargs):
-            super().__init__(
-                *args,
-                local_dir=local_dir,
-                total_size_bytes=total_size_bytes,
-                **kwargs,
-            )
-
-    return BoundHuggingFaceLogProgress
