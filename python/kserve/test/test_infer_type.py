@@ -1059,6 +1059,10 @@ class TestInferResponse:
         assert infer_response.outputs[0].datatype == "BYTES"
         assert infer_response.outputs[0].data == ["cat", "dog", "bird", "fish"]
 
+    def test_infer_response_from_bytes_invalid_json(self):
+        with pytest.raises(InvalidInput, match="Unrecognized request format"):
+            InferResponse.from_bytes(b'{"id": "1"', 10)
+
     def test_infer_response_from_bytes_with_missing_data(self):
         response_bytes = b'{"id": "1", "model_name": "test_model", "outputs": [{"name": "output1", "shape": [1], "datatype": "INT32"}]}'
         json_length = len(response_bytes)
