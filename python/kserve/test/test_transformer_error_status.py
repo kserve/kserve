@@ -17,7 +17,6 @@ import httpx2
 import pytest
 from fastapi.testclient import TestClient
 from grpc.aio import AioRpcError, Metadata
-from pytest_httpx2 import HTTPXMock
 
 from kserve import Model
 from kserve import context as kserve_context
@@ -69,7 +68,7 @@ def cleanup(server):
 
 @pytest.mark.parametrize("status", [400, 404, 422, 429, 503])
 def test_v1_predictor_error_status_is_returned(
-    server, monkeypatch, cleanup, httpx2_mock: HTTPXMock, status
+    server, monkeypatch, cleanup, httpx2_mock, status
 ):
     client = _client(server, monkeypatch, PassThroughTransformer(MODEL_NAME))
     httpx2_mock.add_response(
@@ -85,7 +84,7 @@ def test_v1_predictor_error_status_is_returned(
 
 @pytest.mark.parametrize("status", [400, 503])
 def test_v2_predictor_error_status_is_returned(
-    server, monkeypatch, cleanup, httpx2_mock: HTTPXMock, status
+    server, monkeypatch, cleanup, httpx2_mock, status
 ):
     client = _client(
         server, monkeypatch, PassThroughTransformer(MODEL_NAME), protocol="v2"
@@ -102,7 +101,7 @@ def test_v2_predictor_error_status_is_returned(
 
 
 def test_predictor_timeout_returns_504(
-    server, monkeypatch, cleanup, httpx2_mock: HTTPXMock
+    server, monkeypatch, cleanup, httpx2_mock
 ):
     client = _client(server, monkeypatch, PassThroughTransformer(MODEL_NAME))
     httpx2_mock.add_exception(httpx2.ReadTimeout("read timed out"), url=PREDICTOR_V1_URL)
@@ -112,7 +111,7 @@ def test_predictor_timeout_returns_504(
 
 
 def test_unreachable_predictor_returns_502(
-    server, monkeypatch, cleanup, httpx2_mock: HTTPXMock
+    server, monkeypatch, cleanup, httpx2_mock
 ):
     client = _client(server, monkeypatch, PassThroughTransformer(MODEL_NAME))
     httpx2_mock.add_exception(

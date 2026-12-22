@@ -1686,19 +1686,6 @@ wheels = [
 ]
 
 [[package]]
-name = "httpx2-pytest"
-version = "2.0.0"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "httpx2", marker = "platform_machine != 's390x'" },
-    { name = "pytest", marker = "platform_machine != 's390x'" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/fe/2e/66762cb820f4857a8038181ee4deb679905dbd5a1447a7e82993e1c5ddc0/httpx2_pytest-2.0.0.tar.gz", hash = "sha256:0f7e3777be96016bb070c12a64f99e0f1d9437b5b374c7ca331bc95a398cd946", size = 60492, upload-time = "2026-09-04T09:09:57.791Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/42/77/f100314adb8bc833bd224616e269c8a5feb196b0baa9f7d634d2f36c4e1e/httpx2_pytest-2.0.0-py3-none-any.whl", hash = "sha256:b8a63711bc40edc163c22268800d50e21c4266bb9571240bcd0cbfaf69c33cf6", size = 21304, upload-time = "2026-09-04T09:09:56.392Z" },
-]
-
-[[package]]
 name = "huggingface-hub"
 version = "2.5.0"
 source = { registry = "https://pypi.org/simple" }
@@ -2028,7 +2015,6 @@ test = [
     { name = "avro", marker = "platform_machine != 's390x'" },
     { name = "boto3", marker = "platform_machine != 's390x'" },
     { name = "grpcio-testing", marker = "platform_machine != 's390x'" },
-    { name = "httpx2-pytest", marker = "platform_machine != 's390x'" },
     { name = "jinja2", marker = "platform_machine != 's390x'" },
     { name = "mypy", marker = "platform_machine != 's390x'" },
     { name = "portforward", marker = "platform_machine != 's390x'" },
@@ -2092,7 +2078,6 @@ test = [
     { name = "avro", specifier = ">=1.11.0,<2.0.0" },
     { name = "boto3", specifier = ">=1.35.0,<2.0.0" },
     { name = "grpcio-testing", specifier = ">=1.73.0,<2.0.0" },
-    { name = "httpx2-pytest", specifier = ">=2.0.0,<3.0.0" },
     { name = "jinja2", specifier = ">=3.1.4,<4.0.0" },
     { name = "mypy", specifier = ">=0.991,<1.0" },
     { name = "portforward", specifier = ">=0.7.4,<1.0.0" },

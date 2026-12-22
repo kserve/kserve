@@ -14,7 +14,6 @@
 
 import httpx2
 import pytest
-from pytest_httpx2 import HTTPXMock
 
 from kserve import Model
 from kserve import context as kserve_context
@@ -105,7 +104,7 @@ class TestModelExplainHeaders:
         self,
         predictor_use_ssl: bool,
         scheme: str,
-        httpx2_mock: HTTPXMock,
+        httpx2_mock,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         monkeypatch.setattr(InferenceClientFactory, "_instance", None)
