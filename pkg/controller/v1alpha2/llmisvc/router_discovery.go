@@ -694,13 +694,17 @@ func parentRefMatches(a, b gwapiv1.ParentReference, defaultNS gwapiv1.Namespace)
 
 // areGatewayConditionsReady reports whether all gateway controller entries in the
 // HTTPRoute's status have Accepted and ResolvedRefs set to True and up-to-date.
-// Status entries without the Accepted condition (e.g. from policy controllers) are skipped.
+// Status entries without the Accepted condition (e.g. from policy controllers) are skipped,
+// and so are entries for parents no longer in the spec: their controller may never clear them.
 // A condition is stale when its ObservedGeneration is less than the route's Generation.
 func areGatewayConditionsReady(route *gwapiv1.HTTPRoute) bool {
 	if route == nil || len(route.Status.Parents) == 0 {
 		return false
 	}
 	for _, parent := range route.Status.Parents {
+		if !routeParentStatusMatchesSpec(route, parent) {
+			continue
+		}
 		acceptedCond := meta.FindStatusCondition(parent.Conditions, string(gwapiv1.RouteConditionAccepted))
 		if acceptedCond == nil {
 			continue
@@ -723,12 +727,16 @@ func areGatewayConditionsReady(route *gwapiv1.HTTPRoute) bool {
 
 // findNonReadyGatewayCondition returns the first non-ready or stale condition from a
 // gateway controller entry in the HTTPRoute's status, or nil if none found.
-// Status entries without the Accepted condition (e.g. from policy controllers) are skipped.
+// Status entries without the Accepted condition (e.g. from policy controllers) are skipped,
+// and so are entries for parents no longer in the spec: their controller may never clear them.
 func findNonReadyGatewayCondition(route *gwapiv1.HTTPRoute) *metav1.Condition {
 	if route == nil {
 		return nil
 	}
 	for _, parent := range route.Status.Parents {
+		if !routeParentStatusMatchesSpec(route, parent) {
+			continue
+		}
 		acceptedCond := meta.FindStatusCondition(parent.Conditions, string(gwapiv1.RouteConditionAccepted))
 		if acceptedCond == nil {
 			continue
