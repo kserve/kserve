@@ -87,6 +87,9 @@ func (r *LLMISVCReconciler) injectGroupBackendRefs(
 	selfSpecName := ptr.Deref(llmSvc.Spec.Model.Name, llmSvc.Name)
 
 	for _, m := range resolved {
+		if m.name == llmSvc.Name {
+			m.backendRef = groupOwnerBackendRef(llmSvc, route, m.backendRef)
+		}
 		switch {
 		case m.stopped:
 			// Stopped members have no status.Addresses so their modelNames are
@@ -107,6 +110,38 @@ func (r *LLMISVCReconciler) injectGroupBackendRefs(
 	rewriteRulesForGroup(route, llmSvc, matching)
 
 	return matching, divergent, nil
+}
+
+// The route is rendered from the merged spec before scheduler status is refreshed.
+// Only a matching pool's status tells us which API group the gateway accepted.
+func groupOwnerBackendRef(owner *v1alpha2.LLMInferenceService, route *gwapiv1.HTTPRoute, ref gwapiv1.BackendObjectReference) gwapiv1.BackendObjectReference {
+	scheduler := owner.Spec.Router.Scheduler
+	if scheduler == nil {
+		ref.Group = nil
+		ref.Kind = ptr.To(gwapiv1.Kind("Service"))
+		ref.Name = gwapiv1.ObjectName(workloadServiceName(owner))
+		return ref
+	}
+
+	name := gwapiv1.ObjectName(scheduler.InferencePoolName(owner))
+	if ref.Name == name && ptr.Deref(ref.Kind, "") == "InferencePool" {
+		return ref
+	}
+	ref.Kind = ptr.To(gwapiv1.Kind("InferencePool"))
+	ref.Name = name
+	ref.Group = ptr.To(gwapiv1.Group(constants.InferencePoolV1APIGroupName))
+	if scheduler.Pool.HasRef() {
+		return ref
+	}
+	for _, rule := range route.Spec.Rules {
+		for _, backend := range rule.BackendRefs {
+			if isDefaultBackendRef(owner, backend.BackendRef) && backend.Group != nil {
+				ref.Group = backend.Group
+				return ref
+			}
+		}
+	}
+	return ref
 }
 
 // resolveGroupMembers reads each member's backendRef from their status.

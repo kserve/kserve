@@ -573,6 +573,15 @@ def test_http_uri_paths(uri, response, expected_error):
 
 
 @pytest.mark.parametrize(
+    "content_type",
+    [
+        "application/octet-stream",
+        "application/gzip",
+        "application/x-gzip",
+        "application/gzip; name=model.joblib.gz",
+    ],
+)
+@pytest.mark.parametrize(
     "uri,expected_file",
     [
         ("https://foo.bar/model.joblib.gz", "model.joblib"),
@@ -580,15 +589,33 @@ def test_http_uri_paths(uri, response, expected_error):
         ("https://foo.bar/download?file=model.joblib.gz", "download"),
     ],
 )
-def test_http_uri_gzipped_single_file(uri, expected_file):
+def test_http_uri_gzipped_single_file(uri, expected_file, content_type):
     payload = b"model bytes"
-    response = MockHttpResponse(200, gzip.compress(payload), "application/octet-stream")
+    response = MockHttpResponse(200, gzip.compress(payload), content_type)
     with mock.patch("requests.Session.get", return_value=response):
         with tempfile.TemporaryDirectory() as out_dir:
             assert Storage.download(uri, out_dir=out_dir) == out_dir
             assert os.listdir(out_dir) == [expected_file]
             with open(os.path.join(out_dir, expected_file), "rb") as f:
                 assert f.read() == payload
+
+
+@pytest.mark.parametrize(
+    "filename,content_type",
+    [
+        ("model.joblib", "application/gzip"),
+        ("model.zip", "application/gzip"),
+        ("model.joblib.gz", "application/zip"),
+        ("model.joblib.gz", "application/gzip-extra"),
+    ],
+)
+def test_http_uri_rejects_mismatched_gzip_content_type(
+    tmp_path, filename, content_type
+):
+    response = MockHttpResponse(200, gzip.compress(b"model bytes"), content_type)
+    with mock.patch("requests.Session.get", return_value=response):
+        with pytest.raises(RuntimeError, match="Content-Type"):
+            Storage.download(f"https://foo.bar/{filename}", out_dir=str(tmp_path))
 
 
 @pytest.mark.parametrize(

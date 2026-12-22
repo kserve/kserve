@@ -34,7 +34,7 @@ LLMISVC_CRD_CHART_NS := | .metadata.annotations[\"cert-manager.io/inject-ca-from
 
 manifests: controller-gen kustomize yq ## After API type or RBAC marker changes: CRDs, RBAC, deepcopy. Needs network.
 	@$(CONTROLLER_GEN) $(CRD_OPTIONS) paths=./pkg/apis/serving/... output:crd:dir=config/crd/full	
-	@$(CONTROLLER_GEN) rbac:roleName=kserve-manager-role paths={./pkg/controller/v1alpha1/inferencegraph,./pkg/controller/v1alpha1/trainedmodel,./pkg/controller/v1beta1/inferenceservice} output:rbac:artifacts:config=config/rbac
+	@$(CONTROLLER_GEN) rbac:roleName=kserve-manager-role paths={./pkg/controller/v1alpha1/inferencegraph,./pkg/controller/v1alpha1/trainedmodel,./pkg/controller/v1beta1/inferenceservice,./pkg/webhook/admission/pod} output:rbac:artifacts:config=config/rbac
 	@$(CONTROLLER_GEN) rbac:roleName=kserve-llmisvc-manager-role paths=./pkg/controller/v1alpha2/llmisvc output:rbac:artifacts:config=config/rbac/llmisvc
 	@$(CONTROLLER_GEN) rbac:roleName=kserve-localmodel-manager-role paths=./pkg/controller/v1alpha1/localmodel output:rbac:artifacts:config=config/rbac/localmodel
 	@$(CONTROLLER_GEN) rbac:roleName=kserve-kernelcache-nodegroup-manager paths=./pkg/controller/v1alpha1/kernelcache output:rbac:artifacts:config=config/rbac/kernelcache
@@ -95,7 +95,8 @@ manifests: controller-gen kustomize yq ## After API type or RBAC marker changes:
 	# we can override only specific values (both versions).
 	# All edits to a file run as one sequential yq pipeline: each yq invocation re-parses the
 	# multi-megabyte CRD.
-	@set -e; strip='.'; required='.'; \
+	# Drop spec.suspend from the LLMInferenceServiceConfig schema: it is only valid on LLMInferenceService.
+	@set -e; strip='.'; required='.'; configonly='.'; \
 	for ver in 0 1; do \
 		base=".spec.versions[$$ver].schema.openAPIV3Schema.properties.spec.properties"; \
 		for path in \
@@ -118,8 +119,9 @@ manifests: controller-gen kustomize yq ## After API type or RBAC marker changes:
 		for path in worker template prefill.properties.template prefill.properties.worker router.properties.scheduler.properties.template; do \
 			required="$$required | del($$base.$$path.required)"; \
 		done; \
+		configonly="$$configonly | del($$base.suspend)"; \
 	done; \
-	$(YQ) "$$strip | $$required" -i config/crd/full/llmisvc/serving.kserve.io_llminferenceserviceconfigs.yaml; \
+	$(YQ) "$$strip | $$required | $$configonly" -i config/crd/full/llmisvc/serving.kserve.io_llminferenceserviceconfigs.yaml; \
 	$(YQ) "$$required" -i config/crd/full/llmisvc/serving.kserve.io_llminferenceservices.yaml
 	# The inline route may hold more rules than one HTTPRoute; the controller shards it into HTTPRoutes that each fit the
 	# Gateway API limits, and every emitted HTTPRoute is dry-run against the Gateway API CRD before it is written. Raise the
