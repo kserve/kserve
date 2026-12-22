@@ -753,6 +753,7 @@ class TestDataplaneTransformer:
         httpx2_mock.add_exception(
             url=re.compile(f"http://{predictor_host}/v2/*"),
             exception=httpx2.ConnectError("All connection attempts failed"),
+            is_reusable=True,
         )
         assert (await dataplane.model_ready(not_ready_model.name)) is False
 
