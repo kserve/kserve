@@ -1943,6 +1943,12 @@ LLMINFERENCESERVICE_CONFIGS = {
                             },
                         ],
                         "flowControl": {
+                            # Set the queue limits explicitly. When unset, newer
+                            # routers use the pool's capacity as the limit. Here
+                            # that is 1 request, so the requests a test queues
+                            # would be rejected with 429.
+                            "maxRequests": "100",
+                            "defaultPriorityBand": {"maxRequests": "100"},
                             "saturationDetector": {
                                 "pluginRef": "concurrency-detector",
                             },
