@@ -73,7 +73,11 @@ func (d *Downloader) DownloadModel(modelName string, modelSpec *v1alpha1.ModelSp
 		case err == nil:
 			d.Logger.Infof("Model successFile exists already for %s", modelName)
 		default:
-			d.Logger.Errorf("Model successFile error %v", err)
+			// Any other stat failure means the success file cannot be
+			// checked, so nothing is known about what is on disk. Reporting
+			// success here told the caller a model was downloaded when the
+			// download was never attempted.
+			return errors.Wrapf(err, "failed to stat model success file %s", successFile)
 		}
 	}
 	return nil
