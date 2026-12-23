@@ -349,6 +349,7 @@ func (r *KedaReconciler) Reconcile(ctx context.Context) error {
 		log.Info("Updating KEDA ScaledObject resource", "name", desired.Name)
 		if err := r.client.Update(ctx, desired); err != nil {
 			log.Error(err, "Failed to update KEDA ScaledObject", "name", desired.Name)
+			return err
 		}
 	}
 	return nil
