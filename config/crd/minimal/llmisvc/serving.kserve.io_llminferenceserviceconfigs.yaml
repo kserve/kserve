@@ -21913,6 +21913,23 @@ spec:
                 properties:
                   exporter:
                     type: string
+                  exporterCertificate:
+                    properties:
+                      key:
+                        type: string
+                      name:
+                        default: ""
+                        type: string
+                      optional:
+                        type: boolean
+                    required:
+                    - key
+                    type: object
+                    x-kubernetes-map-type: atomic
+                    x-kubernetes-validations:
+                    - message: exporterCertificate.name and key must not be empty
+                      rule: has(self.name) && self.name.size() > 0 && has(self.key)
+                        && self.key.size() > 0
                   exporterEndpoint:
                     type: string
                   sampler:

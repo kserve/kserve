@@ -44,6 +44,7 @@ import (
 // +kubebuilder:printcolumn:name="URLs",type="string",JSONPath=".status.addresses[*].url",priority=1
 // +kubebuilder:resource:path=llminferenceservices,shortName=llmisvc
 // +kubebuilder:storageversion
+// +kubebuilder:validation:XValidation:rule="!has(self.spec.tracing) || !has(self.spec.tracing.exporterCertificate) || !has(self.spec.tracing.exporterEndpoint) || self.spec.tracing.exporterEndpoint.startsWith('https://')",message="tracing.exporterEndpoint must use HTTPS when exporterCertificate is configured"
 type LLMInferenceService struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -701,16 +702,28 @@ type DirectKEDAScalingSpec struct {
 // Example - Custom configuration:
 //
 //	tracing:
-//	  exporterEndpoint: "http://my-collector:4317"
+//	  exporterEndpoint: "https://my-collector:4317"
+//	  exporterCertificate:
+//	    name: collector-ca
+//	    key: ca.crt
 //	  sampler: "parentbased_traceidratio"
 //	  samplerArg: "0.1"
 //	  exporter: "otlp"
 type TracingSpec struct {
 	// ExporterEndpoint is the OTLP exporter endpoint.
 	// Maps to the OTEL_EXPORTER_OTLP_ENDPOINT environment variable.
+	// Must use HTTPS when ExporterCertificate is configured.
 	// Default: "http://otel-collector:4317"
 	// +optional
 	ExporterEndpoint *string `json:"exporterEndpoint,omitempty"`
+
+	// ExporterCertificate references a ConfigMap key containing a PEM-encoded CA
+	// bundle. KServe mounts it read-only at /var/run/kserve/tracing-certificate/ca.crt
+	// in each tracing component and configures the exporter to use it. The ConfigMap
+	// must be in the LLMInferenceService's namespace. Optional defaults to false.
+	// +kubebuilder:validation:XValidation:rule="has(self.name) && self.name.size() > 0 && has(self.key) && self.key.size() > 0",message="exporterCertificate.name and key must not be empty"
+	// +optional
+	ExporterCertificate *corev1.ConfigMapKeySelector `json:"exporterCertificate,omitempty"`
 
 	// Sampler specifies the sampler to use for traces.
 	// Maps to the OTEL_TRACES_SAMPLER environment variable.

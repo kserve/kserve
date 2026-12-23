@@ -544,7 +544,9 @@ func (r *LLMISVCReconciler) expectedSchedulerDeployment(ctx context.Context, llm
 			)
 
 			// Inject tracing instrumentation when spec.tracing is set
-			injectSchedulerTracing(llmSvc.Spec.Tracing, llmSvc.GetNamespace(), llmSvc.GetName(), mainContainer)
+			if injectSchedulerTracing(llmSvc.Spec.Tracing, llmSvc.GetNamespace(), llmSvc.GetName(), mainContainer) {
+				injectTracingCertificateVolume(llmSvc.Spec.Tracing, &d.Spec.Template.Spec, mainContainer)
+			}
 		}
 
 		if isUsingTokenizerSidecar(llmSvc.Spec) {

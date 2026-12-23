@@ -25,6 +25,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/utils/ptr"
 	"knative.dev/pkg/apis"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -33,6 +34,7 @@ import (
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/constants"
 	"github.com/kserve/kserve/pkg/credentials"
+	"github.com/kserve/kserve/pkg/tracing"
 )
 
 func TestNonDisaggregatedRole(t *testing.T) {
@@ -495,6 +497,10 @@ plugins:
 	t.Run("builds the scheduler when the config has no role filter", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 		svc := newSvc(noRoleFilterConfig)
+		svc.Spec.Tracing = &v1alpha2.TracingSpec{
+			ExporterEndpoint:    ptr.To("https://collector:4317"),
+			ExporterCertificate: tracingCertificateTestReference(),
+		}
 		recorder := record.NewFakeRecorder(10)
 		r := &LLMISVCReconciler{Client: roleTestClient(t, roleTestInferenceServiceConfigMap(), workloadBoth), EventRecorder: recorder}
 
@@ -502,6 +508,18 @@ plugins:
 
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(d.Spec.Template.Spec.Containers[0].Image).To(HaveSuffix(":v1.0.0"))
+		g.Expect(d.Spec.Template.Spec.Volumes).To(ConsistOf(corev1.Volume{
+			Name: tracingCertificateVolumeName,
+			VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+				LocalObjectReference: corev1.LocalObjectReference{Name: "otel-ca"},
+				Items:                []corev1.KeyToPath{{Key: "ca.crt", Path: tracingCertificateFileName}},
+			}},
+		}))
+		main := &d.Spec.Template.Spec.Containers[0]
+		g.Expect(main.VolumeMounts).To(ContainElement(corev1.VolumeMount{
+			Name: tracingCertificateVolumeName, MountPath: tracingCertificateMountPath, ReadOnly: true,
+		}))
+		g.Expect(envToMap(main.Env)).To(HaveKeyWithValue(tracing.EnvOtelTracesCertificate, tracingCertificateFilePath))
 		g.Expect(recorder.Events).To(BeEmpty())
 	})
 }
