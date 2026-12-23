@@ -17,6 +17,8 @@ limitations under the License.
 package v1beta1
 
 import (
+	"encoding/json"
+
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/kserve/kserve/pkg/constants"
@@ -75,6 +77,13 @@ type PredictorSpec struct {
 	// WorkerSpec for enabling multi-node/multi-gpu
 	WorkerSpec *WorkerSpec `json:"workerSpec,omitempty"`
 
+	// HostIPCOverride requests the host IPC namespace for the predictor pod. When unset,
+	// the value from the ServingRuntime pod spec is inherited; setting it
+	// explicitly to false disables an inherited hostIPC.
+	// +optional
+	// +k8s:openapi-gen=false
+	HostIPCOverride *bool `json:"hostIPC,omitempty"`
+
 	// This spec serves three purposes. <br />
 	// 1) To provide a full PodSpec for a custom predictor.
 	//    The field PodSpec.Containers is mutually exclusive with other predictors (e.g., TFServing). <br />
@@ -84,6 +93,17 @@ type PredictorSpec struct {
 	PodSpec `json:",inline"`
 	// Component extension defines the deployment configurations for a predictor
 	ComponentExtensionSpec `json:",inline"`
+}
+
+// MarshalJSON keeps supporting callers that set hostIPC on the embedded PodSpec
+// directly; without this the explicit HostIPCOverride field would hide it.
+func (p PredictorSpec) MarshalJSON() ([]byte, error) {
+	if p.HostIPCOverride == nil && p.PodSpec.HostIPC {
+		hostIPC := true
+		p.HostIPCOverride = &hostIPC
+	}
+	type predictorSpec PredictorSpec
+	return json.Marshal(predictorSpec(p))
 }
 
 type StorageUri struct {

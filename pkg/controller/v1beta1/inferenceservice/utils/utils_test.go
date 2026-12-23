@@ -17,6 +17,7 @@ limitations under the License.
 package utils
 
 import (
+	"encoding/json"
 	"errors"
 	"slices"
 	"strconv"
@@ -1030,6 +1031,27 @@ func TestMergePodSpec(t *testing.T) {
 			},
 			expected: &corev1.PodSpec{
 				RuntimeClassName: ptr.To("gvisor"),
+			},
+		},
+		"MergeWithHostIPC": {
+			podSpecBase: &v1alpha1.ServingRuntimePodSpec{
+				HostIPC: true,
+			},
+			podSpecOverride: &PodSpec{
+				ServiceAccountName: "testAccount",
+			},
+			expected: &corev1.PodSpec{
+				ServiceAccountName: "testAccount",
+				HostIPC:            true,
+			},
+		},
+		"IsvcEnablesHostIPC": {
+			podSpecBase: &v1alpha1.ServingRuntimePodSpec{},
+			podSpecOverride: &PodSpec{
+				HostIPC: true,
+			},
+			expected: &corev1.PodSpec{
+				HostIPC: true,
 			},
 		},
 		"RuntimeOnlyResourceClaims": {
@@ -2731,6 +2753,45 @@ func TestAddEnvVarToPodSpec(t *testing.T) {
 			g.Expect(scenario.pod.Spec.Containers[0].Env).Should(gomega.Equal(scenario.expectedPodSpec.Containers[0].Env))
 		})
 	}
+}
+
+func TestPredictorHostIPC(t *testing.T) {
+	for _, tc := range []struct {
+		name, predictor, target string
+		runtime, want           bool
+	}{
+		{"inherit", `{}`, constants.InferenceServiceContainerName, true, true},
+		{"disable", `{"hostIPC":false}`, constants.InferenceServiceContainerName, true, false},
+		{"enable", `{"hostIPC":true}`, constants.InferenceServiceContainerName, false, true},
+		{"worker", `{"hostIPC":false}`, constants.WorkerContainerName, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := gomega.NewGomegaWithT(t)
+			var isvc InferenceService
+			g.Expect(json.Unmarshal([]byte(tc.predictor), &isvc.Spec.Predictor)).To(gomega.Succeed())
+			data, err := json.Marshal(isvc.Spec.Predictor.DeepCopy())
+			g.Expect(err).NotTo(gomega.HaveOccurred())
+			var fields map[string]json.RawMessage
+			g.Expect(json.Unmarshal(data, &fields)).To(gomega.Succeed())
+			if tc.predictor == `{}` {
+				g.Expect(fields).NotTo(gomega.HaveKey("hostIPC"))
+			} else {
+				g.Expect(string(fields["hostIPC"])).To(gomega.Equal(strconv.FormatBool(*isvc.Spec.Predictor.HostIPCOverride)))
+			}
+			container := corev1.Container{Name: tc.target}
+			_, _, pod, err := MergeServingRuntimeAndInferenceServiceSpecs(
+				[]corev1.Container{container}, container, &isvc, tc.target,
+				v1alpha1.ServingRuntimePodSpec{HostIPC: tc.runtime}, isvc.Spec.Predictor.PodSpec)
+			g.Expect(err).NotTo(gomega.HaveOccurred())
+			g.Expect(pod.HostIPC).To(gomega.Equal(tc.want))
+		})
+	}
+
+	// Go callers can also set the embedded PodSpec directly.
+	g := gomega.NewGomegaWithT(t)
+	data, err := json.Marshal(PredictorSpec{PodSpec: PodSpec{HostIPC: true}})
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	g.Expect(string(data)).To(gomega.ContainSubstring(`"hostIPC":true`))
 }
 
 func TestMergeServingRuntimeAndInferenceServiceSpecs(t *testing.T) {
