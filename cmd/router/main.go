@@ -93,7 +93,7 @@ func isInIstioMesh() (bool, error) {
 	return *_isInMesh, err
 }
 
-func callService(serviceUrl string, input []byte, headers http.Header) ([]byte, int, error) {
+func callService(ctx context.Context, serviceUrl string, input []byte, headers http.Header) ([]byte, int, error) {
 	defer timeTrack(time.Now(), "step", serviceUrl)
 	log.Info("Entering callService", "url", serviceUrl)
 
@@ -123,7 +123,7 @@ func callService(serviceUrl string, input []byte, headers http.Header) ([]byte, 
 		}
 	}
 
-	req, err := http.NewRequest(http.MethodPost, serviceUrl, bytes.NewBuffer(input))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, serviceUrl, bytes.NewBuffer(input))
 	if err != nil {
 		log.Error(err, "An error occurred while preparing request object with serviceUrl.", "serviceUrl", serviceUrl)
 		return nil, 500, err
@@ -217,7 +217,7 @@ type EnsembleStepOutput struct {
 }
 
 // See if reviewer suggests a better name for this function
-func handleSplitterORSwitchNode(route *v1alpha1.InferenceStep, graph v1alpha1.InferenceGraphSpec, input []byte, headers http.Header) ([]byte, int, error) {
+func handleSplitterORSwitchNode(ctx context.Context, route *v1alpha1.InferenceStep, graph v1alpha1.InferenceGraphSpec, input []byte, headers http.Header) ([]byte, int, error) {
 	var statusCode int
 	var responseBytes []byte
 	var err error
@@ -226,8 +226,8 @@ func handleSplitterORSwitchNode(route *v1alpha1.InferenceStep, graph v1alpha1.In
 		stepType = "node"
 	}
 	log.Info("Starting execution of step", "type", stepType, "stepName", route.StepName)
-	if responseBytes, statusCode, err = executeStep(route, graph, input, headers); err != nil {
-		return nil, 500, err
+	if responseBytes, statusCode, err = executeStep(ctx, route, graph, input, headers); err != nil {
+		return nil, errorStatusCode(statusCode), err
 	}
 
 	if route.Dependency == v1alpha1.Hard && !isSuccessFul(statusCode) {
@@ -241,7 +241,7 @@ type sequenceReqRes struct {
 	Instances   []interface{} `json:"instances,omitempty"`
 }
 
-func routeStep(nodeName string, graph v1alpha1.InferenceGraphSpec, input []byte, headers http.Header) ([]byte, int, error) {
+func routeStep(ctx context.Context, nodeName string, graph v1alpha1.InferenceGraphSpec, input []byte, headers http.Header) ([]byte, int, error) {
 	defer timeTrack(time.Now(), "node", nodeName)
 	currentNode := graph.Nodes[nodeName]
 
@@ -252,7 +252,7 @@ func routeStep(nodeName string, graph v1alpha1.InferenceGraphSpec, input []byte,
 			log.Error(err, "failed to pick a route", "nodeName", nodeName)
 			return nil, 500, err
 		}
-		return handleSplitterORSwitchNode(route, graph, input, headers)
+		return handleSplitterORSwitchNode(ctx, route, graph, input, headers)
 	}
 	if currentNode.RouterType == v1alpha1.Switch {
 		var err error
@@ -263,11 +263,14 @@ func routeStep(nodeName string, graph v1alpha1.InferenceGraphSpec, input []byte,
 			log.Error(err, errorMessage)
 			return nil, 404, err
 		}
-		return handleSplitterORSwitchNode(route, graph, input, headers)
+		return handleSplitterORSwitchNode(ctx, route, graph, input, headers)
+	}
+	if currentNode.RouterType == v1alpha1.Fallback {
+		return routeFallbackNode(ctx, nodeName, currentNode, graph, input, headers)
 	}
 	if currentNode.RouterType == v1alpha1.Ensemble {
 		ensembleRes := make([]chan EnsembleStepOutput, len(currentNode.Steps))
-		errChan := make(chan error)
+		errChan := make(chan stepError)
 		for i := range currentNode.Steps {
 			step := &currentNode.Steps[i]
 			stepType := "serviceUrl"
@@ -278,7 +281,7 @@ func routeStep(nodeName string, graph v1alpha1.InferenceGraphSpec, input []byte,
 			resultChan := make(chan EnsembleStepOutput)
 			ensembleRes[i] = resultChan
 			go func() {
-				output, statusCode, err := executeStep(step, graph, input, headers)
+				output, statusCode, err := executeStep(ctx, step, graph, input, headers)
 				if err == nil {
 					var res map[string]interface{}
 					if err = json.Unmarshal(output, &res); err == nil {
@@ -289,7 +292,7 @@ func routeStep(nodeName string, graph v1alpha1.InferenceGraphSpec, input []byte,
 						return
 					}
 				}
-				errChan <- err
+				errChan <- stepError{statusCode: statusCode, err: err}
 			}()
 		}
 		// merge responses from parallel steps
@@ -309,8 +312,8 @@ func routeStep(nodeName string, graph v1alpha1.InferenceGraphSpec, input []byte,
 				} else {
 					response[key] = ensembleStepOutput.StepResponse
 				}
-			case err := <-errChan:
-				return nil, 500, err
+			case stepErr := <-errChan:
+				return nil, errorStatusCode(stepErr.statusCode), stepErr.err
 			}
 		}
 		// return json.Marshal(response)
@@ -356,8 +359,8 @@ func routeStep(nodeName string, graph v1alpha1.InferenceGraphSpec, input []byte,
 					return responseBytes, 200, nil
 				}
 			}
-			if responseBytes, statusCode, err = executeStep(step, graph, request, headers); err != nil {
-				return nil, 500, err
+			if responseBytes, statusCode, err = executeStep(ctx, step, graph, request, headers); err != nil {
+				return nil, errorStatusCode(statusCode), err
 			}
 			/*
 			   Only if a step is a hard dependency, we will check for its success.
@@ -377,6 +380,22 @@ func routeStep(nodeName string, graph v1alpha1.InferenceGraphSpec, input []byte,
 	return nil, 500, fmt.Errorf("invalid route type: %v", currentNode.RouterType)
 }
 
+// stepError is the error of an Ensemble step, with the status code the step returned along with it.
+type stepError struct {
+	statusCode int
+	err        error
+}
+
+// errorStatusCode is the status code for a node whose step failed with an error. It keeps the step's
+// error status, such as the 504 of a nested Fallback node that missed its deadline, and is 500 otherwise:
+// a step can fail with a success status, for example when its response cannot be read.
+func errorStatusCode(statusCode int) int {
+	if statusCode >= 400 && statusCode <= 599 {
+		return statusCode
+	}
+	return http.StatusInternalServerError
+}
+
 func isSuccessFul(statusCode int) bool {
 	if statusCode >= 200 && statusCode <= 299 {
 		return true
@@ -384,12 +403,12 @@ func isSuccessFul(statusCode int) bool {
 	return false
 }
 
-func executeStep(step *v1alpha1.InferenceStep, graph v1alpha1.InferenceGraphSpec, input []byte, headers http.Header) ([]byte, int, error) {
+func executeStep(ctx context.Context, step *v1alpha1.InferenceStep, graph v1alpha1.InferenceGraphSpec, input []byte, headers http.Header) ([]byte, int, error) {
 	if step.NodeName != "" {
 		// when nodeName is specified make a recursive call for routing to next step
-		return routeStep(step.NodeName, graph, input, headers)
+		return routeStep(ctx, step.NodeName, graph, input, headers)
 	}
-	return callService(step.ServiceURL, input, headers)
+	return callService(ctx, step.ServiceURL, input, headers)
 }
 
 func prepareErrorResponse(err error, errorMessage string) []byte {
@@ -406,7 +425,8 @@ func prepareErrorResponse(err error, errorMessage string) []byte {
 
 func graphHandler(w http.ResponseWriter, req *http.Request) {
 	inputBytes, _ := io.ReadAll(req.Body)
-	if response, statusCode, err := routeStep(v1alpha1.GraphRootNodeName, *inferenceGraph, inputBytes, req.Header); err != nil {
+	// The request context is cancelled when the client disconnects, which cancels the calls to the steps.
+	if response, statusCode, err := routeStep(req.Context(), v1alpha1.GraphRootNodeName, *inferenceGraph, inputBytes, req.Header); err != nil {
 		log.Error(err, "failed to process request")
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(statusCode)
