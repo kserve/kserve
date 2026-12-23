@@ -1,0 +1,53 @@
+# Shared-PVC import for a namespace-scoped model cache on Azure Kubernetes Service (AKS)
+# using Azure Files SSD Provisioned v2 (NFS 4.1) via the built-in file.csi.azure.com CSI driver.
+#
+# The model is imported once onto the RWX PVC by KServe's deterministic import Job
+# (<cacheName>-import) and mounted read-only by all serving replicas (pvc://<pvcRef>/models/<key>)
+# with no storage-initializer initContainer and no per-node hostPath fan-out.
+#
+# Sizing note: Azure Files Provisioned v2 decouples throughput from capacity (up to 5x the
+# recommended throughput for the provisioned size):
+#   - 4Ti  supports up to 2,548 MiB/s (e.g., provisionedBandwidth: "2048")
+#   - 10Ti supports up to 5,625 MiB/s (e.g., provisionedBandwidth: "5120")
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: azurefiles-ai-nfs-v2
+provisioner: file.csi.azure.com
+parameters:
+  skuName: PremiumV2_LRS
+  protocol: nfs
+  provisionedBandwidth: "5120"
+  provisionedIops: "20000"
+reclaimPolicy: Retain
+volumeBindingMode: Immediate
+allowVolumeExpansion: true
+mountOptions:
+  - nconnect=8
+  - noatime
+  - rsize=1048576
+  - wsize=1048576
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: shared-models-azurefiles
+  namespace: default
+spec:
+  accessModes:
+    - ReadWriteMany
+  volumeMode: Filesystem
+  storageClassName: azurefiles-ai-nfs-v2
+  resources:
+    requests:
+      storage: 10Ti
+---
+apiVersion: serving.kserve.io/v1alpha1
+kind: LocalModelNamespaceCache
+metadata:
+  name: qwen25-32b
+  namespace: default
+spec:
+  sourceModelUri: "hf://Qwen/Qwen2.5-32B-Instruct"
+  modelSize: 65Gi
+  pvcRef: shared-models-azurefiles
