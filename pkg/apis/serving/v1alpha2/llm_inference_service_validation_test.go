@@ -521,6 +521,46 @@ func TestValidateLoRAModelRoutingStrategyAnnotation(t *testing.T) {
 	}
 }
 
+func TestValidateDisableModelServerTLSAnnotation(t *testing.T) {
+	validator := &LLMInferenceServiceValidator{}
+	key := constants.DisableModelServerTLSAnnotationKey
+	for _, tt := range []struct {
+		name      string
+		spec      map[string]string
+		prefill   map[string]string
+		scheduler map[string]string
+		wantErr   string
+	}{
+		{name: "absent follows the cluster-wide toggle"},
+		{name: "empty follows the cluster-wide toggle", spec: map[string]string{key: ""}},
+		{name: "false", spec: map[string]string{key: "false"}},
+		{name: "true", spec: map[string]string{key: "true"}},
+		{name: "trimmed and case-insensitive like the consumer", spec: map[string]string{key: " True "}},
+		{name: "unsupported value is rejected at admission", spec: map[string]string{key: "off"}, wantErr: "spec.annotations[" + key + "]: Unsupported value"},
+		{name: "rejected on the prefill annotations", prefill: map[string]string{key: "true"}, wantErr: "spec.prefill.annotations[" + key + "]: Forbidden"},
+		{name: "rejected on the scheduler annotations", scheduler: map[string]string{key: "true"}, wantErr: "spec.router.scheduler.annotations[" + key + "]: Forbidden"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			svc := newBaseLLMInferenceServiceV1Alpha2()
+			svc.Spec.Annotations = tt.spec
+			if tt.prefill != nil {
+				svc.Spec.Prefill = &WorkloadSpec{Annotations: tt.prefill}
+			}
+			if tt.scheduler != nil {
+				svc.Spec.Router = &RouterSpec{Scheduler: &SchedulerSpec{Annotations: tt.scheduler}}
+			}
+
+			_, err := validator.ValidateCreate(t.Context(), svc)
+
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tt.wantErr)
+		})
+	}
+}
+
 func TestValidateRouteRuleNamingAnnotation(t *testing.T) {
 	validator := &LLMInferenceServiceValidator{}
 	for _, tt := range []struct {
