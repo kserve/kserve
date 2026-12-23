@@ -214,6 +214,45 @@ schedulingProfiles:
 		})
 	})
 
+	Context("File scheduler config", func() {
+		DescribeTable("reconciles a --config-file template while TLS is on", func(ctx SpecContext, svcName string, args ...string) {
+			// given
+			testNs := NewTestNamespace(ctx, envTest)
+			llmSvc := LLMInferenceService(svcName,
+				InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
+				WithModelURI("hf://facebook/opt-125m"),
+				WithManagedScheduler(),
+			)
+			llmSvc.Spec.Router.Scheduler.Template = &corev1.PodSpec{
+				Containers: []corev1.Container{{Name: "main", Args: args}},
+			}
+
+			// when
+			Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
+			DeferCleanup(func(ctx SpecContext) {
+				testNs.DeleteAndWait(ctx, llmSvc)
+			})
+
+			// then
+			Eventually(func(g Gomega, ctx context.Context) {
+				scheduler := &appsv1.Deployment{}
+				g.Expect(envTest.Get(ctx, types.NamespacedName{
+					Name:      kmeta.ChildName(llmSvc.Name, "-kserve-router-scheduler"),
+					Namespace: testNs.Name,
+				}, scheduler)).To(Succeed())
+
+				epp := schedulerMainContainer(scheduler)
+				g.Expect(epp.Command).To(ContainElement("--secure-serving=true"), "the spec needs TLS on")
+				g.Expect(epp.Args).To(Equal(args))
+				g.Expect(epp.Command).NotTo(ContainElement(HavePrefix("--model-server-metrics-scheme")))
+			}).WithContext(ctx).Should(Succeed())
+			expectEvent(ctx, llmSvc, "MetricsSchemeNotApplied")
+		},
+			Entry("path as its own arg", "test-llm-config-file-tls", "--config-file", "/etc/epp/config.yaml"),
+			Entry("path after an equals sign", "test-llm-config-file-eq-tls", "--config-file=/etc/epp/config.yaml"),
+		)
+	})
+
 	Context("Unsafe ZMQ endpoint upgrade", func() {
 		It("keeps the old scheduler deployment and reports a terminal error", func(ctx SpecContext) {
 			svcName := "test-llm-unsafe-zmq-upgrade"
@@ -2756,13 +2795,13 @@ schedulingProfiles:
 				WithManagedGateway(),
 				WithManagedScheduler(),
 			)
-			// The scheme cannot be moved into a file, so the Deployment is never updated.
+			// The path cannot be moved into a file, so the Deployment is never updated.
 			llmSvc.Spec.Router.Scheduler.Template = &corev1.PodSpec{
 				Containers: []corev1.Container{{
 					Name: "main",
 					Args: []string{
 						"--config-file", "/etc/scheduler/config.yaml",
-						"--model-server-metrics-scheme=https",
+						"--model-server-metrics-path=/custom/metrics",
 						"--model-server-metrics-port=8002",
 					},
 				}},
