@@ -205,6 +205,11 @@ var _ = Describe("LocalModelNode controller", func() {
 				},
 				Spec: clusterStorageContainerSpec,
 			}
+			clusterStorageContainer.Spec.WorkloadType = v1alpha1.LocalModelDownloadJob
+			clusterStorageContainer.Spec.PodMetadata = &v1alpha1.StorageContainerPodMetadata{
+				Labels:      map[string]string{"egress.example.org/enabled": "true"},
+				Annotations: map[string]string{"egress.example.org/tenant": "inference"},
+			}
 			Expect(k8sClient.Create(ctx, clusterStorageContainer)).Should(Succeed())
 			defer k8sClient.Delete(ctx, clusterStorageContainer)
 
@@ -257,9 +262,14 @@ var _ = Describe("LocalModelNode controller", func() {
 				return err == nil && len(jobs.Items) == 1
 			}, timeout, interval).Should(BeTrue(), "Download job should be created")
 
+			job := &jobs.Items[0]
+			Expect(job.Spec.Template.Labels).To(HaveKeyWithValue("egress.example.org/enabled", "true"))
+			Expect(job.Spec.Template.Annotations).To(HaveKeyWithValue("egress.example.org/tenant", "inference"))
+			Expect(job.Labels).NotTo(HaveKey("egress.example.org/enabled"))
+			Expect(job.Annotations).NotTo(HaveKey("egress.example.org/tenant"))
+
 			// Now let's update the job status to be successful
 			fsMock.mockModel(&MockFileInfo{name: storageKey, isDir: true})
-			job := &jobs.Items[0]
 			job.Status.Succeeded = 1
 			Expect(k8sClient.Status().Update(ctx, job)).Should(Succeed())
 
