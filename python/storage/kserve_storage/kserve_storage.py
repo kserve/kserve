@@ -1597,19 +1597,17 @@ class Storage(object):
             share_client = share_service_client.get_share_client(share_name)
             file_count = 0
             share_files = []
-            max_depth = 5
-            stack = [(prefix, max_depth)]
+            # Walk every directory below the prefix. A share is a tree, so the
+            # walk terminates on its own; a depth limit silently dropped the
+            # files of a model that nested deeper than it.
+            stack = [prefix]
             while stack:
-                curr_prefix, depth = stack.pop()
-                if depth < 0:
-                    continue
+                curr_prefix = stack.pop()
                 for item in share_client.list_directories_and_files(
                     directory_name=curr_prefix
                 ):
                     if item.is_directory:
-                        stack.append(
-                            ("/".join([curr_prefix, item.name]).strip("/"), depth - 1)
-                        )
+                        stack.append("/".join([curr_prefix, item.name]).strip("/"))
                     else:
                         share_files.append((curr_prefix, item))
             for prefix, file_item in share_files:
