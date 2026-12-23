@@ -4207,3 +4207,90 @@ func TestCreateRawPathHTTPRouteRootPathTemplate(t *testing.T) {
 		})
 	}
 }
+
+func TestHTTPRouteKeepsFailedPredictorReasonOnReady(t *testing.T) {
+	const podMessage = "0/1 nodes are available: 1 Insufficient nvidia.com/gpu. 50% tainted: %s"
+	newISVC := func() *v1beta1.InferenceService {
+		isvc := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Name: "blocked", Namespace: "default"}}
+		isvc.Status.InitializeConditions()
+		isvc.Status.PropagateRawStatusWithPodFailure(v1beta1.PredictorComponent, nil, nil, corev1.PodReasonUnschedulable, podMessage)
+		return isvc
+	}
+	expectConditions := func(g *WithT, isvc *v1beta1.InferenceService, ingressReason, ingressMessage string) {
+		for _, conditionType := range []apis.ConditionType{v1beta1.PredictorReady, apis.ConditionReady} {
+			condition := isvc.Status.GetCondition(conditionType)
+			g.Expect(condition).NotTo(BeNil(), string(conditionType))
+			g.Expect(condition.Status).To(Equal(corev1.ConditionFalse), string(conditionType))
+			g.Expect(condition.Reason).To(Equal(corev1.PodReasonUnschedulable), string(conditionType))
+			g.Expect(condition.Message).To(Equal(podMessage), string(conditionType))
+		}
+		ingress := isvc.Status.GetCondition(v1beta1.IngressReady)
+		g.Expect(ingress).NotTo(BeNil())
+		g.Expect(ingress.Status).To(Equal(corev1.ConditionFalse))
+		g.Expect(ingress.Reason).To(Equal(ingressReason))
+		g.Expect(ingress.Message).To(Equal(ingressMessage))
+	}
+
+	t.Run("predictor route not created", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		isvc := newISVC()
+		route, err := createRawPredictorHTTPRoute(t.Context(), nil, isvc, nil, nil)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(route).To(BeNil())
+		expectConditions(g, isvc, "Predictor ingress not created", "")
+	})
+
+	t.Run("top-level route not created", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		isvc := newISVC()
+		route, err := createRawTopLevelHTTPRoute(t.Context(), nil, isvc, nil, nil)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(route).To(BeNil())
+		expectConditions(g, isvc, "Predictor ingress not created", "")
+	})
+
+	s := scheme.Scheme
+	s.AddKnownTypes(schema.GroupVersion{Group: gwapiv1.GroupVersion.Group, Version: gwapiv1.GroupVersion.Version},
+		&gwapiv1.HTTPRoute{})
+	for name, tc := range map[string]struct {
+		route       *gwapiv1.HTTPRoute
+		wantReason  string
+		wantMessage string
+	}{
+		"route missing": {
+			wantReason: "Predictor Deployment NotReady", wantMessage: "Predictor HTTPRoute not created",
+		},
+		"route not accepted": {
+			route: &gwapiv1.HTTPRoute{
+				ObjectMeta: metav1.ObjectMeta{Name: constants.PredictorServiceName("blocked"), Namespace: "default"},
+				Status: gwapiv1.HTTPRouteStatus{RouteStatus: gwapiv1.RouteStatus{
+					Parents: []gwapiv1.RouteParentStatus{{Conditions: []metav1.Condition{{
+						Type: string(gwapiv1.RouteConditionAccepted), Status: metav1.ConditionFalse,
+						Reason: "NotAccepted", Message: "gateway 50% unavailable",
+					}}}},
+				}},
+			},
+			wantReason: "NotAccepted", wantMessage: "Predictor gateway 50% unavailable",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			builder := fake.NewClientBuilder().WithScheme(s)
+			if tc.route != nil {
+				builder = builder.WithObjects(tc.route)
+			}
+			reconciler := &RawHTTPRouteReconciler{client: builder.Build(), ingressConfig: &v1beta1.IngressConfig{}}
+			isvc := newISVC()
+
+			result, err := reconciler.reconcileHTTPRouteStatus(t.Context(), isvc)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(result.RequeueAfter).NotTo(BeZero())
+			expectConditions(g, isvc, tc.wantReason, tc.wantMessage)
+
+			want := isvc.Status.DeepCopy()
+			_, err = reconciler.reconcileHTTPRouteStatus(t.Context(), isvc)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(&isvc.Status).To(Equal(want))
+		})
+	}
+}

@@ -281,11 +281,7 @@ func createRawPredictorHTTPRoute(ctx context.Context, client client.Client, isvc
 	allowedHosts := make([]gwapiv1.Hostname, 0, 1)
 
 	if !isvc.Status.IsConditionReady(v1beta1.PredictorReady) {
-		isvc.Status.SetCondition(v1beta1.IngressReady, &knapis.Condition{
-			Type:   v1beta1.IngressReady,
-			Status: corev1.ConditionFalse,
-			Reason: "Predictor ingress not created",
-		})
+		isvc.Status.MarkIngressNotReady("Predictor ingress not created", "")
 		return nil, nil
 	}
 	// The route name and hostname use a stable name (without predictor.name) so
@@ -367,11 +363,7 @@ func createRawTransformerHTTPRoute(ctx context.Context, client client.Client, is
 	allowedHosts := make([]gwapiv1.Hostname, 0, 1)
 
 	if !isvc.Status.IsConditionReady(v1beta1.TransformerReady) {
-		isvc.Status.SetCondition(v1beta1.IngressReady, &knapis.Condition{
-			Type:   v1beta1.IngressReady,
-			Status: corev1.ConditionFalse,
-			Reason: "Transformer ingress not created",
-		})
+		isvc.Status.MarkIngressNotReady("Transformer ingress not created", "")
 		return nil, nil
 	}
 	transformerName := constants.TransformerServiceName(isvc.Name)
@@ -445,11 +437,7 @@ func createRawExplainerHTTPRoute(ctx context.Context, client client.Client, isvc
 	allowedHosts := make([]gwapiv1.Hostname, 0, 1)
 
 	if !isvc.Status.IsConditionReady(v1beta1.ExplainerReady) {
-		isvc.Status.SetCondition(v1beta1.IngressReady, &knapis.Condition{
-			Type:   v1beta1.IngressReady,
-			Status: corev1.ConditionFalse,
-			Reason: "Explainer ingress not created",
-		})
+		isvc.Status.MarkIngressNotReady("Explainer ingress not created", "")
 		return nil, nil
 	}
 	explainerName := constants.ExplainerServiceName(isvc.Name)
@@ -526,11 +514,7 @@ func createRawTopLevelHTTPRoute(ctx context.Context, client client.Client, isvc 
 	allowedHosts := make([]gwapiv1.Hostname, 0, 1)
 
 	if !isvc.Status.IsConditionReady(v1beta1.PredictorReady) {
-		isvc.Status.SetCondition(v1beta1.IngressReady, &knapis.Condition{
-			Type:   v1beta1.IngressReady,
-			Status: corev1.ConditionFalse,
-			Reason: "Predictor ingress not created",
-		})
+		isvc.Status.MarkIngressNotReady("Predictor ingress not created", "")
 		return nil, nil
 	}
 	predictorName := constants.PredictorServiceName(isvc.Name, isvc.Spec.Predictor.Name)
@@ -563,11 +547,7 @@ func createRawTopLevelHTTPRoute(ctx context.Context, client client.Client, isvc 
 	if isvc.Spec.Explainer != nil {
 		// Scenario: When explainer present
 		if !isvc.Status.IsConditionReady(v1beta1.ExplainerReady) {
-			isvc.Status.SetCondition(v1beta1.IngressReady, &knapis.Condition{
-				Type:   v1beta1.IngressReady,
-				Status: corev1.ConditionFalse,
-				Reason: "Explainer ingress not created",
-			})
+			isvc.Status.MarkIngressNotReady("Explainer ingress not created", "")
 			return nil, nil
 		}
 		timeout := resolveTimeout(ingressConfig.DisableHTTPRouteTimeout, isvc.Spec.Explainer.TimeoutSeconds)
@@ -580,11 +560,7 @@ func createRawTopLevelHTTPRoute(ctx context.Context, client client.Client, isvc 
 	if isvc.Spec.Transformer != nil {
 		// Scenario: When predictor with transformer and with/without explainer present
 		if !isvc.Status.IsConditionReady(v1beta1.TransformerReady) {
-			isvc.Status.SetCondition(v1beta1.IngressReady, &knapis.Condition{
-				Type:   v1beta1.IngressReady,
-				Status: corev1.ConditionFalse,
-				Reason: "Transformer ingress not created",
-			})
+			isvc.Status.MarkIngressNotReady("Transformer ingress not created", "")
 			return nil, nil
 		}
 		timeout := resolveTimeout(ingressConfig.DisableHTTPRouteTimeout, isvc.Spec.Transformer.TimeoutSeconds)
@@ -899,12 +875,7 @@ func ensureHTTPRouteOwnership(isvc *v1beta1.InferenceService, existing *gwapiv1.
 		return nil
 	}
 	conflict := &httpRouteConflictError{route: existing.Name, owner: *owner}
-	isvc.Status.SetCondition(v1beta1.IngressReady, &knapis.Condition{
-		Type:    v1beta1.IngressReady,
-		Status:  corev1.ConditionFalse,
-		Reason:  HTTPRouteConflict,
-		Message: conflict.Error(),
-	})
+	isvc.Status.MarkIngressNotReady(HTTPRouteConflict, conflict.Error())
 	return conflict
 }
 
@@ -1310,12 +1281,7 @@ func (r *RawHTTPRouteReconciler) reconcileHTTPRouteStatus(ctx context.Context, i
 			if apierr.IsNotFound(err) {
 				// HTTPRoute not found means the component deployment is not ready yet, so we set the IngressReady condition to False
 				// and requeue the request with backoff period.
-				isvc.Status.SetCondition(v1beta1.IngressReady, &knapis.Condition{
-					Type:    v1beta1.IngressReady,
-					Status:  corev1.ConditionFalse,
-					Reason:  check.component + " Deployment NotReady",
-					Message: check.component + " HTTPRoute not created",
-				})
+				isvc.Status.MarkIngressNotReady(check.component+" Deployment NotReady", check.component+" HTTPRoute not created")
 				return ctrl.Result{RequeueAfter: time.Second}, nil
 			}
 			// Return any other errors
@@ -1325,12 +1291,7 @@ func (r *RawHTTPRouteReconciler) reconcileHTTPRouteStatus(ctx context.Context, i
 		// If not, set the IngressReady condition to False and requeue the request with backoff period.
 		if ready, reason, message := isHTTPRouteReady(httpRoute.Status); !ready {
 			log.Info(check.component+" HTTPRoute not ready", "reason", *reason, "message", *message)
-			isvc.Status.SetCondition(v1beta1.IngressReady, &knapis.Condition{
-				Type:    v1beta1.IngressReady,
-				Status:  corev1.ConditionFalse,
-				Reason:  *reason,
-				Message: fmt.Sprintf("%s %s", check.component, *message),
-			})
+			isvc.Status.MarkIngressNotReady(*reason, fmt.Sprintf("%s %s", check.component, *message))
 			return ctrl.Result{RequeueAfter: time.Second}, nil
 		}
 	}

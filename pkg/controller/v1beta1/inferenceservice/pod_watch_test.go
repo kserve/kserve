@@ -156,11 +156,11 @@ var _ = Describe("Pod InitContainers Watch", func() {
 	})
 
 	// Test the predicate that filters pod updates
-	Describe("podInitContainersPredicate", func() {
+	Describe("podStatusPredicate", func() {
 		var pred predicate.Funcs
 
 		BeforeEach(func() {
-			pred = podInitContainersPredicate()
+			pred = podStatusPredicate()
 		})
 
 		Describe("UpdateFunc", func() {
@@ -460,6 +460,51 @@ var _ = Describe("Pod InitContainers Watch", func() {
 
 					Expect(result).To(BeFalse())
 				})
+			})
+
+			Context("when the pod's scheduling or container failure changes", func() {
+				base := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+					Name: "test-pod", Namespace: "default",
+					Labels: map[string]string{constants.InferenceServicePodLabelKey: "my-isvc"},
+				}}
+				unschedulable := func(message string) *corev1.Pod {
+					pod := base.DeepCopy()
+					pod.Status.Conditions = []corev1.PodCondition{{
+						Type: corev1.PodScheduled, Status: corev1.ConditionFalse,
+						Reason: corev1.PodReasonUnschedulable, Message: message,
+					}}
+					return pod
+				}
+				waiting := func(reason, message string) *corev1.Pod {
+					pod := base.DeepCopy()
+					pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
+						Name: "kserve-container",
+						State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{
+							Reason: reason, Message: message,
+						}},
+					}}
+					return pod
+				}
+				deleting := func(pod *corev1.Pod) *corev1.Pod {
+					now := metav1.Now()
+					pod.DeletionTimestamp = &now
+					return pod
+				}
+
+				DescribeTable("UpdateFunc",
+					func(oldPod, newPod *corev1.Pod, want bool) {
+						Expect(pred.Update(event.UpdateEvent{ObjectOld: oldPod, ObjectNew: newPod})).To(Equal(want))
+					},
+					Entry("scheduling failure appears", base, unschedulable("no GPU"), true),
+					Entry("scheduler message changes", unschedulable("no GPU"), unschedulable("node taint"), true),
+					Entry("scheduling failure clears", unschedulable("no GPU"), base, true),
+					Entry("blocked pod starts deleting", unschedulable("no GPU"), deleting(unschedulable("no GPU")), true),
+					Entry("main container failure appears", base, waiting("ImagePullBackOff", "image missing"), true),
+					Entry("main container failure changes", waiting("ErrImagePull", "pull failed"), waiting("ImagePullBackOff", "retrying"), true),
+					Entry("main container failure clears", waiting("CrashLoopBackOff", "crashed"), base, true),
+					Entry("unchanged failure is ignored", unschedulable("no GPU"), unschedulable("no GPU"), false),
+					Entry("ordinary container wait is ignored", base, waiting("ContainerCreating", ""), false),
+				)
 			})
 
 			Context("when pod does not have InferenceService label", func() {

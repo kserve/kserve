@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -31,6 +32,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/kubernetes"
@@ -853,10 +855,60 @@ func (p *Predictor) reconcileRawDeployment(ctx context.Context, isvc *v1beta1.In
 	propagatePlatformWorkloadStatus(isvc, r.Workload)
 
 	if !utils.GetForceStopRuntime(isvc) {
-		isvc.Status.PropagateRawStatus(v1beta1.PredictorComponent, deploymentList, r.URL)
+		podReason, podMessage, err := p.blockedPodReason(ctx, isvc, deploymentList)
+		if err != nil {
+			return nil, errors.Wrapf(err, "fails to read predictor pod status")
+		}
+		isvc.Status.PropagateRawStatusWithPodFailure(v1beta1.PredictorComponent, deploymentList, r.URL, podReason, podMessage)
 	}
 
 	return r, nil
+}
+
+// blockedPodReason returns the scheduling or container startup failure of the
+// first pod, by name, of an unavailable predictor Deployment.
+func (p *Predictor) blockedPodReason(ctx context.Context, isvc *v1beta1.InferenceService, deployments []*appsv1.Deployment) (string, string, error) {
+	var selectors []labels.Selector
+	for _, deployment := range deployments {
+		if deployment == nil || deployment.Spec.Selector == nil || isDeploymentAvailable(deployment) {
+			continue
+		}
+		selector, err := metav1.LabelSelectorAsSelector(deployment.Spec.Selector)
+		if err != nil {
+			return "", "", err
+		}
+		selectors = append(selectors, selector)
+	}
+	if len(selectors) == 0 {
+		return "", "", nil
+	}
+
+	pods := &corev1.PodList{}
+	if err := p.client.List(ctx, pods, client.InNamespace(isvc.Namespace),
+		client.MatchingLabels{constants.InferenceServicePodLabelKey: isvc.Name}); err != nil {
+		return "", "", err
+	}
+	// List order is not guaranteed; a stable pick avoids status churn.
+	slices.SortFunc(pods.Items, func(a, b corev1.Pod) int { return strings.Compare(a.Name, b.Name) })
+	for i := range pods.Items {
+		candidate := &pods.Items[i]
+		if !slices.ContainsFunc(selectors, func(s labels.Selector) bool { return s.Matches(labels.Set(candidate.Labels)) }) {
+			continue
+		}
+		if reason, message := utils.PodBlockedReason(candidate); reason != "" {
+			return reason, message, nil
+		}
+	}
+	return "", "", nil
+}
+
+func isDeploymentAvailable(deployment *appsv1.Deployment) bool {
+	for _, condition := range deployment.Status.Conditions {
+		if condition.Type == appsv1.DeploymentAvailable {
+			return condition.Status == corev1.ConditionTrue
+		}
+	}
+	return false
 }
 
 func (p *Predictor) reconcileKnativeDeployment(ctx context.Context, isvc *v1beta1.InferenceService, objectMeta *metav1.ObjectMeta, podSpec *corev1.PodSpec) (*knservingv1.ServiceStatus, error) {
