@@ -656,6 +656,43 @@ async def test_infer_does_not_create_trace_context_without_active_span():
     assert "traceparent" not in captured_headers
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "content_type, body, expected_message",
+    [
+        ("application/json", b'{"error": "model failed"}', "model failed"),
+        (
+            "application/json; charset=utf-8",
+            b'{"error": "model failed"}',
+            "model failed",
+        ),
+        ("application/json", b"upstream connect error", "upstream connect error"),
+        ("application/json", b'"internal error"', "internal error"),
+    ],
+)
+async def test_infer_http_error_includes_server_message(
+    content_type, body, expected_message
+):
+    async def handler(request):
+        return httpx.Response(503, headers={"content-type": content_type}, content=body)
+
+    client = InferenceRESTClient(
+        RESTConfig(transport=httpx.MockTransport(handler), protocol="v1")
+    )
+    try:
+        with pytest.raises(httpx.HTTPStatusError) as exc_info:
+            await client.infer(
+                "http://test-server",
+                data={"instances": [1]},
+                model_name="model",
+            )
+    finally:
+        await client.close()
+
+    assert exc_info.value.response.status_code == 503
+    assert str(exc_info.value).startswith(f"{expected_message}, '503 ")
+
+
 class FlakyLiveServicer(grpc_predict_v2_pb2_grpc.GRPCInferenceServiceServicer):
     """Answers ServerLive with UNAVAILABLE for the first `failures` calls."""
 
