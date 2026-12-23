@@ -19,6 +19,7 @@ package v1alpha1
 import (
 	"cmp"
 	"testing"
+	"time"
 
 	kedav1alpha1 "github.com/kedacore/keda/v2/apis/keda/v1alpha1"
 	"github.com/stretchr/testify/assert"
@@ -1087,6 +1088,37 @@ func TestLLMInferenceServiceConversion_PreservesTokenizer(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLLMInferenceServiceConversion_PreservesTokenizerPool(t *testing.T) {
+	timeout := metav1.Duration{Duration: 5 * time.Second}
+	src := &LLMInferenceService{
+		ObjectMeta: metav1.ObjectMeta{Name: "precise", Namespace: "default"},
+		Spec: LLMInferenceServiceSpec{
+			Model: LLMModelSpec{URI: apis.URL{Scheme: "hf", Host: "org/model"}},
+			Router: &RouterSpec{Scheduler: &SchedulerSpec{
+				TokenizerPool: &TokenizerPoolSpec{
+					Replicas:            ptr.To[int32](2),
+					Resources:           &corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}},
+					TokenizationTimeout: &timeout,
+				},
+			}},
+		},
+	}
+
+	hub := &v1alpha2.LLMInferenceService{}
+	require.NoError(t, src.ConvertTo(hub))
+	require.NotNil(t, hub.Spec.Router.Scheduler.TokenizerPool)
+	assert.Equal(t, int32(2), *hub.Spec.Router.Scheduler.TokenizerPool.Replicas)
+	assert.Equal(t, timeout, *hub.Spec.Router.Scheduler.TokenizerPool.TokenizationTimeout)
+	assert.Equal(t, resource.MustParse("2"), hub.Spec.Router.Scheduler.TokenizerPool.Resources.Requests[corev1.ResourceCPU])
+
+	restored := &LLMInferenceService{}
+	require.NoError(t, restored.ConvertFrom(hub))
+	require.NotNil(t, restored.Spec.Router.Scheduler.TokenizerPool)
+	assert.Equal(t, int32(2), *restored.Spec.Router.Scheduler.TokenizerPool.Replicas)
+	assert.Equal(t, timeout, *restored.Spec.Router.Scheduler.TokenizerPool.TokenizationTimeout)
+	assert.Equal(t, resource.MustParse("2"), restored.Spec.Router.Scheduler.TokenizerPool.Resources.Requests[corev1.ResourceCPU])
 }
 
 func TestLLMInferenceServiceConversion_NilTokenizerPreserved(t *testing.T) {

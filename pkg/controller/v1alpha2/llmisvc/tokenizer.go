@@ -31,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"knative.dev/pkg/kmeta"
 	"knative.dev/pkg/network"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -47,7 +48,28 @@ const (
 	tokenizerServicePort             = 8000
 	tokenizerPortName                = "render-http"
 	imagePullConfigVersionEnvVar     = "KSERVE_PULL_SECRETS_CONFIG_VERSION"
+
+	storageAllowPatternsEnvVar = "STORAGE_ALLOW_PATTERNS"
+
+	// The pool always loads controller-delivered local assets, so Hub lookups
+	// are disabled to keep connected and disconnected behavior identical.
+	hubOfflineEnvVar          = "HF_HUB_OFFLINE"
+	transformersOfflineEnvVar = "TRANSFORMERS_OFFLINE"
+	offlineEnabled            = "1"
 )
+
+// assetDownloadStuckReasons are the init-container waiting reasons that mean the
+// tokenizer assets will not appear without a spec or cluster change.
+var assetDownloadStuckReasons = sets.New("CrashLoopBackOff", "Error", "ImagePullBackOff")
+
+// tokenizerPoolAssetPatterns limits the pool's storage-initializer download to
+// the files vLLM render needs: tokenizer, chat-template, config and
+// remote-code assets, never model weights. Same JSON form as
+// tokenizerOnlyDownload, which the storage initializer parses.
+var tokenizerPoolAssetPatterns = corev1.EnvVar{
+	Name:  storageAllowPatternsEnvVar,
+	Value: `["*.json", "*.jsonl", "*.model", "*.txt", "*.jinja", "*.py"]`,
+}
 
 // supportsImagePullSecretInheritance reports whether the tokenizer container opts in to
 // inheriting image pull secrets by setting KSERVE_PULL_SECRETS_CONFIG_VERSION to "1".
@@ -96,10 +118,23 @@ func isTokenizerEnabled(spec v1alpha2.LLMInferenceServiceSpec) bool {
 	if spec.Router == nil || spec.Router.Scheduler == nil {
 		return false
 	}
-	if spec.Router.Scheduler.Tokenizer != nil {
+	if spec.Router.Scheduler.Tokenizer != nil || spec.Router.Scheduler.TokenizerPool != nil {
 		return true
 	}
 	return hasTokenProducerPlugin(spec) || hasPrecisePrefixCachePlugin(spec)
+}
+
+// isPreciseRoutingEnabled reports whether the tokenizer-pool stanza opts this
+// service into precise prefix cache-aware routing.
+func isPreciseRoutingEnabled(spec v1alpha2.LLMInferenceServiceSpec) bool {
+	return v1alpha2.IsPreciseRoutingEnabled(spec)
+}
+
+func tokenizerPoolSpec(spec v1alpha2.LLMInferenceServiceSpec) *v1alpha2.TokenizerPoolSpec {
+	if spec.Router == nil || spec.Router.Scheduler == nil {
+		return nil
+	}
+	return spec.Router.Scheduler.TokenizerPool
 }
 
 // inlineSchedulerConfigBytes returns the raw EndpointPickerConfig YAML/JSON for
@@ -197,9 +232,55 @@ func (r *LLMISVCReconciler) reconcileTokenizerService(ctx context.Context, llmSv
 	return Reconcile(ctx, r, llmSvc, &corev1.Service{}, expected, semanticServiceIsEqual)
 }
 
+func (r *LLMISVCReconciler) updateTokenizerAssetsStatus(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService) {
+	if !isPreciseRoutingEnabled(llmSvc.Spec) {
+		llmSvc.MarkTokenizerAssetsUnset()
+		return
+	}
+
+	uri := llmSvc.Spec.Model.URI.String()
+	storageInitializerDisabled := llmSvc.Spec.StorageInitializer != nil &&
+		llmSvc.Spec.StorageInitializer.Enabled != nil && !*llmSvc.Spec.StorageInitializer.Enabled
+	if storageInitializerDisabled && !strings.HasPrefix(uri, "pvc://") && !strings.HasPrefix(uri, "oci://") {
+		llmSvc.MarkTokenizerAssetsNotReady(v1alpha2.StorageInitializerDisabledReason,
+			"The tokenizer pool needs tokenizer assets from %q, but spec.storageInitializer.enabled is false", uri)
+		return
+	}
+
+	pods := &corev1.PodList{}
+	if err := r.List(ctx, pods, client.InNamespace(llmSvc.Namespace), client.MatchingLabels(TokenizerLabels(llmSvc))); err != nil {
+		llmSvc.MarkTokenizerAssetsNotReady(v1alpha2.TokenizerAssetsUnknownReason,
+			"Unable to list tokenizer pool pods: %s", err)
+		return
+	}
+	for _, pod := range pods.Items {
+		for _, status := range pod.Status.InitContainerStatuses {
+			if status.Name != constants.StorageInitializerContainerName {
+				continue
+			}
+			if terminated := status.State.Terminated; terminated != nil && terminated.ExitCode != 0 {
+				llmSvc.MarkTokenizerAssetsNotReady(v1alpha2.TokenizerAssetsUnavailableReason,
+					"The tokenizer asset download failed in pod %s: %s", pod.Name, terminated.Message)
+				return
+			}
+			if waiting := status.State.Waiting; waiting != nil && assetDownloadStuckReasons.Has(waiting.Reason) {
+				llmSvc.MarkTokenizerAssetsNotReady(v1alpha2.TokenizerAssetsUnavailableReason,
+					"The tokenizer asset download is not ready in pod %s: %s", pod.Name, waiting.Message)
+				return
+			}
+		}
+	}
+
+	llmSvc.MarkTokenizerAssetsReady()
+}
+
 func (r *LLMISVCReconciler) expectedTokenizerDeployment(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService) (*appsv1.Deployment, error) {
 	labels := TokenizerLabels(llmSvc)
 	replicas := int32(1)
+	pool := tokenizerPoolSpec(llmSvc.Spec)
+	if pool != nil && pool.Replicas != nil {
+		replicas = *pool.Replicas
+	}
 
 	d := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{
@@ -246,8 +327,17 @@ func (r *LLMISVCReconciler) expectedTokenizerDeployment(ctx context.Context, llm
 		d.Spec.Template.Spec = *llmSvc.Spec.Router.Scheduler.Tokenizer.Template.DeepCopy()
 	}
 
-	if container := utils.GetContainerWithName(&d.Spec.Template.Spec, tokenizerDeploymentContainerName); container != nil && supportsComponentTracing(container) {
-		injectTokenizerTracing(llmSvc.Spec.Tracing, llmSvc.Namespace, llmSvc.Name, container)
+	if container := utils.GetContainerWithName(&d.Spec.Template.Spec, tokenizerDeploymentContainerName); container != nil {
+		if pool != nil {
+			if pool.Resources != nil {
+				container.Resources = *pool.Resources.DeepCopy()
+			}
+			utils.AddOrReplaceEnv(container, hubOfflineEnvVar, offlineEnabled)
+			utils.AddOrReplaceEnv(container, transformersOfflineEnvVar, offlineEnabled)
+		}
+		if supportsComponentTracing(container) {
+			injectTokenizerTracing(llmSvc.Spec.Tracing, llmSvc.Namespace, llmSvc.Name, container)
+		}
 	}
 
 	// Fetch the current deployment before resolving the ServiceAccount so
@@ -334,8 +424,12 @@ func (r *LLMISVCReconciler) expectedTokenizerDeployment(ctx context.Context, llm
 	}
 	// The standalone tokenizer's main container only needs tokenizer files.
 	init := utils.GetInitContainerWithName(&d.Spec.Template.Spec, constants.StorageInitializerContainerName)
-	if init != nil && len(init.Args) > 0 && strings.HasPrefix(init.Args[0], constants.MsURIPrefix) {
-		utils.AddEnvVars(init, []corev1.EnvVar{*tokenizerOnlyDownload.DeepCopy()})
+	if init != nil {
+		if pool != nil {
+			utils.AddOrReplaceEnv(init, tokenizerPoolAssetPatterns.Name, tokenizerPoolAssetPatterns.Value)
+		} else if len(init.Args) > 0 && strings.HasPrefix(init.Args[0], constants.MsURIPrefix) {
+			utils.AddEnvVars(init, []corev1.EnvVar{*tokenizerOnlyDownload.DeepCopy()})
+		}
 	}
 
 	log.FromContext(ctx).V(2).Info("Expected tokenizer deployment", "deployment", d)

@@ -111,6 +111,35 @@ const (
 	TokenizerReady apis.ConditionType = "TokenizerReady"
 )
 
+// Precise-routing conditions. They are independent of the Ready rollup: the
+// approximate fallback keeps serving when precise matching is degraded.
+const (
+	// PreciseRoutingMode is an informational condition recording the current
+	// routing mode. Its reason is Precise after opt-in and OptedOut after the
+	// tokenizer-pool stanza is removed.
+	PreciseRoutingMode apis.ConditionType = "PreciseRoutingMode"
+
+	// PreciseRoutingParametersValid is True when all workload roles share the
+	// derived block size, hash seed, cache format and served model names.
+	PreciseRoutingParametersValid apis.ConditionType = "PreciseRoutingParametersValid"
+
+	// TokenizerAssetsReady is True when the tokenizer pool has the local
+	// tokenizer, template, and config assets it needs to render prompts.
+	TokenizerAssetsReady apis.ConditionType = "TokenizerAssetsReady"
+)
+
+// Reasons of the precise-routing conditions. They are part of the API contract.
+const (
+	PreciseRoutingModePreciseReason  = "Precise"
+	PreciseRoutingModeOptedOutReason = "OptedOut"
+
+	ParameterMismatchReason = "ParameterMismatch"
+
+	StorageInitializerDisabledReason = "StorageInitializerDisabled"
+	TokenizerAssetsUnavailableReason = "TokenizerAssetsUnavailable"
+	TokenizerAssetsUnknownReason     = "TokenizerAssetsUnknown"
+)
+
 const (
 	// GatewaysReady is True when all referenced Gateway resources exist and
 	// report ready status. Set by the router reconciler.
@@ -396,6 +425,34 @@ func (in *LLMInferenceService) MarkTokenizerNotReady(reason, messageFormat strin
 
 func (in *LLMInferenceService) MarkTokenizerUnset() {
 	_ = in.GetConditionSet().Manage(in.GetStatus()).ClearCondition(TokenizerReady)
+}
+
+func (in *LLMInferenceService) MarkPreciseRoutingMode(reason, messageFormat string, messageA ...interface{}) {
+	in.GetConditionSet().Manage(in.GetStatus()).MarkTrueWithReason(PreciseRoutingMode, reason, messageFormat, messageA...)
+}
+
+func (in *LLMInferenceService) MarkPreciseRoutingParametersValid() {
+	in.GetConditionSet().Manage(in.GetStatus()).MarkTrue(PreciseRoutingParametersValid)
+}
+
+func (in *LLMInferenceService) MarkPreciseRoutingParametersInvalid(reason, messageFormat string, messageA ...interface{}) {
+	in.GetConditionSet().Manage(in.GetStatus()).MarkFalse(PreciseRoutingParametersValid, reason, messageFormat, messageA...)
+}
+
+func (in *LLMInferenceService) MarkPreciseRoutingParametersValidUnset() {
+	_ = in.GetConditionSet().Manage(in.GetStatus()).ClearCondition(PreciseRoutingParametersValid)
+}
+
+func (in *LLMInferenceService) MarkTokenizerAssetsReady() {
+	in.GetConditionSet().Manage(in.GetStatus()).MarkTrue(TokenizerAssetsReady)
+}
+
+func (in *LLMInferenceService) MarkTokenizerAssetsNotReady(reason, messageFormat string, messageA ...interface{}) {
+	in.GetConditionSet().Manage(in.GetStatus()).MarkFalse(TokenizerAssetsReady, reason, messageFormat, messageA...)
+}
+
+func (in *LLMInferenceService) MarkTokenizerAssetsUnset() {
+	_ = in.GetConditionSet().Manage(in.GetStatus()).ClearCondition(TokenizerAssetsReady)
 }
 
 func (in *LLMInferenceService) MarkGatewaysReady() {

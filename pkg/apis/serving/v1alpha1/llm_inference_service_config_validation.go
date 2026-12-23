@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
+	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/constants"
 )
 
@@ -112,6 +113,8 @@ func (l *LLMInferenceServiceConfigValidator) validate(ctx context.Context, confi
 	}
 
 	allErrs = append(allErrs, l.validateScheduler(config)...)
+	hubSpec := convertSpecToV1Alpha2(&config.Spec)
+	allErrs = append(allErrs, v1alpha2.ValidatePreciseRouting(nil, &hubSpec, field.NewPath("spec"))...)
 
 	if len(allErrs) > 0 {
 		return apierrors.NewInvalid(

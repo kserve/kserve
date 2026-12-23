@@ -911,6 +911,19 @@ func (r *LLMISVCReconciler) combineBaseRefsConfig(ctx context.Context, llmSvc *v
 		route.Rules = normalizePublisherPathMatches(route.Rules, &effectiveSvc)
 	}
 
+	// Derive one matching-parameter set and inject it into every workload role
+	// and the tokenizer pool before the EPP config is generated from it.
+	applyPreciseMatchingParameters(&llmSvcCfg.Spec)
+
+	// The tokenizer-pool stanza is the opt-in for precise routing. Generate the
+	// precise EndpointPickerConfig from the default topology config; the
+	// approximate producer/filter remains as the fallback path.
+	if injectDefaultSchedulerConfig && isPreciseRoutingEnabled(llmSvcCfg.Spec) {
+		if err := applyGeneratedPreciseSchedulerConfig(llmSvcCfg, reconcilerConfig.EnableTLS); err != nil {
+			return &CombinedConfig{Config: llmSvcCfg, AppliedConfigRefs: appliedRefs}, err
+		}
+	}
+
 	// Add the lora-affinity-scorer to the scheduler config only when
 	// .spec.model.lora.adapters is set and the user did not supply their own
 	// scheduler config (via .spec.router.scheduler.config or a config flag in

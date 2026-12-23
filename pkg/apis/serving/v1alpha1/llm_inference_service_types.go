@@ -522,6 +522,13 @@ type SchedulerSpec struct {
 	// vLLM render endpoint (/v1/completions/render) over HTTP.
 	// +optional
 	Tokenizer *TokenizerSpec `json:"tokenizer,omitempty"`
+
+	// TokenizerPool enables precise prefix cache-aware routing and configures
+	// its dedicated tokenizer pool. The controller generates the precise
+	// EndpointPickerConfig, reconciles the pool, and derives the matching
+	// parameters shared by vLLM, the pool, and the EPP.
+	// +optional
+	TokenizerPool *TokenizerPoolSpec `json:"tokenizerPool,omitempty"`
 }
 
 // TokenizerSpec configures a standalone tokenizer deployment.
@@ -530,6 +537,25 @@ type TokenizerSpec struct {
 	// well-known tokenizer config defaults (vLLM render container).
 	// +optional
 	Template *corev1.PodSpec `json:"template,omitempty"`
+}
+
+// TokenizerPoolSpec configures the per-service tokenizer pool used by precise
+// prefix cache-aware routing. The presence of this field opts the service into
+// precise routing; removing it opts out and garbage-collects the pool.
+type TokenizerPoolSpec struct {
+	// Replicas is the number of tokenizer pool replicas.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	Replicas *int32 `json:"replicas,omitempty"`
+
+	// Resources is the compute resource requirements of the tokenizer container.
+	// +optional
+	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
+
+	// TokenizationTimeout is the per-request budget for tokenizing a prompt.
+	// The controller propagates it to the token-producer plugin.
+	// +optional
+	TokenizationTimeout *metav1.Duration `json:"tokenizationTimeout,omitempty"`
 }
 
 type SchedulerConfigSpec struct {

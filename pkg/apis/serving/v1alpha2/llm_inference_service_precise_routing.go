@@ -1,0 +1,329 @@
+/*
+Copyright 2026 The KServe Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package v1alpha2
+
+import (
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/validation/field"
+
+	"github.com/kserve/kserve/pkg/constants"
+)
+
+const (
+	// DefaultPreciseRoutingBlockSize is used when the workload does not pin a
+	// vLLM block size. It matches the llm-d precise-routing examples.
+	DefaultPreciseRoutingBlockSize int32 = 64
+	// DefaultPreciseRoutingHashSeed aligns vLLM and the EPP token processor.
+	DefaultPreciseRoutingHashSeed = "42"
+	// DefaultPreciseRoutingCacheFormat is the cross-language vLLM block hash
+	// format understood by the EPP token processor.
+	DefaultPreciseRoutingCacheFormat = "sha256_cbor"
+
+	// vllmAdditionalArgsEnvVar carries extra vLLM arguments that presets append
+	// to the launch command, so matching parameters can hide there too.
+	vllmAdditionalArgsEnvVar = "VLLM_ADDITIONAL_ARGS"
+)
+
+// IsPreciseRoutingEnabled reports whether the service opted into precise
+// prefix cache-aware routing through the tokenizer-pool stanza.
+func IsPreciseRoutingEnabled(spec LLMInferenceServiceSpec) bool {
+	return spec.Router != nil && spec.Router.Scheduler != nil && spec.Router.Scheduler.TokenizerPool != nil
+}
+
+// HasPreciseReplicaViolation reports whether the service combines precise
+// routing with more than one EPP replica. Such configurations are rejected
+// when introduced, but existing ones stay editable so upgrades are not wedged.
+func HasPreciseReplicaViolation(spec LLMInferenceServiceSpec) bool {
+	if !IsPreciseRoutingEnabled(spec) {
+		return false
+	}
+	replicas := spec.Router.Scheduler.Replicas
+	return replicas != nil && *replicas > 1
+}
+
+// ValidatePreciseRouting validates the tokenizer-pool stanza and the
+// cross-workload matching parameters. prev is nil on create.
+func ValidatePreciseRouting(prev, spec *LLMInferenceServiceSpec, path *field.Path) field.ErrorList {
+	if !IsPreciseRoutingEnabled(*spec) {
+		return nil
+	}
+
+	var allErrs field.ErrorList
+	pool := spec.Router.Scheduler.TokenizerPool
+	poolPath := path.Child("router", "scheduler", "tokenizerPool")
+
+	if pool.TokenizationTimeout != nil && pool.TokenizationTimeout.Duration <= 0 {
+		allErrs = append(allErrs, field.Invalid(poolPath.Child("tokenizationTimeout"),
+			pool.TokenizationTimeout.Duration, "tokenization timeout must be greater than zero"))
+	}
+
+	if HasPreciseReplicaViolation(*spec) && (prev == nil || !HasPreciseReplicaViolation(*prev)) {
+		allErrs = append(allErrs, field.Forbidden(path.Child("router", "scheduler", "replicas"),
+			"precise prefix cache-aware routing requires exactly one EPP replica"))
+	}
+
+	allErrs = append(allErrs, validatePreciseMatchingParameters(spec, path)...)
+	return allErrs
+}
+
+// PreciseRoutingParameters is the single matching-parameter set derived from
+// the workload and injected into vLLM, the tokenizer pool, and the EPP.
+type PreciseRoutingParameters struct {
+	BlockSize        int32
+	HashSeed         string
+	CacheFormat      string
+	ServedModelNames []string
+	TrustRemoteCode  bool
+	Mismatches       []string
+}
+
+// ResolvePreciseRoutingParameters derives one matching-parameter set from all
+// workload roles. Explicit values win over the defaults; conflicting explicit
+// values are reported in Mismatches.
+func ResolvePreciseRoutingParameters(spec LLMInferenceServiceSpec) PreciseRoutingParameters {
+	params := PreciseRoutingParameters{
+		BlockSize:   DefaultPreciseRoutingBlockSize,
+		HashSeed:    DefaultPreciseRoutingHashSeed,
+		CacheFormat: DefaultPreciseRoutingCacheFormat,
+		Mismatches:  PreciseRoutingParameterMismatches(spec),
+	}
+	values := matchingParameterValues(spec)
+	if value := firstValue(values["block size"]); value != "" {
+		if parsed, ok := ParsePreciseBlockSize(value); ok {
+			params.BlockSize = parsed
+		}
+	}
+	if value := firstValue(values["hash seed"]); value != "" {
+		params.HashSeed = value
+	}
+	if value := firstValue(values["cache format"]); value != "" {
+		params.CacheFormat = value
+	}
+	if value := firstValue(values["served model name"]); value != "" {
+		params.ServedModelNames = strings.Split(value, ",")
+	}
+	for _, workload := range workloadTemplates(spec) {
+		container := mainContainer(workload)
+		if container == nil {
+			continue
+		}
+		if ContainerHasFlag(container, "--trust-remote-code") {
+			params.TrustRemoteCode = true
+		}
+	}
+	return params
+}
+
+// PreciseRoutingParameterMismatches returns human-readable descriptions of
+// conflicting matching parameters across the workload roles.
+func PreciseRoutingParameterMismatches(spec LLMInferenceServiceSpec) []string {
+	if !IsPreciseRoutingEnabled(spec) {
+		return nil
+	}
+	values := matchingParameterValues(spec)
+	var mismatches []string
+	for _, name := range []string{"block size", "hash seed", "cache format", "served model name"} {
+		byRole := values[name]
+		distinct := make(map[string]struct{}, len(byRole))
+		for _, value := range byRole {
+			distinct[value] = struct{}{}
+		}
+		if len(distinct) < 2 {
+			continue
+		}
+		parts := make([]string, 0, len(byRole))
+		for role, value := range byRole {
+			parts = append(parts, fmt.Sprintf("%s=%s", role, value))
+		}
+		sort.Strings(parts)
+		mismatches = append(mismatches, fmt.Sprintf("%s differs across workload roles (%s)", name, strings.Join(parts, ", ")))
+	}
+	return mismatches
+}
+
+func firstValue(values map[string]string) string {
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	if len(keys) == 0 {
+		return ""
+	}
+	return values[keys[0]]
+}
+
+func validatePreciseMatchingParameters(spec *LLMInferenceServiceSpec, path *field.Path) field.ErrorList {
+	mismatches := PreciseRoutingParameterMismatches(*spec)
+	if len(mismatches) == 0 {
+		return nil
+	}
+	return field.ErrorList{field.Invalid(path.Child("template"), "matching parameters", strings.Join(mismatches, "; "))}
+}
+
+func matchingParameterValues(spec LLMInferenceServiceSpec) map[string]map[string]string {
+	workloads := []struct {
+		name string
+		spec *WorkloadSpec
+	}{
+		{name: "decode", spec: &spec.WorkloadSpec},
+		{name: "worker", spec: workloadSpecOrNil(spec.Worker)},
+	}
+	if spec.Prefill != nil {
+		workloads = append(workloads,
+			struct {
+				name string
+				spec *WorkloadSpec
+			}{name: "prefill", spec: spec.Prefill},
+			struct {
+				name string
+				spec *WorkloadSpec
+			}{name: "prefill worker", spec: workloadSpecOrNil(spec.Prefill.Worker)},
+		)
+	}
+
+	valuesByParameter := map[string]map[string]string{
+		"block size":        {},
+		"hash seed":         {},
+		"cache format":      {},
+		"served model name": {},
+	}
+	for _, workload := range workloads {
+		if workload.spec == nil {
+			continue
+		}
+		container := mainContainer(workload.spec.Template)
+		if container == nil {
+			continue
+		}
+		if values := ContainerFlagValues(container, "--block-size"); len(values) > 0 {
+			valuesByParameter["block size"][workload.name] = values[0]
+		}
+		if value, ok := envValue(container, "PYTHONHASHSEED"); ok {
+			valuesByParameter["hash seed"][workload.name] = value
+		}
+		if values := ContainerFlagValues(container, "--prefix-caching-hash-algo"); len(values) > 0 {
+			valuesByParameter["cache format"][workload.name] = values[0]
+		}
+		if values := ContainerFlagValues(container, "--served-model-name"); len(values) > 0 {
+			valuesByParameter["served model name"][workload.name] = strings.Join(values, ",")
+		}
+	}
+	return valuesByParameter
+}
+
+func workloadTemplates(spec LLMInferenceServiceSpec) []*corev1.PodSpec {
+	templates := []*corev1.PodSpec{spec.Template, spec.Worker}
+	if spec.Prefill != nil {
+		templates = append(templates, spec.Prefill.Template, spec.Prefill.Worker)
+	}
+	return templates
+}
+
+// ContainerHasFlag reports whether a vLLM flag is set, with or without a value.
+// Presets often embed the vLLM invocation in a shell script passed as a single
+// command element, so Command is matched by substring.
+func ContainerHasFlag(container *corev1.Container, flag string) bool {
+	if len(ContainerFlagValues(container, flag)) > 0 {
+		return true
+	}
+	for _, arg := range container.Command {
+		if strings.Contains(arg, flag) {
+			return true
+		}
+	}
+	for _, arg := range containerArgv(container) {
+		if arg == flag {
+			return true
+		}
+	}
+	return false
+}
+
+func workloadSpecOrNil(worker *corev1.PodSpec) *WorkloadSpec {
+	if worker == nil {
+		return nil
+	}
+	return &WorkloadSpec{Template: worker}
+}
+
+func mainContainer(pod *corev1.PodSpec) *corev1.Container {
+	if pod == nil {
+		return nil
+	}
+	for i := range pod.Containers {
+		if pod.Containers[i].Name == constants.LLMInferenceServiceContainerName {
+			return &pod.Containers[i]
+		}
+	}
+	return nil
+}
+
+func envValue(container *corev1.Container, name string) (string, bool) {
+	for _, env := range container.Env {
+		if env.Name == name {
+			return env.Value, true
+		}
+	}
+	return "", false
+}
+
+// containerArgv is the flag-bearing part of a container: its args plus the
+// extra arguments presets pass through VLLM_ADDITIONAL_ARGS.
+func containerArgv(container *corev1.Container) []string {
+	argv := append([]string{}, container.Args...)
+	if extra, ok := envValue(container, vllmAdditionalArgsEnvVar); ok {
+		argv = append(argv, strings.Fields(extra)...)
+	}
+	return argv
+}
+
+// ContainerFlagValues returns the values of a vLLM flag from the container
+// command, args and VLLM_ADDITIONAL_ARGS. It handles --flag value and --flag=value.
+func ContainerFlagValues(container *corev1.Container, flag string) []string {
+	argv := append(append([]string{}, container.Command...), containerArgv(container)...)
+
+	var values []string
+	for i := 0; i < len(argv); i++ {
+		arg := argv[i]
+		switch {
+		case arg == flag:
+			for i+1 < len(argv) && !strings.HasPrefix(argv[i+1], "-") {
+				i++
+				values = append(values, argv[i])
+			}
+		case strings.HasPrefix(arg, flag+"="):
+			values = append(values, strings.TrimPrefix(arg, flag+"="))
+		}
+	}
+	return values
+}
+
+// ParsePreciseBlockSize converts a block-size flag value, returning false when
+// it is not a positive integer.
+func ParsePreciseBlockSize(value string) (int32, bool) {
+	parsed, err := strconv.ParseInt(value, 10, 32)
+	if err != nil || parsed <= 0 {
+		return 0, false
+	}
+	return int32(parsed), true
+}

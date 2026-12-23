@@ -622,6 +622,20 @@ func convertRouterSpecToV1Alpha2(src *RouterSpec) *v1alpha2.RouterSpec {
 				Template: src.Scheduler.Tokenizer.Template,
 			}
 		}
+		if src.Scheduler.TokenizerPool != nil {
+			dst.Scheduler.TokenizerPool = &v1alpha2.TokenizerPoolSpec{}
+			if src.Scheduler.TokenizerPool.Replicas != nil {
+				replicas := *src.Scheduler.TokenizerPool.Replicas
+				dst.Scheduler.TokenizerPool.Replicas = &replicas
+			}
+			if src.Scheduler.TokenizerPool.Resources != nil {
+				dst.Scheduler.TokenizerPool.Resources = src.Scheduler.TokenizerPool.Resources.DeepCopy()
+			}
+			if src.Scheduler.TokenizerPool.TokenizationTimeout != nil {
+				timeout := *src.Scheduler.TokenizerPool.TokenizationTimeout
+				dst.Scheduler.TokenizerPool.TokenizationTimeout = &timeout
+			}
+		}
 	}
 
 	return dst
@@ -711,6 +725,20 @@ func convertRouterSpecFromV1Alpha2(src *v1alpha2.RouterSpec) *RouterSpec {
 		if src.Scheduler.Tokenizer != nil {
 			dst.Scheduler.Tokenizer = &TokenizerSpec{
 				Template: src.Scheduler.Tokenizer.Template,
+			}
+		}
+		if src.Scheduler.TokenizerPool != nil {
+			dst.Scheduler.TokenizerPool = &TokenizerPoolSpec{}
+			if src.Scheduler.TokenizerPool.Replicas != nil {
+				replicas := *src.Scheduler.TokenizerPool.Replicas
+				dst.Scheduler.TokenizerPool.Replicas = &replicas
+			}
+			if src.Scheduler.TokenizerPool.Resources != nil {
+				dst.Scheduler.TokenizerPool.Resources = src.Scheduler.TokenizerPool.Resources.DeepCopy()
+			}
+			if src.Scheduler.TokenizerPool.TokenizationTimeout != nil {
+				timeout := *src.Scheduler.TokenizerPool.TokenizationTimeout
+				dst.Scheduler.TokenizerPool.TokenizationTimeout = &timeout
 			}
 		}
 	}

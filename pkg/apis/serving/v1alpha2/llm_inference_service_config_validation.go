@@ -113,6 +113,7 @@ func (l *LLMInferenceServiceConfigValidator) validate(ctx context.Context, confi
 	}
 
 	allErrs = append(allErrs, l.validateScheduler(config)...)
+	allErrs = append(allErrs, ValidatePreciseRouting(nil, &config.Spec, field.NewPath("spec"))...)
 
 	// A config's adapters are merged into the LLMInferenceService spec and reach the
 	// controller unchanged, but LLMInferenceServiceValidator only sees the unmerged

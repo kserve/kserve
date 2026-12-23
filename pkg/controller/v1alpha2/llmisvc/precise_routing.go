@@ -1,0 +1,451 @@
+/*
+Copyright 2026 The KServe Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package llmisvc
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/yaml"
+
+	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
+	"github.com/kserve/kserve/pkg/utils"
+)
+
+const (
+	tokenizerCACertPath        = "/var/run/kserve/tls/ca.crt" //nolint:gosec // path to a CA bundle, not a credential
+	kvEventsSocketPort         = 5557
+	preciseProfileScorerWeight = 3
+)
+
+// applyGeneratedPreciseSchedulerConfig turns the merged default
+// EndpointPickerConfig into the precise topology. The default approximate
+// producer/filter stays in place as the fallback path when tokenization fails.
+func applyGeneratedPreciseSchedulerConfig(cfg *v1alpha2.LLMInferenceServiceConfig, enableTLS bool) error {
+	if cfg == nil || !isPreciseRoutingEnabled(cfg.Spec) {
+		return nil
+	}
+	if cfg.Spec.Router == nil || cfg.Spec.Router.Scheduler == nil {
+		return nil
+	}
+
+	raw := []byte(nil)
+	if cfg.Spec.Router.Scheduler.Config != nil && cfg.Spec.Router.Scheduler.Config.Inline != nil {
+		raw = cfg.Spec.Router.Scheduler.Config.Inline.Raw
+	}
+	if len(raw) == 0 {
+		// Older router presets have no inline config. Start from the legacy
+		// default so the precise plugins are still added deterministically.
+		tmp := *cfg
+		tmp.Spec = *cfg.Spec.DeepCopy()
+		raw = []byte(schedulerConfigText(&v1alpha2.LLMInferenceService{Spec: tmp.Spec}))
+	}
+
+	epp := map[string]interface{}{}
+	if err := yaml.Unmarshal(raw, &epp); err != nil {
+		return fmt.Errorf("failed to parse generated scheduler config: %w", err)
+	}
+	if epp["apiVersion"] == nil {
+		epp["apiVersion"] = "llm-d.ai/v1"
+	}
+	if epp["kind"] == nil {
+		epp["kind"] = "EndpointPickerConfig"
+	}
+
+	params := v1alpha2.ResolvePreciseRoutingParameters(cfg.Spec)
+	plugins := pluginList(epp)
+	var tokenProducer, preciseProducer, prefixScorer map[string]interface{}
+	plugins, tokenProducer = ensurePlugin(plugins, tokenProducerPlugin)
+	setTokenProducerParameters(tokenProducer, cfg, enableTLS)
+	plugins, preciseProducer = ensurePlugin(plugins, precisePrefixCacheProducerPlugin)
+	setPreciseProducerParameters(preciseProducer, params)
+	plugins, prefixScorer = ensurePlugin(plugins, prefixCacheScorerPlugin)
+	setPrefixScorerParameters(prefixScorer)
+	epp["plugins"] = plugins
+
+	addScorerToProfiles(epp)
+
+	out, err := yaml.Marshal(epp)
+	if err != nil {
+		return fmt.Errorf("failed to marshal generated scheduler config: %w", err)
+	}
+	if cfg.Spec.Router.Scheduler.Config == nil {
+		cfg.Spec.Router.Scheduler.Config = &v1alpha2.SchedulerConfigSpec{}
+	}
+	cfg.Spec.Router.Scheduler.Config.Inline = &runtime.RawExtension{Raw: out}
+	return nil
+}
+
+func pluginList(epp map[string]interface{}) []interface{} {
+	plugins, _ := epp["plugins"].([]interface{})
+	return plugins
+}
+
+func ensurePlugin(plugins []interface{}, pluginType string) ([]interface{}, map[string]interface{}) {
+	for _, raw := range plugins {
+		plugin, ok := raw.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if plugin["type"] == pluginType {
+			return plugins, plugin
+		}
+	}
+	plugin := map[string]interface{}{"type": pluginType}
+	return append(plugins, plugin), plugin
+}
+
+func setTokenProducerParameters(plugin map[string]interface{}, cfg *v1alpha2.LLMInferenceServiceConfig, enableTLS bool) {
+	parameters := childMap(plugin, "parameters")
+	parameters["backend"] = "vllm"
+	parameters["modelName"] = tokenizerModelName
+	vllm := childMap(parameters, "vllm")
+	vllm["url"] = tokenizerServiceURL(&v1alpha2.LLMInferenceService{ObjectMeta: cfg.ObjectMeta}, enableTLS)
+	if timeout := tokenizerPoolTimeout(cfg.Spec); timeout > 0 {
+		vllm["timeout"] = timeout.String()
+		// Chat/Messages/Responses use max(timeout, mmTimeout); keep the
+		// tokenization budget identical for every render endpoint.
+		vllm["mmTimeout"] = timeout.String()
+	}
+	if enableTLS {
+		vllm["caCertPath"] = tokenizerCACertPath
+	}
+	parameters["vllm"] = vllm
+	plugin["parameters"] = parameters
+}
+
+func setPreciseProducerParameters(plugin map[string]interface{}, params v1alpha2.PreciseRoutingParameters) {
+	parameters := childMap(plugin, "parameters")
+	tokenProcessor := childMap(parameters, "tokenProcessorConfig")
+	tokenProcessor["blockSizeTokens"] = params.BlockSize
+	tokenProcessor["hashSeed"] = params.HashSeed
+	parameters["tokenProcessorConfig"] = tokenProcessor
+
+	kvEvents := childMap(parameters, "kvEventsConfig")
+	kvEvents["topicFilter"] = "kv@"
+	kvEvents["discoverPods"] = true
+	podDiscovery := childMap(kvEvents, "podDiscoveryConfig")
+	podDiscovery["socketPort"] = int32(kvEventsSocketPort)
+	kvEvents["podDiscoveryConfig"] = podDiscovery
+	parameters["kvEventsConfig"] = kvEvents
+
+	indexer := childMap(parameters, "indexerConfig")
+	kvBlockIndex := childMap(indexer, "kvBlockIndexConfig")
+	kvBlockIndex["enableMetrics"] = true
+	indexer["kvBlockIndexConfig"] = kvBlockIndex
+	parameters["indexerConfig"] = indexer
+	plugin["parameters"] = parameters
+}
+
+func setPrefixScorerParameters(plugin map[string]interface{}) {
+	parameters := childMap(plugin, "parameters")
+	parameters["prefixMatchInfoProducerName"] = precisePrefixCacheProducerPlugin
+	plugin["parameters"] = parameters
+}
+
+func addScorerToProfiles(epp map[string]interface{}) {
+	profiles, _ := epp["schedulingProfiles"].([]interface{})
+	for _, raw := range profiles {
+		profile, ok := raw.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		refs, _ := profile["plugins"].([]interface{})
+		found := false
+		for _, rawRef := range refs {
+			ref, ok := rawRef.(map[string]interface{})
+			if ok && ref["pluginRef"] == prefixCacheScorerPlugin {
+				found = true
+				break
+			}
+		}
+		if !found {
+			refs = append(refs, map[string]interface{}{
+				"pluginRef": prefixCacheScorerPlugin,
+				"weight":    int32(preciseProfileScorerWeight),
+			})
+		}
+		profile["plugins"] = refs
+	}
+	epp["schedulingProfiles"] = profiles
+}
+
+func childMap(parent map[string]interface{}, key string) map[string]interface{} {
+	if existing, ok := parent[key].(map[string]interface{}); ok && existing != nil {
+		return existing
+	}
+	child := map[string]interface{}{}
+	parent[key] = child
+	return child
+}
+
+func tokenizerPoolTimeout(spec v1alpha2.LLMInferenceServiceSpec) time.Duration {
+	if spec.Router == nil || spec.Router.Scheduler == nil || spec.Router.Scheduler.TokenizerPool == nil {
+		return 0
+	}
+	timeout := spec.Router.Scheduler.TokenizerPool.TokenizationTimeout
+	if timeout == nil {
+		return 0
+	}
+	return timeout.Duration
+}
+
+// applyPreciseMatchingParameters injects the centrally derived matching set
+// into every workload role and the tokenizer pool. If explicit values conflict
+// it leaves the workloads untouched and lets status report the mismatch.
+func applyPreciseMatchingParameters(spec *v1alpha2.LLMInferenceServiceSpec) {
+	if spec == nil || !isPreciseRoutingEnabled(*spec) {
+		return
+	}
+	params := v1alpha2.ResolvePreciseRoutingParameters(*spec)
+	if len(params.Mismatches) > 0 {
+		return
+	}
+
+	for _, container := range workloadMainContainers(spec) {
+		ensureContainerFlag(container, "--block-size", strconv.Itoa(int(params.BlockSize)))
+		ensureContainerFlag(container, "--prefix-caching-hash-algo", params.CacheFormat)
+		utils.AddOrReplaceEnv(container, "PYTHONHASHSEED", params.HashSeed)
+		if len(params.ServedModelNames) == 0 {
+			ensureServedModelNames(container, spec)
+		} else {
+			ensureContainerFlagValues(container, "--served-model-name", params.ServedModelNames)
+		}
+		ensureKVEventPublication(container, spec)
+	}
+
+	pool := tokenizerPoolSpec(*spec)
+	if pool == nil {
+		return
+	}
+	if spec.Router.Scheduler.Tokenizer == nil {
+		spec.Router.Scheduler.Tokenizer = &v1alpha2.TokenizerSpec{}
+	}
+	if spec.Router.Scheduler.Tokenizer.Template == nil {
+		spec.Router.Scheduler.Tokenizer.Template = &corev1.PodSpec{}
+	}
+	tokenizer := utils.GetContainerWithName(spec.Router.Scheduler.Tokenizer.Template, tokenizerDeploymentContainerName)
+	if tokenizer == nil {
+		return
+	}
+	ensureContainerFlag(tokenizer, "--block-size", strconv.Itoa(int(params.BlockSize)))
+	ensureContainerFlag(tokenizer, "--prefix-caching-hash-algo", params.CacheFormat)
+	utils.AddOrReplaceEnv(tokenizer, "PYTHONHASHSEED", params.HashSeed)
+	if !hasContainerFlag(tokenizer, "--served-model-name") {
+		names := params.ServedModelNames
+		if len(names) == 0 && spec.Model.Name != nil {
+			names = []string{*spec.Model.Name}
+		}
+		if len(names) > 0 {
+			ensureContainerFlagValues(tokenizer, "--served-model-name", names)
+		}
+	}
+	if params.TrustRemoteCode {
+		ensureContainerFlagOnly(tokenizer, "--trust-remote-code")
+	}
+	mirrorRenderingFlags(tokenizer, workloadMainContainers(spec))
+}
+
+func workloadMainContainers(spec *v1alpha2.LLMInferenceServiceSpec) []*corev1.Container {
+	var containers []*corev1.Container
+	for _, pod := range []*corev1.PodSpec{spec.Template, spec.Worker} {
+		if pod == nil {
+			continue
+		}
+		if container := utils.GetContainerWithName(pod, mainContainerName); container != nil {
+			containers = append(containers, container)
+		}
+	}
+	if spec.Prefill != nil {
+		for _, pod := range []*corev1.PodSpec{spec.Prefill.Template, spec.Prefill.Worker} {
+			if pod == nil {
+				continue
+			}
+			if container := utils.GetContainerWithName(pod, mainContainerName); container != nil {
+				containers = append(containers, container)
+			}
+		}
+	}
+	return containers
+}
+
+func ensureServedModelNames(container *corev1.Container, spec *v1alpha2.LLMInferenceServiceSpec) {
+	if hasContainerFlag(container, "--served-model-name") {
+		return
+	}
+	name := ""
+	if spec.Model.Name != nil {
+		name = *spec.Model.Name
+	}
+	if name == "" {
+		return
+	}
+	container.Args = append(container.Args, "--served-model-name", name)
+}
+
+func ensureKVEventPublication(container *corev1.Container, spec *v1alpha2.LLMInferenceServiceSpec) {
+	if hasContainerFlag(container, "--kv-events-config") {
+		return
+	}
+	modelName := ""
+	if spec.Model.Name != nil {
+		modelName = *spec.Model.Name
+	}
+	kvConfig := fmt.Sprintf(`{"enable_kv_cache_events":true,"publisher":"zmq","endpoint":"tcp://*:%d","topic":"kv@$(POD_IP)@%s"}`, kvEventsSocketPort, modelName)
+	utils.AddEnvVars(container, []corev1.EnvVar{
+		{
+			Name: "POD_IP",
+			ValueFrom: &corev1.EnvVarSource{
+				FieldRef: &corev1.ObjectFieldSelector{FieldPath: "status.podIP"},
+			},
+		},
+		{Name: "KV_EVENTS_CONFIG", Value: kvConfig},
+	})
+	container.Args = append(container.Args, "--kv-events-config", "$(KV_EVENTS_CONFIG)")
+}
+
+func mirrorRenderingFlags(tokenizer *corev1.Container, workloads []*corev1.Container) {
+	for _, flag := range []string{"--tokenizer", "--tokenizer-mode", "--chat-template"} {
+		if hasContainerFlag(tokenizer, flag) {
+			continue
+		}
+		for _, workload := range workloads {
+			if values := containerFlagValues(workload, flag); len(values) > 0 {
+				ensureContainerFlag(tokenizer, flag, values[0])
+				break
+			}
+		}
+	}
+}
+
+func ensureContainerFlag(container *corev1.Container, flag, value string) {
+	if hasContainerFlag(container, flag) {
+		return
+	}
+	container.Args = append(container.Args, flag, value)
+}
+
+func ensureContainerFlagOnly(container *corev1.Container, flag string) {
+	if hasContainerFlag(container, flag) {
+		return
+	}
+	container.Args = append(container.Args, flag)
+}
+
+func ensureContainerFlagValues(container *corev1.Container, flag string, values []string) {
+	if hasContainerFlag(container, flag) {
+		return
+	}
+	container.Args = append(container.Args, flag)
+	container.Args = append(container.Args, values...)
+}
+
+func hasContainerFlag(container *corev1.Container, flag string) bool {
+	return v1alpha2.ContainerHasFlag(container, flag)
+}
+
+func containerFlagValues(container *corev1.Container, flag string) []string {
+	return v1alpha2.ContainerFlagValues(container, flag)
+}
+
+// updatePreciseRoutingStatus records mode transitions and matching-parameter
+// validation. It runs after the merged spec is known and before child resources
+// are reconciled so the condition survives later failures.
+func (r *LLMISVCReconciler) updatePreciseRoutingStatus(llmSvc *v1alpha2.LLMInferenceService) {
+	precise := isPreciseRoutingEnabled(llmSvc.Spec)
+	mode := llmSvc.Status.GetCondition(v1alpha2.PreciseRoutingMode)
+
+	if !precise {
+		llmSvc.MarkPreciseRoutingParametersValidUnset()
+		llmSvc.MarkTokenizerAssetsUnset()
+		if mode != nil && mode.Reason != v1alpha2.PreciseRoutingModeOptedOutReason {
+			llmSvc.MarkPreciseRoutingMode(v1alpha2.PreciseRoutingModeOptedOutReason, "Precise prefix cache-aware routing is disabled; approximate routing is active")
+			r.Eventf(llmSvc, corev1.EventTypeNormal, "PreciseRoutingOptedOut",
+				"LLMInferenceService %q switched to approximate routing", llmSvc.Name)
+		}
+		return
+	}
+
+	if mismatches := v1alpha2.PreciseRoutingParameterMismatches(llmSvc.Spec); len(mismatches) > 0 {
+		llmSvc.MarkPreciseRoutingParametersInvalid(v1alpha2.ParameterMismatchReason, "%s", strings.Join(mismatches, "; "))
+	} else {
+		llmSvc.MarkPreciseRoutingParametersValid()
+	}
+
+	if mode == nil || mode.Reason != v1alpha2.PreciseRoutingModePreciseReason {
+		llmSvc.MarkPreciseRoutingMode(v1alpha2.PreciseRoutingModePreciseReason, "Precise prefix cache-aware routing is enabled")
+		r.Eventf(llmSvc, corev1.EventTypeNormal, "PreciseRoutingOptedIn",
+			"LLMInferenceService %q switched to precise prefix cache-aware routing", llmSvc.Name)
+	}
+}
+
+// withTokenizerPoolTokenProducerConfig fills the tokenizer-pool timeout and CA
+// into an inline token-producer without overriding explicit user values.
+func withTokenizerPoolTokenProducerConfig(llmSvc *v1alpha2.LLMInferenceService, enableTLS bool) mutateSchedulerConfigFunc {
+	return func(_ context.Context, u *unstructured.Unstructured) error {
+		if !isPreciseRoutingEnabled(llmSvc.Spec) {
+			return nil
+		}
+		plugins, _, err := unstructured.NestedSlice(u.Object, "plugins")
+		if err != nil {
+			return err
+		}
+		changed := false
+		for _, raw := range plugins {
+			plugin, ok := raw.(map[string]interface{})
+			if !ok || plugin["type"] != tokenProducerPlugin {
+				continue
+			}
+			params, _ := plugin["parameters"].(map[string]interface{})
+			if params == nil {
+				params = map[string]interface{}{}
+				plugin["parameters"] = params
+			}
+			vllm, _ := params["vllm"].(map[string]interface{})
+			if vllm == nil {
+				vllm = map[string]interface{}{}
+				params["vllm"] = vllm
+			}
+			if timeout := tokenizerPoolTimeout(llmSvc.Spec); timeout > 0 {
+				if _, found := vllm["timeout"]; !found {
+					vllm["timeout"] = timeout.String()
+					changed = true
+				}
+				if _, found := vllm["mmTimeout"]; !found {
+					vllm["mmTimeout"] = timeout.String()
+					changed = true
+				}
+			}
+			if enableTLS {
+				if _, found := vllm["caCertPath"]; !found {
+					vllm["caCertPath"] = tokenizerCACertPath
+					changed = true
+				}
+			}
+		}
+		if changed {
+			return unstructured.SetNestedSlice(u.Object, plugins, "plugins")
+		}
+		return nil
+	}
+}

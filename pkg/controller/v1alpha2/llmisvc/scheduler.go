@@ -110,7 +110,11 @@ func (r *LLMISVCReconciler) reconcileScheduler(ctx context.Context, llmSvc *v1al
 	if err := r.reconcileTokenizerDeployment(ctx, llmSvc); err != nil {
 		return nil, err
 	}
+	r.updateTokenizerAssetsStatus(ctx, llmSvc)
 	if err := r.reconcileTokenizerService(ctx, llmSvc); err != nil {
+		return nil, err
+	}
+	if err := r.reconcilePreciseNetworkPolicies(ctx, llmSvc); err != nil {
 		return nil, err
 	}
 
@@ -1839,6 +1843,7 @@ func schedulerTransform(ctx context.Context, d *appsv1.Deployment, llmSvc *v1alp
 			tokURL := tokenizerServiceURL(llmSvc, enableTLS)
 			opts = append(opts, withDecomposePrecisePrefixCacheScorer(tokURL))
 			opts = append(opts, withInjectTokenProducerConfig(tokURL))
+			opts = append(opts, withTokenizerPoolTokenProducerConfig(llmSvc, enableTLS))
 		}
 	}
 
