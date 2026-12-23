@@ -298,6 +298,17 @@ func (l *LLMInferenceServiceValidator) validateWorkloadParallelism(basePath *fie
 		))
 	}
 
+	// A multi-node group has data/dataLocal pods (ParallelismSpec.GetSize, integer division), so a
+	// remainder leaves data-parallel ranks without a pod to run on.
+	if parallelism.Data != nil && parallelism.DataLocal != nil && *parallelism.Data > 0 && *parallelism.DataLocal > 0 &&
+		*parallelism.Data%*parallelism.DataLocal != 0 {
+		allErrs = append(allErrs, field.Invalid(
+			parallelismPath.Child("data"),
+			*parallelism.Data,
+			fmt.Sprintf("data parallelism must be a multiple of dataLocal (%d)", *parallelism.DataLocal),
+		))
+	}
+
 	return allErrs
 }
 
