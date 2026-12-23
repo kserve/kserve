@@ -134,6 +134,8 @@ func setTokenProducerParameters(plugin map[string]interface{}, cfg *v1alpha2.LLM
 	plugin["parameters"] = parameters
 }
 
+// Known limitation: LoRA requests get no precise affinity, because the EPP
+// leaves the adapter out of its block keys. https://github.com/llm-d/llm-d-router/issues/3989
 func setPreciseProducerParameters(plugin map[string]interface{}, params v1alpha2.PreciseRoutingParameters) {
 	parameters := childMap(plugin, "parameters")
 	tokenProcessor := childMap(parameters, "tokenProcessorConfig")
@@ -247,6 +249,11 @@ func applyPreciseMatchingParameters(spec *v1alpha2.LLMInferenceServiceSpec) {
 	tokenizer := utils.GetContainerWithName(spec.Router.Scheduler.Tokenizer.Template, tokenizerDeploymentContainerName)
 	if tokenizer == nil {
 		return
+	}
+	// An unpinned pool follows the model server's vLLM release: a different
+	// release can hash the same blocks differently.
+	if tokenizer.Image == "" {
+		tokenizer.Image = params.Image
 	}
 	ensureContainerFlag(tokenizer, "--block-size", strconv.Itoa(int(params.BlockSize)))
 	ensureContainerFlag(tokenizer, "--prefix-caching-hash-algo", params.CacheFormat)
@@ -386,7 +393,9 @@ func (r *LLMISVCReconciler) updatePreciseRoutingStatus(llmSvc *v1alpha2.LLMInfer
 		return
 	}
 
-	if mismatches := v1alpha2.PreciseRoutingParameterMismatches(llmSvc.Spec); len(mismatches) > 0 {
+	mismatches := v1alpha2.PreciseRoutingParameterMismatches(llmSvc.Spec)
+	mismatches = append(mismatches, v1alpha2.PreciseRoutingPoolMismatches(llmSvc.Spec)...)
+	if len(mismatches) > 0 {
 		llmSvc.MarkPreciseRoutingParametersInvalid(v1alpha2.ParameterMismatchReason, "%s", strings.Join(mismatches, "; "))
 	} else {
 		llmSvc.MarkPreciseRoutingParametersValid()

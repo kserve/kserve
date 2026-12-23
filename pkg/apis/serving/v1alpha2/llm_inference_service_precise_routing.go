@@ -18,6 +18,7 @@ package v1alpha2
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -93,7 +94,10 @@ type PreciseRoutingParameters struct {
 	CacheFormat      string
 	ServedModelNames []string
 	TrustRemoteCode  bool
-	Mismatches       []string
+	// Image is the decode workload's image, so an unpinned pool runs the same
+	// vLLM release and hashes blocks the same way.
+	Image      string
+	Mismatches []string
 }
 
 // ResolvePreciseRoutingParameters derives one matching-parameter set from all
@@ -121,6 +125,13 @@ func ResolvePreciseRoutingParameters(spec LLMInferenceServiceSpec) PreciseRoutin
 	if value := firstValue(values["served model name"]); value != "" {
 		params.ServedModelNames = strings.Split(value, ",")
 	}
+	images := workloadImages(spec)
+	for _, role := range []string{"decode", "prefill", "worker", "prefill worker"} {
+		if image, ok := images[role]; ok {
+			params.Image = image
+			break
+		}
+	}
 	for _, workload := range workloadTemplates(spec) {
 		container := mainContainer(workload)
 		if container == nil {
@@ -131,6 +142,78 @@ func ResolvePreciseRoutingParameters(spec LLMInferenceServiceSpec) PreciseRoutin
 		}
 	}
 	return params
+}
+
+// vllmReleasePattern matches the vLLM release at the head of an image tag:
+// v0.31.0, 0.31, 0.31.0-cpu. A floating tag such as latest has none.
+var vllmReleasePattern = regexp.MustCompile(`^v?(\d+\.\d+(?:\.\d+)?)\b`)
+
+// VLLMRelease extracts the vLLM release an image tag pins, returning false for
+// a digest pin, a floating tag, or an untagged reference.
+func VLLMRelease(image string) (string, bool) {
+	// The tag is what follows the last colon of the final path element, so a
+	// registry port (host:5000/repo) is not mistaken for one.
+	name := image[strings.LastIndex(image, "/")+1:]
+	if strings.Contains(name, "@") {
+		return "", false
+	}
+	colon := strings.LastIndex(name, ":")
+	if colon < 0 {
+		return "", false
+	}
+	match := vllmReleasePattern.FindStringSubmatch(name[colon+1:])
+	if match == nil {
+		return "", false
+	}
+	return match[1], true
+}
+
+// PreciseRoutingPoolMismatches reports tokenizer-pool settings that break
+// cache-key agreement with the model servers. Unlike the workload-role
+// conflicts these never fail admission: the pool image is a separate build
+// with its own tag scheme, so a stale release is something the user corrects,
+// and rejecting the service would wedge it instead.
+func PreciseRoutingPoolMismatches(spec LLMInferenceServiceSpec) []string {
+	if !IsPreciseRoutingEnabled(spec) || spec.Router.Scheduler.Tokenizer == nil {
+		return nil
+	}
+	pool := mainContainer(spec.Router.Scheduler.Tokenizer.Template)
+	if pool == nil {
+		return nil
+	}
+	poolRelease, ok := VLLMRelease(pool.Image)
+	if !ok {
+		return nil
+	}
+
+	var mismatches []string
+	for role, image := range workloadImages(spec) {
+		release, ok := VLLMRelease(image)
+		if !ok || release == poolRelease {
+			continue
+		}
+		mismatches = append(mismatches, fmt.Sprintf(
+			"vLLM release differs between the tokenizer pool (%s) and the %s workload (%s)",
+			poolRelease, role, release))
+	}
+	sort.Strings(mismatches)
+	return mismatches
+}
+
+// workloadImages returns the model-server image of each workload role.
+func workloadImages(spec LLMInferenceServiceSpec) map[string]string {
+	images := map[string]string{}
+	for _, workload := range workloadRoles(spec) {
+		if workload.spec == nil {
+			continue
+		}
+		container := mainContainer(workload.spec.Template)
+		if container == nil || container.Image == "" {
+			continue
+		}
+		images[workload.name] = container.Image
+	}
+	return images
 }
 
 // PreciseRoutingParameterMismatches returns human-readable descriptions of
@@ -180,26 +263,27 @@ func validatePreciseMatchingParameters(spec *LLMInferenceServiceSpec, path *fiel
 	return field.ErrorList{field.Invalid(path.Child("template"), "matching parameters", strings.Join(mismatches, "; "))}
 }
 
-func matchingParameterValues(spec LLMInferenceServiceSpec) map[string]map[string]string {
-	workloads := []struct {
-		name string
-		spec *WorkloadSpec
-	}{
+type workloadRole struct {
+	name string
+	spec *WorkloadSpec
+}
+
+func workloadRoles(spec LLMInferenceServiceSpec) []workloadRole {
+	roles := []workloadRole{
 		{name: "decode", spec: &spec.WorkloadSpec},
 		{name: "worker", spec: workloadSpecOrNil(spec.Worker)},
 	}
 	if spec.Prefill != nil {
-		workloads = append(workloads,
-			struct {
-				name string
-				spec *WorkloadSpec
-			}{name: "prefill", spec: spec.Prefill},
-			struct {
-				name string
-				spec *WorkloadSpec
-			}{name: "prefill worker", spec: workloadSpecOrNil(spec.Prefill.Worker)},
+		roles = append(roles,
+			workloadRole{name: "prefill", spec: spec.Prefill},
+			workloadRole{name: "prefill worker", spec: workloadSpecOrNil(spec.Prefill.Worker)},
 		)
 	}
+	return roles
+}
+
+func matchingParameterValues(spec LLMInferenceServiceSpec) map[string]map[string]string {
+	workloads := workloadRoles(spec)
 
 	valuesByParameter := map[string]map[string]string{
 		"block size":        {},

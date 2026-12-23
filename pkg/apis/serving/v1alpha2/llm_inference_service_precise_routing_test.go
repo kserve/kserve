@@ -17,6 +17,7 @@ limitations under the License.
 package v1alpha2
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -146,4 +147,77 @@ func TestTokenizerPoolResourcesRoundTrip(t *testing.T) {
 
 	assert.True(t, IsPreciseRoutingEnabled(spec))
 	assert.False(t, HasPreciseReplicaViolation(spec))
+}
+
+func TestVLLMRelease(t *testing.T) {
+	tests := []struct {
+		image string
+		want  string
+	}{
+		{image: "docker.io/vllm/vllm-openai-cpu:v0.31.0", want: "0.31.0"},
+		{image: "vllm/vllm-openai:v0.31.0", want: "0.31.0"},
+		{image: "vllm/vllm-openai:0.31", want: "0.31"},
+		{image: "vllm/vllm-openai:v0.31.0-cpu", want: "0.31.0"},
+		{image: "registry.example.com:5000/vllm/openai:v0.31.0", want: "0.31.0"},
+		// No release to compare: a digest pin, a floating tag, or no tag at all.
+		{image: "vllm/vllm-openai@sha256:" + strings.Repeat("a", 64), want: ""},
+		{image: "vllm/vllm-openai:latest", want: ""},
+		{image: "vllm/vllm-openai", want: ""},
+		{image: "", want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.image, func(t *testing.T) {
+			release, ok := VLLMRelease(tt.image)
+			assert.Equal(t, tt.want, release)
+			assert.Equal(t, tt.want != "", ok)
+		})
+	}
+}
+
+func TestPreciseRoutingPoolMismatches(t *testing.T) {
+	poolSpecWithImages := func(workload, pool string) LLMInferenceServiceSpec {
+		spec := preciseSpec()
+		spec.Template = &corev1.PodSpec{Containers: []corev1.Container{{
+			Name: "main", Image: workload,
+		}}}
+		spec.Router.Scheduler.Tokenizer = &TokenizerSpec{Template: &corev1.PodSpec{
+			Containers: []corev1.Container{{Name: "main", Image: pool}},
+		}}
+		return spec
+	}
+
+	t.Run("same release is not a mismatch", func(t *testing.T) {
+		spec := poolSpecWithImages("vllm/vllm-openai:v0.31.0", "vllm/vllm-openai-cpu:v0.31.0")
+		assert.Empty(t, PreciseRoutingPoolMismatches(spec))
+	})
+
+	t.Run("differing release is reported", func(t *testing.T) {
+		spec := poolSpecWithImages("vllm/vllm-openai:v0.32.1", "vllm/vllm-openai-cpu:v0.31.0")
+		mismatches := PreciseRoutingPoolMismatches(spec)
+		require.Len(t, mismatches, 1)
+		assert.Contains(t, mismatches[0], "0.31.0")
+		assert.Contains(t, mismatches[0], "0.32.1")
+	})
+
+	// An unparseable tag on either side means no comparison, not a mismatch:
+	// digest pins and product tags are both legitimate.
+	t.Run("unparseable release is not a mismatch", func(t *testing.T) {
+		spec := poolSpecWithImages("my-registry/vllm:prod", "vllm/vllm-openai-cpu:v0.31.0")
+		assert.Empty(t, PreciseRoutingPoolMismatches(spec))
+	})
+
+	t.Run("no pool is not a mismatch", func(t *testing.T) {
+		spec := preciseSpec()
+		spec.Template = &corev1.PodSpec{Containers: []corev1.Container{{
+			Name: "main", Image: "vllm/vllm-openai:v0.31.0",
+		}}}
+		assert.Empty(t, PreciseRoutingPoolMismatches(spec))
+	})
+
+	// A release mismatch must not block admission: the pool image is pinned by
+	// the preset and the user corrects it, so rejecting would wedge upgrades.
+	t.Run("release mismatch does not fail validation", func(t *testing.T) {
+		spec := poolSpecWithImages("vllm/vllm-openai:v0.32.1", "vllm/vllm-openai-cpu:v0.31.0")
+		assert.Empty(t, ValidatePreciseRouting(nil, &spec, field.NewPath("spec")))
+	})
 }
