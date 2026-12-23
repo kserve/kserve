@@ -4411,10 +4411,6 @@
         }
       }
     },
-    "v1beta1.InferenceServiceDefaulter": {
-      "description": "InferenceServiceDefaulter is responsible for setting default values on the InferenceService when created or updated.\n\nNOTE: The +kubebuilder:object:generate=false marker prevents controller-gen from generating DeepCopy methods, as it is used only for temporary operations and does not need to be deeply copied.",
-      "type": "object"
-    },
     "v1beta1.InferenceServiceList": {
       "description": "InferenceServiceList contains a list of Service",
       "type": "object",
@@ -4547,10 +4543,6 @@
           "$ref": "#/definitions/knative.URL"
         }
       }
-    },
-    "v1beta1.InferenceServiceValidator": {
-      "description": "InferenceServiceValidator is responsible for validating the InferenceService resource when it is created, updated, or deleted.\n\nNOTE: The +kubebuilder:object:generate=false marker prevents controller-gen from generating DeepCopy methods, as this struct is used only for temporary operations and does not need to be deeply copied.",
-      "type": "object"
     },
     "v1beta1.InferenceServicesConfig": {
       "type": "object",

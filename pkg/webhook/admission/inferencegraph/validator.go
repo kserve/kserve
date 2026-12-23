@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package v1alpha1
+package inferencegraph
 
 import (
 	"context"
@@ -25,6 +25,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
+
+	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
 )
 
 const (
@@ -56,27 +58,22 @@ var (
 	GraphRegexp = regexp.MustCompile("^" + GraphNameFmt + "$")
 )
 
-// +kubebuilder:object:generate=false
-// +k8s:openapi-gen=false
 // InferenceGraphValidator is responsible for setting default values on the InferenceGraph resources
 // when created or updated.
-//
-// NOTE: The +kubebuilder:object:generate=false marker prevents controller-gen from generating DeepCopy methods,
-// as it is used only for temporary operations and does not need to be deeply copied.
 type InferenceGraphValidator struct{}
 
 // +kubebuilder:webhook:verbs=create;update,path=/validate-inferencegraph,mutating=false,failurePolicy=fail,groups=serving.kserve.io,resources=pods,versions=v1alpha1,name=inferencegraph.kserve-webhook-server.validator
 
-var _ admission.Validator[*InferenceGraph] = &InferenceGraphValidator{}
+var _ admission.Validator[*v1alpha1.InferenceGraph] = &InferenceGraphValidator{}
 
 // ValidateCreate implements webhook.Validator so a webhook will be registered for the type
-func (v *InferenceGraphValidator) ValidateCreate(ctx context.Context, ig *InferenceGraph) (admission.Warnings, error) {
+func (v *InferenceGraphValidator) ValidateCreate(ctx context.Context, ig *v1alpha1.InferenceGraph) (admission.Warnings, error) {
 	validatorLogger.Info("validate create", "name", ig.Name)
 	return validateInferenceGraph(ig)
 }
 
 // ValidateUpdate implements webhook.Validator so a webhook will be registered for the type
-func (v *InferenceGraphValidator) ValidateUpdate(ctx context.Context, _, ig *InferenceGraph) (admission.Warnings, error) {
+func (v *InferenceGraphValidator) ValidateUpdate(ctx context.Context, _, ig *v1alpha1.InferenceGraph) (admission.Warnings, error) {
 	if ig.GetDeletionTimestamp() != nil {
 		return nil, nil
 	}
@@ -85,12 +82,12 @@ func (v *InferenceGraphValidator) ValidateUpdate(ctx context.Context, _, ig *Inf
 }
 
 // ValidateDelete implements webhook.Validator so a webhook will be registered for the type
-func (v *InferenceGraphValidator) ValidateDelete(ctx context.Context, ig *InferenceGraph) (admission.Warnings, error) {
+func (v *InferenceGraphValidator) ValidateDelete(ctx context.Context, ig *v1alpha1.InferenceGraph) (admission.Warnings, error) {
 	validatorLogger.Info("validate delete", "name", ig.Name)
 	return nil, nil
 }
 
-func validateInferenceGraph(ig *InferenceGraph) (admission.Warnings, error) {
+func validateInferenceGraph(ig *v1alpha1.InferenceGraph) (admission.Warnings, error) {
 	if err := validateInferenceGraphName(ig); err != nil {
 		return nil, err
 	}
@@ -114,7 +111,7 @@ func validateInferenceGraph(ig *InferenceGraph) (admission.Warnings, error) {
 }
 
 // Validation of unique step names
-func validateInferenceGraphStepNameUniqueness(ig *InferenceGraph) error {
+func validateInferenceGraphStepNameUniqueness(ig *v1alpha1.InferenceGraph) error {
 	nodes := ig.Spec.Nodes
 	for nodeName, node := range nodes {
 		nameSet := sets.NewString()
@@ -132,7 +129,7 @@ func validateInferenceGraphStepNameUniqueness(ig *InferenceGraph) error {
 }
 
 // Validation of single step inference targets
-func validateInferenceGraphSingleStepTargets(ig *InferenceGraph) error {
+func validateInferenceGraphSingleStepTargets(ig *v1alpha1.InferenceGraph) error {
 	nodes := ig.Spec.Nodes
 	for nodeName, node := range nodes {
 		for i, route := range node.Steps {
@@ -159,7 +156,7 @@ func validateInferenceGraphSingleStepTargets(ig *InferenceGraph) error {
 }
 
 // Validation of inference graph name
-func validateInferenceGraphName(ig *InferenceGraph) error {
+func validateInferenceGraphName(ig *v1alpha1.InferenceGraph) error {
 	if !GraphRegexp.MatchString(ig.Name) {
 		return fmt.Errorf(InvalidGraphNameFormatError, ig.Name, GraphNameFmt)
 	}
@@ -167,10 +164,10 @@ func validateInferenceGraphName(ig *InferenceGraph) error {
 }
 
 // Validation of inference graph router root
-func validateInferenceGraphRouterRoot(ig *InferenceGraph) error {
+func validateInferenceGraphRouterRoot(ig *v1alpha1.InferenceGraph) error {
 	nodes := ig.Spec.Nodes
 	for name := range nodes {
-		if name == GraphRootNodeName {
+		if name == v1alpha1.GraphRootNodeName {
 			return nil
 		}
 	}
@@ -178,11 +175,11 @@ func validateInferenceGraphRouterRoot(ig *InferenceGraph) error {
 }
 
 // Validation of inference graph router type
-func validateInferenceGraphSplitterWeight(ig *InferenceGraph) error {
+func validateInferenceGraphSplitterWeight(ig *v1alpha1.InferenceGraph) error {
 	nodes := ig.Spec.Nodes
 	for name, node := range nodes {
 		weight := 0
-		if node.RouterType == Splitter {
+		if node.RouterType == v1alpha1.Splitter {
 			for _, route := range node.Steps {
 				if route.Weight == nil {
 					return fmt.Errorf(WeightNotProvidedError, ig.Name, name, route.ServiceName)

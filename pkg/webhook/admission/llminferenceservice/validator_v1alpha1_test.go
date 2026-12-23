@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package v1alpha1
+package llminferenceservice
 
 import (
 	"strings"
@@ -31,13 +31,14 @@ import (
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	kedav1alpha1 "github.com/kserve/kserve/pkg/apis/keda/v1alpha1"
+	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
 	"github.com/kserve/kserve/pkg/constants"
 )
 
 // The v1alpha1 validator keeps its own checklist, so the shared annotation
 // check must be wired here explicitly - the python SDK creates v1alpha1 objects.
 func TestValidateCreateRejectsUnsupportedLoRARoutingStrategyAnnotation(t *testing.T) {
-	validator := &LLMInferenceServiceValidator{}
+	validator := &LLMInferenceServiceValidatorV1Alpha1{}
 	for _, tt := range []struct {
 		name    string
 		value   string
@@ -62,7 +63,7 @@ func TestValidateCreateRejectsUnsupportedLoRARoutingStrategyAnnotation(t *testin
 }
 
 func TestValidateCreateRejectsUnsupportedRouteRuleNamingAnnotation(t *testing.T) {
-	validator := &LLMInferenceServiceValidator{}
+	validator := &LLMInferenceServiceValidatorV1Alpha1{}
 	for _, tt := range []struct {
 		name    string
 		value   string
@@ -86,13 +87,13 @@ func TestValidateCreateRejectsUnsupportedRouteRuleNamingAnnotation(t *testing.T)
 	}
 }
 
-func TestValidateKVCacheOffloading(t *testing.T) {
-	validator := &LLMInferenceServiceValidator{}
-	valid := &LLMInferenceService{Spec: LLMInferenceServiceSpec{WorkloadSpec: WorkloadSpec{
-		KVCacheOffloading: &KVCacheOffloadingSpec{
+func TestValidateKVCacheOffloadingV1Alpha1(t *testing.T) {
+	validator := &LLMInferenceServiceValidatorV1Alpha1{}
+	valid := &v1alpha1.LLMInferenceService{Spec: v1alpha1.LLMInferenceServiceSpec{WorkloadSpec: v1alpha1.WorkloadSpec{
+		KVCacheOffloading: &v1alpha1.KVCacheOffloadingSpec{
 			CPU: resource.MustParse("10Gi"),
-			Secondary: []SecondaryTierSpec{{FileSystem: &FileSystemTierSpec{
-				EmptyDir: &EmptyDirTierSpec{Size: resource.MustParse("100Gi")},
+			Secondary: []v1alpha1.SecondaryTierSpec{{FileSystem: &v1alpha1.FileSystemTierSpec{
+				EmptyDir: &v1alpha1.EmptyDirTierSpec{Size: resource.MustParse("100Gi")},
 			}}},
 		},
 	}}}
@@ -100,28 +101,28 @@ func TestValidateKVCacheOffloading(t *testing.T) {
 	assert.NoError(t, err)
 
 	invalid := valid.DeepCopy()
-	invalid.Spec.KVCacheOffloading.Secondary[0].FileSystem.PVC = &PVCTierSpec{}
+	invalid.Spec.KVCacheOffloading.Secondary[0].FileSystem.PVC = &v1alpha1.PVCTierSpec{}
 	_, err = validator.validate(t.Context(), nil, invalid)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "exactly one of emptyDir or pvc")
 }
 
-func newBaseLLMInferenceService() *LLMInferenceService {
-	return &LLMInferenceService{
+func newBaseLLMInferenceService() *v1alpha1.LLMInferenceService {
+	return &v1alpha1.LLMInferenceService{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-llm-isvc",
 			Namespace: "default",
 		},
-		Spec: LLMInferenceServiceSpec{
-			Model: LLMModelSpec{
+		Spec: v1alpha1.LLMInferenceServiceSpec{
+			Model: v1alpha1.LLMModelSpec{
 				URI: apis.URL{Scheme: "hf", Host: "meta-llama/Llama-2-7b"},
 			},
 		},
 	}
 }
 
-func TestValidateUpdate_DeletionBypass(t *testing.T) {
-	validator := &LLMInferenceServiceValidator{}
+func TestValidateUpdate_DeletionBypassV1Alpha1(t *testing.T) {
+	validator := &LLMInferenceServiceValidatorV1Alpha1{}
 
 	oldSvc := newBaseLLMInferenceService()
 	newSvc := newBaseLLMInferenceService()
@@ -141,14 +142,14 @@ func TestValidateUpdate_DeletionBypass(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-func TestValidateWVAConfiguration(t *testing.T) {
-	makeWVAWorkload := func() WorkloadSpec {
-		return WorkloadSpec{Scaling: &ScalingSpec{
+func TestValidateWVAConfigurationV1Alpha1(t *testing.T) {
+	makeWVAWorkload := func() v1alpha1.WorkloadSpec {
+		return v1alpha1.WorkloadSpec{Scaling: &v1alpha1.ScalingSpec{
 			MinReplicas: ptr.To(int32(1)),
 			MaxReplicas: 2,
-			WVA: &WVASpec{
+			WVA: &v1alpha1.WVASpec{
 				VariantCost: "10.0",
-				ActuatorSpec: ActuatorSpec{KEDA: &KEDAScalingSpec{
+				ActuatorSpec: v1alpha1.ActuatorSpec{KEDA: &v1alpha1.KEDAScalingSpec{
 					PollingInterval:  ptr.To(int32(30)),
 					IdleReplicaCount: ptr.To(int32(0)),
 				}},
@@ -158,15 +159,15 @@ func TestValidateWVAConfiguration(t *testing.T) {
 
 	type testCase struct {
 		name    string
-		old     *LLMInferenceService
-		current *LLMInferenceService
+		old     *v1alpha1.LLMInferenceService
+		current *v1alpha1.LLMInferenceService
 		wantErr bool
 	}
 	tests := make([]testCase, 0, 8)
 	tests = append(tests, []testCase{
 		{
 			name: "create with WVA is rejected",
-			current: func() *LLMInferenceService {
+			current: func() *v1alpha1.LLMInferenceService {
 				svc := newBaseLLMInferenceService()
 				svc.Spec.WorkloadSpec = makeWVAWorkload()
 				return svc
@@ -176,7 +177,7 @@ func TestValidateWVAConfiguration(t *testing.T) {
 		{
 			name: "update adding WVA is rejected",
 			old:  newBaseLLMInferenceService(),
-			current: func() *LLMInferenceService {
+			current: func() *v1alpha1.LLMInferenceService {
 				svc := newBaseLLMInferenceService()
 				svc.Spec.WorkloadSpec = makeWVAWorkload()
 				return svc
@@ -185,12 +186,12 @@ func TestValidateWVAConfiguration(t *testing.T) {
 		},
 		{
 			name: "update retaining existing WVA is allowed",
-			old: func() *LLMInferenceService {
+			old: func() *v1alpha1.LLMInferenceService {
 				svc := newBaseLLMInferenceService()
 				svc.Spec.WorkloadSpec = makeWVAWorkload()
 				return svc
 			}(),
-			current: func() *LLMInferenceService {
+			current: func() *v1alpha1.LLMInferenceService {
 				svc := newBaseLLMInferenceService()
 				svc.Spec.WorkloadSpec = makeWVAWorkload()
 				svc.Labels = map[string]string{"updated": "true"}
@@ -200,7 +201,7 @@ func TestValidateWVAConfiguration(t *testing.T) {
 		},
 		{
 			name: "update removing existing WVA is allowed",
-			old: func() *LLMInferenceService {
+			old: func() *v1alpha1.LLMInferenceService {
 				svc := newBaseLLMInferenceService()
 				svc.Spec.WorkloadSpec = makeWVAWorkload()
 				return svc
@@ -211,14 +212,14 @@ func TestValidateWVAConfiguration(t *testing.T) {
 
 	for _, mutation := range []struct {
 		name   string
-		modify func(*WVASpec)
+		modify func(*v1alpha1.WVASpec)
 	}{
-		{"variant cost", func(wva *WVASpec) { wva.VariantCost = "20.0" }},
-		{"polling interval", func(wva *WVASpec) { wva.KEDA.PollingInterval = ptr.To(int32(60)) }},
-		{"idle replica count", func(wva *WVASpec) { wva.KEDA.IdleReplicaCount = ptr.To(int32(1)) }},
-		{"actuator", func(wva *WVASpec) {
+		{"variant cost", func(wva *v1alpha1.WVASpec) { wva.VariantCost = "20.0" }},
+		{"polling interval", func(wva *v1alpha1.WVASpec) { wva.KEDA.PollingInterval = ptr.To(int32(60)) }},
+		{"idle replica count", func(wva *v1alpha1.WVASpec) { wva.KEDA.IdleReplicaCount = ptr.To(int32(1)) }},
+		{"actuator", func(wva *v1alpha1.WVASpec) {
 			wva.KEDA = nil
-			wva.HPA = &HPAScalingSpec{}
+			wva.HPA = &v1alpha1.HPAScalingSpec{}
 		}},
 	} {
 		old := newBaseLLMInferenceService()
@@ -242,13 +243,13 @@ func TestValidateWVAConfiguration(t *testing.T) {
 					if workload == "prefill" {
 						path = "spec.prefill.scaling.wva"
 						if old != nil {
-							old.Spec.Prefill = &WorkloadSpec{Scaling: old.Spec.Scaling}
+							old.Spec.Prefill = &v1alpha1.WorkloadSpec{Scaling: old.Spec.Scaling}
 							old.Spec.Scaling = nil
 						}
-						current.Spec.Prefill = &WorkloadSpec{Scaling: current.Spec.Scaling}
+						current.Spec.Prefill = &v1alpha1.WorkloadSpec{Scaling: current.Spec.Scaling}
 						current.Spec.Scaling = nil
 					}
-					err := (&LLMInferenceServiceValidator{}).validateWVAConfig(old, current)
+					err := (&LLMInferenceServiceValidatorV1Alpha1{}).validateWVAConfig(old, current)
 					if tt.wantErr {
 						require.Len(t, err, 1)
 						assert.Equal(t, path, err[0].Field)
@@ -264,23 +265,23 @@ func TestValidateWVAConfiguration(t *testing.T) {
 }
 
 func TestValidateTrafficFields_V1Alpha1(t *testing.T) {
-	validator := &LLMInferenceServiceValidator{}
+	validator := &LLMInferenceServiceValidatorV1Alpha1{}
 
 	tests := []struct {
 		name      string
-		llmSvc    *LLMInferenceService
+		llmSvc    *v1alpha1.LLMInferenceService
 		wantErr   bool
 		errFields []string
 	}{
 		{
 			name: "valid: group + weight + http",
-			llmSvc: &LLMInferenceService{
-				Spec: LLMInferenceServiceSpec{
-					Router: &RouterSpec{
-						Route: &GatewayRoutesSpec{
+			llmSvc: &v1alpha1.LLMInferenceService{
+				Spec: v1alpha1.LLMInferenceServiceSpec{
+					Router: &v1alpha1.RouterSpec{
+						Route: &v1alpha1.GatewayRoutesSpec{
 							Group:  ptr.To("llama-70b"),
 							Weight: ptr.To(int32(9)),
-							HTTP:   &HTTPRouteSpec{Spec: &gwapiv1.HTTPRouteSpec{}},
+							HTTP:   &v1alpha1.HTTPRouteSpec{Spec: &gwapiv1.HTTPRouteSpec{}},
 						},
 					},
 				},
@@ -289,12 +290,12 @@ func TestValidateTrafficFields_V1Alpha1(t *testing.T) {
 		},
 		{
 			name: "invalid: weight without group",
-			llmSvc: &LLMInferenceService{
-				Spec: LLMInferenceServiceSpec{
-					Router: &RouterSpec{
-						Route: &GatewayRoutesSpec{
+			llmSvc: &v1alpha1.LLMInferenceService{
+				Spec: v1alpha1.LLMInferenceServiceSpec{
+					Router: &v1alpha1.RouterSpec{
+						Route: &v1alpha1.GatewayRoutesSpec{
 							Weight: ptr.To(int32(9)),
-							HTTP:   &HTTPRouteSpec{Spec: &gwapiv1.HTTPRouteSpec{}},
+							HTTP:   &v1alpha1.HTTPRouteSpec{Spec: &gwapiv1.HTTPRouteSpec{}},
 						},
 					},
 				},
@@ -304,12 +305,12 @@ func TestValidateTrafficFields_V1Alpha1(t *testing.T) {
 		},
 		{
 			name: "invalid: group without weight",
-			llmSvc: &LLMInferenceService{
-				Spec: LLMInferenceServiceSpec{
-					Router: &RouterSpec{
-						Route: &GatewayRoutesSpec{
+			llmSvc: &v1alpha1.LLMInferenceService{
+				Spec: v1alpha1.LLMInferenceServiceSpec{
+					Router: &v1alpha1.RouterSpec{
+						Route: &v1alpha1.GatewayRoutesSpec{
 							Group: ptr.To("llama-70b"),
-							HTTP:  &HTTPRouteSpec{Spec: &gwapiv1.HTTPRouteSpec{}},
+							HTTP:  &v1alpha1.HTTPRouteSpec{Spec: &gwapiv1.HTTPRouteSpec{}},
 						},
 					},
 				},
@@ -319,15 +320,15 @@ func TestValidateTrafficFields_V1Alpha1(t *testing.T) {
 		},
 		{
 			name: "invalid: group + weight with ingress",
-			llmSvc: &LLMInferenceService{
-				Spec: LLMInferenceServiceSpec{
-					Router: &RouterSpec{
-						Route: &GatewayRoutesSpec{
+			llmSvc: &v1alpha1.LLMInferenceService{
+				Spec: v1alpha1.LLMInferenceServiceSpec{
+					Router: &v1alpha1.RouterSpec{
+						Route: &v1alpha1.GatewayRoutesSpec{
 							Group:  ptr.To("llama-70b"),
 							Weight: ptr.To(int32(9)),
-							HTTP:   &HTTPRouteSpec{Spec: &gwapiv1.HTTPRouteSpec{}},
+							HTTP:   &v1alpha1.HTTPRouteSpec{Spec: &gwapiv1.HTTPRouteSpec{}},
 						},
-						Ingress: &IngressSpec{},
+						Ingress: &v1alpha1.IngressSpec{},
 					},
 				},
 			},
@@ -359,13 +360,13 @@ func TestValidateTrafficFields_V1Alpha1(t *testing.T) {
 }
 
 func TestValidateLoRAAdapters_V1Alpha1(t *testing.T) {
-	validator := &LLMInferenceServiceValidator{}
+	validator := &LLMInferenceServiceValidatorV1Alpha1{}
 
-	makeAdapter := func(name, uri string) LLMModelSpec {
-		return LLMModelSpec{URI: apis.URL{Scheme: "hf", Host: uri}, Name: ptr.To(name)}
+	makeAdapter := func(name, uri string) v1alpha1.LLMModelSpec {
+		return v1alpha1.LLMModelSpec{URI: apis.URL{Scheme: "hf", Host: uri}, Name: ptr.To(name)}
 	}
 
-	makeSvc := func(modelName string, loraSpec *LoRASpec) *LLMInferenceService {
+	makeSvc := func(modelName string, loraSpec *v1alpha1.LoRASpec) *v1alpha1.LLMInferenceService {
 		svc := newBaseLLMInferenceService()
 		svc.Spec.Model.Name = ptr.To(modelName)
 		svc.Spec.Model.LoRA = loraSpec
@@ -374,7 +375,7 @@ func TestValidateLoRAAdapters_V1Alpha1(t *testing.T) {
 
 	tests := []struct {
 		name           string
-		svc            *LLMInferenceService
+		svc            *v1alpha1.LLMInferenceService
 		wantErrCount   int
 		wantErrStrings []string
 	}{
@@ -385,31 +386,31 @@ func TestValidateLoRAAdapters_V1Alpha1(t *testing.T) {
 		},
 		{
 			name: "valid single adapter",
-			svc: makeSvc("base", &LoRASpec{
-				Adapters: []LLMModelSpec{makeAdapter("adapter-1", "adapter-1")},
+			svc: makeSvc("base", &v1alpha1.LoRASpec{
+				Adapters: []v1alpha1.LLMModelSpec{makeAdapter("adapter-1", "adapter-1")},
 			}),
 			wantErrCount: 0,
 		},
 		{
 			name: "adapter name missing",
-			svc: makeSvc("base", &LoRASpec{
-				Adapters: []LLMModelSpec{{URI: apis.URL{Scheme: "hf", Host: "adapter-1"}}},
+			svc: makeSvc("base", &v1alpha1.LoRASpec{
+				Adapters: []v1alpha1.LLMModelSpec{{URI: apis.URL{Scheme: "hf", Host: "adapter-1"}}},
 			}),
 			wantErrCount:   1,
 			wantErrStrings: []string{"spec.model.lora.adapters[0].name"},
 		},
 		{
 			name: "path traversal rejected",
-			svc: makeSvc("base", &LoRASpec{
-				Adapters: []LLMModelSpec{makeAdapter("..", "adapter-dotdot")},
+			svc: makeSvc("base", &v1alpha1.LoRASpec{
+				Adapters: []v1alpha1.LLMModelSpec{makeAdapter("..", "adapter-dotdot")},
 			}),
 			wantErrCount:   1,
 			wantErrStrings: []string{"path traversal"},
 		},
 		{
 			name: "duplicate adapter names",
-			svc: makeSvc("base", &LoRASpec{
-				Adapters: []LLMModelSpec{
+			svc: makeSvc("base", &v1alpha1.LoRASpec{
+				Adapters: []v1alpha1.LLMModelSpec{
 					makeAdapter("dup", "adapter-1"),
 					makeAdapter("dup", "adapter-2"),
 				},
@@ -419,28 +420,28 @@ func TestValidateLoRAAdapters_V1Alpha1(t *testing.T) {
 		},
 		{
 			name: "adapter name same as base model",
-			svc: makeSvc("base-model", &LoRASpec{
-				Adapters: []LLMModelSpec{makeAdapter("base-model", "adapter-1")},
+			svc: makeSvc("base-model", &v1alpha1.LoRASpec{
+				Adapters: []v1alpha1.LLMModelSpec{makeAdapter("base-model", "adapter-1")},
 			}),
 			wantErrCount:   1,
 			wantErrStrings: []string{"adapter name must differ from base model name"},
 		},
 		{
 			name: "maxRank zero invalid",
-			svc: makeSvc("base", &LoRASpec{
+			svc: makeSvc("base", &v1alpha1.LoRASpec{
 				MaxRank:  ptr.To(int32(0)),
-				Adapters: []LLMModelSpec{makeAdapter("a", "a")},
+				Adapters: []v1alpha1.LLMModelSpec{makeAdapter("a", "a")},
 			}),
 			wantErrCount:   1,
 			wantErrStrings: []string{"maxRank"},
 		},
 		{
 			name: "all lora params valid",
-			svc: makeSvc("base", &LoRASpec{
+			svc: makeSvc("base", &v1alpha1.LoRASpec{
 				MaxRank:        ptr.To(int32(128)),
 				MaxAdapters:    ptr.To(int32(4)),
 				MaxCpuAdapters: ptr.To(int32(8)),
-				Adapters: []LLMModelSpec{
+				Adapters: []v1alpha1.LLMModelSpec{
 					makeAdapter("adapter-1", "adapter-1"),
 					makeAdapter("adapter-2", "adapter-2"),
 				},
@@ -468,7 +469,7 @@ func TestValidateLoRAAdapters_V1Alpha1(t *testing.T) {
 }
 
 func TestValidateManagedDRAAnnotations_V1Alpha1(t *testing.T) {
-	validator := &LLMInferenceServiceValidator{}
+	validator := &LLMInferenceServiceValidatorV1Alpha1{}
 
 	tests := []struct {
 		name         string
@@ -536,7 +537,7 @@ func TestValidateManagedDRAAnnotations_V1Alpha1(t *testing.T) {
 // annotation check must be wired here explicitly. The python SDK creates v1alpha1
 // objects, so both versions have to reject the same inputs.
 func TestValidateCreateDisaggregatedSetAnnotation(t *testing.T) {
-	validator := &LLMInferenceServiceValidator{}
+	validator := &LLMInferenceServiceValidatorV1Alpha1{}
 	for _, tt := range []struct {
 		name    string
 		value   string
@@ -555,7 +556,7 @@ func TestValidateCreateDisaggregatedSetAnnotation(t *testing.T) {
 			svc.Spec.Annotations = map[string]string{constants.LLMDisaggregatedSetAnnotationKey: tt.value}
 			if tt.scaling {
 				svc.Spec.Scaling = validDisaggScalingSpec()
-				svc.Spec.Prefill = &WorkloadSpec{Scaling: validDisaggScalingSpec()}
+				svc.Spec.Prefill = &v1alpha1.WorkloadSpec{Scaling: validDisaggScalingSpec()}
 			}
 
 			_, err := validator.ValidateCreate(t.Context(), svc)
@@ -572,11 +573,11 @@ func TestValidateCreateDisaggregatedSetAnnotation(t *testing.T) {
 // validDisaggScalingSpec returns a ScalingSpec that satisfies the unrelated scaling
 // validation rules, so these cases exercise the DisaggregatedSet check rather than
 // tripping over an incomplete scaling block.
-func validDisaggScalingSpec() *ScalingSpec {
-	return &ScalingSpec{
+func validDisaggScalingSpec() *v1alpha1.ScalingSpec {
+	return &v1alpha1.ScalingSpec{
 		MinReplicas: ptr.To(int32(1)),
 		MaxReplicas: 5,
-		KEDA: &DirectKEDAScalingSpec{
+		KEDA: &v1alpha1.DirectKEDAScalingSpec{
 			Triggers: []kedav1alpha1.ScaleTriggers{{
 				Type:     "cpu",
 				Metadata: map[string]string{"value": "80"},
@@ -586,7 +587,7 @@ func validDisaggScalingSpec() *ScalingSpec {
 }
 
 func TestValidateCreateModelExpress_V1Alpha1(t *testing.T) {
-	validator := &LLMInferenceServiceValidator{}
+	validator := &LLMInferenceServiceValidatorV1Alpha1{}
 	for _, tt := range []struct {
 		name        string
 		annotations map[string]string
@@ -617,17 +618,17 @@ func TestValidateCreateModelExpress_V1Alpha1(t *testing.T) {
 }
 
 func TestValidateCreateConfidential_V1Alpha1(t *testing.T) {
-	validator := &LLMInferenceServiceValidator{}
+	validator := &LLMInferenceServiceValidatorV1Alpha1{}
 	for _, tt := range []struct {
 		name         string
-		confidential *ConfidentialSpec
+		confidential *v1alpha1.ConfidentialSpec
 		uri          apis.URL
 		wantErr      string
 		wantWarning  string
 	}{
-		{name: "valid resourceId is admitted", confidential: &ConfidentialSpec{Enabled: true, ResourceId: ptr.To("kbs:///default/key/model-key")}, uri: apis.URL{Scheme: "hf", Host: "meta-llama/Llama-2-7b"}},
-		{name: "malformed resourceId is rejected", confidential: &ConfidentialSpec{Enabled: true, ResourceId: ptr.To("invalid-id")}, uri: apis.URL{Scheme: "hf", Host: "meta-llama/Llama-2-7b"}, wantErr: "spec.model.confidential.resourceId"},
-		{name: "OCI URI warns", confidential: &ConfidentialSpec{Enabled: true}, uri: apis.URL{Scheme: "oci", Host: "registry/model:latest"}, wantWarning: "OCI URIs"},
+		{name: "valid resourceId is admitted", confidential: &v1alpha1.ConfidentialSpec{Enabled: true, ResourceId: ptr.To("kbs:///default/key/model-key")}, uri: apis.URL{Scheme: "hf", Host: "meta-llama/Llama-2-7b"}},
+		{name: "malformed resourceId is rejected", confidential: &v1alpha1.ConfidentialSpec{Enabled: true, ResourceId: ptr.To("invalid-id")}, uri: apis.URL{Scheme: "hf", Host: "meta-llama/Llama-2-7b"}, wantErr: "spec.model.confidential.resourceId"},
+		{name: "OCI URI warns", confidential: &v1alpha1.ConfidentialSpec{Enabled: true}, uri: apis.URL{Scheme: "oci", Host: "registry/model:latest"}, wantWarning: "OCI URIs"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			svc := newBaseLLMInferenceService()
@@ -653,8 +654,8 @@ func TestValidateCreateConfidential_V1Alpha1(t *testing.T) {
 
 // The v1alpha1 validator keeps its own checklist, so the shared cache policy
 // check must be wired here explicitly - the python SDK creates v1alpha1 objects.
-func TestValidateCreateRejectsUnsupportedLocalModelCachePolicyAnnotation(t *testing.T) {
-	validator := &LLMInferenceServiceValidator{}
+func TestValidateCreateRejectsUnsupportedLocalModelCachePolicyAnnotationV1Alpha1(t *testing.T) {
+	validator := &LLMInferenceServiceValidatorV1Alpha1{}
 	for _, tt := range []struct {
 		name    string
 		value   string

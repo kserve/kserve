@@ -223,3 +223,65 @@ func (p *PredictorExtensionSpec) GetStorageUri() *string {
 func (p *PredictorExtensionSpec) GetStorageSpec() *ModelStorageSpec {
 	return p.Storage
 }
+
+// GetModelStorageSpecFromPredictor extracts the ModelStorageSpec from any
+// predictor implementation that embeds PredictorExtensionSpec.
+func GetModelStorageSpecFromPredictor(predictor *PredictorSpec) *ModelStorageSpec {
+	switch {
+	case predictor.SKLearn != nil:
+		return predictor.SKLearn.Storage
+	case predictor.XGBoost != nil:
+		return predictor.XGBoost.Storage
+	case predictor.Tensorflow != nil:
+		return predictor.Tensorflow.Storage
+	case predictor.PyTorch != nil:
+		return predictor.PyTorch.Storage
+	case predictor.Triton != nil:
+		return predictor.Triton.Storage
+	case predictor.ONNX != nil:
+		return predictor.ONNX.Storage
+	case predictor.HuggingFace != nil:
+		return predictor.HuggingFace.Storage
+	case predictor.PMML != nil:
+		return predictor.PMML.Storage
+	case predictor.LightGBM != nil:
+		return predictor.LightGBM.Storage
+	case predictor.Paddle != nil:
+		return predictor.Paddle.Storage
+	case predictor.Model != nil:
+		return predictor.Model.Storage
+	default:
+		return nil
+	}
+}
+
+// GetConfidentialSpecFromPredictor extracts the ConfidentialSpec from any predictor implementation
+// that embeds PredictorExtensionSpec.
+func GetConfidentialSpecFromPredictor(predictor *PredictorSpec) *ConfidentialSpec {
+	switch {
+	case predictor.SKLearn != nil:
+		return predictor.SKLearn.Confidential
+	case predictor.XGBoost != nil:
+		return predictor.XGBoost.Confidential
+	case predictor.Tensorflow != nil:
+		return predictor.Tensorflow.Confidential
+	case predictor.PyTorch != nil:
+		return predictor.PyTorch.Confidential
+	case predictor.Triton != nil:
+		return predictor.Triton.Confidential
+	case predictor.ONNX != nil:
+		return predictor.ONNX.Confidential
+	case predictor.HuggingFace != nil:
+		return predictor.HuggingFace.Confidential
+	case predictor.PMML != nil:
+		return predictor.PMML.Confidential
+	case predictor.LightGBM != nil:
+		return predictor.LightGBM.Confidential
+	case predictor.Paddle != nil:
+		return predictor.Paddle.Confidential
+	case predictor.Model != nil:
+		return predictor.Model.Confidential
+	default:
+		return nil
+	}
+}

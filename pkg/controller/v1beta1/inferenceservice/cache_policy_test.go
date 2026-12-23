@@ -54,6 +54,7 @@ import (
 	llmisvccontroller "github.com/kserve/kserve/pkg/controller/v1alpha2/llmisvc"
 	"github.com/kserve/kserve/pkg/kernelcache/registryauth"
 	kservescheme "github.com/kserve/kserve/pkg/scheme"
+	isvcwebhook "github.com/kserve/kserve/pkg/webhook/admission/inferenceservice"
 	servingruntime "github.com/kserve/kserve/pkg/webhook/admission/servingruntime"
 )
 
@@ -87,7 +88,7 @@ var _ = Describe("controller cache policies", func() {
 				Model: &v1beta1.ModelSpec{ModelFormat: v1beta1.ModelFormat{Name: "sklearn"}},
 			}},
 		}
-		Expect((&v1beta1.InferenceServiceDefaulter{}).Default(ctx, isvc)).To(Succeed())
+		Expect((&isvcwebhook.InferenceServiceDefaulter{}).Default(ctx, isvc)).To(Succeed())
 	})
 
 	It("keeps unlabeled Job conflicts visible through direct local-model reads", func(ctx SpecContext) {

@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package v1beta1
+package inferenceservice
 
 import (
 	"context"
@@ -35,6 +35,7 @@ import (
 	"knative.dev/serving/pkg/apis/autoscaling"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
+	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
 	"github.com/kserve/kserve/pkg/constants"
 	"github.com/kserve/kserve/pkg/utils"
 	"github.com/kserve/kserve/pkg/validation"
@@ -54,27 +55,21 @@ var (
 	IsvcRegexp = regexp.MustCompile("^" + IsvcNameFmt + "$")
 )
 
-// +kubebuilder:object:generate=false
-// +k8s:openapi-gen=false
-
 // InferenceServiceValidator is responsible for validating the InferenceService resource
 // when it is created, updated, or deleted.
-//
-// NOTE: The +kubebuilder:object:generate=false marker prevents controller-gen from generating DeepCopy methods,
-// as this struct is used only for temporary operations and does not need to be deeply copied.
 type InferenceServiceValidator struct{}
 
 // +kubebuilder:webhook:verbs=create;update,path=/validate-inferenceservices,mutating=false,failurePolicy=fail,groups=serving.kserve.io,resources=inferenceservices,versions=v1beta1,name=inferenceservice.kserve-webhook-server.validator
-var _ admission.Validator[*InferenceService] = &InferenceServiceValidator{}
+var _ admission.Validator[*v1beta1.InferenceService] = &InferenceServiceValidator{}
 
 // ValidateCreate implements webhook.Validator so a webhook will be registered for the type
-func (v *InferenceServiceValidator) ValidateCreate(ctx context.Context, isvc *InferenceService) (admission.Warnings, error) {
+func (v *InferenceServiceValidator) ValidateCreate(ctx context.Context, isvc *v1beta1.InferenceService) (admission.Warnings, error) {
 	validatorLogger.Info("validate create", "name", isvc.Name)
 	return validateInferenceService(isvc)
 }
 
 // ValidateUpdate implements webhook.Validator so a webhook will be registered for the type
-func (v *InferenceServiceValidator) ValidateUpdate(ctx context.Context, oldIsvc, isvc *InferenceService) (admission.Warnings, error) {
+func (v *InferenceServiceValidator) ValidateUpdate(ctx context.Context, oldIsvc, isvc *v1beta1.InferenceService) (admission.Warnings, error) {
 	if isvc.GetDeletionTimestamp() != nil {
 		return nil, nil
 	}
@@ -89,12 +84,12 @@ func (v *InferenceServiceValidator) ValidateUpdate(ctx context.Context, oldIsvc,
 }
 
 // ValidateDelete implements webhook.Validator so a webhook will be registered for the type
-func (v *InferenceServiceValidator) ValidateDelete(ctx context.Context, isvc *InferenceService) (admission.Warnings, error) {
+func (v *InferenceServiceValidator) ValidateDelete(ctx context.Context, isvc *v1beta1.InferenceService) (admission.Warnings, error) {
 	validatorLogger.Info("validate delete", "name", isvc.Name)
 	return nil, nil
 }
 
-func validateInferenceService(isvc *InferenceService) (admission.Warnings, error) {
+func validateInferenceService(isvc *v1beta1.InferenceService) (admission.Warnings, error) {
 	annotations := isvc.Annotations
 
 	if err := validateInferenceServiceName(isvc); err != nil {
@@ -144,13 +139,13 @@ func validateInferenceService(isvc *InferenceService) (admission.Warnings, error
 		return allWarnings, err
 	}
 
-	for _, component := range []Component{
+	for _, component := range []v1beta1.Component{
 		&isvc.Spec.Predictor,
 		isvc.Spec.Transformer,
 		isvc.Spec.Explainer,
 	} {
 		if !reflect.ValueOf(component).IsNil() {
-			if err := validateExactlyOneImplementation(component); err != nil {
+			if err := v1beta1.ValidateExactlyOneImplementation(component); err != nil {
 				return allWarnings, err
 			}
 			if err := utils.FirstNonNilError([]error{
@@ -170,7 +165,7 @@ func validateInferenceService(isvc *InferenceService) (admission.Warnings, error
 	return allWarnings, nil
 }
 
-func validateTracing(tracing *TracingSpec) error {
+func validateTracing(tracing *v1beta1.TracingSpec) error {
 	if tracing == nil {
 		return nil
 	}
@@ -204,7 +199,7 @@ func validateTracing(tracing *TracingSpec) error {
 	return nil
 }
 
-func validateCanarySpecs(isvc *InferenceService) error {
+func validateCanarySpecs(isvc *v1beta1.InferenceService) error {
 	if len(isvc.Spec.Canary) == 0 {
 		return nil
 	}
@@ -242,7 +237,7 @@ func validateCanarySpecs(isvc *InferenceService) error {
 		}
 		totalTraffic += canary.TrafficPercent
 
-		if err := validateExactlyOneImplementation(&canary.Predictor); err != nil {
+		if err := v1beta1.ValidateExactlyOneImplementation(&canary.Predictor); err != nil {
 			return fmt.Errorf("canary %q predictor: %w", canary.Predictor.Name, err)
 		}
 		if err := utils.FirstNonNilError([]error{
@@ -289,7 +284,7 @@ func validateCanarySpecs(isvc *InferenceService) error {
 	return nil
 }
 
-func validatePredictor(isvc *InferenceService) error {
+func validatePredictor(isvc *v1beta1.InferenceService) error {
 	predictor := isvc.Spec.Predictor
 
 	// log predictor
@@ -323,7 +318,7 @@ func validatePredictor(isvc *InferenceService) error {
 	return nil
 }
 
-func validateBlockedEnvVars(isvc *InferenceService) error {
+func validateBlockedEnvVars(isvc *v1beta1.InferenceService) error {
 	if err := validation.ValidateBlockedEnvVars(isvc.Spec.Predictor.Containers, validation.DefaultBlockedEnvVars); err != nil {
 		return fmt.Errorf("the InferenceService %q is invalid: %w", isvc.Name, err)
 	}
@@ -377,7 +372,7 @@ func validateBlockedEnvVars(isvc *InferenceService) error {
 	return nil
 }
 
-func predictorFrameworkContainer(p *PredictorSpec) *corev1.Container {
+func predictorFrameworkContainer(p *v1beta1.PredictorSpec) *corev1.Container {
 	switch {
 	case p.Model != nil:
 		return &p.Model.Container
@@ -407,17 +402,17 @@ func predictorFrameworkContainer(p *PredictorSpec) *corev1.Container {
 }
 
 // validateMultiNodeVariables validates when there is workerSpec set in isvc
-func validateMultiNodeVariables(isvc *InferenceService) error {
+func validateMultiNodeVariables(isvc *v1beta1.InferenceService) error {
 	if isvc.Spec.Predictor.WorkerSpec != nil {
 		if len(isvc.Spec.Predictor.WorkerSpec.Containers) > 1 {
-			return fmt.Errorf(DisallowedMultipleContainersInWorkerSpecError, isvc.Name)
+			return fmt.Errorf(v1beta1.DisallowedMultipleContainersInWorkerSpecError, isvc.Name)
 		}
 		if isvc.Spec.Predictor.Model != nil {
 			if _, exists := utils.GetEnvVarValue(isvc.Spec.Predictor.Model.Env, constants.PipelineParallelSizeEnvName); exists {
-				return fmt.Errorf(DisallowedWorkerSpecPipelineParallelSizeEnvError, isvc.Name)
+				return fmt.Errorf(v1beta1.DisallowedWorkerSpecPipelineParallelSizeEnvError, isvc.Name)
 			}
 			if _, exists := utils.GetEnvVarValue(isvc.Spec.Predictor.Model.Env, constants.TensorParallelSizeEnvName); exists {
-				return fmt.Errorf(DisallowedWorkerSpecTensorParallelSizeEnvError, isvc.Name)
+				return fmt.Errorf(v1beta1.DisallowedWorkerSpecTensorParallelSizeEnvError, isvc.Name)
 			}
 
 			hadUnknownGpuType, err := utils.HasUnknownGpuResourceType(isvc.Spec.Predictor.Model.Resources, isvc.Annotations)
@@ -425,30 +420,30 @@ func validateMultiNodeVariables(isvc *InferenceService) error {
 				return err
 			}
 			if hadUnknownGpuType {
-				return fmt.Errorf(InvalidUnknownGPUTypeError, isvc.Name)
+				return fmt.Errorf(v1beta1.InvalidUnknownGPUTypeError, isvc.Name)
 			}
 
 			if isvc.Spec.Predictor.Model.StorageURI == nil {
-				return fmt.Errorf(MissingStorageURI, isvc.Name)
+				return fmt.Errorf(v1beta1.MissingStorageURI, isvc.Name)
 			} else {
 				storageProtocol := strings.Split(*isvc.Spec.Predictor.Model.StorageURI, "://")[0]
 				if storageProtocol != "pvc" && storageProtocol != "oci" {
-					return fmt.Errorf(InvalidNotSupportedStorageURIProtocolError, isvc.Name, storageProtocol)
+					return fmt.Errorf(v1beta1.InvalidNotSupportedStorageURIProtocolError, isvc.Name, storageProtocol)
 				}
 			}
 			if isvc.GetAnnotations()[constants.AutoscalerClass] != string(constants.AutoscalerClassNone) {
-				return fmt.Errorf(InvalidAutoScalerError, isvc.Name, isvc.GetAnnotations()[constants.AutoscalerClass])
+				return fmt.Errorf(v1beta1.InvalidAutoScalerError, isvc.Name, isvc.GetAnnotations()[constants.AutoscalerClass])
 			}
 		}
 
 		// WorkerSpec.PipelineParallelSize should not be less than 1
 		if pps := isvc.Spec.Predictor.WorkerSpec.PipelineParallelSize; pps != nil && *pps < constants.DefaultPipelineParallelSize {
-			return fmt.Errorf(InvalidWorkerSpecPipelineParallelSizeValueError, isvc.Name, strconv.Itoa(*pps))
+			return fmt.Errorf(v1beta1.InvalidWorkerSpecPipelineParallelSizeValueError, isvc.Name, strconv.Itoa(*pps))
 		}
 
 		// WorkerSpec.TensorParallelSize should not be less than 1.
 		if tps := isvc.Spec.Predictor.WorkerSpec.TensorParallelSize; tps != nil && *tps < constants.DefaultTensorParallelSize {
-			return fmt.Errorf(InvalidWorkerSpecTensorParallelSizeValueError, isvc.Name, strconv.Itoa(*tps))
+			return fmt.Errorf(v1beta1.InvalidWorkerSpecTensorParallelSizeValueError, isvc.Name, strconv.Itoa(*tps))
 		}
 
 		if isvc.Spec.Predictor.WorkerSpec.Containers != nil {
@@ -458,7 +453,7 @@ func validateMultiNodeVariables(isvc *InferenceService) error {
 					return err
 				}
 				if hadUnknownGpuType {
-					return fmt.Errorf(InvalidUnknownGPUTypeError, isvc.Name)
+					return fmt.Errorf(v1beta1.InvalidUnknownGPUTypeError, isvc.Name)
 				}
 			}
 		}
@@ -467,7 +462,7 @@ func validateMultiNodeVariables(isvc *InferenceService) error {
 }
 
 // Validate scaling options component extensions
-func validateAutoScalingCompExtension(annotations map[string]string, compExtSpec *ComponentExtensionSpec) error {
+func validateAutoScalingCompExtension(annotations map[string]string, compExtSpec *v1beta1.ComponentExtensionSpec) error {
 	deploymentMode := annotations["serving.kserve.io/deploymentMode"]
 	annotationClass := annotations[autoscaling.ClassAnnotationKey]
 	autoscalerClass := annotations[constants.AutoscalerClass]
@@ -490,15 +485,15 @@ func validateAutoScalingCompExtension(annotations map[string]string, compExtSpec
 }
 
 // Validation of isvc name
-func validateInferenceServiceName(isvc *InferenceService) error {
+func validateInferenceServiceName(isvc *v1beta1.InferenceService) error {
 	if !IsvcRegexp.MatchString(isvc.Name) {
-		return fmt.Errorf(InvalidISVCNameFormatError, isvc.Name, IsvcNameFmt)
+		return fmt.Errorf(v1beta1.InvalidISVCNameFormatError, isvc.Name, IsvcNameFmt)
 	}
 	return nil
 }
 
 // Validation of isvc autoscaler class
-func validateInferenceServiceAutoscaler(isvc *InferenceService) error {
+func validateInferenceServiceAutoscaler(isvc *v1beta1.InferenceService) error {
 	annotations := isvc.Annotations
 	value, ok := annotations[constants.AutoscalerClass]
 	class := constants.AutoscalerClassType(value)
@@ -511,7 +506,7 @@ func validateInferenceServiceAutoscaler(isvc *InferenceService) error {
 		// deploy with no autoscaling.
 		if class == constants.AutoscalerClassKeda {
 			hasAutoScaling := false
-			for _, component := range []Component{
+			for _, component := range []v1beta1.Component{
 				&isvc.Spec.Predictor,
 				isvc.Spec.Transformer,
 				isvc.Spec.Explainer,
@@ -535,7 +530,7 @@ func validateInferenceServiceAutoscaler(isvc *InferenceService) error {
 }
 
 // Validation for allowed HPA metrics
-func validateHPAMetrics(metric ScaleMetric) error {
+func validateHPAMetrics(metric v1beta1.ScaleMetric) error {
 	if slices.Contains(constants.AutoscalerAllowedHPAMetricsList, constants.AutoscalerHPAMetricsType(metric)) {
 		return nil
 	}
@@ -549,18 +544,18 @@ func validateTargetUtilization(targetValue int32) error {
 	return nil
 }
 
-func validateScaleTarget(target MetricTarget) error {
+func validateScaleTarget(target v1beta1.MetricTarget) error {
 	switch target.Type {
-	case UtilizationMetricType:
+	case v1beta1.UtilizationMetricType:
 		if target.AverageUtilization == nil {
 			return errors.New("the AverageUtilization type should be set")
 		}
 		return validateTargetUtilization(*target.AverageUtilization)
-	case AverageValueMetricType:
+	case v1beta1.AverageValueMetricType:
 		if target.AverageValue == nil {
 			return errors.New("the AverageValue type should be set")
 		}
-	case ValueMetricType:
+	case v1beta1.ValueMetricType:
 		if target.Value == nil {
 			return errors.New("the Value type should be set")
 		}
@@ -568,8 +563,8 @@ func validateScaleTarget(target MetricTarget) error {
 	return nil
 }
 
-func validateKedaScaleTarget(target MetricTarget) error {
-	if target.Type == UtilizationMetricType {
+func validateKedaScaleTarget(target v1beta1.MetricTarget) error {
+	if target.Type == v1beta1.UtilizationMetricType {
 		return errors.New("the target type Utilization is not supported for KEDA external or pod metrics")
 	}
 	if target.Type == "" && target.Value == nil {
@@ -578,8 +573,8 @@ func validateKedaScaleTarget(target MetricTarget) error {
 	return validateScaleTarget(target)
 }
 
-func validateScalingHPACompExtension(compExtSpec *ComponentExtensionSpec) error {
-	metric := MetricCPU
+func validateScalingHPACompExtension(compExtSpec *v1beta1.ComponentExtensionSpec) error {
+	metric := v1beta1.MetricCPU
 	if compExtSpec.ScaleMetric != nil {
 		metric = *compExtSpec.ScaleMetric
 	}
@@ -599,12 +594,12 @@ func validateScalingHPACompExtension(compExtSpec *ComponentExtensionSpec) error 
 		for _, metricSpec := range compExtSpec.AutoScaling.Metrics {
 			metricType := metricSpec.Type
 			switch metricType {
-			case ResourceMetricSourceType:
+			case v1beta1.ResourceMetricSourceType:
 				if metricSpec.Resource == nil {
 					return errors.New("metricSpec.Resource is not set for resource metric source type")
 				}
 				// CPU utilization can use a default, but an explicit AverageValue needs a quantity.
-				if metricSpec.Resource.Name == ResourceMetricCPU && metricSpec.Resource.Target.Type == AverageValueMetricType {
+				if metricSpec.Resource.Name == v1beta1.ResourceMetricCPU && metricSpec.Resource.Target.Type == v1beta1.AverageValueMetricType {
 					if err := validateScaleTarget(metricSpec.Resource.Target); err != nil {
 						return err
 					}
@@ -619,7 +614,7 @@ func validateScalingHPACompExtension(compExtSpec *ComponentExtensionSpec) error 
 	return nil
 }
 
-func validateScalingKedaCompExtension(compExtSpec *ComponentExtensionSpec) error {
+func validateScalingKedaCompExtension(compExtSpec *v1beta1.ComponentExtensionSpec) error {
 	if compExtSpec.ScaleMetric != nil {
 		return errors.New("ScaleMetric is not supported for KEDA")
 	}
@@ -628,20 +623,20 @@ func validateScalingKedaCompExtension(compExtSpec *ComponentExtensionSpec) error
 		for _, metric := range compExtSpec.AutoScaling.Metrics {
 			metricType := metric.Type
 			switch metricType {
-			case ResourceMetricSourceType:
+			case v1beta1.ResourceMetricSourceType:
 				if metric.Resource == nil {
 					return errors.New("metricSpec.Resource is not set for resource metric source type")
 				}
 				switch metric.Resource.Name {
-				case ResourceMetricCPU:
-					if metric.Resource.Target.Type != UtilizationMetricType {
+				case v1beta1.ResourceMetricCPU:
+					if metric.Resource.Target.Type != v1beta1.UtilizationMetricType {
 						return errors.New("the cpu target value type should be Utilization")
 					}
-				case ResourceMetricMemory:
-					if metric.Resource.Target.Type != AverageValueMetricType && metric.Resource.Target.Type != UtilizationMetricType {
+				case v1beta1.ResourceMetricMemory:
+					if metric.Resource.Target.Type != v1beta1.AverageValueMetricType && metric.Resource.Target.Type != v1beta1.UtilizationMetricType {
 						return errors.New("the memory target value type should be AverageValue or Utilization")
 					}
-					if metric.Resource.Target.Type == AverageValueMetricType {
+					if metric.Resource.Target.Type == v1beta1.AverageValueMetricType {
 						quantity := metric.Resource.Target.AverageValue.GetQuantity()
 						if quantity.Cmp(resource.MustParse("1Mi")) < 0 {
 							return errors.New("the memory target value should be greater than 1 MiB")
@@ -653,7 +648,7 @@ func validateScalingKedaCompExtension(compExtSpec *ComponentExtensionSpec) error
 				if err := validateScaleTarget(metric.Resource.Target); err != nil {
 					return err
 				}
-			case ExternalMetricSourceType:
+			case v1beta1.ExternalMetricSourceType:
 				if metric.External == nil {
 					return errors.New("metricSpec.External is not set for external metric source type")
 				}
@@ -663,7 +658,7 @@ func validateScalingKedaCompExtension(compExtSpec *ComponentExtensionSpec) error
 				if err := validateKedaScaleTarget(metric.External.Target); err != nil {
 					return err
 				}
-			case PodMetricSourceType:
+			case v1beta1.PodMetricSourceType:
 				if metric.PodMetric == nil {
 					return errors.New("metricSpec.PodMetric is not set for pod metric source type")
 				}
@@ -682,7 +677,7 @@ func validateScalingKedaCompExtension(compExtSpec *ComponentExtensionSpec) error
 	return nil
 }
 
-func validateKPAMetrics(metric ScaleMetric) error {
+func validateKPAMetrics(metric v1beta1.ScaleMetric) error {
 	for _, item := range constants.AutoscalerAllowedKPAMetricsList {
 		if item == constants.AutoScalerKPAMetricsType(metric) {
 			return nil
@@ -691,11 +686,11 @@ func validateKPAMetrics(metric ScaleMetric) error {
 	return fmt.Errorf("[%s] is not a supported metric", metric)
 }
 
-func validateScalingKPACompExtension(compExtSpec *ComponentExtensionSpec) error {
+func validateScalingKPACompExtension(compExtSpec *v1beta1.ComponentExtensionSpec) error {
 	if compExtSpec.DeploymentStrategy != nil {
 		return errors.New("customizing deploymentStrategy is only supported for raw deployment mode")
 	}
-	metric := MetricConcurrency
+	metric := v1beta1.MetricConcurrency
 	if compExtSpec.ScaleMetric != nil {
 		metric = *compExtSpec.ScaleMetric
 	}
@@ -708,7 +703,7 @@ func validateScalingKPACompExtension(compExtSpec *ComponentExtensionSpec) error 
 	if compExtSpec.ScaleTarget != nil {
 		target := *compExtSpec.ScaleTarget
 
-		if metric == MetricRPS && target < 1 {
+		if metric == v1beta1.MetricRPS && target < 1 {
 			return errors.New("the target for rps should be greater than 1")
 		}
 	}
@@ -717,7 +712,7 @@ func validateScalingKPACompExtension(compExtSpec *ComponentExtensionSpec) error 
 }
 
 // validates if transformer container has storage uri or not in collocation of predictor and transformer scenario
-func validateCollocationStorageURI(predictorSpec PredictorSpec) error {
+func validateCollocationStorageURI(predictorSpec v1beta1.PredictorSpec) error {
 	for _, container := range predictorSpec.Containers {
 		if container.Name == constants.TransformerContainerName {
 			for _, env := range container.Env {
@@ -737,7 +732,7 @@ func validateCollocationStorageURI(predictorSpec PredictorSpec) error {
 // (e.g. the finalizer patch on first reconcile). In that case there is no prior state to protect, so
 // the update is allowed. Passing "" through ParseDeploymentMode would fold to DefaultDeployment
 // ("Standard") and reject any non-Standard annotation, breaking first-reconcile on Knative installs.
-func validateDeploymentMode(newIsvc *InferenceService, oldIsvc *InferenceService) error {
+func validateDeploymentMode(newIsvc *v1beta1.InferenceService, oldIsvc *v1beta1.InferenceService) error {
 	if oldIsvc.Status.DeploymentMode == "" {
 		return nil
 	}
@@ -753,7 +748,7 @@ func validateDeploymentMode(newIsvc *InferenceService, oldIsvc *InferenceService
 	return nil
 }
 
-func validatePredictorNameChange(newIsvc *InferenceService, oldIsvc *InferenceService) error {
+func validatePredictorNameChange(newIsvc *v1beta1.InferenceService, oldIsvc *v1beta1.InferenceService) error {
 	if oldIsvc.Spec.Predictor.Name == newIsvc.Spec.Predictor.Name {
 		return nil
 	}
@@ -765,7 +760,7 @@ func validatePredictorNameChange(newIsvc *InferenceService, oldIsvc *InferenceSe
 	return nil
 }
 
-func getPredictorStorageURI(p PredictorSpec) string {
+func getPredictorStorageURI(p v1beta1.PredictorSpec) string {
 	if p.Model != nil && p.Model.StorageURI != nil {
 		return *p.Model.StorageURI
 	}
@@ -778,7 +773,7 @@ func getPredictorStorageURI(p PredictorSpec) string {
 }
 
 // ValidateStorageURISpec validates that paths are absolute
-func validateStorageURISpec(storageUri *StorageUri) error {
+func validateStorageURISpec(storageUri *v1beta1.StorageUri) error {
 	// Validate individual storage URI specification
 	if storageUri.Uri == "" {
 		return errors.New("storage URI cannot be empty")
@@ -814,7 +809,7 @@ func validateStorageURISpec(storageUri *StorageUri) error {
 //
 // Returns:
 //   - error: First validation error encountered, or nil if all validations pass
-func validateMultipleStorageURIsSpec(storageUris []StorageUri) error {
+func validateMultipleStorageURIsSpec(storageUris []v1beta1.StorageUri) error {
 	paths := make([]string, 0, len(storageUris))
 	pvcPaths := make([]string, 0, len(storageUris))
 
@@ -859,7 +854,7 @@ func validateMultipleStorageURIsSpec(storageUris []StorageUri) error {
 	return nil
 }
 
-func validateMultipleStorageURIs(isvc *InferenceService) error {
+func validateMultipleStorageURIs(isvc *v1beta1.InferenceService) error {
 	if isvc.Spec.Transformer != nil {
 		storageURIs := isvc.Spec.Transformer.StorageUris
 		var storageURI *string
@@ -928,54 +923,23 @@ func validateMultipleStorageURIs(isvc *InferenceService) error {
 // the predictor's single storage URI, so a model configured through
 // predictor.storageUris or predictor.model.storage configures a download the
 // pod gate never sees and would silently fall back to the original source.
-func validateCacheRequiredStorage(isvc *InferenceService) error {
+func validateCacheRequiredStorage(isvc *v1beta1.InferenceService) error {
 	if !validation.CachePolicyRequired(isvc.Annotations) {
 		return nil
 	}
 	if len(isvc.Spec.Predictor.StorageUris) > 0 {
 		return errors.New("spec.predictor.storageUris is not supported with annotation serving.kserve.io/local-model-cache-policy: CacheRequired; configure the model through predictor.storageUri instead")
 	}
-	if storage := GetModelStorageSpecFromPredictor(&isvc.Spec.Predictor); storage != nil {
+	if storage := v1beta1.GetModelStorageSpecFromPredictor(&isvc.Spec.Predictor); storage != nil {
 		return errors.New("spec.predictor.*.storage is not supported with annotation serving.kserve.io/local-model-cache-policy: CacheRequired; configure the model through predictor.storageUri instead")
 	}
 	return nil
 }
 
-// GetModelStorageSpecFromPredictor extracts the ModelStorageSpec from any
-// predictor implementation that embeds PredictorExtensionSpec.
-func GetModelStorageSpecFromPredictor(predictor *PredictorSpec) *ModelStorageSpec {
-	switch {
-	case predictor.SKLearn != nil:
-		return predictor.SKLearn.Storage
-	case predictor.XGBoost != nil:
-		return predictor.XGBoost.Storage
-	case predictor.Tensorflow != nil:
-		return predictor.Tensorflow.Storage
-	case predictor.PyTorch != nil:
-		return predictor.PyTorch.Storage
-	case predictor.Triton != nil:
-		return predictor.Triton.Storage
-	case predictor.ONNX != nil:
-		return predictor.ONNX.Storage
-	case predictor.HuggingFace != nil:
-		return predictor.HuggingFace.Storage
-	case predictor.PMML != nil:
-		return predictor.PMML.Storage
-	case predictor.LightGBM != nil:
-		return predictor.LightGBM.Storage
-	case predictor.Paddle != nil:
-		return predictor.Paddle.Storage
-	case predictor.Model != nil:
-		return predictor.Model.Storage
-	default:
-		return nil
-	}
-}
-
 // validateConfidential validates the confidential spec on the predictor's implementation.
-func validateConfidential(isvc *InferenceService) (admission.Warnings, error) {
+func validateConfidential(isvc *v1beta1.InferenceService) (admission.Warnings, error) {
 	// Find the confidential spec from whichever predictor implementation is set
-	confidential := GetConfidentialSpecFromPredictor(&isvc.Spec.Predictor)
+	confidential := v1beta1.GetConfidentialSpecFromPredictor(&isvc.Spec.Predictor)
 	if confidential == nil || !confidential.Enabled {
 		return nil, nil
 	}
@@ -1004,35 +968,4 @@ func validateConfidential(isvc *InferenceService) (admission.Warnings, error) {
 	}
 
 	return warnings, nil
-}
-
-// GetConfidentialSpecFromPredictor extracts the ConfidentialSpec from any predictor implementation
-// that embeds PredictorExtensionSpec.
-func GetConfidentialSpecFromPredictor(predictor *PredictorSpec) *ConfidentialSpec {
-	switch {
-	case predictor.SKLearn != nil:
-		return predictor.SKLearn.Confidential
-	case predictor.XGBoost != nil:
-		return predictor.XGBoost.Confidential
-	case predictor.Tensorflow != nil:
-		return predictor.Tensorflow.Confidential
-	case predictor.PyTorch != nil:
-		return predictor.PyTorch.Confidential
-	case predictor.Triton != nil:
-		return predictor.Triton.Confidential
-	case predictor.ONNX != nil:
-		return predictor.ONNX.Confidential
-	case predictor.HuggingFace != nil:
-		return predictor.HuggingFace.Confidential
-	case predictor.PMML != nil:
-		return predictor.PMML.Confidential
-	case predictor.LightGBM != nil:
-		return predictor.LightGBM.Confidential
-	case predictor.Paddle != nil:
-		return predictor.Paddle.Confidential
-	case predictor.Model != nil:
-		return predictor.Model.Confidential
-	default:
-		return nil
-	}
 }

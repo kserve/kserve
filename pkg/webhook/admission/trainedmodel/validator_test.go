@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package v1alpha1
+package trainedmodel
 
 import (
 	"fmt"
@@ -24,6 +24,8 @@ import (
 	"github.com/onsi/gomega/types"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
 )
 
 var (
@@ -34,9 +36,9 @@ var (
 	memory          = "memory"
 )
 
-func makeTestTrainModel() TrainedModel {
+func makeTestTrainModel() v1alpha1.TrainedModel {
 	quantity := resource.MustParse("100Mi")
-	tm := TrainedModel{
+	tm := v1alpha1.TrainedModel{
 		TypeMeta: metav1.TypeMeta{
 			Kind:       "TrainedModel",
 			APIVersion: "v1alpha1",
@@ -44,9 +46,9 @@ func makeTestTrainModel() TrainedModel {
 		ObjectMeta: metav1.ObjectMeta{
 			Name: "bar",
 		},
-		Spec: TrainedModelSpec{
+		Spec: v1alpha1.TrainedModelSpec{
 			InferenceService: "Parent",
-			Model: ModelSpec{
+			Model: v1alpha1.ModelSpec{
 				StorageURI: "gs://kfserving/sklearn/iris",
 				Framework:  "sklearn",
 				Memory:     quantity,
@@ -60,7 +62,7 @@ func makeTestTrainModel() TrainedModel {
 func TestValidateCreate(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
 	scenarios := map[string]struct {
-		tm              TrainedModel
+		tm              v1alpha1.TrainedModel
 		update          map[string]string
 		errMatcher      types.GomegaMatcher
 		warningsMatcher types.GomegaMatcher
@@ -133,7 +135,7 @@ func TestValidateCreate(t *testing.T) {
 		t.Run(testName, func(t *testing.T) {
 			tm := &scenario.tm
 			for tmField, value := range scenario.update {
-				tm.update(tmField, value)
+				update(tm, tmField, value)
 			}
 			warnings, err := validator.ValidateCreate(t.Context(), tm)
 			if !g.Expect(gomega.MatchError(err)).To(gomega.Equal(scenario.errMatcher)) {
@@ -153,7 +155,7 @@ func TestValidateUpdate(t *testing.T) {
 	newMemory := "300Mi"
 
 	scenarios := map[string]struct {
-		tm              TrainedModel
+		tm              v1alpha1.TrainedModel
 		update          map[string]string
 		errMatcher      types.GomegaMatcher
 		warningsMatcher types.GomegaMatcher
@@ -258,7 +260,7 @@ func TestValidateUpdate(t *testing.T) {
 		t.Run(testName, func(t *testing.T) {
 			tm := &scenario.tm
 			for tmField, value := range scenario.update {
-				tm.update(tmField, value)
+				update(tm, tmField, value)
 			}
 			warnings, err := validator.ValidateUpdate(t.Context(), old, tm)
 			if !g.Expect(gomega.MatchError(err)).To(gomega.Equal(scenario.errMatcher)) {
@@ -274,7 +276,7 @@ func TestValidateUpdate(t *testing.T) {
 func TestValidateDelete(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
 	scenarios := map[string]struct {
-		tm              TrainedModel
+		tm              v1alpha1.TrainedModel
 		update          map[string]string
 		errMatcher      types.GomegaMatcher
 		warningsMatcher types.GomegaMatcher
@@ -300,7 +302,7 @@ func TestValidateDelete(t *testing.T) {
 	}
 }
 
-func (tm *TrainedModel) update(tmField string, value string) {
+func update(tm *v1alpha1.TrainedModel, tmField string, value string) {
 	switch tmField {
 	case name:
 		tm.Name = value

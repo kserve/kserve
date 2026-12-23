@@ -430,7 +430,7 @@ func validateLogger(logger *LoggerSpec) error {
 	return nil
 }
 
-func validateExactlyOneImplementation(component Component) error {
+func ValidateExactlyOneImplementation(component Component) error {
 	if len(component.GetImplementations()) != 1 {
 		return ExactlyOneErrorFor(component)
 	}

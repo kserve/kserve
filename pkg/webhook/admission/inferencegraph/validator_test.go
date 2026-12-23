@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package v1alpha1
+package inferencegraph
 
 import (
 	"errors"
@@ -25,10 +25,12 @@ import (
 	"github.com/onsi/gomega/types"
 	"google.golang.org/protobuf/proto"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
 )
 
-func makeTestInferenceGraph() InferenceGraph {
-	ig := InferenceGraph{
+func makeTestInferenceGraph() v1alpha1.InferenceGraph {
+	ig := v1alpha1.InferenceGraph{
 		TypeMeta: metav1.TypeMeta{
 			Kind:       "InferenceGraph",
 			APIVersion: "v1alpha1",
@@ -36,7 +38,7 @@ func makeTestInferenceGraph() InferenceGraph {
 		ObjectMeta: metav1.ObjectMeta{
 			Name: "foo-bar",
 		},
-		Spec: InferenceGraphSpec{},
+		Spec: v1alpha1.InferenceGraphSpec{},
 	}
 	return ig
 }
@@ -44,16 +46,16 @@ func makeTestInferenceGraph() InferenceGraph {
 func TestInferenceGraph_ValidateCreate(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
 	scenarios := map[string]struct {
-		ig              InferenceGraph
+		ig              v1alpha1.InferenceGraph
 		update          map[string]string
-		nodes           map[string]InferenceRouter
+		nodes           map[string]v1alpha1.InferenceRouter
 		errMatcher      types.GomegaMatcher
 		warningsMatcher types.GomegaMatcher
 	}{
 		"simple": {
 			ig: makeTestInferenceGraph(),
-			nodes: map[string]InferenceRouter{
-				GraphRootNodeName: {},
+			nodes: map[string]v1alpha1.InferenceRouter{
+				v1alpha1.GraphRootNodeName: {},
 			},
 			errMatcher:      gomega.MatchError(nil),
 			warningsMatcher: gomega.BeEmpty(),
@@ -61,7 +63,7 @@ func TestInferenceGraph_ValidateCreate(t *testing.T) {
 		"alphanumeric model name": {
 			ig: makeTestInferenceGraph(),
 			update: map[string]string{
-				name: "Abc-123",
+				"Name": "Abc-123",
 			},
 			errMatcher:      gomega.MatchError(fmt.Errorf(InvalidGraphNameFormatError, "Abc-123", GraphNameFmt)),
 			warningsMatcher: gomega.BeEmpty(),
@@ -69,10 +71,10 @@ func TestInferenceGraph_ValidateCreate(t *testing.T) {
 		"name starts with number": {
 			ig: makeTestInferenceGraph(),
 			update: map[string]string{
-				name: "4abc-3",
+				"Name": "4abc-3",
 			},
-			nodes: map[string]InferenceRouter{
-				GraphRootNodeName: {},
+			nodes: map[string]v1alpha1.InferenceRouter{
+				v1alpha1.GraphRootNodeName: {},
 			},
 			errMatcher:      gomega.MatchError(fmt.Errorf(InvalidGraphNameFormatError, "4abc-3", GraphNameFmt)),
 			warningsMatcher: gomega.BeEmpty(),
@@ -80,10 +82,10 @@ func TestInferenceGraph_ValidateCreate(t *testing.T) {
 		"name starts with dash": {
 			ig: makeTestInferenceGraph(),
 			update: map[string]string{
-				name: "-abc-3",
+				"Name": "-abc-3",
 			},
-			nodes: map[string]InferenceRouter{
-				GraphRootNodeName: {},
+			nodes: map[string]v1alpha1.InferenceRouter{
+				v1alpha1.GraphRootNodeName: {},
 			},
 			errMatcher:      gomega.MatchError(fmt.Errorf(InvalidGraphNameFormatError, "-abc-3", GraphNameFmt)),
 			warningsMatcher: gomega.BeEmpty(),
@@ -91,10 +93,10 @@ func TestInferenceGraph_ValidateCreate(t *testing.T) {
 		"name ends with dash": {
 			ig: makeTestInferenceGraph(),
 			update: map[string]string{
-				name: "abc-3-",
+				"Name": "abc-3-",
 			},
-			nodes: map[string]InferenceRouter{
-				GraphRootNodeName: {},
+			nodes: map[string]v1alpha1.InferenceRouter{
+				v1alpha1.GraphRootNodeName: {},
 			},
 			errMatcher:      gomega.MatchError(fmt.Errorf(InvalidGraphNameFormatError, "abc-3-", GraphNameFmt)),
 			warningsMatcher: gomega.BeEmpty(),
@@ -102,10 +104,10 @@ func TestInferenceGraph_ValidateCreate(t *testing.T) {
 		"name includes dot": {
 			ig: makeTestInferenceGraph(),
 			update: map[string]string{
-				name: "abc.123",
+				"Name": "abc.123",
 			},
-			nodes: map[string]InferenceRouter{
-				GraphRootNodeName: {},
+			nodes: map[string]v1alpha1.InferenceRouter{
+				v1alpha1.GraphRootNodeName: {},
 			},
 			errMatcher:      gomega.MatchError(fmt.Errorf(InvalidGraphNameFormatError, "abc.123", GraphNameFmt)),
 			warningsMatcher: gomega.BeEmpty(),
@@ -113,84 +115,84 @@ func TestInferenceGraph_ValidateCreate(t *testing.T) {
 		"name includes spaces": {
 			ig: makeTestInferenceGraph(),
 			update: map[string]string{
-				name: "abc 123",
+				"Name": "abc 123",
 			},
-			nodes: map[string]InferenceRouter{
-				GraphRootNodeName: {},
+			nodes: map[string]v1alpha1.InferenceRouter{
+				v1alpha1.GraphRootNodeName: {},
 			},
 			errMatcher:      gomega.MatchError(fmt.Errorf(InvalidGraphNameFormatError, "abc 123", GraphNameFmt)),
 			warningsMatcher: gomega.BeEmpty(),
 		},
 		"without root node": {
 			ig:              makeTestInferenceGraph(),
-			nodes:           make(map[string]InferenceRouter),
+			nodes:           make(map[string]v1alpha1.InferenceRouter),
 			errMatcher:      gomega.MatchError(errors.New(RootNodeNotFoundError)),
 			warningsMatcher: gomega.BeEmpty(),
 		},
 		"with root node": {
 			ig: makeTestInferenceGraph(),
-			nodes: map[string]InferenceRouter{
-				GraphRootNodeName: {},
+			nodes: map[string]v1alpha1.InferenceRouter{
+				v1alpha1.GraphRootNodeName: {},
 			},
 			errMatcher:      gomega.MatchError(nil),
 			warningsMatcher: gomega.BeEmpty(),
 		},
 		"invalid weight for splitter": {
 			ig: makeTestInferenceGraph(),
-			nodes: map[string]InferenceRouter{
-				GraphRootNodeName: {
+			nodes: map[string]v1alpha1.InferenceRouter{
+				v1alpha1.GraphRootNodeName: {
 					RouterType: "Splitter",
-					Steps: []InferenceStep{
+					Steps: []v1alpha1.InferenceStep{
 						{
 							Weight: proto.Int64(80),
-							InferenceTarget: InferenceTarget{
+							InferenceTarget: v1alpha1.InferenceTarget{
 								NodeName: "test",
 							},
 						},
 						{
 							Weight: proto.Int64(30),
-							InferenceTarget: InferenceTarget{
+							InferenceTarget: v1alpha1.InferenceTarget{
 								ServiceURL: "http://foo-bar.local/",
 							},
 						},
 					},
 				},
 			},
-			errMatcher:      gomega.MatchError(fmt.Errorf(InvalidWeightError, "foo-bar", GraphRootNodeName)),
+			errMatcher:      gomega.MatchError(fmt.Errorf(InvalidWeightError, "foo-bar", v1alpha1.GraphRootNodeName)),
 			warningsMatcher: gomega.BeEmpty(),
 		},
 		"weight missing in splitter": {
 			ig: makeTestInferenceGraph(),
-			nodes: map[string]InferenceRouter{
-				GraphRootNodeName: {
+			nodes: map[string]v1alpha1.InferenceRouter{
+				v1alpha1.GraphRootNodeName: {
 					RouterType: "Splitter",
-					Steps: []InferenceStep{
+					Steps: []v1alpha1.InferenceStep{
 						{
-							InferenceTarget: InferenceTarget{
+							InferenceTarget: v1alpha1.InferenceTarget{
 								ServiceName: "test",
 							},
 						},
 					},
 				},
 			},
-			errMatcher:      gomega.MatchError(fmt.Errorf(WeightNotProvidedError, "foo-bar", GraphRootNodeName, "test")),
+			errMatcher:      gomega.MatchError(fmt.Errorf(WeightNotProvidedError, "foo-bar", v1alpha1.GraphRootNodeName, "test")),
 			warningsMatcher: gomega.BeEmpty(),
 		},
 		"simple splitter": {
 			ig: makeTestInferenceGraph(),
-			nodes: map[string]InferenceRouter{
-				GraphRootNodeName: {
+			nodes: map[string]v1alpha1.InferenceRouter{
+				v1alpha1.GraphRootNodeName: {
 					RouterType: "Splitter",
-					Steps: []InferenceStep{
+					Steps: []v1alpha1.InferenceStep{
 						{
 							Weight: proto.Int64(80),
-							InferenceTarget: InferenceTarget{
+							InferenceTarget: v1alpha1.InferenceTarget{
 								ServiceName: "service1",
 							},
 						},
 						{
 							Weight: proto.Int64(20),
-							InferenceTarget: InferenceTarget{
+							InferenceTarget: v1alpha1.InferenceTarget{
 								ServiceName: "service2",
 							},
 						},
@@ -202,28 +204,28 @@ func TestInferenceGraph_ValidateCreate(t *testing.T) {
 		},
 		"step inference target not provided": {
 			ig: makeTestInferenceGraph(),
-			nodes: map[string]InferenceRouter{
-				GraphRootNodeName: {
+			nodes: map[string]v1alpha1.InferenceRouter{
+				v1alpha1.GraphRootNodeName: {
 					RouterType: "Splitter",
-					Steps: []InferenceStep{
+					Steps: []v1alpha1.InferenceStep{
 						{
 							Weight: proto.Int64(100),
 						},
 					},
 				},
 			},
-			errMatcher:      gomega.MatchError(fmt.Errorf(TargetNotProvidedError, 0, "", GraphRootNodeName, "foo-bar")),
+			errMatcher:      gomega.MatchError(fmt.Errorf(TargetNotProvidedError, 0, "", v1alpha1.GraphRootNodeName, "foo-bar")),
 			warningsMatcher: gomega.BeEmpty(),
 		},
 		"invalid inference graph target": {
 			ig: makeTestInferenceGraph(),
-			nodes: map[string]InferenceRouter{
-				GraphRootNodeName: {
+			nodes: map[string]v1alpha1.InferenceRouter{
+				v1alpha1.GraphRootNodeName: {
 					RouterType: "Splitter",
-					Steps: []InferenceStep{
+					Steps: []v1alpha1.InferenceStep{
 						{
 							Weight: proto.Int64(100),
-							InferenceTarget: InferenceTarget{
+							InferenceTarget: v1alpha1.InferenceTarget{
 								ServiceName: "service",
 								NodeName:    "test",
 							},
@@ -231,33 +233,33 @@ func TestInferenceGraph_ValidateCreate(t *testing.T) {
 					},
 				},
 			},
-			errMatcher:      gomega.MatchError(fmt.Errorf(InvalidTargetError, 0, "", GraphRootNodeName, "foo-bar")),
+			errMatcher:      gomega.MatchError(fmt.Errorf(InvalidTargetError, 0, "", v1alpha1.GraphRootNodeName, "foo-bar")),
 			warningsMatcher: gomega.BeEmpty(),
 		},
 		"duplicate step name": {
 			ig: makeTestInferenceGraph(),
-			nodes: map[string]InferenceRouter{
-				GraphRootNodeName: {
+			nodes: map[string]v1alpha1.InferenceRouter{
+				v1alpha1.GraphRootNodeName: {
 					RouterType: "Splitter",
-					Steps: []InferenceStep{
+					Steps: []v1alpha1.InferenceStep{
 						{
 							StepName: "step1",
 							Weight:   proto.Int64(80),
-							InferenceTarget: InferenceTarget{
+							InferenceTarget: v1alpha1.InferenceTarget{
 								ServiceName: "service1",
 							},
 						},
 						{
 							StepName: "step1",
 							Weight:   proto.Int64(20),
-							InferenceTarget: InferenceTarget{
+							InferenceTarget: v1alpha1.InferenceTarget{
 								ServiceName: "service2",
 							},
 						},
 					},
 				},
 			},
-			errMatcher:      gomega.MatchError(fmt.Errorf(DuplicateStepNameError, GraphRootNodeName, "foo-bar", "step1")),
+			errMatcher:      gomega.MatchError(fmt.Errorf(DuplicateStepNameError, v1alpha1.GraphRootNodeName, "foo-bar", "step1")),
 			warningsMatcher: gomega.BeEmpty(),
 		},
 	}
@@ -267,7 +269,7 @@ func TestInferenceGraph_ValidateCreate(t *testing.T) {
 		t.Run(testName, func(t *testing.T) {
 			ig := &scenario.ig
 			for igField, value := range scenario.update {
-				ig.update(igField, value)
+				updateGraph(ig, igField, value)
 			}
 			ig.Spec.Nodes = scenario.nodes
 			warnings, err := validator.ValidateCreate(t.Context(), ig)
@@ -286,16 +288,16 @@ func TestInferenceGraph_ValidateUpdate(t *testing.T) {
 	oldIg := makeTestInferenceGraph()
 	old := oldIg.DeepCopy()
 	scenarios := map[string]struct {
-		ig              InferenceGraph
+		ig              v1alpha1.InferenceGraph
 		update          map[string]string
-		nodes           map[string]InferenceRouter
+		nodes           map[string]v1alpha1.InferenceRouter
 		errMatcher      types.GomegaMatcher
 		warningsMatcher types.GomegaMatcher
 	}{
 		"no change": {
 			ig: makeTestInferenceGraph(),
-			nodes: map[string]InferenceRouter{
-				GraphRootNodeName: {},
+			nodes: map[string]v1alpha1.InferenceRouter{
+				v1alpha1.GraphRootNodeName: {},
 			},
 			errMatcher:      gomega.MatchError(nil),
 			warningsMatcher: gomega.BeEmpty(),
@@ -307,7 +309,7 @@ func TestInferenceGraph_ValidateUpdate(t *testing.T) {
 		t.Run(testName, func(t *testing.T) {
 			ig := &scenario.ig
 			for igField, value := range scenario.update {
-				ig.update(igField, value)
+				updateGraph(ig, igField, value)
 			}
 			ig.Spec.Nodes = scenario.nodes
 			warnings, err := validator.ValidateUpdate(t.Context(), old, ig)
@@ -324,16 +326,16 @@ func TestInferenceGraph_ValidateUpdate(t *testing.T) {
 func TestInferenceGraph_ValidateDelete(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
 	scenarios := map[string]struct {
-		ig              InferenceGraph
+		ig              v1alpha1.InferenceGraph
 		update          map[string]string
-		nodes           map[string]InferenceRouter
+		nodes           map[string]v1alpha1.InferenceRouter
 		errMatcher      types.GomegaMatcher
 		warningsMatcher types.GomegaMatcher
 	}{
 		"simple": {
 			ig: makeTestInferenceGraph(),
-			nodes: map[string]InferenceRouter{
-				GraphRootNodeName: {},
+			nodes: map[string]v1alpha1.InferenceRouter{
+				v1alpha1.GraphRootNodeName: {},
 			},
 			errMatcher:      gomega.MatchError(nil),
 			warningsMatcher: gomega.BeEmpty(),
@@ -345,7 +347,7 @@ func TestInferenceGraph_ValidateDelete(t *testing.T) {
 		t.Run(testName, func(t *testing.T) {
 			ig := &scenario.ig
 			for igField, value := range scenario.update {
-				ig.update(igField, value)
+				updateGraph(ig, igField, value)
 			}
 			ig.Spec.Nodes = scenario.nodes
 			warnings, err := validator.ValidateDelete(t.Context(), ig)
@@ -359,7 +361,7 @@ func TestInferenceGraph_ValidateDelete(t *testing.T) {
 	}
 }
 
-func (ig *InferenceGraph) update(igField string, value string) {
+func updateGraph(ig *v1alpha1.InferenceGraph, igField string, value string) {
 	if igField == "Name" {
 		ig.Name = value
 	}

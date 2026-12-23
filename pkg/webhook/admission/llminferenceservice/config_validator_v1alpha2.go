@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package v1alpha1
+package llminferenceservice
 
 import (
 	"context"
@@ -23,22 +23,23 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
+	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/constants"
 )
 
-// +kubebuilder:webhook:path=/validate-serving-kserve-io-v1alpha1-llminferenceserviceconfig,mutating=false,failurePolicy=fail,sideEffects=None,groups=serving.kserve.io,resources=llminferenceserviceconfigs,verbs=create;update,versions=v1alpha1,name=llminferenceserviceconfig.kserve-webhook-server.v1alpha1.validator,admissionReviewVersions=v1
+// +kubebuilder:webhook:path=/validate-serving-kserve-io-v1alpha2-llminferenceserviceconfig,mutating=false,failurePolicy=fail,sideEffects=None,groups=serving.kserve.io,resources=llminferenceserviceconfigs,verbs=create;update,versions=v1alpha2,name=llminferenceserviceconfig.kserve-webhook-server.v1alpha2.validator,admissionReviewVersions=v1
 
 // LLMInferenceServiceConfigValidator is responsible for validating the LLMInferenceServiceConfig resource
 // when it is created, updated, or deleted.
-// +kubebuilder:object:generate=false
-type LLMInferenceServiceConfigValidator struct {
+type LLMInferenceServiceConfigValidatorV1Alpha2 struct {
 	// ConfigValidationFunc is an optional function for additional validation logic.
 	// This can be set by the controller to inject validation that depends on controller packages.
-	ConfigValidationFunc func(ctx context.Context, config *LLMInferenceServiceConfig) error
+	ConfigValidationFunc func(ctx context.Context, config *v1alpha2.LLMInferenceServiceConfig) error
 	// WellKnownConfigChecker is an optional function to check if a config name is a well-known config.
 	// This is used to emit warnings when modifying or deleting well-known configs.
 	WellKnownConfigChecker func(name string) bool
@@ -47,20 +48,20 @@ type LLMInferenceServiceConfigValidator struct {
 	PreventWellKnownConfigDeletion bool
 }
 
-var _ admission.Validator[*LLMInferenceServiceConfig] = &LLMInferenceServiceConfigValidator{}
+var _ admission.Validator[*v1alpha2.LLMInferenceServiceConfig] = &LLMInferenceServiceConfigValidatorV1Alpha2{}
 
-func (l *LLMInferenceServiceConfigValidator) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewWebhookManagedBy(mgr, &LLMInferenceServiceConfig{}).
+func (l *LLMInferenceServiceConfigValidatorV1Alpha2) SetupWithManager(mgr ctrl.Manager) error {
+	return ctrl.NewWebhookManagedBy(mgr, &v1alpha2.LLMInferenceServiceConfig{}).
 		WithValidator(l).
 		Complete()
 }
 
-func (l *LLMInferenceServiceConfigValidator) ValidateCreate(ctx context.Context, config *LLMInferenceServiceConfig) (admission.Warnings, error) {
+func (l *LLMInferenceServiceConfigValidatorV1Alpha2) ValidateCreate(ctx context.Context, config *v1alpha2.LLMInferenceServiceConfig) (admission.Warnings, error) {
 	warnings := admission.Warnings{}
 	return warnings, l.validate(ctx, config)
 }
 
-func (l *LLMInferenceServiceConfigValidator) ValidateUpdate(ctx context.Context, oldConfig, newConfig *LLMInferenceServiceConfig) (admission.Warnings, error) {
+func (l *LLMInferenceServiceConfigValidatorV1Alpha2) ValidateUpdate(ctx context.Context, oldConfig, newConfig *v1alpha2.LLMInferenceServiceConfig) (admission.Warnings, error) {
 	logger := log.FromContext(ctx)
 	warnings := admission.Warnings{}
 
@@ -80,7 +81,7 @@ func (l *LLMInferenceServiceConfigValidator) ValidateUpdate(ctx context.Context,
 	return warnings, l.validate(ctx, newConfig)
 }
 
-func (l *LLMInferenceServiceConfigValidator) ValidateDelete(ctx context.Context, config *LLMInferenceServiceConfig) (admission.Warnings, error) {
+func (l *LLMInferenceServiceConfigValidatorV1Alpha2) ValidateDelete(ctx context.Context, config *v1alpha2.LLMInferenceServiceConfig) (admission.Warnings, error) {
 	logger := log.FromContext(ctx)
 	warnings := admission.Warnings{}
 
@@ -97,9 +98,9 @@ func (l *LLMInferenceServiceConfigValidator) ValidateDelete(ctx context.Context,
 	return warnings, nil
 }
 
-func (l *LLMInferenceServiceConfigValidator) validate(ctx context.Context, config *LLMInferenceServiceConfig) error {
+func (l *LLMInferenceServiceConfigValidatorV1Alpha2) validate(ctx context.Context, config *v1alpha2.LLMInferenceServiceConfig) error {
 	logger := log.FromContext(ctx)
-	logger.Info("Validating LLMInferenceServiceConfig v1alpha1", "name", config.Name, "namespace", config.Namespace)
+	logger.Info("Validating LLMInferenceServiceConfig v1alpha2", "name", config.Name, "namespace", config.Namespace)
 
 	var allErrs field.ErrorList
 
@@ -113,9 +114,21 @@ func (l *LLMInferenceServiceConfigValidator) validate(ctx context.Context, confi
 
 	allErrs = append(allErrs, l.validateScheduler(config)...)
 
+	// A config's adapters are merged into the LLMInferenceService spec and reach the
+	// controller unchanged, but LLMInferenceServiceValidator only sees the unmerged
+	// service, so without this they would be validated by nothing. The base model name
+	// stays empty when the config does not set one: it is supplied by the service at
+	// merge time, and config.Name is a different identifier that would reject legitimate
+	// adapter names.
+	allErrs = append(allErrs, ValidateLoRAAdapters(
+		config.Spec.Model.LoRA,
+		ptr.Deref(config.Spec.Model.Name, ""),
+		field.NewPath("spec", "model", "lora"),
+	)...)
+
 	if len(allErrs) > 0 {
 		return apierrors.NewInvalid(
-			LLMInferenceServiceConfigGVK.GroupKind(),
+			v1alpha2.LLMInferenceServiceConfigGVK.GroupKind(),
 			config.Name, allErrs)
 	}
 
@@ -126,11 +139,11 @@ func (l *LLMInferenceServiceConfigValidator) validate(ctx context.Context, confi
 		}
 	}
 
-	logger.V(2).Info("LLMInferenceServiceConfig v1alpha1 is valid", "config", config)
+	logger.V(2).Info("LLMInferenceServiceConfig v1alpha2 is valid", "config", config)
 	return nil
 }
 
-func (l *LLMInferenceServiceConfigValidator) validateScheduler(config *LLMInferenceServiceConfig) []*field.Error {
+func (l *LLMInferenceServiceConfigValidatorV1Alpha2) validateScheduler(config *v1alpha2.LLMInferenceServiceConfig) []*field.Error {
 	var allErrs field.ErrorList
 
 	if config.Spec.Router == nil || config.Spec.Router.Scheduler == nil {

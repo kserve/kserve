@@ -22,7 +22,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/kserve/kserve/pkg/constants"
 	"github.com/kserve/kserve/pkg/utils"
@@ -32,9 +31,6 @@ import (
 type CustomTransformer struct {
 	corev1.PodSpec `json:",inline"`
 }
-
-// logger for the custom transformer
-var customTransformerLogger = logf.Log.WithName("inferenceservice-v1beta1-custom-transformer")
 
 var _ ComponentImplementation = &CustomTransformer{}
 
@@ -85,7 +81,6 @@ func (c *CustomTransformer) GetContainer(metadata metav1.ObjectMeta, extensions 
 
 		// Set predictor protocol if not provided in container arguments
 		if !utils.IncludesArg(container.Args, "--protocol") {
-			customTransformerLogger.Info("Set predictor protocol based on ModelMesh predictor URL", "protocol", argumentPredictorProtocol)
 			container.Args = append(container.Args, "--protocol", argumentPredictorProtocol)
 		}
 	}

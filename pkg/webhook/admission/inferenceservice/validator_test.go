@@ -14,14 +14,12 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package v1beta1
+package inferenceservice
 
 import (
 	"fmt"
 	"strings"
 	"testing"
-
-	"github.com/kserve/kserve/pkg/constants"
 
 	"google.golang.org/protobuf/proto"
 
@@ -31,17 +29,20 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
+
+	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
+	"github.com/kserve/kserve/pkg/constants"
 )
 
 func TestInvalidNameInSKLearnPredictor(t *testing.T) {
-	isvc := InferenceService{
+	isvc := v1beta1.InferenceService{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: "test-isvc",
 		},
-		Spec: InferenceServiceSpec{
-			Predictor: PredictorSpec{
-				SKLearn: &SKLearnSpec{
-					PredictorExtensionSpec: PredictorExtensionSpec{
+		Spec: v1beta1.InferenceServiceSpec{
+			Predictor: v1beta1.PredictorSpec{
+				SKLearn: &v1beta1.SKLearnSpec{
+					PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 						Container: corev1.Container{
 							Name:  "invalid-name",
 							Image: "dummy-image",
@@ -58,16 +59,16 @@ func TestInvalidNameInSKLearnPredictor(t *testing.T) {
 	}
 }
 
-func makeTestInferenceService() InferenceService {
-	inferenceservice := InferenceService{
+func makeTestInferenceService() v1beta1.InferenceService {
+	inferenceservice := v1beta1.InferenceService{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "foo",
 			Namespace: "default",
 		},
-		Spec: InferenceServiceSpec{
-			Predictor: PredictorSpec{
-				Tensorflow: &TFServingSpec{
-					PredictorExtensionSpec: PredictorExtensionSpec{
+		Spec: v1beta1.InferenceServiceSpec{
+			Predictor: v1beta1.PredictorSpec{
+				Tensorflow: &v1beta1.TFServingSpec{
+					PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 						StorageURI:     proto.String("gs://testbucket/testmodel"),
 						RuntimeVersion: proto.String("0.14.0"),
 					},
@@ -81,11 +82,11 @@ func makeTestInferenceService() InferenceService {
 func TestAutoscalerClassHPA(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
 	scenarios := map[string]struct {
-		isvc       *InferenceService
+		isvc       *v1beta1.InferenceService
 		errMatcher gomega.OmegaMatcher
 	}{
 		"Valid HPA CPU metrics with ScaleMetric": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo",
 					Namespace: "default",
@@ -94,14 +95,14 @@ func TestAutoscalerClassHPA(t *testing.T) {
 						"serving.kserve.io/autoscalerClass": "hpa",
 					},
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						ComponentExtensionSpec: ComponentExtensionSpec{
-							ScaleMetric: ptr.To(MetricCPU),
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{
+							ScaleMetric: ptr.To(v1beta1.MetricCPU),
 							ScaleTarget: ptr.To(int32(80)),
 						},
-						Tensorflow: &TFServingSpec{
-							PredictorExtensionSpec: PredictorExtensionSpec{
+						Tensorflow: &v1beta1.TFServingSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI:     proto.String("gs://testbucket/testmodel"),
 								RuntimeVersion: proto.String("0.14.0"),
 							},
@@ -112,7 +113,7 @@ func TestAutoscalerClassHPA(t *testing.T) {
 			errMatcher: gomega.BeNil(),
 		},
 		"Valid HPA CPU metrics with Autoscaling spec": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo",
 					Namespace: "default",
@@ -121,16 +122,16 @@ func TestAutoscalerClassHPA(t *testing.T) {
 						"serving.kserve.io/autoscalerClass": "hpa",
 					},
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						ComponentExtensionSpec: ComponentExtensionSpec{
-							AutoScaling: &AutoScalingSpec{
-								Metrics: []MetricsSpec{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{
+							AutoScaling: &v1beta1.AutoScalingSpec{
+								Metrics: []v1beta1.MetricsSpec{
 									{
-										Type: ResourceMetricSourceType,
-										Resource: &ResourceMetricSource{
-											Name: ResourceMetricCPU,
-											Target: MetricTarget{
+										Type: v1beta1.ResourceMetricSourceType,
+										Resource: &v1beta1.ResourceMetricSource{
+											Name: v1beta1.ResourceMetricCPU,
+											Target: v1beta1.MetricTarget{
 												AverageUtilization: ptr.To(int32(80)),
 											},
 										},
@@ -138,8 +139,8 @@ func TestAutoscalerClassHPA(t *testing.T) {
 								},
 							},
 						},
-						Tensorflow: &TFServingSpec{
-							PredictorExtensionSpec: PredictorExtensionSpec{
+						Tensorflow: &v1beta1.TFServingSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI:     proto.String("gs://testbucket/testmodel"),
 								RuntimeVersion: proto.String("0.14.0"),
 							},
@@ -150,7 +151,7 @@ func TestAutoscalerClassHPA(t *testing.T) {
 			errMatcher: gomega.BeNil(),
 		},
 		"Valid HPA Memory metrics with Autoscaling spec": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo",
 					Namespace: "default",
@@ -159,25 +160,25 @@ func TestAutoscalerClassHPA(t *testing.T) {
 						"serving.kserve.io/autoscalerClass": "hpa",
 					},
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						ComponentExtensionSpec: ComponentExtensionSpec{
-							AutoScaling: &AutoScalingSpec{
-								Metrics: []MetricsSpec{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{
+							AutoScaling: &v1beta1.AutoScalingSpec{
+								Metrics: []v1beta1.MetricsSpec{
 									{
-										Type: ResourceMetricSourceType,
-										Resource: &ResourceMetricSource{
-											Name: ResourceMetricMemory,
-											Target: MetricTarget{
-												AverageValue: NewMetricQuantity("1Gi"),
+										Type: v1beta1.ResourceMetricSourceType,
+										Resource: &v1beta1.ResourceMetricSource{
+											Name: v1beta1.ResourceMetricMemory,
+											Target: v1beta1.MetricTarget{
+												AverageValue: v1beta1.NewMetricQuantity("1Gi"),
 											},
 										},
 									},
 								},
 							},
 						},
-						Tensorflow: &TFServingSpec{
-							PredictorExtensionSpec: PredictorExtensionSpec{
+						Tensorflow: &v1beta1.TFServingSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI:     proto.String("gs://testbucket/testmodel"),
 								RuntimeVersion: proto.String("0.14.0"),
 							},
@@ -188,7 +189,7 @@ func TestAutoscalerClassHPA(t *testing.T) {
 			errMatcher: gomega.BeNil(),
 		},
 		"Invalid HPA CPU metrics without resource type": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo",
 					Namespace: "default",
@@ -197,19 +198,19 @@ func TestAutoscalerClassHPA(t *testing.T) {
 						"serving.kserve.io/autoscalerClass": "hpa",
 					},
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						ComponentExtensionSpec: ComponentExtensionSpec{
-							AutoScaling: &AutoScalingSpec{
-								Metrics: []MetricsSpec{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{
+							AutoScaling: &v1beta1.AutoScalingSpec{
+								Metrics: []v1beta1.MetricsSpec{
 									{
-										Type: ResourceMetricSourceType,
+										Type: v1beta1.ResourceMetricSourceType,
 									},
 								},
 							},
 						},
-						Tensorflow: &TFServingSpec{
-							PredictorExtensionSpec: PredictorExtensionSpec{
+						Tensorflow: &v1beta1.TFServingSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI:     proto.String("gs://testbucket/testmodel"),
 								RuntimeVersion: proto.String("0.14.0"),
 							},
@@ -220,7 +221,7 @@ func TestAutoscalerClassHPA(t *testing.T) {
 			errMatcher: gomega.MatchError("metricSpec.Resource is not set for resource metric source type"),
 		},
 		"Invalid HPA CPU metrics with wrong metric source": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo",
 					Namespace: "default",
@@ -229,19 +230,19 @@ func TestAutoscalerClassHPA(t *testing.T) {
 						"serving.kserve.io/autoscalerClass": "hpa",
 					},
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						ComponentExtensionSpec: ComponentExtensionSpec{
-							AutoScaling: &AutoScalingSpec{
-								Metrics: []MetricsSpec{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{
+							AutoScaling: &v1beta1.AutoScalingSpec{
+								Metrics: []v1beta1.MetricsSpec{
 									{
-										Type: ExternalMetricSourceType,
+										Type: v1beta1.ExternalMetricSourceType,
 									},
 								},
 							},
 						},
-						Tensorflow: &TFServingSpec{
-							PredictorExtensionSpec: PredictorExtensionSpec{
+						Tensorflow: &v1beta1.TFServingSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI:     proto.String("gs://testbucket/testmodel"),
 								RuntimeVersion: proto.String("0.14.0"),
 							},
@@ -252,7 +253,7 @@ func TestAutoscalerClassHPA(t *testing.T) {
 			errMatcher: gomega.MatchError("invalid HPA metric source type with value [External],valid metric source types are Resource"),
 		},
 		"Valid HPA CPU metrics with target utilization": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo",
 					Namespace: "default",
@@ -261,15 +262,15 @@ func TestAutoscalerClassHPA(t *testing.T) {
 						"serving.kserve.io/autoscalerClass": "hpa",
 					},
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						ComponentExtensionSpec: ComponentExtensionSpec{
-							ScaleMetric:     ptr.To(MetricCPU),
-							ScaleMetricType: ptr.To(UtilizationMetricType),
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{
+							ScaleMetric:     ptr.To(v1beta1.MetricCPU),
+							ScaleMetricType: ptr.To(v1beta1.UtilizationMetricType),
 							ScaleTarget:     ptr.To(int32(80)),
 						},
-						Tensorflow: &TFServingSpec{
-							PredictorExtensionSpec: PredictorExtensionSpec{
+						Tensorflow: &v1beta1.TFServingSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI:     proto.String("gs://testbucket/testmodel"),
 								RuntimeVersion: proto.String("0.14.0"),
 							},
@@ -280,7 +281,7 @@ func TestAutoscalerClassHPA(t *testing.T) {
 			errMatcher: gomega.BeNil(),
 		},
 		"HPA CPU metrics with invalid target utilization": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo",
 					Namespace: "default",
@@ -289,15 +290,15 @@ func TestAutoscalerClassHPA(t *testing.T) {
 						"serving.kserve.io/autoscalerClass": "hpa",
 					},
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						ComponentExtensionSpec: ComponentExtensionSpec{
-							ScaleMetric:     ptr.To(MetricCPU),
-							ScaleMetricType: ptr.To(UtilizationMetricType),
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{
+							ScaleMetric:     ptr.To(v1beta1.MetricCPU),
+							ScaleMetricType: ptr.To(v1beta1.UtilizationMetricType),
 							ScaleTarget:     ptr.To(int32(120)),
 						},
-						Tensorflow: &TFServingSpec{
-							PredictorExtensionSpec: PredictorExtensionSpec{
+						Tensorflow: &v1beta1.TFServingSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI:     proto.String("gs://testbucket/testmodel"),
 								RuntimeVersion: proto.String("0.14.0"),
 							},
@@ -308,7 +309,7 @@ func TestAutoscalerClassHPA(t *testing.T) {
 			errMatcher: gomega.MatchError("the target utilization percentage should be a [1-100] integer"),
 		},
 		"Valid HPA Memory metrics with ScaleMetric": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo",
 					Namespace: "default",
@@ -317,14 +318,14 @@ func TestAutoscalerClassHPA(t *testing.T) {
 						"serving.kserve.io/autoscalerClass": "hpa",
 					},
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						ComponentExtensionSpec: ComponentExtensionSpec{
-							ScaleMetric: ptr.To(MetricMemory),
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{
+							ScaleMetric: ptr.To(v1beta1.MetricMemory),
 							ScaleTarget: ptr.To(int32(10)),
 						},
-						Tensorflow: &TFServingSpec{
-							PredictorExtensionSpec: PredictorExtensionSpec{
+						Tensorflow: &v1beta1.TFServingSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI:     proto.String("gs://testbucket/testmodel"),
 								RuntimeVersion: proto.String("0.14.0"),
 							},
@@ -335,7 +336,7 @@ func TestAutoscalerClassHPA(t *testing.T) {
 			errMatcher: gomega.BeNil(),
 		},
 		"HPA CPU metrics with target=0 (invalid)": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo",
 					Namespace: "default",
@@ -344,14 +345,14 @@ func TestAutoscalerClassHPA(t *testing.T) {
 						"serving.kserve.io/autoscalerClass": "hpa",
 					},
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						ComponentExtensionSpec: ComponentExtensionSpec{
-							ScaleMetric: ptr.To(MetricCPU),
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{
+							ScaleMetric: ptr.To(v1beta1.MetricCPU),
 							ScaleTarget: ptr.To(int32(0)),
 						},
-						Tensorflow: &TFServingSpec{
-							PredictorExtensionSpec: PredictorExtensionSpec{
+						Tensorflow: &v1beta1.TFServingSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI:     proto.String("gs://testbucket/testmodel"),
 								RuntimeVersion: proto.String("0.14.0"),
 							},
@@ -362,7 +363,7 @@ func TestAutoscalerClassHPA(t *testing.T) {
 			errMatcher: gomega.MatchError("the target utilization percentage should be a [1-100] integer"),
 		},
 		"HPA CPU metrics with target=1 (valid)": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo",
 					Namespace: "default",
@@ -371,14 +372,14 @@ func TestAutoscalerClassHPA(t *testing.T) {
 						"serving.kserve.io/autoscalerClass": "hpa",
 					},
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						ComponentExtensionSpec: ComponentExtensionSpec{
-							ScaleMetric: ptr.To(MetricCPU),
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{
+							ScaleMetric: ptr.To(v1beta1.MetricCPU),
 							ScaleTarget: ptr.To(int32(1)),
 						},
-						Tensorflow: &TFServingSpec{
-							PredictorExtensionSpec: PredictorExtensionSpec{
+						Tensorflow: &v1beta1.TFServingSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI:     proto.String("gs://testbucket/testmodel"),
 								RuntimeVersion: proto.String("0.14.0"),
 							},
@@ -389,7 +390,7 @@ func TestAutoscalerClassHPA(t *testing.T) {
 			errMatcher: gomega.BeNil(),
 		},
 		"HPA CPU metrics with target=100 (valid)": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo",
 					Namespace: "default",
@@ -398,14 +399,14 @@ func TestAutoscalerClassHPA(t *testing.T) {
 						"serving.kserve.io/autoscalerClass": "hpa",
 					},
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						ComponentExtensionSpec: ComponentExtensionSpec{
-							ScaleMetric: ptr.To(MetricCPU),
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{
+							ScaleMetric: ptr.To(v1beta1.MetricCPU),
 							ScaleTarget: ptr.To(int32(100)),
 						},
-						Tensorflow: &TFServingSpec{
-							PredictorExtensionSpec: PredictorExtensionSpec{
+						Tensorflow: &v1beta1.TFServingSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI:     proto.String("gs://testbucket/testmodel"),
 								RuntimeVersion: proto.String("0.14.0"),
 							},
@@ -416,7 +417,7 @@ func TestAutoscalerClassHPA(t *testing.T) {
 			errMatcher: gomega.BeNil(),
 		},
 		"HPA CPU metrics with target=101 (invalid)": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo",
 					Namespace: "default",
@@ -425,14 +426,14 @@ func TestAutoscalerClassHPA(t *testing.T) {
 						"serving.kserve.io/autoscalerClass": "hpa",
 					},
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						ComponentExtensionSpec: ComponentExtensionSpec{
-							ScaleMetric: ptr.To(MetricCPU),
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{
+							ScaleMetric: ptr.To(v1beta1.MetricCPU),
 							ScaleTarget: ptr.To(int32(101)),
 						},
-						Tensorflow: &TFServingSpec{
-							PredictorExtensionSpec: PredictorExtensionSpec{
+						Tensorflow: &v1beta1.TFServingSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI:     proto.String("gs://testbucket/testmodel"),
 								RuntimeVersion: proto.String("0.14.0"),
 							},
@@ -443,7 +444,7 @@ func TestAutoscalerClassHPA(t *testing.T) {
 			errMatcher: gomega.MatchError("the target utilization percentage should be a [1-100] integer"),
 		},
 		"HPA Memory metrics with target=0 (invalid)": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo",
 					Namespace: "default",
@@ -452,14 +453,14 @@ func TestAutoscalerClassHPA(t *testing.T) {
 						"serving.kserve.io/autoscalerClass": "hpa",
 					},
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						ComponentExtensionSpec: ComponentExtensionSpec{
-							ScaleMetric: ptr.To(MetricMemory),
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{
+							ScaleMetric: ptr.To(v1beta1.MetricMemory),
 							ScaleTarget: ptr.To(int32(0)),
 						},
-						Tensorflow: &TFServingSpec{
-							PredictorExtensionSpec: PredictorExtensionSpec{
+						Tensorflow: &v1beta1.TFServingSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI:     proto.String("gs://testbucket/testmodel"),
 								RuntimeVersion: proto.String("0.14.0"),
 							},
@@ -470,7 +471,7 @@ func TestAutoscalerClassHPA(t *testing.T) {
 			errMatcher: gomega.MatchError("the target utilization percentage should be a [1-100] integer"),
 		},
 		"HPA Memory metrics with target=1 (valid)": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo",
 					Namespace: "default",
@@ -479,14 +480,14 @@ func TestAutoscalerClassHPA(t *testing.T) {
 						"serving.kserve.io/autoscalerClass": "hpa",
 					},
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						ComponentExtensionSpec: ComponentExtensionSpec{
-							ScaleMetric: ptr.To(MetricMemory),
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{
+							ScaleMetric: ptr.To(v1beta1.MetricMemory),
 							ScaleTarget: ptr.To(int32(1)),
 						},
-						Tensorflow: &TFServingSpec{
-							PredictorExtensionSpec: PredictorExtensionSpec{
+						Tensorflow: &v1beta1.TFServingSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI:     proto.String("gs://testbucket/testmodel"),
 								RuntimeVersion: proto.String("0.14.0"),
 							},
@@ -497,7 +498,7 @@ func TestAutoscalerClassHPA(t *testing.T) {
 			errMatcher: gomega.BeNil(),
 		},
 		"HPA Memory metrics with target=100 (valid)": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo",
 					Namespace: "default",
@@ -506,14 +507,14 @@ func TestAutoscalerClassHPA(t *testing.T) {
 						"serving.kserve.io/autoscalerClass": "hpa",
 					},
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						ComponentExtensionSpec: ComponentExtensionSpec{
-							ScaleMetric: ptr.To(MetricMemory),
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{
+							ScaleMetric: ptr.To(v1beta1.MetricMemory),
 							ScaleTarget: ptr.To(int32(100)),
 						},
-						Tensorflow: &TFServingSpec{
-							PredictorExtensionSpec: PredictorExtensionSpec{
+						Tensorflow: &v1beta1.TFServingSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI:     proto.String("gs://testbucket/testmodel"),
 								RuntimeVersion: proto.String("0.14.0"),
 							},
@@ -524,7 +525,7 @@ func TestAutoscalerClassHPA(t *testing.T) {
 			errMatcher: gomega.BeNil(),
 		},
 		"HPA Memory metrics with target=101 (invalid)": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo",
 					Namespace: "default",
@@ -533,14 +534,14 @@ func TestAutoscalerClassHPA(t *testing.T) {
 						"serving.kserve.io/autoscalerClass": "hpa",
 					},
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						ComponentExtensionSpec: ComponentExtensionSpec{
-							ScaleMetric: ptr.To(MetricMemory),
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{
+							ScaleMetric: ptr.To(v1beta1.MetricMemory),
 							ScaleTarget: ptr.To(int32(101)),
 						},
-						Tensorflow: &TFServingSpec{
-							PredictorExtensionSpec: PredictorExtensionSpec{
+						Tensorflow: &v1beta1.TFServingSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI:     proto.String("gs://testbucket/testmodel"),
 								RuntimeVersion: proto.String("0.14.0"),
 							},
@@ -551,7 +552,7 @@ func TestAutoscalerClassHPA(t *testing.T) {
 			errMatcher: gomega.MatchError("the target utilization percentage should be a [1-100] integer"),
 		},
 		"Invalid autoscaler class": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo",
 					Namespace: "default",
@@ -560,14 +561,14 @@ func TestAutoscalerClassHPA(t *testing.T) {
 						"serving.kserve.io/autoscalerClass": "test",
 					},
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						ComponentExtensionSpec: ComponentExtensionSpec{
-							ScaleMetric: ptr.To(MetricMemory),
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{
+							ScaleMetric: ptr.To(v1beta1.MetricMemory),
 							ScaleTarget: ptr.To(int32(10)),
 						},
-						Tensorflow: &TFServingSpec{
-							PredictorExtensionSpec: PredictorExtensionSpec{
+						Tensorflow: &v1beta1.TFServingSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI:     proto.String("gs://testbucket/testmodel"),
 								RuntimeVersion: proto.String("0.14.0"),
 							},
@@ -588,7 +589,7 @@ func TestAutoscalerClassHPA(t *testing.T) {
 }
 
 func TestHPACPUAverageValueAdmission(t *testing.T) {
-	base := &InferenceService{
+	base := &v1beta1.InferenceService{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "cpu-target",
 			Namespace: "default",
@@ -597,24 +598,24 @@ func TestHPACPUAverageValueAdmission(t *testing.T) {
 				"serving.kserve.io/autoscalerClass": "hpa",
 			},
 		},
-		Spec: InferenceServiceSpec{
-			Predictor: PredictorSpec{
-				ComponentExtensionSpec: ComponentExtensionSpec{
-					AutoScaling: &AutoScalingSpec{
-						Metrics: []MetricsSpec{{
-							Type: ResourceMetricSourceType,
-							Resource: &ResourceMetricSource{
-								Name: ResourceMetricCPU,
-								Target: MetricTarget{
-									Type:         AverageValueMetricType,
-									AverageValue: NewMetricQuantity("500m"),
+		Spec: v1beta1.InferenceServiceSpec{
+			Predictor: v1beta1.PredictorSpec{
+				ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{
+					AutoScaling: &v1beta1.AutoScalingSpec{
+						Metrics: []v1beta1.MetricsSpec{{
+							Type: v1beta1.ResourceMetricSourceType,
+							Resource: &v1beta1.ResourceMetricSource{
+								Name: v1beta1.ResourceMetricCPU,
+								Target: v1beta1.MetricTarget{
+									Type:         v1beta1.AverageValueMetricType,
+									AverageValue: v1beta1.NewMetricQuantity("500m"),
 								},
 							},
 						}},
 					},
 				},
-				Tensorflow: &TFServingSpec{
-					PredictorExtensionSpec: PredictorExtensionSpec{
+				Tensorflow: &v1beta1.TFServingSpec{
+					PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 						StorageURI:     proto.String("gs://testbucket/testmodel"),
 						RuntimeVersion: proto.String("0.14.0"),
 					},
@@ -624,38 +625,38 @@ func TestHPACPUAverageValueAdmission(t *testing.T) {
 	}
 	tests := []struct {
 		name    string
-		target  MetricTarget
+		target  v1beta1.MetricTarget
 		wantErr string
 	}{
 		{
 			name:    "missing average value",
-			target:  MetricTarget{Type: AverageValueMetricType},
+			target:  v1beta1.MetricTarget{Type: v1beta1.AverageValueMetricType},
 			wantErr: "the AverageValue type should be set",
 		},
 		{
 			name:    "utilization cannot replace missing average value",
-			target:  MetricTarget{Type: AverageValueMetricType, AverageUtilization: ptr.To(int32(80))},
+			target:  v1beta1.MetricTarget{Type: v1beta1.AverageValueMetricType, AverageUtilization: ptr.To(int32(80))},
 			wantErr: "the AverageValue type should be set",
 		},
 		{
 			name:   "valid average value",
-			target: MetricTarget{Type: AverageValueMetricType, AverageValue: NewMetricQuantity("500m")},
+			target: v1beta1.MetricTarget{Type: v1beta1.AverageValueMetricType, AverageValue: v1beta1.NewMetricQuantity("500m")},
 		},
 		{
 			name:   "default utilization",
-			target: MetricTarget{},
+			target: v1beta1.MetricTarget{},
 		},
 		{
 			name:   "explicit utilization",
-			target: MetricTarget{Type: UtilizationMetricType, AverageUtilization: ptr.To(int32(60))},
+			target: v1beta1.MetricTarget{Type: v1beta1.UtilizationMetricType, AverageUtilization: ptr.To(int32(60))},
 		},
 		{
 			name:   "utilization without type",
-			target: MetricTarget{AverageUtilization: ptr.To(int32(60))},
+			target: v1beta1.MetricTarget{AverageUtilization: ptr.To(int32(60))},
 		},
 		{
 			name:   "utilization without percentage uses default",
-			target: MetricTarget{Type: UtilizationMetricType},
+			target: v1beta1.MetricTarget{Type: v1beta1.UtilizationMetricType},
 		},
 	}
 	for _, tc := range tests {
@@ -686,11 +687,11 @@ func TestHPACPUAverageValueAdmission(t *testing.T) {
 func TestAutoscalerClassKEDA(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
 	scenarios := map[string]struct {
-		isvc       *InferenceService
+		isvc       *v1beta1.InferenceService
 		errMatcher gomega.OmegaMatcher
 	}{
 		"Valid KEDA CPU metrics with Autoscaling spec": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo",
 					Namespace: "default",
@@ -699,17 +700,17 @@ func TestAutoscalerClassKEDA(t *testing.T) {
 						"serving.kserve.io/autoscalerClass": "keda",
 					},
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						ComponentExtensionSpec: ComponentExtensionSpec{
-							AutoScaling: &AutoScalingSpec{
-								Metrics: []MetricsSpec{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{
+							AutoScaling: &v1beta1.AutoScalingSpec{
+								Metrics: []v1beta1.MetricsSpec{
 									{
-										Type: ResourceMetricSourceType,
-										Resource: &ResourceMetricSource{
-											Name: ResourceMetricCPU,
-											Target: MetricTarget{
-												Type:               UtilizationMetricType,
+										Type: v1beta1.ResourceMetricSourceType,
+										Resource: &v1beta1.ResourceMetricSource{
+											Name: v1beta1.ResourceMetricCPU,
+											Target: v1beta1.MetricTarget{
+												Type:               v1beta1.UtilizationMetricType,
 												AverageUtilization: ptr.To(int32(80)),
 											},
 										},
@@ -717,8 +718,8 @@ func TestAutoscalerClassKEDA(t *testing.T) {
 								},
 							},
 						},
-						Tensorflow: &TFServingSpec{
-							PredictorExtensionSpec: PredictorExtensionSpec{
+						Tensorflow: &v1beta1.TFServingSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI:     proto.String("gs://testbucket/testmodel"),
 								RuntimeVersion: proto.String("0.14.0"),
 							},
@@ -729,7 +730,7 @@ func TestAutoscalerClassKEDA(t *testing.T) {
 			errMatcher: gomega.BeNil(),
 		},
 		"Valid KEDA Memory metrics with Autoscaling spec": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo",
 					Namespace: "default",
@@ -738,26 +739,26 @@ func TestAutoscalerClassKEDA(t *testing.T) {
 						"serving.kserve.io/autoscalerClass": "keda",
 					},
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						ComponentExtensionSpec: ComponentExtensionSpec{
-							AutoScaling: &AutoScalingSpec{
-								Metrics: []MetricsSpec{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{
+							AutoScaling: &v1beta1.AutoScalingSpec{
+								Metrics: []v1beta1.MetricsSpec{
 									{
-										Type: ResourceMetricSourceType,
-										Resource: &ResourceMetricSource{
-											Name: ResourceMetricMemory,
-											Target: MetricTarget{
-												Type:         AverageValueMetricType,
-												AverageValue: NewMetricQuantity("1Gi"),
+										Type: v1beta1.ResourceMetricSourceType,
+										Resource: &v1beta1.ResourceMetricSource{
+											Name: v1beta1.ResourceMetricMemory,
+											Target: v1beta1.MetricTarget{
+												Type:         v1beta1.AverageValueMetricType,
+												AverageValue: v1beta1.NewMetricQuantity("1Gi"),
 											},
 										},
 									},
 								},
 							},
 						},
-						Tensorflow: &TFServingSpec{
-							PredictorExtensionSpec: PredictorExtensionSpec{
+						Tensorflow: &v1beta1.TFServingSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI:     proto.String("gs://testbucket/testmodel"),
 								RuntimeVersion: proto.String("0.14.0"),
 							},
@@ -768,7 +769,7 @@ func TestAutoscalerClassKEDA(t *testing.T) {
 			errMatcher: gomega.BeNil(),
 		},
 		"Invalid KEDA CPU metrics without resource type": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo",
 					Namespace: "default",
@@ -777,19 +778,19 @@ func TestAutoscalerClassKEDA(t *testing.T) {
 						"serving.kserve.io/autoscalerClass": "keda",
 					},
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						ComponentExtensionSpec: ComponentExtensionSpec{
-							AutoScaling: &AutoScalingSpec{
-								Metrics: []MetricsSpec{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{
+							AutoScaling: &v1beta1.AutoScalingSpec{
+								Metrics: []v1beta1.MetricsSpec{
 									{
-										Type: ResourceMetricSourceType,
+										Type: v1beta1.ResourceMetricSourceType,
 									},
 								},
 							},
 						},
-						Tensorflow: &TFServingSpec{
-							PredictorExtensionSpec: PredictorExtensionSpec{
+						Tensorflow: &v1beta1.TFServingSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI:     proto.String("gs://testbucket/testmodel"),
 								RuntimeVersion: proto.String("0.14.0"),
 							},
@@ -800,7 +801,7 @@ func TestAutoscalerClassKEDA(t *testing.T) {
 			errMatcher: gomega.MatchError("metricSpec.Resource is not set for resource metric source type"),
 		},
 		"Valid KEDA CPU metrics with external metric source": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo",
 					Namespace: "default",
@@ -809,29 +810,29 @@ func TestAutoscalerClassKEDA(t *testing.T) {
 						"serving.kserve.io/autoscalerClass": "keda",
 					},
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						ComponentExtensionSpec: ComponentExtensionSpec{
-							AutoScaling: &AutoScalingSpec{
-								Metrics: []MetricsSpec{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{
+							AutoScaling: &v1beta1.AutoScalingSpec{
+								Metrics: []v1beta1.MetricsSpec{
 									{
-										Type: ExternalMetricSourceType,
-										External: &ExternalMetricSource{
-											Metric: ExternalMetrics{
-												Backend: PrometheusBackend,
+										Type: v1beta1.ExternalMetricSourceType,
+										External: &v1beta1.ExternalMetricSource{
+											Metric: v1beta1.ExternalMetrics{
+												Backend: v1beta1.PrometheusBackend,
 												Query:   "avg(vllm_requests_running)",
 											},
-											Target: MetricTarget{
-												Type:  ValueMetricType,
-												Value: NewMetricQuantity("10"),
+											Target: v1beta1.MetricTarget{
+												Type:  v1beta1.ValueMetricType,
+												Value: v1beta1.NewMetricQuantity("10"),
 											},
 										},
 									},
 								},
 							},
 						},
-						Tensorflow: &TFServingSpec{
-							PredictorExtensionSpec: PredictorExtensionSpec{
+						Tensorflow: &v1beta1.TFServingSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI:     proto.String("gs://testbucket/testmodel"),
 								RuntimeVersion: proto.String("0.14.0"),
 							},
@@ -842,7 +843,7 @@ func TestAutoscalerClassKEDA(t *testing.T) {
 			errMatcher: gomega.BeNil(),
 		},
 		"Valid KEDA CPU metrics with pod metric source": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo",
 					Namespace: "default",
@@ -851,29 +852,29 @@ func TestAutoscalerClassKEDA(t *testing.T) {
 						"serving.kserve.io/autoscalerClass": "keda",
 					},
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						ComponentExtensionSpec: ComponentExtensionSpec{
-							AutoScaling: &AutoScalingSpec{
-								Metrics: []MetricsSpec{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{
+							AutoScaling: &v1beta1.AutoScalingSpec{
+								Metrics: []v1beta1.MetricsSpec{
 									{
-										Type: PodMetricSourceType,
-										PodMetric: &PodMetricSource{
-											Metric: PodMetrics{
-												Backend: OpenTelemetryBackend,
+										Type: v1beta1.PodMetricSourceType,
+										PodMetric: &v1beta1.PodMetricSource{
+											Metric: v1beta1.PodMetrics{
+												Backend: v1beta1.OpenTelemetryBackend,
 												Query:   "avg(vllm_requests_running)",
 											},
-											Target: MetricTarget{
-												Type:  ValueMetricType,
-												Value: NewMetricQuantity("10"),
+											Target: v1beta1.MetricTarget{
+												Type:  v1beta1.ValueMetricType,
+												Value: v1beta1.NewMetricQuantity("10"),
 											},
 										},
 									},
 								},
 							},
 						},
-						Tensorflow: &TFServingSpec{
-							PredictorExtensionSpec: PredictorExtensionSpec{
+						Tensorflow: &v1beta1.TFServingSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI:     proto.String("gs://testbucket/testmodel"),
 								RuntimeVersion: proto.String("0.14.0"),
 							},
@@ -884,7 +885,7 @@ func TestAutoscalerClassKEDA(t *testing.T) {
 			errMatcher: gomega.BeNil(),
 		},
 		"Reject KEDA without any autoScaling spec": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo",
 					Namespace: "default",
@@ -893,10 +894,10 @@ func TestAutoscalerClassKEDA(t *testing.T) {
 						"serving.kserve.io/autoscalerClass": "keda",
 					},
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						Tensorflow: &TFServingSpec{
-							PredictorExtensionSpec: PredictorExtensionSpec{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Tensorflow: &v1beta1.TFServingSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI:     proto.String("gs://testbucket/testmodel"),
 								RuntimeVersion: proto.String("0.14.0"),
 							},
@@ -907,7 +908,7 @@ func TestAutoscalerClassKEDA(t *testing.T) {
 			errMatcher: gomega.MatchError(gomega.ContainSubstring("requires at least one component")),
 		},
 		"Reject KEDA with transformer but no autoScaling on any component": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo",
 					Namespace: "default",
@@ -916,17 +917,17 @@ func TestAutoscalerClassKEDA(t *testing.T) {
 						"serving.kserve.io/autoscalerClass": "keda",
 					},
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						Tensorflow: &TFServingSpec{
-							PredictorExtensionSpec: PredictorExtensionSpec{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Tensorflow: &v1beta1.TFServingSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI:     proto.String("gs://testbucket/testmodel"),
 								RuntimeVersion: proto.String("0.14.0"),
 							},
 						},
 					},
-					Transformer: &TransformerSpec{
-						PodSpec: PodSpec{
+					Transformer: &v1beta1.TransformerSpec{
+						PodSpec: v1beta1.PodSpec{
 							Containers: []corev1.Container{
 								{Image: "some-transformer:latest"},
 							},
@@ -937,7 +938,7 @@ func TestAutoscalerClassKEDA(t *testing.T) {
 			errMatcher: gomega.MatchError(gomega.ContainSubstring("requires at least one component")),
 		},
 		"Valid KEDA with autoScaling on transformer only": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo",
 					Namespace: "default",
@@ -946,25 +947,25 @@ func TestAutoscalerClassKEDA(t *testing.T) {
 						"serving.kserve.io/autoscalerClass": "keda",
 					},
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						Tensorflow: &TFServingSpec{
-							PredictorExtensionSpec: PredictorExtensionSpec{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Tensorflow: &v1beta1.TFServingSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI:     proto.String("gs://testbucket/testmodel"),
 								RuntimeVersion: proto.String("0.14.0"),
 							},
 						},
 					},
-					Transformer: &TransformerSpec{
-						ComponentExtensionSpec: ComponentExtensionSpec{
-							AutoScaling: &AutoScalingSpec{
-								Metrics: []MetricsSpec{
+					Transformer: &v1beta1.TransformerSpec{
+						ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{
+							AutoScaling: &v1beta1.AutoScalingSpec{
+								Metrics: []v1beta1.MetricsSpec{
 									{
-										Type: ResourceMetricSourceType,
-										Resource: &ResourceMetricSource{
-											Name: ResourceMetricCPU,
-											Target: MetricTarget{
-												Type:               UtilizationMetricType,
+										Type: v1beta1.ResourceMetricSourceType,
+										Resource: &v1beta1.ResourceMetricSource{
+											Name: v1beta1.ResourceMetricCPU,
+											Target: v1beta1.MetricTarget{
+												Type:               v1beta1.UtilizationMetricType,
 												AverageUtilization: ptr.To(int32(80)),
 											},
 										},
@@ -972,7 +973,7 @@ func TestAutoscalerClassKEDA(t *testing.T) {
 								},
 							},
 						},
-						PodSpec: PodSpec{
+						PodSpec: v1beta1.PodSpec{
 							Containers: []corev1.Container{
 								{Image: "some-transformer:latest"},
 							},
@@ -995,17 +996,17 @@ func TestAutoscalerClassKEDA(t *testing.T) {
 func TestRejectMultipleModelSpecs(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
 	isvc := makeTestInferenceService()
-	isvc.Spec.Predictor.XGBoost = &XGBoostSpec{}
+	isvc.Spec.Predictor.XGBoost = &v1beta1.XGBoostSpec{}
 	validator := InferenceServiceValidator{}
 	warnings, err := validator.ValidateCreate(t.Context(), &isvc)
-	g.Expect(err).Should(gomega.MatchError(ExactlyOneErrorFor(&isvc.Spec.Predictor)))
+	g.Expect(err).Should(gomega.MatchError(v1beta1.ExactlyOneErrorFor(&isvc.Spec.Predictor)))
 	g.Expect(warnings).Should(gomega.BeEmpty())
 }
 
 func TestCustomizeDeploymentStrategyUnsupportedForServerless(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
 	isvc := makeTestInferenceService()
-	isvc.Spec.Predictor.PodSpec = PodSpec{ServiceAccountName: "test"}
+	isvc.Spec.Predictor.PodSpec = v1beta1.PodSpec{ServiceAccountName: "test"}
 	isvc.Spec.Predictor.DeploymentStrategy = &appsv1.DeploymentStrategy{
 		Type: appsv1.RecreateDeploymentStrategyType,
 	}
@@ -1018,7 +1019,7 @@ func TestCustomizeDeploymentStrategyUnsupportedForServerless(t *testing.T) {
 func TestModelSpecAndCustomOverridesIsValid(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
 	isvc := makeTestInferenceService()
-	isvc.Spec.Predictor.PodSpec = PodSpec{ServiceAccountName: "test"}
+	isvc.Spec.Predictor.PodSpec = v1beta1.PodSpec{ServiceAccountName: "test"}
 	validator := InferenceServiceValidator{}
 	warnings, err := validator.ValidateCreate(t.Context(), &isvc)
 	g.Expect(err).Should(gomega.Succeed())
@@ -1031,7 +1032,7 @@ func TestRejectModelSpecMissing(t *testing.T) {
 	isvc.Spec.Predictor.Tensorflow = nil
 	validator := InferenceServiceValidator{}
 	warnings, err := validator.ValidateCreate(t.Context(), &isvc)
-	g.Expect(err).Should(gomega.MatchError(ExactlyOneErrorFor(&isvc.Spec.Predictor)))
+	g.Expect(err).Should(gomega.MatchError(v1beta1.ExactlyOneErrorFor(&isvc.Spec.Predictor)))
 	g.Expect(warnings).Should(gomega.BeEmpty())
 }
 
@@ -1041,7 +1042,7 @@ func TestBadParallelismValues(t *testing.T) {
 	isvc.Spec.Predictor.ContainerConcurrency = proto.Int64(-1)
 	validator := InferenceServiceValidator{}
 	warnings, err := validator.ValidateCreate(t.Context(), &isvc)
-	g.Expect(err).Should(gomega.MatchError(ParallelismLowerBoundExceededError))
+	g.Expect(err).Should(gomega.MatchError(v1beta1.ParallelismLowerBoundExceededError))
 	g.Expect(warnings).Should(gomega.BeEmpty())
 }
 
@@ -1051,27 +1052,27 @@ func TestBadReplicaValues(t *testing.T) {
 	isvc.Spec.Predictor.MinReplicas = ptr.To(int32(-1))
 	validator := InferenceServiceValidator{}
 	warnings, err := validator.ValidateCreate(t.Context(), &isvc)
-	g.Expect(err).Should(gomega.MatchError(MinReplicasLowerBoundExceededError))
+	g.Expect(err).Should(gomega.MatchError(v1beta1.MinReplicasLowerBoundExceededError))
 	g.Expect(warnings).Should(gomega.BeEmpty())
 
 	isvc.Spec.Predictor.MinReplicas = ptr.To(int32(1))
 	isvc.Spec.Predictor.MaxReplicas = -1
 	warnings, err = validator.ValidateCreate(t.Context(), &isvc)
-	g.Expect(err).Should(gomega.MatchError(MaxReplicasLowerBoundExceededError))
+	g.Expect(err).Should(gomega.MatchError(v1beta1.MaxReplicasLowerBoundExceededError))
 	g.Expect(warnings).Should(gomega.BeEmpty())
 
 	isvc.Spec.Predictor.MinReplicas = ptr.To(int32(2))
 	isvc.Spec.Predictor.MaxReplicas = 1
 	warnings, err = validator.ValidateCreate(t.Context(), &isvc)
-	g.Expect(err).Should(gomega.MatchError(MinReplicasShouldBeLessThanMaxError))
+	g.Expect(err).Should(gomega.MatchError(v1beta1.MinReplicasShouldBeLessThanMaxError))
 	g.Expect(warnings).Should(gomega.BeEmpty())
 
 	// Now test transformer and explainer, so set correct value for predictor
 	isvc.Spec.Predictor.MinReplicas = ptr.To(int32(0))
 	isvc.Spec.Predictor.MaxReplicas = 0
 
-	isvc.Spec.Transformer = &TransformerSpec{}
-	isvc.Spec.Transformer.PodSpec = PodSpec{
+	isvc.Spec.Transformer = &v1beta1.TransformerSpec{}
+	isvc.Spec.Transformer.PodSpec = v1beta1.PodSpec{
 		Containers: []corev1.Container{
 			{
 				Image: "some-image",
@@ -1080,46 +1081,46 @@ func TestBadReplicaValues(t *testing.T) {
 	}
 	isvc.Spec.Transformer.MinReplicas = ptr.To(int32(-1))
 	warnings, err = validator.ValidateCreate(t.Context(), &isvc)
-	g.Expect(err).Should(gomega.MatchError(MinReplicasLowerBoundExceededError))
+	g.Expect(err).Should(gomega.MatchError(v1beta1.MinReplicasLowerBoundExceededError))
 	g.Expect(warnings).Should(gomega.BeEmpty())
 
 	isvc.Spec.Transformer.MinReplicas = ptr.To(int32(1))
 	isvc.Spec.Transformer.MaxReplicas = -1
 	warnings, err = validator.ValidateCreate(t.Context(), &isvc)
-	g.Expect(err).Should(gomega.MatchError(MaxReplicasLowerBoundExceededError))
+	g.Expect(err).Should(gomega.MatchError(v1beta1.MaxReplicasLowerBoundExceededError))
 	g.Expect(warnings).Should(gomega.BeEmpty())
 
 	isvc.Spec.Transformer.MinReplicas = ptr.To(int32(2))
 	isvc.Spec.Transformer.MaxReplicas = 1
 	warnings, err = validator.ValidateCreate(t.Context(), &isvc)
-	g.Expect(err).Should(gomega.MatchError(MinReplicasShouldBeLessThanMaxError))
+	g.Expect(err).Should(gomega.MatchError(v1beta1.MinReplicasShouldBeLessThanMaxError))
 	g.Expect(warnings).Should(gomega.BeEmpty())
 
 	// Now test explainer, so ignore transformer
 	isvc.Spec.Transformer = nil
 
-	isvc.Spec.Explainer = &ExplainerSpec{
-		ART: &ARTExplainerSpec{
-			ExplainerExtensionSpec: ExplainerExtensionSpec{
+	isvc.Spec.Explainer = &v1beta1.ExplainerSpec{
+		ART: &v1beta1.ARTExplainerSpec{
+			ExplainerExtensionSpec: v1beta1.ExplainerExtensionSpec{
 				StorageURI: "gs://testbucket/testmodel",
 			},
 		},
 	}
 	isvc.Spec.Explainer.MinReplicas = ptr.To(int32(-1))
 	warnings, err = validator.ValidateCreate(t.Context(), &isvc)
-	g.Expect(err).Should(gomega.MatchError(MinReplicasLowerBoundExceededError))
+	g.Expect(err).Should(gomega.MatchError(v1beta1.MinReplicasLowerBoundExceededError))
 	g.Expect(warnings).Should(gomega.BeEmpty())
 
 	isvc.Spec.Explainer.MinReplicas = ptr.To(int32(1))
 	isvc.Spec.Explainer.MaxReplicas = -1
 	warnings, err = validator.ValidateCreate(t.Context(), &isvc)
-	g.Expect(err).Should(gomega.MatchError(MaxReplicasLowerBoundExceededError))
+	g.Expect(err).Should(gomega.MatchError(v1beta1.MaxReplicasLowerBoundExceededError))
 	g.Expect(warnings).Should(gomega.BeEmpty())
 
 	isvc.Spec.Explainer.MinReplicas = ptr.To(int32(2))
 	isvc.Spec.Explainer.MaxReplicas = 1
 	warnings, err = validator.ValidateCreate(t.Context(), &isvc)
-	g.Expect(err).Should(gomega.MatchError(MinReplicasShouldBeLessThanMaxError))
+	g.Expect(err).Should(gomega.MatchError(v1beta1.MinReplicasShouldBeLessThanMaxError))
 	g.Expect(warnings).Should(gomega.BeEmpty())
 }
 
@@ -1127,7 +1128,7 @@ func TestCustomOK(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
 	isvc := makeTestInferenceService()
 	isvc.Spec.Predictor.Tensorflow = nil
-	isvc.Spec.Predictor.PodSpec = PodSpec{
+	isvc.Spec.Predictor.PodSpec = v1beta1.PodSpec{
 		Containers: []corev1.Container{
 			{
 				Name:  constants.InferenceServiceContainerName,
@@ -1140,7 +1141,7 @@ func TestCustomOK(t *testing.T) {
 	g.Expect(err).Should(gomega.Succeed())
 	g.Expect(warnings).Should(gomega.BeEmpty())
 
-	isvc.Spec.Predictor.PodSpec = PodSpec{
+	isvc.Spec.Predictor.PodSpec = v1beta1.PodSpec{
 		Containers: []corev1.Container{
 			{
 				Image: "some-image",
@@ -1156,29 +1157,29 @@ func TestCustomOK(t *testing.T) {
 func TestRejectBadTransformer(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
 	isvc := makeTestInferenceService()
-	isvc.Spec.Transformer = &TransformerSpec{}
+	isvc.Spec.Transformer = &v1beta1.TransformerSpec{}
 	validator := InferenceServiceValidator{}
 	warnings, err := validator.ValidateCreate(t.Context(), &isvc)
-	g.Expect(err).Should(gomega.MatchError(ExactlyOneErrorFor(isvc.Spec.Transformer)))
+	g.Expect(err).Should(gomega.MatchError(v1beta1.ExactlyOneErrorFor(isvc.Spec.Transformer)))
 	g.Expect(warnings).Should(gomega.BeEmpty())
 }
 
 func TestRejectBadExplainer(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
 	isvc := makeTestInferenceService()
-	isvc.Spec.Explainer = &ExplainerSpec{}
+	isvc.Spec.Explainer = &v1beta1.ExplainerSpec{}
 	validator := InferenceServiceValidator{}
 	warnings, err := validator.ValidateCreate(t.Context(), &isvc)
-	g.Expect(err).Should(gomega.MatchError(ExactlyOneErrorFor(isvc.Spec.Explainer)))
+	g.Expect(err).Should(gomega.MatchError(v1beta1.ExactlyOneErrorFor(isvc.Spec.Explainer)))
 	g.Expect(warnings).Should(gomega.BeEmpty())
 }
 
 func TestGoodExplainer(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
 	isvc := makeTestInferenceService()
-	isvc.Spec.Explainer = &ExplainerSpec{
-		ART: &ARTExplainerSpec{
-			ExplainerExtensionSpec: ExplainerExtensionSpec{
+	isvc.Spec.Explainer = &v1beta1.ExplainerSpec{
+		ART: &v1beta1.ARTExplainerSpec{
+			ExplainerExtensionSpec: v1beta1.ExplainerExtensionSpec{
 				StorageURI: "gs://testbucket/testmodel",
 			},
 		},
@@ -1221,22 +1222,22 @@ func TestRejectBadNameIncludeDot(t *testing.T) {
 
 func TestValidateTwoPredictorImplementationCollocation(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
-	isvc := InferenceService{
+	isvc := v1beta1.InferenceService{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "foo",
 			Namespace: "default",
 		},
-		Spec: InferenceServiceSpec{
-			Predictor: PredictorSpec{
-				Model: &ModelSpec{
-					ModelFormat: ModelFormat{
+		Spec: v1beta1.InferenceServiceSpec{
+			Predictor: v1beta1.PredictorSpec{
+				Model: &v1beta1.ModelSpec{
+					ModelFormat: v1beta1.ModelFormat{
 						Name: "huggingface",
 					},
-					PredictorExtensionSpec: PredictorExtensionSpec{
+					PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 						StorageURI: proto.String("gs://testbucket/testmodel"),
 					},
 				},
-				PodSpec: PodSpec{
+				PodSpec: v1beta1.PodSpec{
 					Containers: []corev1.Container{
 						{
 							Name:  constants.InferenceServiceContainerName,
@@ -1253,25 +1254,25 @@ func TestValidateTwoPredictorImplementationCollocation(t *testing.T) {
 	}
 	validator := InferenceServiceValidator{}
 	warnings, err := validator.ValidateCreate(t.Context(), &isvc)
-	g.Expect(err).Should(gomega.MatchError(ExactlyOneErrorFor(&isvc.Spec.Predictor)))
+	g.Expect(err).Should(gomega.MatchError(v1beta1.ExactlyOneErrorFor(&isvc.Spec.Predictor)))
 	g.Expect(warnings).Should(gomega.BeEmpty())
 }
 
 func TestValidateCollocationStorageURI(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
 	scenarios := map[string]struct {
-		isvc       *InferenceService
+		isvc       *v1beta1.InferenceService
 		errMatcher gomega.OmegaMatcher
 	}{
 		"Collocation with transformer has storage uri specified": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo",
 					Namespace: "default",
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						PodSpec: PodSpec{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						PodSpec: v1beta1.PodSpec{
 							Containers: []corev1.Container{
 								{
 									Name:  constants.InferenceServiceContainerName,
@@ -1301,14 +1302,14 @@ func TestValidateCollocationStorageURI(t *testing.T) {
 			errMatcher: gomega.MatchError(StorageUriPresentInTransformerError),
 		},
 		"Collocation with no storage uri specified": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo",
 					Namespace: "default",
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						PodSpec: PodSpec{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						PodSpec: v1beta1.PodSpec{
 							Containers: []corev1.Container{
 								{
 									Name:  constants.InferenceServiceContainerName,
@@ -1326,14 +1327,14 @@ func TestValidateCollocationStorageURI(t *testing.T) {
 			errMatcher: gomega.BeNil(),
 		},
 		"Collocation with predictor has storage uri specified": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo",
 					Namespace: "default",
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						PodSpec: PodSpec{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						PodSpec: v1beta1.PodSpec{
 							Containers: []corev1.Container{
 								{
 									Name:  constants.InferenceServiceContainerName,
@@ -1357,15 +1358,15 @@ func TestValidateCollocationStorageURI(t *testing.T) {
 			errMatcher: gomega.BeNil(),
 		},
 		"Predictor with no collocation": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo",
 					Namespace: "default",
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						Tensorflow: &TFServingSpec{
-							PredictorExtensionSpec: PredictorExtensionSpec{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Tensorflow: &v1beta1.TFServingSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI:     proto.String("gs://testbucket/testmodel"),
 								RuntimeVersion: proto.String("0.14.0"),
 							},
@@ -1376,14 +1377,14 @@ func TestValidateCollocationStorageURI(t *testing.T) {
 			errMatcher: gomega.BeNil(),
 		},
 		"Custom predictor with no collocation": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo",
 					Namespace: "default",
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						PodSpec: PodSpec{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						PodSpec: v1beta1.PodSpec{
 							Containers: []corev1.Container{
 								{
 									Name:  constants.InferenceServiceContainerName,
@@ -1418,11 +1419,11 @@ func TestValidateMultiNodeVariables(t *testing.T) {
 	pvcStorageUri := "pvc://test"
 	ociStorageUri := "oci://test"
 	scenarios := map[string]struct {
-		isvc     *InferenceService
+		isvc     *v1beta1.InferenceService
 		expected gomega.OmegaMatcher
 	}{
 		"When TENSOR_PARALLEL_SIZE set as an environment variable, it should return an error": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo-1-1",
 					Namespace: "default",
@@ -1430,13 +1431,13 @@ func TestValidateMultiNodeVariables(t *testing.T) {
 						constants.AutoscalerClass: string(constants.AutoscalerClassNone),
 					},
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						Model: &ModelSpec{
-							ModelFormat: ModelFormat{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							ModelFormat: v1beta1.ModelFormat{
 								Name: "huggingface",
 							},
-							PredictorExtensionSpec: PredictorExtensionSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI: &pvcStorageUri,
 								Container: corev1.Container{
 									Env: []corev1.EnvVar{
@@ -1445,14 +1446,14 @@ func TestValidateMultiNodeVariables(t *testing.T) {
 								},
 							},
 						},
-						WorkerSpec: &WorkerSpec{},
+						WorkerSpec: &v1beta1.WorkerSpec{},
 					},
 				},
 			},
-			expected: gomega.Equal(fmt.Errorf(DisallowedWorkerSpecTensorParallelSizeEnvError, "foo-1-1")),
+			expected: gomega.Equal(fmt.Errorf(v1beta1.DisallowedWorkerSpecTensorParallelSizeEnvError, "foo-1-1")),
 		},
 		"When PIPELINE_PARALLEL_SIZE set as an environment variable, it should return an error": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo-1-2",
 					Namespace: "default",
@@ -1460,13 +1461,13 @@ func TestValidateMultiNodeVariables(t *testing.T) {
 						constants.AutoscalerClass: string(constants.AutoscalerClassNone),
 					},
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						Model: &ModelSpec{
-							ModelFormat: ModelFormat{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							ModelFormat: v1beta1.ModelFormat{
 								Name: "huggingface",
 							},
-							PredictorExtensionSpec: PredictorExtensionSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI: &pvcStorageUri,
 								Container: corev1.Container{
 									Env: []corev1.EnvVar{
@@ -1475,14 +1476,14 @@ func TestValidateMultiNodeVariables(t *testing.T) {
 								},
 							},
 						},
-						WorkerSpec: &WorkerSpec{},
+						WorkerSpec: &v1beta1.WorkerSpec{},
 					},
 				},
 			},
-			expected: gomega.Equal(fmt.Errorf(DisallowedWorkerSpecPipelineParallelSizeEnvError, "foo-1-2")),
+			expected: gomega.Equal(fmt.Errorf(v1beta1.DisallowedWorkerSpecPipelineParallelSizeEnvError, "foo-1-2")),
 		},
 		"When workerSpec.TensorParallelSize set less than 1, it should return error": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo-2-1",
 					Namespace: "default",
@@ -1490,27 +1491,27 @@ func TestValidateMultiNodeVariables(t *testing.T) {
 						constants.AutoscalerClass: string(constants.AutoscalerClassNone),
 					},
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						Model: &ModelSpec{
-							ModelFormat: ModelFormat{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							ModelFormat: v1beta1.ModelFormat{
 								Name: "huggingface",
 							},
-							PredictorExtensionSpec: PredictorExtensionSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI: &pvcStorageUri,
 							},
 						},
-						WorkerSpec: &WorkerSpec{
-							PodSpec:            PodSpec{},
+						WorkerSpec: &v1beta1.WorkerSpec{
+							PodSpec:            v1beta1.PodSpec{},
 							TensorParallelSize: intPtr(0),
 						},
 					},
 				},
 			},
-			expected: gomega.Equal(fmt.Errorf(InvalidWorkerSpecTensorParallelSizeValueError, "foo-2-1", "0")),
+			expected: gomega.Equal(fmt.Errorf(v1beta1.InvalidWorkerSpecTensorParallelSizeValueError, "foo-2-1", "0")),
 		},
 		"When WorkerSpec.PipelineParallelSize set less than 1, it should return error": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo-2-2",
 					Namespace: "default",
@@ -1518,27 +1519,27 @@ func TestValidateMultiNodeVariables(t *testing.T) {
 						constants.AutoscalerClass: string(constants.AutoscalerClassNone),
 					},
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						Model: &ModelSpec{
-							ModelFormat: ModelFormat{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							ModelFormat: v1beta1.ModelFormat{
 								Name: "huggingface",
 							},
-							PredictorExtensionSpec: PredictorExtensionSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI: &pvcStorageUri,
 							},
 						},
-						WorkerSpec: &WorkerSpec{
-							PodSpec:              PodSpec{},
+						WorkerSpec: &v1beta1.WorkerSpec{
+							PodSpec:              v1beta1.PodSpec{},
 							PipelineParallelSize: intPtr(0),
 						},
 					},
 				},
 			},
-			expected: gomega.Equal(fmt.Errorf(InvalidWorkerSpecPipelineParallelSizeValueError, "foo-2-2", "0")),
+			expected: gomega.Equal(fmt.Errorf(v1beta1.InvalidWorkerSpecPipelineParallelSizeValueError, "foo-2-2", "0")),
 		},
 		"When unknownGPUResource set in Predictor.Model, it should return error": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo-3-1",
 					Namespace: "default",
@@ -1546,13 +1547,13 @@ func TestValidateMultiNodeVariables(t *testing.T) {
 						constants.AutoscalerClass: string(constants.AutoscalerClassNone),
 					},
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						Model: &ModelSpec{
-							ModelFormat: ModelFormat{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							ModelFormat: v1beta1.ModelFormat{
 								Name: "huggingface",
 							},
-							PredictorExtensionSpec: PredictorExtensionSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI: &pvcStorageUri,
 								Container: corev1.Container{
 									Resources: corev1.ResourceRequirements{
@@ -1566,14 +1567,14 @@ func TestValidateMultiNodeVariables(t *testing.T) {
 								},
 							},
 						},
-						WorkerSpec: &WorkerSpec{},
+						WorkerSpec: &v1beta1.WorkerSpec{},
 					},
 				},
 			},
-			expected: gomega.Equal(fmt.Errorf(InvalidUnknownGPUTypeError, "foo-3-1")),
+			expected: gomega.Equal(fmt.Errorf(v1beta1.InvalidUnknownGPUTypeError, "foo-3-1")),
 		},
 		"When unknownGPUResource set in Predictor.WorkerSpec, it should return error": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo-3-2",
 					Namespace: "default",
@@ -1581,18 +1582,18 @@ func TestValidateMultiNodeVariables(t *testing.T) {
 						constants.AutoscalerClass: string(constants.AutoscalerClassNone),
 					},
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						Model: &ModelSpec{
-							ModelFormat: ModelFormat{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							ModelFormat: v1beta1.ModelFormat{
 								Name: "huggingface",
 							},
-							PredictorExtensionSpec: PredictorExtensionSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI: &pvcStorageUri,
 							},
 						},
-						WorkerSpec: &WorkerSpec{
-							PodSpec: PodSpec{
+						WorkerSpec: &v1beta1.WorkerSpec{
+							PodSpec: v1beta1.PodSpec{
 								Containers: []corev1.Container{
 									{
 										Resources: corev1.ResourceRequirements{
@@ -1610,10 +1611,10 @@ func TestValidateMultiNodeVariables(t *testing.T) {
 					},
 				},
 			},
-			expected: gomega.Equal(fmt.Errorf(InvalidUnknownGPUTypeError, "foo-3-2")),
+			expected: gomega.Equal(fmt.Errorf(v1beta1.InvalidUnknownGPUTypeError, "foo-3-2")),
 		},
 		"When customGPUResourceTypes set to annotations, unknownGPUResource in Predictor.Model do not return an error and function correctly": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo-3-3",
 					Namespace: "default",
@@ -1622,13 +1623,13 @@ func TestValidateMultiNodeVariables(t *testing.T) {
 						constants.CustomGPUResourceTypesAnnotationKey: "[\"unknownGPU.com/gpu\"]",
 					},
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						Model: &ModelSpec{
-							ModelFormat: ModelFormat{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							ModelFormat: v1beta1.ModelFormat{
 								Name: "huggingface",
 							},
-							PredictorExtensionSpec: PredictorExtensionSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI: &pvcStorageUri,
 								Container: corev1.Container{
 									Resources: corev1.ResourceRequirements{
@@ -1642,14 +1643,14 @@ func TestValidateMultiNodeVariables(t *testing.T) {
 								},
 							},
 						},
-						WorkerSpec: &WorkerSpec{},
+						WorkerSpec: &v1beta1.WorkerSpec{},
 					},
 				},
 			},
 			expected: gomega.BeNil(),
 		},
 		"When customGPUResourceTypes set to annotations, unknownGPUResource in Predictor.WorkerSpec do not return an error and function correctly": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo-3-4",
 					Namespace: "default",
@@ -1658,18 +1659,18 @@ func TestValidateMultiNodeVariables(t *testing.T) {
 						constants.CustomGPUResourceTypesAnnotationKey: "[\"unknownGPU.com/gpu\"]",
 					},
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						Model: &ModelSpec{
-							ModelFormat: ModelFormat{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							ModelFormat: v1beta1.ModelFormat{
 								Name: "huggingface",
 							},
-							PredictorExtensionSpec: PredictorExtensionSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI: &pvcStorageUri,
 							},
 						},
-						WorkerSpec: &WorkerSpec{
-							PodSpec: PodSpec{
+						WorkerSpec: &v1beta1.WorkerSpec{
+							PodSpec: v1beta1.PodSpec{
 								Containers: []corev1.Container{
 									{
 										Resources: corev1.ResourceRequirements{
@@ -1690,7 +1691,7 @@ func TestValidateMultiNodeVariables(t *testing.T) {
 			expected: gomega.BeNil(),
 		},
 		"When unsupported storageURI set, it should return error": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo-4-1",
 					Namespace: "default",
@@ -1698,24 +1699,24 @@ func TestValidateMultiNodeVariables(t *testing.T) {
 						constants.AutoscalerClass: string(constants.AutoscalerClassNone),
 					},
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						Model: &ModelSpec{
-							ModelFormat: ModelFormat{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							ModelFormat: v1beta1.ModelFormat{
 								Name: "huggingface",
 							},
-							PredictorExtensionSpec: PredictorExtensionSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI: &s3StorageUri,
 							},
 						},
-						WorkerSpec: &WorkerSpec{},
+						WorkerSpec: &v1beta1.WorkerSpec{},
 					},
 				},
 			},
-			expected: gomega.Equal(fmt.Errorf(InvalidNotSupportedStorageURIProtocolError, "foo-4-1", "s3")),
+			expected: gomega.Equal(fmt.Errorf(v1beta1.InvalidNotSupportedStorageURIProtocolError, "foo-4-1", "s3")),
 		},
 		"When using OCI storageURI set, validation should succeed": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo-4-3",
 					Namespace: "default",
@@ -1723,24 +1724,24 @@ func TestValidateMultiNodeVariables(t *testing.T) {
 						constants.AutoscalerClass: string(constants.AutoscalerClassNone),
 					},
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						Model: &ModelSpec{
-							ModelFormat: ModelFormat{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							ModelFormat: v1beta1.ModelFormat{
 								Name: "huggingface",
 							},
-							PredictorExtensionSpec: PredictorExtensionSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI: &ociStorageUri,
 							},
 						},
-						WorkerSpec: &WorkerSpec{},
+						WorkerSpec: &v1beta1.WorkerSpec{},
 					},
 				},
 			},
 			expected: gomega.BeNil(),
 		},
 		"When none autoscaler is not set, then it should return error": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo-4-2",
 					Namespace: "default",
@@ -1748,24 +1749,24 @@ func TestValidateMultiNodeVariables(t *testing.T) {
 						constants.AutoscalerClass: string(constants.AutoscalerClassHPA),
 					},
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						Model: &ModelSpec{
-							ModelFormat: ModelFormat{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							ModelFormat: v1beta1.ModelFormat{
 								Name: "huggingface",
 							},
-							PredictorExtensionSpec: PredictorExtensionSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI: &pvcStorageUri,
 							},
 						},
-						WorkerSpec: &WorkerSpec{},
+						WorkerSpec: &v1beta1.WorkerSpec{},
 					},
 				},
 			},
-			expected: gomega.Equal(fmt.Errorf(InvalidAutoScalerError, "foo-4-2", constants.AutoscalerClassHPA)),
+			expected: gomega.Equal(fmt.Errorf(v1beta1.InvalidAutoScalerError, "foo-4-2", constants.AutoscalerClassHPA)),
 		},
 		"When multiple containers set in WorkerSpec, it should return error": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "foo-9",
 					Namespace: "default",
@@ -1773,18 +1774,18 @@ func TestValidateMultiNodeVariables(t *testing.T) {
 						constants.AutoscalerClass: string(constants.AutoscalerClassNone),
 					},
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						Model: &ModelSpec{
-							ModelFormat: ModelFormat{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							ModelFormat: v1beta1.ModelFormat{
 								Name: "huggingface",
 							},
-							PredictorExtensionSpec: PredictorExtensionSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI: &pvcStorageUri,
 							},
 						},
-						WorkerSpec: &WorkerSpec{
-							PodSpec: PodSpec{
+						WorkerSpec: &v1beta1.WorkerSpec{
+							PodSpec: v1beta1.PodSpec{
 								Containers: []corev1.Container{
 									{},
 									{},
@@ -1794,7 +1795,7 @@ func TestValidateMultiNodeVariables(t *testing.T) {
 					},
 				},
 			},
-			expected: gomega.Equal(fmt.Errorf(DisallowedMultipleContainersInWorkerSpecError, "foo-9")),
+			expected: gomega.Equal(fmt.Errorf(v1beta1.DisallowedMultipleContainersInWorkerSpecError, "foo-9")),
 		},
 	}
 
@@ -1809,7 +1810,7 @@ func TestValidateMultiNodeVariables(t *testing.T) {
 func TestDeploymentModeUpdate(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
 	oldIsvc := makeTestInferenceService()
-	oldIsvc.Status = InferenceServiceStatus{
+	oldIsvc.Status = v1beta1.InferenceServiceStatus{
 		DeploymentMode: string(constants.Knative),
 	}
 	updatedIsvc := oldIsvc.DeepCopy()
@@ -1833,7 +1834,7 @@ func TestDeploymentModeUpdate(t *testing.T) {
 
 	// Test: Legacy status "RawDeployment" should accept normalized annotation "Standard"
 	oldIsvcLegacy := makeTestInferenceService()
-	oldIsvcLegacy.Status = InferenceServiceStatus{
+	oldIsvcLegacy.Status = v1beta1.InferenceServiceStatus{
 		DeploymentMode: string(constants.LegacyRawDeployment),
 	}
 	updatedIsvcLegacy := oldIsvcLegacy.DeepCopy()
@@ -1846,7 +1847,7 @@ func TestDeploymentModeUpdate(t *testing.T) {
 
 	// Test: Legacy status "Serverless" should accept normalized annotation "Knative"
 	oldIsvcLegacySl := makeTestInferenceService()
-	oldIsvcLegacySl.Status = InferenceServiceStatus{
+	oldIsvcLegacySl.Status = v1beta1.InferenceServiceStatus{
 		DeploymentMode: string(constants.LegacyServerless),
 	}
 	updatedIsvcLegacySl := oldIsvcLegacySl.DeepCopy()
@@ -1859,7 +1860,7 @@ func TestDeploymentModeUpdate(t *testing.T) {
 
 	// Test: Legacy status "RawDeployment" with different mode "Knative" should still be rejected
 	oldIsvcLegacyReject := makeTestInferenceService()
-	oldIsvcLegacyReject.Status = InferenceServiceStatus{
+	oldIsvcLegacyReject.Status = v1beta1.InferenceServiceStatus{
 		DeploymentMode: string(constants.LegacyRawDeployment),
 	}
 	updatedIsvcLegacyReject := oldIsvcLegacyReject.DeepCopy()
@@ -1889,7 +1890,7 @@ func TestDeploymentModeUpdate(t *testing.T) {
 	// validator must treat that as "no prior state" and not synthesize "Standard" from it.
 	// Regression test for issue #5793.
 	oldIsvcEmptyStatus := makeTestInferenceService()
-	oldIsvcEmptyStatus.Status = InferenceServiceStatus{
+	oldIsvcEmptyStatus.Status = v1beta1.InferenceServiceStatus{
 		DeploymentMode: "",
 	}
 	updatedIsvcKnativeAnnotation := oldIsvcEmptyStatus.DeepCopy()
@@ -1930,7 +1931,7 @@ func TestDeploymentModeUpdate(t *testing.T) {
 	// the annotation here is untouched by the user, but the raw string differs from the
 	// normalized status, so the pre-fix comparison rejected the update anyway.
 	oldIsvcNormalizedStatus := makeTestInferenceService()
-	oldIsvcNormalizedStatus.Status = InferenceServiceStatus{
+	oldIsvcNormalizedStatus.Status = v1beta1.InferenceServiceStatus{
 		DeploymentMode: string(constants.Knative),
 	}
 	oldIsvcNormalizedStatus.Annotations = map[string]string{
@@ -1943,7 +1944,7 @@ func TestDeploymentModeUpdate(t *testing.T) {
 
 	// Test: same as above for the "RawDeployment" / "Standard" legacy pair.
 	oldIsvcNormalizedStandard := makeTestInferenceService()
-	oldIsvcNormalizedStandard.Status = InferenceServiceStatus{
+	oldIsvcNormalizedStandard.Status = v1beta1.InferenceServiceStatus{
 		DeploymentMode: string(constants.Standard),
 	}
 	oldIsvcNormalizedStandard.Annotations = map[string]string{
@@ -1969,7 +1970,7 @@ func TestValidateUpdateDuringDeletion(t *testing.T) {
 	validator := InferenceServiceValidator{}
 	pvcStorageUri := "pvc://my-pvc/model"
 
-	oldIsvc := InferenceService{
+	oldIsvc := v1beta1.InferenceService{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "multinode-isvc",
 			Namespace: "default",
@@ -1978,15 +1979,15 @@ func TestValidateUpdateDuringDeletion(t *testing.T) {
 				constants.DeploymentMode:  string(constants.LegacyRawDeployment),
 			},
 		},
-		Spec: InferenceServiceSpec{
-			Predictor: PredictorSpec{
-				Model: &ModelSpec{
-					ModelFormat: ModelFormat{Name: "huggingface"},
-					PredictorExtensionSpec: PredictorExtensionSpec{
+		Spec: v1beta1.InferenceServiceSpec{
+			Predictor: v1beta1.PredictorSpec{
+				Model: &v1beta1.ModelSpec{
+					ModelFormat: v1beta1.ModelFormat{Name: "huggingface"},
+					PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 						StorageURI: &pvcStorageUri,
 					},
 				},
-				WorkerSpec: &WorkerSpec{},
+				WorkerSpec: &v1beta1.WorkerSpec{},
 			},
 		},
 	}
@@ -2020,15 +2021,15 @@ func TestValidateDelete(t *testing.T) {
 func TestValidateScalingKedaCompExtension(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
 
-	validCPU := &ComponentExtensionSpec{
-		AutoScaling: &AutoScalingSpec{
-			Metrics: []MetricsSpec{
+	validCPU := &v1beta1.ComponentExtensionSpec{
+		AutoScaling: &v1beta1.AutoScalingSpec{
+			Metrics: []v1beta1.MetricsSpec{
 				{
-					Type: ResourceMetricSourceType,
-					Resource: &ResourceMetricSource{
-						Name: ResourceMetricCPU,
-						Target: MetricTarget{
-							Type:               UtilizationMetricType,
+					Type: v1beta1.ResourceMetricSourceType,
+					Resource: &v1beta1.ResourceMetricSource{
+						Name: v1beta1.ResourceMetricCPU,
+						Target: v1beta1.MetricTarget{
+							Type:               v1beta1.UtilizationMetricType,
 							AverageUtilization: ptr.To(int32(80)),
 						},
 					},
@@ -2036,107 +2037,107 @@ func TestValidateScalingKedaCompExtension(t *testing.T) {
 			},
 		},
 	}
-	validMemory := &ComponentExtensionSpec{
-		AutoScaling: &AutoScalingSpec{
-			Metrics: []MetricsSpec{
+	validMemory := &v1beta1.ComponentExtensionSpec{
+		AutoScaling: &v1beta1.AutoScalingSpec{
+			Metrics: []v1beta1.MetricsSpec{
 				{
-					Type: ResourceMetricSourceType,
-					Resource: &ResourceMetricSource{
-						Name: ResourceMetricMemory,
-						Target: MetricTarget{
-							Type:         AverageValueMetricType,
-							AverageValue: NewMetricQuantity("2Gi"),
+					Type: v1beta1.ResourceMetricSourceType,
+					Resource: &v1beta1.ResourceMetricSource{
+						Name: v1beta1.ResourceMetricMemory,
+						Target: v1beta1.MetricTarget{
+							Type:         v1beta1.AverageValueMetricType,
+							AverageValue: v1beta1.NewMetricQuantity("2Gi"),
 						},
 					},
 				},
 			},
 		},
 	}
-	invalidScaleMetric := &ComponentExtensionSpec{
-		ScaleMetric: ptr.To(MetricCPU),
+	invalidScaleMetric := &v1beta1.ComponentExtensionSpec{
+		ScaleMetric: ptr.To(v1beta1.MetricCPU),
 	}
-	missingResource := &ComponentExtensionSpec{
-		AutoScaling: &AutoScalingSpec{
-			Metrics: []MetricsSpec{
+	missingResource := &v1beta1.ComponentExtensionSpec{
+		AutoScaling: &v1beta1.AutoScalingSpec{
+			Metrics: []v1beta1.MetricsSpec{
 				{
-					Type: ResourceMetricSourceType,
+					Type: v1beta1.ResourceMetricSourceType,
 				},
 			},
 		},
 	}
-	invalidCPUType := &ComponentExtensionSpec{
-		AutoScaling: &AutoScalingSpec{
-			Metrics: []MetricsSpec{
+	invalidCPUType := &v1beta1.ComponentExtensionSpec{
+		AutoScaling: &v1beta1.AutoScalingSpec{
+			Metrics: []v1beta1.MetricsSpec{
 				{
-					Type: ResourceMetricSourceType,
-					Resource: &ResourceMetricSource{
-						Name: ResourceMetricCPU,
-						Target: MetricTarget{
-							Type: AverageValueMetricType,
+					Type: v1beta1.ResourceMetricSourceType,
+					Resource: &v1beta1.ResourceMetricSource{
+						Name: v1beta1.ResourceMetricCPU,
+						Target: v1beta1.MetricTarget{
+							Type: v1beta1.AverageValueMetricType,
 						},
 					},
 				},
 			},
 		},
 	}
-	invalidMemoryType := &ComponentExtensionSpec{
-		AutoScaling: &AutoScalingSpec{
-			Metrics: []MetricsSpec{
+	invalidMemoryType := &v1beta1.ComponentExtensionSpec{
+		AutoScaling: &v1beta1.AutoScalingSpec{
+			Metrics: []v1beta1.MetricsSpec{
 				{
-					Type: ResourceMetricSourceType,
-					Resource: &ResourceMetricSource{
-						Name: ResourceMetricMemory,
-						Target: MetricTarget{
-							Type: ValueMetricType,
+					Type: v1beta1.ResourceMetricSourceType,
+					Resource: &v1beta1.ResourceMetricSource{
+						Name: v1beta1.ResourceMetricMemory,
+						Target: v1beta1.MetricTarget{
+							Type: v1beta1.ValueMetricType,
 						},
 					},
 				},
 			},
 		},
 	}
-	invalidMemoryValue := &ComponentExtensionSpec{
-		AutoScaling: &AutoScalingSpec{
-			Metrics: []MetricsSpec{
+	invalidMemoryValue := &v1beta1.ComponentExtensionSpec{
+		AutoScaling: &v1beta1.AutoScalingSpec{
+			Metrics: []v1beta1.MetricsSpec{
 				{
-					Type: ResourceMetricSourceType,
-					Resource: &ResourceMetricSource{
-						Name: ResourceMetricMemory,
-						Target: MetricTarget{
-							Type:         AverageValueMetricType,
-							AverageValue: NewMetricQuantity("512Ki"),
+					Type: v1beta1.ResourceMetricSourceType,
+					Resource: &v1beta1.ResourceMetricSource{
+						Name: v1beta1.ResourceMetricMemory,
+						Target: v1beta1.MetricTarget{
+							Type:         v1beta1.AverageValueMetricType,
+							AverageValue: v1beta1.NewMetricQuantity("512Ki"),
 						},
 					},
 				},
 			},
 		},
 	}
-	unsupportedResource := &ComponentExtensionSpec{
-		AutoScaling: &AutoScalingSpec{
-			Metrics: []MetricsSpec{
+	unsupportedResource := &v1beta1.ComponentExtensionSpec{
+		AutoScaling: &v1beta1.AutoScalingSpec{
+			Metrics: []v1beta1.MetricsSpec{
 				{
-					Type: ResourceMetricSourceType,
-					Resource: &ResourceMetricSource{
+					Type: v1beta1.ResourceMetricSourceType,
+					Resource: &v1beta1.ResourceMetricSource{
 						Name: "disk",
-						Target: MetricTarget{
-							Type: UtilizationMetricType,
+						Target: v1beta1.MetricTarget{
+							Type: v1beta1.UtilizationMetricType,
 						},
 					},
 				},
 			},
 		},
 	}
-	invalidExternal := &ComponentExtensionSpec{
-		AutoScaling: &AutoScalingSpec{
-			Metrics: []MetricsSpec{
+	invalidExternal := &v1beta1.ComponentExtensionSpec{
+		AutoScaling: &v1beta1.AutoScalingSpec{
+			Metrics: []v1beta1.MetricsSpec{
 				{
-					Type: ExternalMetricSourceType,
-					External: &ExternalMetricSource{
-						Metric: ExternalMetrics{
-							Backend: PrometheusBackend,
+					Type: v1beta1.ExternalMetricSourceType,
+					External: &v1beta1.ExternalMetricSource{
+						Metric: v1beta1.ExternalMetrics{
+							Backend: v1beta1.PrometheusBackend,
 							Query:   "",
 						},
-						Target: MetricTarget{
-							Type:  ValueMetricType,
+						Target: v1beta1.MetricTarget{
+							Type:  v1beta1.ValueMetricType,
 							Value: nil,
 						},
 					},
@@ -2144,19 +2145,19 @@ func TestValidateScalingKedaCompExtension(t *testing.T) {
 			},
 		},
 	}
-	validExternal := &ComponentExtensionSpec{
-		AutoScaling: &AutoScalingSpec{
-			Metrics: []MetricsSpec{
+	validExternal := &v1beta1.ComponentExtensionSpec{
+		AutoScaling: &v1beta1.AutoScalingSpec{
+			Metrics: []v1beta1.MetricsSpec{
 				{
-					Type: ExternalMetricSourceType,
-					External: &ExternalMetricSource{
-						Metric: ExternalMetrics{
-							Backend: PrometheusBackend,
+					Type: v1beta1.ExternalMetricSourceType,
+					External: &v1beta1.ExternalMetricSource{
+						Metric: v1beta1.ExternalMetrics{
+							Backend: v1beta1.PrometheusBackend,
 							Query:   "avg(requests)",
 						},
-						Target: MetricTarget{
-							Type:  ValueMetricType,
-							Value: NewMetricQuantity("10"),
+						Target: v1beta1.MetricTarget{
+							Type:  v1beta1.ValueMetricType,
+							Value: v1beta1.NewMetricQuantity("10"),
 						},
 					},
 				},
@@ -2165,37 +2166,37 @@ func TestValidateScalingKedaCompExtension(t *testing.T) {
 	}
 	validExternalWithoutType := validExternal.DeepCopy()
 	validExternalWithoutType.AutoScaling.Metrics[0].External.Target.Type = ""
-	validExternalAverageValue := &ComponentExtensionSpec{
-		AutoScaling: &AutoScalingSpec{
-			Metrics: []MetricsSpec{
+	validExternalAverageValue := &v1beta1.ComponentExtensionSpec{
+		AutoScaling: &v1beta1.AutoScalingSpec{
+			Metrics: []v1beta1.MetricsSpec{
 				{
-					Type: ExternalMetricSourceType,
-					External: &ExternalMetricSource{
-						Metric: ExternalMetrics{
-							Backend: PrometheusBackend,
+					Type: v1beta1.ExternalMetricSourceType,
+					External: &v1beta1.ExternalMetricSource{
+						Metric: v1beta1.ExternalMetrics{
+							Backend: v1beta1.PrometheusBackend,
 							Query:   "avg(requests)",
 						},
-						Target: MetricTarget{
-							Type:         AverageValueMetricType,
-							AverageValue: NewMetricQuantity("10"),
+						Target: v1beta1.MetricTarget{
+							Type:         v1beta1.AverageValueMetricType,
+							AverageValue: v1beta1.NewMetricQuantity("10"),
 						},
 					},
 				},
 			},
 		},
 	}
-	invalidExternalUtilization := &ComponentExtensionSpec{
-		AutoScaling: &AutoScalingSpec{
-			Metrics: []MetricsSpec{
+	invalidExternalUtilization := &v1beta1.ComponentExtensionSpec{
+		AutoScaling: &v1beta1.AutoScalingSpec{
+			Metrics: []v1beta1.MetricsSpec{
 				{
-					Type: ExternalMetricSourceType,
-					External: &ExternalMetricSource{
-						Metric: ExternalMetrics{
-							Backend: PrometheusBackend,
+					Type: v1beta1.ExternalMetricSourceType,
+					External: &v1beta1.ExternalMetricSource{
+						Metric: v1beta1.ExternalMetrics{
+							Backend: v1beta1.PrometheusBackend,
 							Query:   "avg(requests)",
 						},
-						Target: MetricTarget{
-							Type:               UtilizationMetricType,
+						Target: v1beta1.MetricTarget{
+							Type:               v1beta1.UtilizationMetricType,
 							AverageUtilization: ptr.To(int32(50)),
 						},
 					},
@@ -2203,18 +2204,18 @@ func TestValidateScalingKedaCompExtension(t *testing.T) {
 			},
 		},
 	}
-	invalidPodMetric := &ComponentExtensionSpec{
-		AutoScaling: &AutoScalingSpec{
-			Metrics: []MetricsSpec{
+	invalidPodMetric := &v1beta1.ComponentExtensionSpec{
+		AutoScaling: &v1beta1.AutoScalingSpec{
+			Metrics: []v1beta1.MetricsSpec{
 				{
-					Type: PodMetricSourceType,
-					PodMetric: &PodMetricSource{
-						Metric: PodMetrics{
-							Backend: OpenTelemetryBackend,
+					Type: v1beta1.PodMetricSourceType,
+					PodMetric: &v1beta1.PodMetricSource{
+						Metric: v1beta1.PodMetrics{
+							Backend: v1beta1.OpenTelemetryBackend,
 							Query:   "",
 						},
-						Target: MetricTarget{
-							Type:  ValueMetricType,
+						Target: v1beta1.MetricTarget{
+							Type:  v1beta1.ValueMetricType,
 							Value: nil,
 						},
 					},
@@ -2222,19 +2223,19 @@ func TestValidateScalingKedaCompExtension(t *testing.T) {
 			},
 		},
 	}
-	validPodMetric := &ComponentExtensionSpec{
-		AutoScaling: &AutoScalingSpec{
-			Metrics: []MetricsSpec{
+	validPodMetric := &v1beta1.ComponentExtensionSpec{
+		AutoScaling: &v1beta1.AutoScalingSpec{
+			Metrics: []v1beta1.MetricsSpec{
 				{
-					Type: PodMetricSourceType,
-					PodMetric: &PodMetricSource{
-						Metric: PodMetrics{
-							Backend: OpenTelemetryBackend,
+					Type: v1beta1.PodMetricSourceType,
+					PodMetric: &v1beta1.PodMetricSource{
+						Metric: v1beta1.PodMetrics{
+							Backend: v1beta1.OpenTelemetryBackend,
 							Query:   "avg(requests)",
 						},
-						Target: MetricTarget{
-							Type:  ValueMetricType,
-							Value: NewMetricQuantity("5"),
+						Target: v1beta1.MetricTarget{
+							Type:  v1beta1.ValueMetricType,
+							Value: v1beta1.NewMetricQuantity("5"),
 						},
 					},
 				},
@@ -2243,37 +2244,37 @@ func TestValidateScalingKedaCompExtension(t *testing.T) {
 	}
 	validPodMetricWithoutType := validPodMetric.DeepCopy()
 	validPodMetricWithoutType.AutoScaling.Metrics[0].PodMetric.Target.Type = ""
-	validPodMetricAverageValue := &ComponentExtensionSpec{
-		AutoScaling: &AutoScalingSpec{
-			Metrics: []MetricsSpec{
+	validPodMetricAverageValue := &v1beta1.ComponentExtensionSpec{
+		AutoScaling: &v1beta1.AutoScalingSpec{
+			Metrics: []v1beta1.MetricsSpec{
 				{
-					Type: PodMetricSourceType,
-					PodMetric: &PodMetricSource{
-						Metric: PodMetrics{
-							Backend: OpenTelemetryBackend,
+					Type: v1beta1.PodMetricSourceType,
+					PodMetric: &v1beta1.PodMetricSource{
+						Metric: v1beta1.PodMetrics{
+							Backend: v1beta1.OpenTelemetryBackend,
 							Query:   "avg(requests)",
 						},
-						Target: MetricTarget{
-							Type:         AverageValueMetricType,
-							AverageValue: NewMetricQuantity("5"),
+						Target: v1beta1.MetricTarget{
+							Type:         v1beta1.AverageValueMetricType,
+							AverageValue: v1beta1.NewMetricQuantity("5"),
 						},
 					},
 				},
 			},
 		},
 	}
-	invalidPodMetricUtilization := &ComponentExtensionSpec{
-		AutoScaling: &AutoScalingSpec{
-			Metrics: []MetricsSpec{
+	invalidPodMetricUtilization := &v1beta1.ComponentExtensionSpec{
+		AutoScaling: &v1beta1.AutoScalingSpec{
+			Metrics: []v1beta1.MetricsSpec{
 				{
-					Type: PodMetricSourceType,
-					PodMetric: &PodMetricSource{
-						Metric: PodMetrics{
-							Backend: OpenTelemetryBackend,
+					Type: v1beta1.PodMetricSourceType,
+					PodMetric: &v1beta1.PodMetricSource{
+						Metric: v1beta1.PodMetrics{
+							Backend: v1beta1.OpenTelemetryBackend,
 							Query:   "avg(requests)",
 						},
-						Target: MetricTarget{
-							Type:               UtilizationMetricType,
+						Target: v1beta1.MetricTarget{
+							Type:               v1beta1.UtilizationMetricType,
 							AverageUtilization: ptr.To(int32(50)),
 						},
 					},
@@ -2281,9 +2282,9 @@ func TestValidateScalingKedaCompExtension(t *testing.T) {
 			},
 		},
 	}
-	unknownMetricType := &ComponentExtensionSpec{
-		AutoScaling: &AutoScalingSpec{
-			Metrics: []MetricsSpec{
+	unknownMetricType := &v1beta1.ComponentExtensionSpec{
+		AutoScaling: &v1beta1.AutoScalingSpec{
+			Metrics: []v1beta1.MetricsSpec{
 				{
 					Type: "UnknownType",
 				},
@@ -2293,7 +2294,7 @@ func TestValidateScalingKedaCompExtension(t *testing.T) {
 
 	tests := []struct {
 		name    string
-		spec    *ComponentExtensionSpec
+		spec    *v1beta1.ComponentExtensionSpec
 		wantErr string
 	}{
 		{"valid cpu", validCPU, ""},
@@ -2337,32 +2338,32 @@ func TestValidateStorageUriSpec(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
 
 	scenarios := map[string]struct {
-		storageUri *StorageUri
+		storageUri *v1beta1.StorageUri
 		expected   gomega.OmegaMatcher
 	}{
 		"ValidStorageUriSpec": {
-			storageUri: &StorageUri{
+			storageUri: &v1beta1.StorageUri{
 				Uri:       "gs://bucket/model",
 				MountPath: "/mnt/models",
 			},
 			expected: gomega.BeNil(),
 		},
 		"ValidStorageUriSpecWithRootPath": {
-			storageUri: &StorageUri{
+			storageUri: &v1beta1.StorageUri{
 				Uri:       "s3://bucket/model",
 				MountPath: "/",
 			},
 			expected: gomega.MatchError("storage path cannot be empty"),
 		},
 		"EmptyUri": {
-			storageUri: &StorageUri{
+			storageUri: &v1beta1.StorageUri{
 				Uri:       "",
 				MountPath: "/mnt/models",
 			},
 			expected: gomega.MatchError("storage URI cannot be empty"),
 		},
 		"RelativePath": {
-			storageUri: &StorageUri{
+			storageUri: &v1beta1.StorageUri{
 				Uri:       "gs://bucket/model",
 				MountPath: "mnt/models",
 			},
@@ -2382,15 +2383,15 @@ func TestValidateStorageUri(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
 
 	scenarios := map[string]struct {
-		storageUris []StorageUri
+		storageUris []v1beta1.StorageUri
 		expected    gomega.OmegaMatcher
 	}{
 		"EmptyList": {
-			storageUris: []StorageUri{},
+			storageUris: []v1beta1.StorageUri{},
 			expected:    gomega.BeNil(),
 		},
 		"SingleValidStorageUri": {
-			storageUris: []StorageUri{
+			storageUris: []v1beta1.StorageUri{
 				{
 					Uri:       "gs://bucket/model1",
 					MountPath: "/mnt/models",
@@ -2399,7 +2400,7 @@ func TestValidateStorageUri(t *testing.T) {
 			expected: gomega.BeNil(),
 		},
 		"MultipleValidStorageUrisWithCommonParent": {
-			storageUris: []StorageUri{
+			storageUris: []v1beta1.StorageUri{
 				{
 					Uri:       "gs://bucket/model1",
 					MountPath: "/mnt/models/model1",
@@ -2412,7 +2413,7 @@ func TestValidateStorageUri(t *testing.T) {
 			expected: gomega.BeNil(),
 		},
 		"MultipleStorageUrisWithoutCommonParent": {
-			storageUris: []StorageUri{
+			storageUris: []v1beta1.StorageUri{
 				{
 					Uri:       "gs://bucket/model1",
 					MountPath: "/mnt/models",
@@ -2425,7 +2426,7 @@ func TestValidateStorageUri(t *testing.T) {
 			expected: gomega.MatchError(gomega.ContainSubstring("storage paths must have a common parent directory")),
 		},
 		"InvalidStorageUriInList": {
-			storageUris: []StorageUri{
+			storageUris: []v1beta1.StorageUri{
 				{
 					Uri:       "gs://bucket/model1",
 					MountPath: "/mnt/models",
@@ -2438,7 +2439,7 @@ func TestValidateStorageUri(t *testing.T) {
 			expected: gomega.MatchError("storage URI cannot be empty"),
 		},
 		"RelativePathInList": {
-			storageUris: []StorageUri{
+			storageUris: []v1beta1.StorageUri{
 				{
 					Uri:       "gs://bucket/model1",
 					MountPath: "/mnt/models",
@@ -2463,17 +2464,17 @@ func TestValidateStorageUri(t *testing.T) {
 func TestValidateBlockedEnvVars(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
 	scenarios := map[string]struct {
-		isvc      *InferenceService
+		isvc      *v1beta1.InferenceService
 		expectErr bool
 	}{
 		"PYTHONPATH in predictor model env should be rejected": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{Name: "test-isvc"},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						Model: &ModelSpec{
-							ModelFormat: ModelFormat{Name: "sklearn"},
-							PredictorExtensionSpec: PredictorExtensionSpec{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							ModelFormat: v1beta1.ModelFormat{Name: "sklearn"},
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								Container: corev1.Container{
 									Env: []corev1.EnvVar{
 										{Name: "PYTHONPATH", Value: "/custom"},
@@ -2487,11 +2488,11 @@ func TestValidateBlockedEnvVars(t *testing.T) {
 			expectErr: true,
 		},
 		"PYTHONPATH in predictor custom container should be rejected": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{Name: "test-isvc"},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						PodSpec: PodSpec{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						PodSpec: v1beta1.PodSpec{
 							Containers: []corev1.Container{
 								{
 									Name: "kserve-container",
@@ -2507,15 +2508,15 @@ func TestValidateBlockedEnvVars(t *testing.T) {
 			expectErr: true,
 		},
 		"PYTHONPATH in workerSpec container should be rejected": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{Name: "test-isvc"},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						Model: &ModelSpec{
-							ModelFormat: ModelFormat{Name: "huggingface"},
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							ModelFormat: v1beta1.ModelFormat{Name: "huggingface"},
 						},
-						WorkerSpec: &WorkerSpec{
-							PodSpec: PodSpec{
+						WorkerSpec: &v1beta1.WorkerSpec{
+							PodSpec: v1beta1.PodSpec{
 								Containers: []corev1.Container{
 									{
 										Name: "worker",
@@ -2532,16 +2533,16 @@ func TestValidateBlockedEnvVars(t *testing.T) {
 			expectErr: true,
 		},
 		"PYTHONPATH in transformer container should be rejected": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{Name: "test-isvc"},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						Model: &ModelSpec{
-							ModelFormat: ModelFormat{Name: "sklearn"},
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							ModelFormat: v1beta1.ModelFormat{Name: "sklearn"},
 						},
 					},
-					Transformer: &TransformerSpec{
-						PodSpec: PodSpec{
+					Transformer: &v1beta1.TransformerSpec{
+						PodSpec: v1beta1.PodSpec{
 							Containers: []corev1.Container{
 								{
 									Name: "transformer",
@@ -2557,13 +2558,13 @@ func TestValidateBlockedEnvVars(t *testing.T) {
 			expectErr: true,
 		},
 		"allowed env vars should pass": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{Name: "test-isvc"},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						Model: &ModelSpec{
-							ModelFormat: ModelFormat{Name: "sklearn"},
-							PredictorExtensionSpec: PredictorExtensionSpec{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							ModelFormat: v1beta1.ModelFormat{Name: "sklearn"},
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								Container: corev1.Container{
 									Env: []corev1.EnvVar{
 										{Name: "MODEL_NAME", Value: "my-model"},
@@ -2577,17 +2578,17 @@ func TestValidateBlockedEnvVars(t *testing.T) {
 			expectErr: false,
 		},
 		"PYTHONPATH in explainer ART container should be rejected": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{Name: "test-isvc"},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						Model: &ModelSpec{
-							ModelFormat: ModelFormat{Name: "sklearn"},
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							ModelFormat: v1beta1.ModelFormat{Name: "sklearn"},
 						},
 					},
-					Explainer: &ExplainerSpec{
-						ART: &ARTExplainerSpec{
-							ExplainerExtensionSpec: ExplainerExtensionSpec{
+					Explainer: &v1beta1.ExplainerSpec{
+						ART: &v1beta1.ARTExplainerSpec{
+							ExplainerExtensionSpec: v1beta1.ExplainerExtensionSpec{
 								Container: corev1.Container{
 									Env: []corev1.EnvVar{
 										{Name: "PYTHONPATH", Value: "/injected"},
@@ -2601,14 +2602,14 @@ func TestValidateBlockedEnvVars(t *testing.T) {
 			expectErr: true,
 		},
 		"PYTHONPATH in predictor initContainer should be rejected": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{Name: "test-isvc"},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						Model: &ModelSpec{
-							ModelFormat: ModelFormat{Name: "sklearn"},
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							ModelFormat: v1beta1.ModelFormat{Name: "sklearn"},
 						},
-						PodSpec: PodSpec{
+						PodSpec: v1beta1.PodSpec{
 							InitContainers: []corev1.Container{
 								{
 									Name: "init-setup",
@@ -2624,15 +2625,15 @@ func TestValidateBlockedEnvVars(t *testing.T) {
 			expectErr: true,
 		},
 		"PYTHONPATH in workerSpec initContainer should be rejected": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{Name: "test-isvc"},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						Model: &ModelSpec{
-							ModelFormat: ModelFormat{Name: "huggingface"},
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							ModelFormat: v1beta1.ModelFormat{Name: "huggingface"},
 						},
-						WorkerSpec: &WorkerSpec{
-							PodSpec: PodSpec{
+						WorkerSpec: &v1beta1.WorkerSpec{
+							PodSpec: v1beta1.PodSpec{
 								InitContainers: []corev1.Container{
 									{
 										Name: "init-worker",
@@ -2649,16 +2650,16 @@ func TestValidateBlockedEnvVars(t *testing.T) {
 			expectErr: true,
 		},
 		"PYTHONPATH in explainer initContainer should be rejected": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{Name: "test-isvc"},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						Model: &ModelSpec{
-							ModelFormat: ModelFormat{Name: "sklearn"},
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							ModelFormat: v1beta1.ModelFormat{Name: "sklearn"},
 						},
 					},
-					Explainer: &ExplainerSpec{
-						PodSpec: PodSpec{
+					Explainer: &v1beta1.ExplainerSpec{
+						PodSpec: v1beta1.PodSpec{
 							InitContainers: []corev1.Container{
 								{
 									Name: "init-explainer",
@@ -2674,16 +2675,16 @@ func TestValidateBlockedEnvVars(t *testing.T) {
 			expectErr: true,
 		},
 		"PYTHONPATH in transformer initContainer should be rejected": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{Name: "test-isvc"},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						Model: &ModelSpec{
-							ModelFormat: ModelFormat{Name: "sklearn"},
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							ModelFormat: v1beta1.ModelFormat{Name: "sklearn"},
 						},
 					},
-					Transformer: &TransformerSpec{
-						PodSpec: PodSpec{
+					Transformer: &v1beta1.TransformerSpec{
+						PodSpec: v1beta1.PodSpec{
 							InitContainers: []corev1.Container{
 								{
 									Name: "init-transform",
@@ -2699,12 +2700,12 @@ func TestValidateBlockedEnvVars(t *testing.T) {
 			expectErr: true,
 		},
 		"no env vars should pass": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{Name: "test-isvc"},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						Model: &ModelSpec{
-							ModelFormat: ModelFormat{Name: "sklearn"},
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							ModelFormat: v1beta1.ModelFormat{Name: "sklearn"},
 						},
 					},
 				},
@@ -2731,17 +2732,17 @@ func TestValidateConfidential(t *testing.T) {
 	validResourceId := "kbs:///default/key/model-key"
 
 	scenarios := map[string]struct {
-		isvc             InferenceService
+		isvc             v1beta1.InferenceService
 		expectedErr      gomega.OmegaMatcher
 		expectedWarnings gomega.OmegaMatcher
 	}{
 		"confidential nil": {
-			isvc: InferenceService{
+			isvc: v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{Name: "foo", Namespace: "default"},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						Model: &ModelSpec{
-							PredictorExtensionSpec: PredictorExtensionSpec{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI: proto.String("s3://bucket/model"),
 							},
 						},
@@ -2752,14 +2753,14 @@ func TestValidateConfidential(t *testing.T) {
 			expectedWarnings: gomega.BeEmpty(),
 		},
 		"confidential disabled": {
-			isvc: InferenceService{
+			isvc: v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{Name: "foo", Namespace: "default"},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						Model: &ModelSpec{
-							PredictorExtensionSpec: PredictorExtensionSpec{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI: proto.String("s3://bucket/model"),
-								Confidential: &ConfidentialSpec{
+								Confidential: &v1beta1.ConfidentialSpec{
 									Enabled: false,
 								},
 							},
@@ -2771,14 +2772,14 @@ func TestValidateConfidential(t *testing.T) {
 			expectedWarnings: gomega.BeEmpty(),
 		},
 		"confidential enabled with storageUri and resourceId": {
-			isvc: InferenceService{
+			isvc: v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{Name: "foo", Namespace: "default"},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						Model: &ModelSpec{
-							PredictorExtensionSpec: PredictorExtensionSpec{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI: proto.String("s3://bucket/model"),
-								Confidential: &ConfidentialSpec{
+								Confidential: &v1beta1.ConfidentialSpec{
 									Enabled:    true,
 									ResourceId: &validResourceId,
 								},
@@ -2791,14 +2792,14 @@ func TestValidateConfidential(t *testing.T) {
 			expectedWarnings: gomega.BeEmpty(),
 		},
 		"confidential enabled with storageUri no resourceId": {
-			isvc: InferenceService{
+			isvc: v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{Name: "foo", Namespace: "default"},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						Model: &ModelSpec{
-							PredictorExtensionSpec: PredictorExtensionSpec{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI: proto.String("s3://bucket/model"),
-								Confidential: &ConfidentialSpec{
+								Confidential: &v1beta1.ConfidentialSpec{
 									Enabled: true,
 								},
 							},
@@ -2810,13 +2811,13 @@ func TestValidateConfidential(t *testing.T) {
 			expectedWarnings: gomega.BeEmpty(),
 		},
 		"confidential enabled without storageUri": {
-			isvc: InferenceService{
+			isvc: v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{Name: "foo", Namespace: "default"},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						Model: &ModelSpec{
-							PredictorExtensionSpec: PredictorExtensionSpec{
-								Confidential: &ConfidentialSpec{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
+								Confidential: &v1beta1.ConfidentialSpec{
 									Enabled: true,
 								},
 							},
@@ -2828,14 +2829,14 @@ func TestValidateConfidential(t *testing.T) {
 			expectedWarnings: gomega.BeEmpty(),
 		},
 		"confidential enabled with OCI URI warns": {
-			isvc: InferenceService{
+			isvc: v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{Name: "foo", Namespace: "default"},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						Model: &ModelSpec{
-							PredictorExtensionSpec: PredictorExtensionSpec{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI: proto.String("oci://registry/model:latest"),
-								Confidential: &ConfidentialSpec{
+								Confidential: &v1beta1.ConfidentialSpec{
 									Enabled: true,
 								},
 							},
@@ -2847,14 +2848,14 @@ func TestValidateConfidential(t *testing.T) {
 			expectedWarnings: gomega.ContainElement(gomega.ContainSubstring("OCI URIs")),
 		},
 		"confidential enabled with PVC URI warns": {
-			isvc: InferenceService{
+			isvc: v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{Name: "foo", Namespace: "default"},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						Model: &ModelSpec{
-							PredictorExtensionSpec: PredictorExtensionSpec{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI: proto.String("pvc://my-pvc/model-dir"),
-								Confidential: &ConfidentialSpec{
+								Confidential: &v1beta1.ConfidentialSpec{
 									Enabled: true,
 								},
 							},
@@ -2866,14 +2867,14 @@ func TestValidateConfidential(t *testing.T) {
 			expectedWarnings: gomega.ContainElement(gomega.ContainSubstring("PVC URIs")),
 		},
 		"confidential with malformed resourceId": {
-			isvc: InferenceService{
+			isvc: v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{Name: "foo", Namespace: "default"},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						Model: &ModelSpec{
-							PredictorExtensionSpec: PredictorExtensionSpec{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI: proto.String("s3://bucket/model"),
-								Confidential: &ConfidentialSpec{
+								Confidential: &v1beta1.ConfidentialSpec{
 									Enabled:    true,
 									ResourceId: proto.String("invalid-resource-id"),
 								},
@@ -2901,22 +2902,22 @@ func TestValidateCanarySpecs(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
 	validator := InferenceServiceValidator{}
 
-	makeISVC := func(canaries []CanarySpec) *InferenceService {
-		return &InferenceService{
+	makeISVC := func(canaries []v1beta1.CanarySpec) *v1beta1.InferenceService {
+		return &v1beta1.InferenceService{
 			ObjectMeta: metav1.ObjectMeta{
 				Name: "foo", Namespace: "default",
 				Annotations: map[string]string{
 					constants.DeploymentMode: string(constants.Standard),
 				},
 			},
-			Spec: InferenceServiceSpec{
-				Predictor: PredictorSpec{
-					ComponentExtensionSpec: ComponentExtensionSpec{
+			Spec: v1beta1.InferenceServiceSpec{
+				Predictor: v1beta1.PredictorSpec{
+					ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{
 						MinReplicas: proto.Int32(4),
 					},
-					Model: &ModelSpec{
-						ModelFormat: ModelFormat{Name: "sklearn"},
-						PredictorExtensionSpec: PredictorExtensionSpec{
+					Model: &v1beta1.ModelSpec{
+						ModelFormat: v1beta1.ModelFormat{Name: "sklearn"},
+						PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 							StorageURI: proto.String("gs://test/model-v1"),
 						},
 					},
@@ -2926,14 +2927,14 @@ func TestValidateCanarySpecs(t *testing.T) {
 		}
 	}
 
-	validCanary := func(name string, traffic int32) CanarySpec {
-		return CanarySpec{
+	validCanary := func(name string, traffic int32) v1beta1.CanarySpec {
+		return v1beta1.CanarySpec{
 			TrafficPercent: traffic,
-			Predictor: PredictorSpec{
+			Predictor: v1beta1.PredictorSpec{
 				Name: name,
-				Model: &ModelSpec{
-					ModelFormat: ModelFormat{Name: "sklearn"},
-					PredictorExtensionSpec: PredictorExtensionSpec{
+				Model: &v1beta1.ModelSpec{
+					ModelFormat: v1beta1.ModelFormat{Name: "sklearn"},
+					PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 						StorageURI: proto.String("gs://test/model-" + name),
 					},
 				},
@@ -2942,7 +2943,7 @@ func TestValidateCanarySpecs(t *testing.T) {
 	}
 
 	scenarios := map[string]struct {
-		isvc       *InferenceService
+		isvc       *v1beta1.InferenceService
 		errMatcher gomega.OmegaMatcher
 	}{
 		"No canaries passes validation": {
@@ -2950,133 +2951,133 @@ func TestValidateCanarySpecs(t *testing.T) {
 			errMatcher: gomega.BeNil(),
 		},
 		"Single valid canary": {
-			isvc:       makeISVC([]CanarySpec{validCanary("v2", 10)}),
+			isvc:       makeISVC([]v1beta1.CanarySpec{validCanary("v2", 10)}),
 			errMatcher: gomega.BeNil(),
 		},
 		"Multiple valid canaries": {
-			isvc:       makeISVC([]CanarySpec{validCanary("v2", 25), validCanary("v3", 25)}),
+			isvc:       makeISVC([]v1beta1.CanarySpec{validCanary("v2", 25), validCanary("v3", 25)}),
 			errMatcher: gomega.BeNil(),
 		},
 		"Traffic sum = 100 accepted": {
-			isvc:       makeISVC([]CanarySpec{validCanary("v2", 50), validCanary("v3", 50)}),
+			isvc:       makeISVC([]v1beta1.CanarySpec{validCanary("v2", 50), validCanary("v3", 50)}),
 			errMatcher: gomega.BeNil(),
 		},
 		"Traffic percent = 0 accepted (dark launch)": {
-			isvc:       makeISVC([]CanarySpec{validCanary("v2", 0)}),
+			isvc:       makeISVC([]v1beta1.CanarySpec{validCanary("v2", 0)}),
 			errMatcher: gomega.BeNil(),
 		},
 		"Canary rejected in Knative mode": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name: "foo", Namespace: "default",
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						Model: &ModelSpec{
-							ModelFormat: ModelFormat{Name: "sklearn"},
-							PredictorExtensionSpec: PredictorExtensionSpec{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							ModelFormat: v1beta1.ModelFormat{Name: "sklearn"},
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 								StorageURI: proto.String("gs://test/model-v1"),
 							},
 						},
 					},
-					Canary: []CanarySpec{validCanary("v2", 10)},
+					Canary: []v1beta1.CanarySpec{validCanary("v2", 10)},
 				},
 			},
 			errMatcher: gomega.MatchError(gomega.ContainSubstring("only supported in Standard deployment mode")),
 		},
 		"Missing predictor.name rejected": {
-			isvc: makeISVC([]CanarySpec{{
+			isvc: makeISVC([]v1beta1.CanarySpec{{
 				TrafficPercent: 10,
-				Predictor: PredictorSpec{
-					Model: &ModelSpec{
-						ModelFormat:            ModelFormat{Name: "sklearn"},
-						PredictorExtensionSpec: PredictorExtensionSpec{StorageURI: proto.String("gs://test/v2")},
+				Predictor: v1beta1.PredictorSpec{
+					Model: &v1beta1.ModelSpec{
+						ModelFormat:            v1beta1.ModelFormat{Name: "sklearn"},
+						PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{StorageURI: proto.String("gs://test/v2")},
 					},
 				},
 			}}),
 			errMatcher: gomega.MatchError(gomega.ContainSubstring("predictor.name is required")),
 		},
 		"Duplicate predictor.name rejected": {
-			isvc:       makeISVC([]CanarySpec{validCanary("v2", 10), validCanary("v2", 20)}),
+			isvc:       makeISVC([]v1beta1.CanarySpec{validCanary("v2", 10), validCanary("v2", 20)}),
 			errMatcher: gomega.MatchError(gomega.ContainSubstring("duplicated")),
 		},
 		"Canary name conflicts with stable name rejected": {
-			isvc: func() *InferenceService {
-				isvc := makeISVC([]CanarySpec{validCanary("stable", 10)})
+			isvc: func() *v1beta1.InferenceService {
+				isvc := makeISVC([]v1beta1.CanarySpec{validCanary("stable", 10)})
 				isvc.Spec.Predictor.Name = "stable"
 				return isvc
 			}(),
 			errMatcher: gomega.MatchError(gomega.ContainSubstring("conflicts with stable")),
 		},
 		"Traffic sum > 100 rejected": {
-			isvc:       makeISVC([]CanarySpec{validCanary("v2", 60), validCanary("v3", 50)}),
+			isvc:       makeISVC([]v1beta1.CanarySpec{validCanary("v2", 60), validCanary("v3", 50)}),
 			errMatcher: gomega.MatchError(gomega.ContainSubstring("must be <= 100")),
 		},
 		"Canary with maxReplicas rejected": {
-			isvc: makeISVC([]CanarySpec{{
+			isvc: makeISVC([]v1beta1.CanarySpec{{
 				TrafficPercent: 10,
-				Predictor: PredictorSpec{
+				Predictor: v1beta1.PredictorSpec{
 					Name:                   "v2",
-					ComponentExtensionSpec: ComponentExtensionSpec{MaxReplicas: 5},
-					Model: &ModelSpec{
-						ModelFormat:            ModelFormat{Name: "sklearn"},
-						PredictorExtensionSpec: PredictorExtensionSpec{StorageURI: proto.String("gs://test/v2")},
+					ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{MaxReplicas: 5},
+					Model: &v1beta1.ModelSpec{
+						ModelFormat:            v1beta1.ModelFormat{Name: "sklearn"},
+						PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{StorageURI: proto.String("gs://test/v2")},
 					},
 				},
 			}}),
 			errMatcher: gomega.MatchError(gomega.ContainSubstring("must not set maxReplicas")),
 		},
 		"Canary minReplicas equal to stable accepted": {
-			isvc: makeISVC([]CanarySpec{{
+			isvc: makeISVC([]v1beta1.CanarySpec{{
 				TrafficPercent: 10,
-				Predictor: PredictorSpec{
+				Predictor: v1beta1.PredictorSpec{
 					Name:                   "v2",
-					ComponentExtensionSpec: ComponentExtensionSpec{MinReplicas: proto.Int32(4)},
-					Model: &ModelSpec{
-						ModelFormat:            ModelFormat{Name: "sklearn"},
-						PredictorExtensionSpec: PredictorExtensionSpec{StorageURI: proto.String("gs://test/v2")},
+					ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{MinReplicas: proto.Int32(4)},
+					Model: &v1beta1.ModelSpec{
+						ModelFormat:            v1beta1.ModelFormat{Name: "sklearn"},
+						PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{StorageURI: proto.String("gs://test/v2")},
 					},
 				},
 			}}),
 			errMatcher: gomega.BeNil(),
 		},
 		"Canary minReplicas exceeds stable rejected": {
-			isvc: makeISVC([]CanarySpec{{
+			isvc: makeISVC([]v1beta1.CanarySpec{{
 				TrafficPercent: 10,
-				Predictor: PredictorSpec{
+				Predictor: v1beta1.PredictorSpec{
 					Name:                   "v2",
-					ComponentExtensionSpec: ComponentExtensionSpec{MinReplicas: proto.Int32(5)},
-					Model: &ModelSpec{
-						ModelFormat:            ModelFormat{Name: "sklearn"},
-						PredictorExtensionSpec: PredictorExtensionSpec{StorageURI: proto.String("gs://test/v2")},
+					ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{MinReplicas: proto.Int32(5)},
+					Model: &v1beta1.ModelSpec{
+						ModelFormat:            v1beta1.ModelFormat{Name: "sklearn"},
+						PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{StorageURI: proto.String("gs://test/v2")},
 					},
 				},
 			}}),
 			errMatcher: gomega.MatchError(gomega.ContainSubstring("must not exceed stable")),
 		},
 		"Canary minReplicas equal to default stable accepted": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name: "foo", Namespace: "default",
 					Annotations: map[string]string{
 						constants.DeploymentMode: string(constants.Standard),
 					},
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						Model: &ModelSpec{
-							ModelFormat:            ModelFormat{Name: "sklearn"},
-							PredictorExtensionSpec: PredictorExtensionSpec{StorageURI: proto.String("gs://test/model-v1")},
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							ModelFormat:            v1beta1.ModelFormat{Name: "sklearn"},
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{StorageURI: proto.String("gs://test/model-v1")},
 						},
 					},
-					Canary: []CanarySpec{{
+					Canary: []v1beta1.CanarySpec{{
 						TrafficPercent: 10,
-						Predictor: PredictorSpec{
+						Predictor: v1beta1.PredictorSpec{
 							Name:                   "v2",
-							ComponentExtensionSpec: ComponentExtensionSpec{MinReplicas: proto.Int32(1)},
-							Model: &ModelSpec{
-								ModelFormat:            ModelFormat{Name: "sklearn"},
-								PredictorExtensionSpec: PredictorExtensionSpec{StorageURI: proto.String("gs://test/v2")},
+							ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{MinReplicas: proto.Int32(1)},
+							Model: &v1beta1.ModelSpec{
+								ModelFormat:            v1beta1.ModelFormat{Name: "sklearn"},
+								PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{StorageURI: proto.String("gs://test/v2")},
 							},
 						},
 					}},
@@ -3085,28 +3086,28 @@ func TestValidateCanarySpecs(t *testing.T) {
 			errMatcher: gomega.BeNil(),
 		},
 		"Canary minReplicas exceeds default stable rejected": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name: "foo", Namespace: "default",
 					Annotations: map[string]string{
 						constants.DeploymentMode: string(constants.Standard),
 					},
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						Model: &ModelSpec{
-							ModelFormat:            ModelFormat{Name: "sklearn"},
-							PredictorExtensionSpec: PredictorExtensionSpec{StorageURI: proto.String("gs://test/model-v1")},
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							ModelFormat:            v1beta1.ModelFormat{Name: "sklearn"},
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{StorageURI: proto.String("gs://test/model-v1")},
 						},
 					},
-					Canary: []CanarySpec{{
+					Canary: []v1beta1.CanarySpec{{
 						TrafficPercent: 10,
-						Predictor: PredictorSpec{
+						Predictor: v1beta1.PredictorSpec{
 							Name:                   "v2",
-							ComponentExtensionSpec: ComponentExtensionSpec{MinReplicas: proto.Int32(2)},
-							Model: &ModelSpec{
-								ModelFormat:            ModelFormat{Name: "sklearn"},
-								PredictorExtensionSpec: PredictorExtensionSpec{StorageURI: proto.String("gs://test/v2")},
+							ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{MinReplicas: proto.Int32(2)},
+							Model: &v1beta1.ModelSpec{
+								ModelFormat:            v1beta1.ModelFormat{Name: "sklearn"},
+								PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{StorageURI: proto.String("gs://test/v2")},
 							},
 						},
 					}},
@@ -3115,57 +3116,57 @@ func TestValidateCanarySpecs(t *testing.T) {
 			errMatcher: gomega.MatchError(gomega.ContainSubstring("must not exceed stable")),
 		},
 		"Canary minReplicas accepted when nil (derived from traffic)": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name: "foo", Namespace: "default",
 					Annotations: map[string]string{
 						constants.DeploymentMode: string(constants.Standard),
 					},
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						Model: &ModelSpec{
-							ModelFormat:            ModelFormat{Name: "sklearn"},
-							PredictorExtensionSpec: PredictorExtensionSpec{StorageURI: proto.String("gs://test/model-v1")},
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							ModelFormat:            v1beta1.ModelFormat{Name: "sklearn"},
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{StorageURI: proto.String("gs://test/model-v1")},
 						},
 					},
-					Canary: []CanarySpec{validCanary("v2", 10)},
+					Canary: []v1beta1.CanarySpec{validCanary("v2", 10)},
 				},
 			},
 			errMatcher: gomega.BeNil(),
 		},
 		"Canary with workerSpec rejected": {
-			isvc: makeISVC([]CanarySpec{{
+			isvc: makeISVC([]v1beta1.CanarySpec{{
 				TrafficPercent: 10,
-				Predictor: PredictorSpec{
+				Predictor: v1beta1.PredictorSpec{
 					Name:       "v2",
-					WorkerSpec: &WorkerSpec{},
-					Model: &ModelSpec{
-						ModelFormat:            ModelFormat{Name: "sklearn"},
-						PredictorExtensionSpec: PredictorExtensionSpec{StorageURI: proto.String("gs://test/v2")},
+					WorkerSpec: &v1beta1.WorkerSpec{},
+					Model: &v1beta1.ModelSpec{
+						ModelFormat:            v1beta1.ModelFormat{Name: "sklearn"},
+						PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{StorageURI: proto.String("gs://test/v2")},
 					},
 				},
 			}}),
 			errMatcher: gomega.MatchError(gomega.ContainSubstring("must not set workerSpec")),
 		},
 		"Canary rejected when stable uses custom container (no model)": {
-			isvc: &InferenceService{
+			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name: "foo", Namespace: "default",
 					Annotations: map[string]string{
 						constants.DeploymentMode: string(constants.Standard),
 					},
 				},
-				Spec: InferenceServiceSpec{
-					Predictor: PredictorSpec{
-						PodSpec: PodSpec{
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						PodSpec: v1beta1.PodSpec{
 							Containers: []corev1.Container{{
 								Name:  "kserve-container",
 								Image: "custom-server:latest",
 							}},
 						},
 					},
-					Canary: []CanarySpec{validCanary("v2", 10)},
+					Canary: []v1beta1.CanarySpec{validCanary("v2", 10)},
 				},
 			},
 			errMatcher: gomega.MatchError(gomega.ContainSubstring("requires a stable predictor with a model")),
@@ -3184,20 +3185,20 @@ func TestValidatePredictorNameChange(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
 	validator := InferenceServiceValidator{}
 
-	makeISVC := func(name, storageURI string) *InferenceService {
-		return &InferenceService{
+	makeISVC := func(name, storageURI string) *v1beta1.InferenceService {
+		return &v1beta1.InferenceService{
 			ObjectMeta: metav1.ObjectMeta{
 				Name: "foo", Namespace: "default",
 				Annotations: map[string]string{
 					constants.DeploymentMode: string(constants.Standard),
 				},
 			},
-			Spec: InferenceServiceSpec{
-				Predictor: PredictorSpec{
+			Spec: v1beta1.InferenceServiceSpec{
+				Predictor: v1beta1.PredictorSpec{
 					Name: name,
-					Model: &ModelSpec{
-						ModelFormat: ModelFormat{Name: "sklearn"},
-						PredictorExtensionSpec: PredictorExtensionSpec{
+					Model: &v1beta1.ModelSpec{
+						ModelFormat: v1beta1.ModelFormat{Name: "sklearn"},
+						PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
 							StorageURI: proto.String(storageURI),
 						},
 					},
@@ -3237,53 +3238,53 @@ func TestValidatePredictorNameChange(t *testing.T) {
 
 func TestValidateInferenceServiceTracing(t *testing.T) {
 	tests := map[string]struct {
-		tracing    *TracingSpec
+		tracing    *v1beta1.TracingSpec
 		errorField string
 	}{
 		"omitted tracing is valid": {
 			tracing: nil,
 		},
 		"empty tracing is valid": {
-			tracing: &TracingSpec{},
+			tracing: &v1beta1.TracingSpec{},
 		},
 		"default tracing values are valid": {
-			tracing: &TracingSpec{
-				ExporterEndpoint: proto.String(DefaultTracingExporterEndpoint),
-				Sampler:          proto.String(DefaultTracingSampler),
+			tracing: &v1beta1.TracingSpec{
+				ExporterEndpoint: proto.String(v1beta1.DefaultTracingExporterEndpoint),
+				Sampler:          proto.String(v1beta1.DefaultTracingSampler),
 			},
 		},
 		"unsupported sampler is invalid": {
-			tracing: &TracingSpec{
-				ExporterEndpoint: proto.String(DefaultTracingExporterEndpoint),
+			tracing: &v1beta1.TracingSpec{
+				ExporterEndpoint: proto.String(v1beta1.DefaultTracingExporterEndpoint),
 				Sampler:          proto.String("sometimes"),
 			},
 			errorField: "spec.tracing.sampler",
 		},
 		"endpoint without scheme is invalid": {
-			tracing: &TracingSpec{
+			tracing: &v1beta1.TracingSpec{
 				ExporterEndpoint: proto.String("otel-collector:4317"),
-				Sampler:          proto.String(DefaultTracingSampler),
+				Sampler:          proto.String(v1beta1.DefaultTracingSampler),
 			},
 			errorField: "spec.tracing.exporterEndpoint",
 		},
 		"endpoint with unsupported scheme is invalid": {
-			tracing: &TracingSpec{
+			tracing: &v1beta1.TracingSpec{
 				ExporterEndpoint: proto.String("grpc://otel-collector:4317"),
-				Sampler:          proto.String(DefaultTracingSampler),
+				Sampler:          proto.String(v1beta1.DefaultTracingSampler),
 			},
 			errorField: "spec.tracing.exporterEndpoint",
 		},
 		"endpoint without host is invalid": {
-			tracing: &TracingSpec{
+			tracing: &v1beta1.TracingSpec{
 				ExporterEndpoint: proto.String("http:///v1/traces"),
-				Sampler:          proto.String(DefaultTracingSampler),
+				Sampler:          proto.String(v1beta1.DefaultTracingSampler),
 			},
 			errorField: "spec.tracing.exporterEndpoint",
 		},
 		"malformed endpoint is invalid": {
-			tracing: &TracingSpec{
+			tracing: &v1beta1.TracingSpec{
 				ExporterEndpoint: proto.String("://collector"),
-				Sampler:          proto.String(DefaultTracingSampler),
+				Sampler:          proto.String(v1beta1.DefaultTracingSampler),
 			},
 			errorField: "spec.tracing.exporterEndpoint",
 		},
@@ -3297,10 +3298,10 @@ func TestValidateInferenceServiceTracing(t *testing.T) {
 		"parentbased_traceidratio",
 	} {
 		tests["supported sampler "+sampler] = struct {
-			tracing    *TracingSpec
+			tracing    *v1beta1.TracingSpec
 			errorField string
 		}{
-			tracing: &TracingSpec{
+			tracing: &v1beta1.TracingSpec{
 				ExporterEndpoint: proto.String("https://collector.example.com:4317/v1/traces"),
 				Sampler:          proto.String(sampler),
 			},
@@ -3361,7 +3362,7 @@ func TestValidateCreateRejectsCacheRequiredWithStorageUris(t *testing.T) {
 
 	isvc := makeTestInferenceService()
 	isvc.Spec.Predictor.Tensorflow.StorageURI = nil
-	isvc.Spec.Predictor.StorageUris = []StorageUri{{Uri: "s3://bucket/model", MountPath: "/mnt/models"}}
+	isvc.Spec.Predictor.StorageUris = []v1beta1.StorageUri{{Uri: "s3://bucket/model", MountPath: "/mnt/models"}}
 	isvc.Annotations = map[string]string{constants.LocalModelCachePolicyAnnotationKey: constants.LocalModelCachePolicyCacheRequired}
 
 	_, err := (&InferenceServiceValidator{}).ValidateCreate(t.Context(), &isvc)
@@ -3381,7 +3382,7 @@ func TestValidateCreateRejectsCacheRequiredWithModelStorage(t *testing.T) {
 
 	isvc := makeTestInferenceService()
 	isvc.Spec.Predictor.Tensorflow.StorageURI = proto.String("s3://testbucket/testmodel")
-	isvc.Spec.Predictor.Tensorflow.Storage = &ModelStorageSpec{StorageSpec: StorageSpec{Path: proto.String("/model")}}
+	isvc.Spec.Predictor.Tensorflow.Storage = &v1beta1.ModelStorageSpec{StorageSpec: v1beta1.StorageSpec{Path: proto.String("/model")}}
 	isvc.Annotations = map[string]string{constants.LocalModelCachePolicyAnnotationKey: constants.LocalModelCachePolicyCacheRequired}
 
 	_, err := (&InferenceServiceValidator{}).ValidateCreate(t.Context(), &isvc)

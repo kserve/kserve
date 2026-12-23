@@ -263,19 +263,19 @@ func main() {
 	}
 
 	// Register webhooks: validation (v1alpha1, v1alpha2) and conversion
-	v1alpha2LLMValidator := &v1alpha2.LLMInferenceServiceValidator{}
+	v1alpha2LLMValidator := &llmisvcwebhook.LLMInferenceServiceValidatorV1Alpha2{}
 	if err = v1alpha2LLMValidator.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create webhook", "webhook", "llminferenceservice-v1alpha2")
 		os.Exit(1)
 	}
-	v1alpha1LLMValidator := &v1alpha1.LLMInferenceServiceValidator{}
+	v1alpha1LLMValidator := &llmisvcwebhook.LLMInferenceServiceValidatorV1Alpha1{}
 	if err = v1alpha1LLMValidator.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create webhook", "webhook", "llminferenceservice-v1alpha1")
 		os.Exit(1)
 	}
 	const preventWellKnownConfigDeletionEnv = "PREVENT_WELL_KNOWN_CONFIG_DELETION"
 	preventWellKnownConfigDeletion, _ := strconv.ParseBool(constants.GetEnvOrDefault(preventWellKnownConfigDeletionEnv, "true"))
-	v1alpha1ConfigValidator := &v1alpha1.LLMInferenceServiceConfigValidator{
+	v1alpha1ConfigValidator := &llmisvcwebhook.LLMInferenceServiceConfigValidatorV1Alpha1{
 		ConfigValidationFunc:           createV1Alpha1ConfigValidationFunc(mgr.GetAPIReader()),
 		WellKnownConfigChecker:         wellKnownConfigChecker,
 		PreventWellKnownConfigDeletion: preventWellKnownConfigDeletion,
@@ -284,7 +284,7 @@ func main() {
 		setupLog.Error(err, "unable to create webhook", "webhook", "llminferenceserviceconfig-v1alpha1")
 		os.Exit(1)
 	}
-	v1alpha2ConfigValidator := &v1alpha2.LLMInferenceServiceConfigValidator{
+	v1alpha2ConfigValidator := &llmisvcwebhook.LLMInferenceServiceConfigValidatorV1Alpha2{
 		ConfigValidationFunc:           createV1Alpha2ConfigValidationFunc(mgr.GetAPIReader()),
 		WellKnownConfigChecker:         wellKnownConfigChecker,
 		PreventWellKnownConfigDeletion: preventWellKnownConfigDeletion,

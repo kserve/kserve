@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package v1alpha2
+package llminferenceservice
 
 import (
 	"testing"
@@ -24,6 +24,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"knative.dev/pkg/apis"
+
+	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 )
 
 // Adapters declared in an LLMInferenceServiceConfig are merged into the service spec
@@ -32,22 +34,22 @@ import (
 func TestValidateLoRAAdaptersFromConfig(t *testing.T) {
 	t.Parallel()
 
-	validator := &LLMInferenceServiceConfigValidator{}
+	validator := &LLMInferenceServiceConfigValidatorV1Alpha2{}
 
-	makeConfig := func(modelName *string, adapters ...LLMModelSpec) *LLMInferenceServiceConfig {
-		return &LLMInferenceServiceConfig{
+	makeConfig := func(modelName *string, adapters ...v1alpha2.LLMModelSpec) *v1alpha2.LLMInferenceServiceConfig {
+		return &v1alpha2.LLMInferenceServiceConfig{
 			ObjectMeta: metav1.ObjectMeta{Name: "preset", Namespace: "default"},
-			Spec: LLMInferenceServiceSpec{
-				Model: LLMModelSpec{
+			Spec: v1alpha2.LLMInferenceServiceSpec{
+				Model: v1alpha2.LLMModelSpec{
 					URI:  apis.URL{Scheme: "hf", Host: "base-model"},
 					Name: modelName,
-					LoRA: &LoRASpec{Adapters: adapters},
+					LoRA: &v1alpha2.LoRASpec{Adapters: adapters},
 				},
 			},
 		}
 	}
-	adapter := func(name, host string) LLMModelSpec {
-		return LLMModelSpec{URI: apis.URL{Scheme: "hf", Host: host}, Name: ptr.To(name)}
+	adapter := func(name, host string) v1alpha2.LLMModelSpec {
+		return v1alpha2.LLMModelSpec{URI: apis.URL{Scheme: "hf", Host: host}, Name: ptr.To(name)}
 	}
 
 	t.Run("no lora", func(t *testing.T) {
@@ -74,7 +76,7 @@ func TestValidateLoRAAdaptersFromConfig(t *testing.T) {
 	t.Run("adapter name missing", func(t *testing.T) {
 		t.Parallel()
 		err := validator.validate(t.Context(),
-			makeConfig(nil, LLMModelSpec{URI: apis.URL{Scheme: "hf", Host: "a1"}}))
+			makeConfig(nil, v1alpha2.LLMModelSpec{URI: apis.URL{Scheme: "hf", Host: "a1"}}))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "spec.model.lora.adapters[0].name")
 	})

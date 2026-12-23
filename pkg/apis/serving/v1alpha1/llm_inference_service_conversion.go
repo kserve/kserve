@@ -156,7 +156,7 @@ func convertSpecToV1Alpha2(src *LLMInferenceServiceSpec) v1alpha2.LLMInferenceSe
 	}
 
 	// WorkloadSpec (inline)
-	dst.WorkloadSpec = convertWorkloadSpecToV1Alpha2(&src.WorkloadSpec)
+	dst.WorkloadSpec = ConvertWorkloadSpecToV1Alpha2(&src.WorkloadSpec)
 
 	// Router
 	if src.Router != nil {
@@ -165,7 +165,7 @@ func convertSpecToV1Alpha2(src *LLMInferenceServiceSpec) v1alpha2.LLMInferenceSe
 
 	// Prefill
 	if src.Prefill != nil {
-		prefill := convertWorkloadSpecToV1Alpha2(src.Prefill)
+		prefill := ConvertWorkloadSpecToV1Alpha2(src.Prefill)
 		dst.Prefill = &prefill
 	}
 
@@ -342,7 +342,7 @@ func convertModelSpecToV1Alpha2(src *LLMModelSpec) v1alpha2.LLMModelSpec {
 	}
 
 	if src.LoRA != nil {
-		dst.LoRA = convertLoRASpecToV1Alpha2(src.LoRA)
+		dst.LoRA = ConvertLoRASpecToV1Alpha2(src.LoRA)
 	}
 
 	if src.Confidential != nil {
@@ -376,7 +376,7 @@ func convertModelSpecFromV1Alpha2(src *v1alpha2.LLMModelSpec) LLMModelSpec {
 	return dst
 }
 
-func convertLoRASpecToV1Alpha2(src *LoRASpec) *v1alpha2.LoRASpec {
+func ConvertLoRASpecToV1Alpha2(src *LoRASpec) *v1alpha2.LoRASpec {
 	if src == nil {
 		return nil
 	}
@@ -410,7 +410,7 @@ func convertLoRASpecFromV1Alpha2(src *v1alpha2.LoRASpec) *LoRASpec {
 	return dst
 }
 
-func convertWorkloadSpecToV1Alpha2(src *WorkloadSpec) v1alpha2.WorkloadSpec {
+func ConvertWorkloadSpecToV1Alpha2(src *WorkloadSpec) v1alpha2.WorkloadSpec {
 	dst := v1alpha2.WorkloadSpec{
 		Replicas:    src.Replicas,
 		Labels:      src.Labels,

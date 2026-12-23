@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package v1alpha2
+package llminferenceservice
 
 import (
 	"cmp"
@@ -37,6 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
+	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/constants"
 	kservevalidation "github.com/kserve/kserve/pkg/validation"
 )
@@ -45,22 +46,21 @@ import (
 
 // LLMInferenceServiceValidator is responsible for validating the LLMInferenceService resource
 // when it is created, updated, or deleted.
-// +kubebuilder:object:generate=false
-type LLMInferenceServiceValidator struct{}
+type LLMInferenceServiceValidatorV1Alpha2 struct{}
 
-var _ admission.Validator[*LLMInferenceService] = &LLMInferenceServiceValidator{}
+var _ admission.Validator[*v1alpha2.LLMInferenceService] = &LLMInferenceServiceValidatorV1Alpha2{}
 
-func (l *LLMInferenceServiceValidator) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewWebhookManagedBy(mgr, &LLMInferenceService{}).
+func (l *LLMInferenceServiceValidatorV1Alpha2) SetupWithManager(mgr ctrl.Manager) error {
+	return ctrl.NewWebhookManagedBy(mgr, &v1alpha2.LLMInferenceService{}).
 		WithValidator(l).
 		Complete()
 }
 
-func (l *LLMInferenceServiceValidator) ValidateCreate(ctx context.Context, llmSvc *LLMInferenceService) (admission.Warnings, error) {
+func (l *LLMInferenceServiceValidatorV1Alpha2) ValidateCreate(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService) (admission.Warnings, error) {
 	return l.validate(ctx, nil, llmSvc)
 }
 
-func (l *LLMInferenceServiceValidator) ValidateUpdate(ctx context.Context, prev, llmSvc *LLMInferenceService) (admission.Warnings, error) {
+func (l *LLMInferenceServiceValidatorV1Alpha2) ValidateUpdate(ctx context.Context, prev, llmSvc *v1alpha2.LLMInferenceService) (admission.Warnings, error) {
 	if llmSvc.GetDeletionTimestamp() != nil {
 		return nil, nil
 	}
@@ -68,12 +68,12 @@ func (l *LLMInferenceServiceValidator) ValidateUpdate(ctx context.Context, prev,
 	return l.validate(ctx, prev, llmSvc)
 }
 
-func (l *LLMInferenceServiceValidator) ValidateDelete(_ context.Context, _ *LLMInferenceService) (admission.Warnings, error) {
+func (l *LLMInferenceServiceValidatorV1Alpha2) ValidateDelete(_ context.Context, _ *v1alpha2.LLMInferenceService) (admission.Warnings, error) {
 	// No validation needed for deletion
 	return admission.Warnings{}, nil
 }
 
-func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMInferenceService, llmSvc *LLMInferenceService) (admission.Warnings, error) {
+func (l *LLMInferenceServiceValidatorV1Alpha2) validate(ctx context.Context, prev *v1alpha2.LLMInferenceService, llmSvc *v1alpha2.LLMInferenceService) (admission.Warnings, error) {
 	logger := log.FromContext(ctx)
 	logger.Info("Validating LLMInferenceService v1alpha2", "name", llmSvc.Name, "namespace", llmSvc.Namespace)
 
@@ -110,17 +110,17 @@ func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMIn
 	}
 
 	return warnings, apierrors.NewInvalid(
-		LLMInferenceServiceGVK.GroupKind(),
+		v1alpha2.LLMInferenceServiceGVK.GroupKind(),
 		llmSvc.Name, allErrs)
 }
 
 // validateWVAConfig keeps the WVA fields readable for upgrade compatibility.
 // Existing WVA configuration may remain unchanged or be removed, but adding or
 // modifying it is rejected because WVA is no longer reconciled.
-func (l *LLMInferenceServiceValidator) validateWVAConfig(prev, llmSvc *LLMInferenceService) field.ErrorList {
+func (l *LLMInferenceServiceValidatorV1Alpha2) validateWVAConfig(prev, llmSvc *v1alpha2.LLMInferenceService) field.ErrorList {
 	var allErrs field.ErrorList
-	validateWorkload := func(path *field.Path, oldWorkload, newWorkload *WorkloadSpec) {
-		var oldWVA, newWVA *WVASpec
+	validateWorkload := func(path *field.Path, oldWorkload, newWorkload *v1alpha2.WorkloadSpec) {
+		var oldWVA, newWVA *v1alpha2.WVASpec
 		if oldWorkload != nil && oldWorkload.Scaling != nil {
 			oldWVA = oldWorkload.Scaling.WVA
 		}
@@ -136,12 +136,12 @@ func (l *LLMInferenceServiceValidator) validateWVAConfig(prev, llmSvc *LLMInfere
 		}
 	}
 
-	var oldSpec *LLMInferenceServiceSpec
+	var oldSpec *v1alpha2.LLMInferenceServiceSpec
 	if prev != nil {
 		oldSpec = &prev.Spec
 	}
-	validateWorkload(field.NewPath("spec"), workloadSpec(oldSpec), workloadSpec(&llmSvc.Spec))
-	var oldPrefill, newPrefill *WorkloadSpec
+	validateWorkload(field.NewPath("spec"), workloadSpecV1Alpha2(oldSpec), workloadSpecV1Alpha2(&llmSvc.Spec))
+	var oldPrefill, newPrefill *v1alpha2.WorkloadSpec
 	if oldSpec != nil {
 		oldPrefill = oldSpec.Prefill
 	}
@@ -150,14 +150,14 @@ func (l *LLMInferenceServiceValidator) validateWVAConfig(prev, llmSvc *LLMInfere
 	return allErrs
 }
 
-func workloadSpec(spec *LLMInferenceServiceSpec) *WorkloadSpec {
+func workloadSpecV1Alpha2(spec *v1alpha2.LLMInferenceServiceSpec) *v1alpha2.WorkloadSpec {
 	if spec == nil {
 		return nil
 	}
 	return &spec.WorkloadSpec
 }
 
-func (l *LLMInferenceServiceValidator) validateRouterCrossFieldConstraints(llmSvc *LLMInferenceService) (admission.Warnings, field.ErrorList) {
+func (l *LLMInferenceServiceValidatorV1Alpha2) validateRouterCrossFieldConstraints(llmSvc *v1alpha2.LLMInferenceService) (admission.Warnings, field.ErrorList) {
 	router := llmSvc.Spec.Router
 	if router == nil || router.Route == nil {
 		return nil, nil
@@ -232,7 +232,7 @@ func (l *LLMInferenceServiceValidator) validateRouterCrossFieldConstraints(llmSv
 // consistent with the gateway refs. A parentRef matches a gateway ref if the
 // name, namespace, and sectionName are equal (Group and Kind are always Gateway).
 // Both slices are sorted before comparison so order does not matter.
-func parentRefsMatchGatewayRefs(parentRefs []gwapiv1.ParentReference, gatewayRefs []GatewayObjectReference) bool {
+func parentRefsMatchGatewayRefs(parentRefs []gwapiv1.ParentReference, gatewayRefs []v1alpha2.GatewayObjectReference) bool {
 	if len(parentRefs) != len(gatewayRefs) {
 		return false
 	}
@@ -271,7 +271,7 @@ func parentRefsMatchGatewayRefs(parentRefs []gwapiv1.ParentReference, gatewayRef
 	return slices.Equal(pKeys, gKeys)
 }
 
-func (l *LLMInferenceServiceValidator) validateParallelismConstraints(llmSvc *LLMInferenceService) field.ErrorList {
+func (l *LLMInferenceServiceValidatorV1Alpha2) validateParallelismConstraints(llmSvc *v1alpha2.LLMInferenceService) field.ErrorList {
 	var allErrs field.ErrorList
 
 	allErrs = append(allErrs, l.validateWorkloadParallelism(field.NewPath("spec"), &llmSvc.Spec.WorkloadSpec)...)
@@ -283,7 +283,7 @@ func (l *LLMInferenceServiceValidator) validateParallelismConstraints(llmSvc *LL
 	return allErrs
 }
 
-func (l *LLMInferenceServiceValidator) validateWorkloadParallelism(basePath *field.Path, workload *WorkloadSpec) field.ErrorList {
+func (l *LLMInferenceServiceValidatorV1Alpha2) validateWorkloadParallelism(basePath *field.Path, workload *v1alpha2.WorkloadSpec) field.ErrorList {
 	var allErrs field.ErrorList
 
 	if workload.Worker != nil && workload.Parallelism == nil {
@@ -363,7 +363,7 @@ func (l *LLMInferenceServiceValidator) validateWorkloadParallelism(basePath *fie
 	return allErrs
 }
 
-func (l *LLMInferenceServiceValidator) validateImmutable(prev *LLMInferenceService, curr *LLMInferenceService) field.ErrorList {
+func (l *LLMInferenceServiceValidatorV1Alpha2) validateImmutable(prev *v1alpha2.LLMInferenceService, curr *v1alpha2.LLMInferenceService) field.ErrorList {
 	var allErrs field.ErrorList
 	if prev == nil {
 		return allErrs
@@ -379,7 +379,7 @@ func (l *LLMInferenceServiceValidator) validateImmutable(prev *LLMInferenceServi
 	return allErrs
 }
 
-func (l *LLMInferenceServiceValidator) validateImmutableParallelism(basePath *field.Path, prev *ParallelismSpec, curr *ParallelismSpec) field.ErrorList {
+func (l *LLMInferenceServiceValidatorV1Alpha2) validateImmutableParallelism(basePath *field.Path, prev *v1alpha2.ParallelismSpec, curr *v1alpha2.ParallelismSpec) field.ErrorList {
 	var allErrs field.ErrorList
 	if pSize, cSize := ptr.Deref(prev.GetSize(), 1), ptr.Deref(curr.GetSize(), 1); cSize != pSize {
 		allErrs = append(allErrs, immutableField(
@@ -391,7 +391,7 @@ func (l *LLMInferenceServiceValidator) validateImmutableParallelism(basePath *fi
 	return allErrs
 }
 
-func (l *LLMInferenceServiceValidator) validateSchedulerConfig(svc *LLMInferenceService) field.ErrorList {
+func (l *LLMInferenceServiceValidatorV1Alpha2) validateSchedulerConfig(svc *v1alpha2.LLMInferenceService) field.ErrorList {
 	var allErrs field.ErrorList
 
 	if svc.Spec.Router == nil || svc.Spec.Router.Scheduler == nil {
@@ -447,14 +447,14 @@ func (l *LLMInferenceServiceValidator) validateSchedulerConfig(svc *LLMInference
 	return allErrs
 }
 
-func (l *LLMInferenceServiceValidator) validateLoRAAdapters(llmSvc *LLMInferenceService) field.ErrorList {
+func (l *LLMInferenceServiceValidatorV1Alpha2) validateLoRAAdapters(llmSvc *v1alpha2.LLMInferenceService) field.ErrorList {
 	return ValidateLoRAAdapters(llmSvc.Spec.Model.LoRA, ptr.Deref(llmSvc.Spec.Model.Name, llmSvc.Name), field.NewPath("spec", "model", "lora"))
 }
 
 // ValidateLoRAAdapters validates a LoRA spec: numeric bounds, adapter name
 // uniqueness, path traversal, and base-model collision. It is exported so
 // v1alpha1 can convert its spoke type and call the same logic.
-func ValidateLoRAAdapters(loraSpec *LoRASpec, baseModelName string, loraPath *field.Path) field.ErrorList {
+func ValidateLoRAAdapters(loraSpec *v1alpha2.LoRASpec, baseModelName string, loraPath *field.Path) field.ErrorList {
 	var allErrs field.ErrorList
 
 	if loraSpec == nil {
@@ -519,7 +519,7 @@ func ValidateLoRAAdapters(loraSpec *LoRASpec, baseModelName string, loraPath *fi
 	return allErrs
 }
 
-func (l *LLMInferenceServiceValidator) validateScaling(llmSvc *LLMInferenceService) field.ErrorList {
+func (l *LLMInferenceServiceValidatorV1Alpha2) validateScaling(llmSvc *v1alpha2.LLMInferenceService) field.ErrorList {
 	var allErrs field.ErrorList
 
 	// Validate scaling on the main (decode) workload
@@ -535,7 +535,7 @@ func (l *LLMInferenceServiceValidator) validateScaling(llmSvc *LLMInferenceServi
 	return allErrs
 }
 
-func (l *LLMInferenceServiceValidator) validateActuatorConsistency(llmSvc *LLMInferenceService) field.ErrorList {
+func (l *LLMInferenceServiceValidatorV1Alpha2) validateActuatorConsistency(llmSvc *v1alpha2.LLMInferenceService) field.ErrorList {
 	return ValidateActuatorConsistency(&llmSvc.Spec.WorkloadSpec, llmSvc.Spec.Prefill)
 }
 
@@ -544,7 +544,7 @@ func (l *LLMInferenceServiceValidator) validateActuatorConsistency(llmSvc *LLMIn
 // Decode and prefill workloads must use the same scaling mechanism.
 //
 // It is exported so that v1alpha1 can reuse it via conversion.
-func ValidateActuatorConsistency(decode *WorkloadSpec, prefill *WorkloadSpec) field.ErrorList {
+func ValidateActuatorConsistency(decode *v1alpha2.WorkloadSpec, prefill *v1alpha2.WorkloadSpec) field.ErrorList {
 	if prefill == nil {
 		return nil
 	}
@@ -568,7 +568,7 @@ func ValidateActuatorConsistency(decode *WorkloadSpec, prefill *WorkloadSpec) fi
 
 // ValidateWorkloadScaling validates the scaling configuration of a single workload
 // (decode or prefill). It is exported so that v1alpha1 can reuse it via conversion.
-func ValidateWorkloadScaling(basePath *field.Path, workload *WorkloadSpec) field.ErrorList {
+func ValidateWorkloadScaling(basePath *field.Path, workload *v1alpha2.WorkloadSpec) field.ErrorList {
 	var allErrs field.ErrorList
 
 	scaling := workload.Scaling
@@ -612,7 +612,7 @@ func ValidateWorkloadScaling(basePath *field.Path, workload *WorkloadSpec) field
 	return append(allErrs, validateDirectKEDA(scalingPath, scaling)...)
 }
 
-func validateDirectKEDA(scalingPath *field.Path, scaling *ScalingSpec) field.ErrorList {
+func validateDirectKEDA(scalingPath *field.Path, scaling *v1alpha2.ScalingSpec) field.ErrorList {
 	var allErrs field.ErrorList
 	kedaPath := scalingPath.Child("keda")
 	keda := scaling.KEDA
@@ -633,7 +633,7 @@ func validateDirectKEDA(scalingPath *field.Path, scaling *ScalingSpec) field.Err
 
 // validateKEDAAdvancedFields validates Advanced ScaledObject settings.
 // forbidScalingModifiers is retained for validation helper compatibility.
-func validateKEDAAdvancedFields(kedaPath *field.Path, keda *KEDAScalingSpec, forbidScalingModifiers bool) field.ErrorList {
+func validateKEDAAdvancedFields(kedaPath *field.Path, keda *v1alpha2.KEDAScalingSpec, forbidScalingModifiers bool) field.ErrorList {
 	var allErrs field.ErrorList
 	if keda == nil || keda.Advanced == nil {
 		return allErrs
@@ -662,8 +662,8 @@ func validateKEDAAdvancedFields(kedaPath *field.Path, keda *KEDAScalingSpec, for
 func validateKEDAIdleReplicaCount(
 	scalingPath *field.Path,
 	kedaPath *field.Path,
-	scaling *ScalingSpec,
-	keda *KEDAScalingSpec,
+	scaling *v1alpha2.ScalingSpec,
+	keda *v1alpha2.KEDAScalingSpec,
 ) field.ErrorList {
 	var allErrs field.ErrorList
 	if keda == nil || keda.IdleReplicaCount == nil {
@@ -698,13 +698,13 @@ func immutableField(path *field.Path, value interface{}, detail string) *field.E
 
 // validateManagedDRAAnnotations performs admission-time validation of the
 // serving.kserve.io/exp-dra-* annotations to catch user mistakes early.
-func (l *LLMInferenceServiceValidator) validateManagedDRAAnnotations(llmSvc *LLMInferenceService) field.ErrorList {
+func (l *LLMInferenceServiceValidatorV1Alpha2) validateManagedDRAAnnotations(llmSvc *v1alpha2.LLMInferenceService) field.ErrorList {
 	return kservevalidation.ValidateManagedDRAAnnotations(llmSvc.GetAnnotations())
 }
 
 // validateModelExpress validates the serving.kserve.io/exp-modelexpress-* annotations and,
 // when the model URI is set on the service itself, that the mode can load it.
-func (l *LLMInferenceServiceValidator) validateModelExpress(llmSvc *LLMInferenceService) field.ErrorList {
+func (l *LLMInferenceServiceValidatorV1Alpha2) validateModelExpress(llmSvc *v1alpha2.LLMInferenceService) field.ErrorList {
 	var loraURIs []string
 	if llmSvc.Spec.Model.LoRA != nil {
 		for _, a := range llmSvc.Spec.Model.LoRA.Adapters {
@@ -735,7 +735,7 @@ func (l *LLMInferenceServiceValidator) validateModelExpress(llmSvc *LLMInference
 }
 
 // validateKVCacheOffloading validates KVCacheOffloading secondary tier specs.
-func (l *LLMInferenceServiceValidator) validateKVCacheOffloading(llmSvc *LLMInferenceService) field.ErrorList {
+func (l *LLMInferenceServiceValidatorV1Alpha2) validateKVCacheOffloading(llmSvc *v1alpha2.LLMInferenceService) field.ErrorList {
 	var allErrs field.ErrorList
 	allErrs = append(allErrs, ValidateKVCacheOffloadingSpec(llmSvc.Spec.KVCacheOffloading, field.NewPath("spec", "kvCacheOffloading"))...)
 	if llmSvc.Spec.Prefill != nil {
@@ -745,7 +745,7 @@ func (l *LLMInferenceServiceValidator) validateKVCacheOffloading(llmSvc *LLMInfe
 }
 
 // validateKVCacheOffloadingSpec validates one kvCacheOffloading block.
-func ValidateKVCacheOffloadingSpec(kv *KVCacheOffloadingSpec, fldPath *field.Path) field.ErrorList {
+func ValidateKVCacheOffloadingSpec(kv *v1alpha2.KVCacheOffloadingSpec, fldPath *field.Path) field.ErrorList {
 	if kv == nil {
 		return nil
 	}
@@ -825,7 +825,7 @@ func ValidateKVCacheOffloadingSpec(kv *KVCacheOffloadingSpec, fldPath *field.Pat
 }
 
 // validateConfidential validates the confidential spec on the model.
-func (l *LLMInferenceServiceValidator) validateConfidential(llmSvc *LLMInferenceService) (admission.Warnings, field.ErrorList) {
+func (l *LLMInferenceServiceValidatorV1Alpha2) validateConfidential(llmSvc *v1alpha2.LLMInferenceService) (admission.Warnings, field.ErrorList) {
 	confidential := llmSvc.Spec.Model.Confidential
 	if confidential == nil {
 		return nil, nil
@@ -844,8 +844,8 @@ func (l *LLMInferenceServiceValidator) validateConfidential(llmSvc *LLMInference
 	)
 }
 
-func (l *LLMInferenceServiceValidator) validateTrafficFields(
-	llmSvc *LLMInferenceService,
+func (l *LLMInferenceServiceValidatorV1Alpha2) validateTrafficFields(
+	llmSvc *v1alpha2.LLMInferenceService,
 ) field.ErrorList {
 	router := llmSvc.Spec.Router
 	if router == nil || router.Route == nil {
@@ -899,7 +899,7 @@ func (l *LLMInferenceServiceValidator) validateTrafficFields(
 	return allErrs
 }
 
-func (l *LLMInferenceServiceValidator) validateRolloutStrategy(llmSvc *LLMInferenceService) field.ErrorList {
+func (l *LLMInferenceServiceValidatorV1Alpha2) validateRolloutStrategy(llmSvc *v1alpha2.LLMInferenceService) field.ErrorList {
 	var allErrs field.ErrorList
 
 	isMultiNode := llmSvc.Spec.Worker != nil
@@ -915,7 +915,7 @@ func (l *LLMInferenceServiceValidator) validateRolloutStrategy(llmSvc *LLMInfere
 
 // ValidateWorkloadRolloutFields validates the rollout strategy fields of a single workload.
 // It is exported so that v1alpha1 can reuse it via conversion.
-func ValidateWorkloadRolloutFields(basePath *field.Path, rs *RolloutStrategy, isMultiNode bool) field.ErrorList {
+func ValidateWorkloadRolloutFields(basePath *field.Path, rs *v1alpha2.RolloutStrategy, isMultiNode bool) field.ErrorList {
 	var allErrs field.ErrorList
 
 	if rs == nil {
@@ -985,14 +985,14 @@ func validatePositiveIntOrPercent(fldPath *field.Path, val intstr.IntOrString) f
 // the apply instead of parking the service in RoutingPreconditionNotMet. The
 // merged spec is re-validated at reconcile, which covers a preset-carried value.
 // Trimmed and case-insensitive, matching the consumer.
-func (l *LLMInferenceServiceValidator) validateLoRAModelRoutingStrategyAnnotation(llmSvc *LLMInferenceService) field.ErrorList {
+func (l *LLMInferenceServiceValidatorV1Alpha2) validateLoRAModelRoutingStrategyAnnotation(llmSvc *v1alpha2.LLMInferenceService) field.ErrorList {
 	return ValidateLoRAModelRoutingStrategyAnnotation(llmSvc.Spec.Annotations, field.NewPath("spec", "annotations"))
 }
 
 // validateRouteRuleNamingAnnotation sees only the service's own annotations. A
 // value carried by a preset is caught when the merged spec is validated at
 // reconcile.
-func (l *LLMInferenceServiceValidator) validateRouteRuleNamingAnnotation(llmSvc *LLMInferenceService) field.ErrorList {
+func (l *LLMInferenceServiceValidatorV1Alpha2) validateRouteRuleNamingAnnotation(llmSvc *v1alpha2.LLMInferenceService) field.ErrorList {
 	return ValidateRouteRuleNamingAnnotation(llmSvc.Spec.Annotations, field.NewPath("spec", "annotations"))
 }
 
@@ -1002,7 +1002,7 @@ func (l *LLMInferenceServiceValidator) validateRouteRuleNamingAnnotation(llmSvc 
 //
 // Feature-level constraints are enforced by the reconciler, not here; see
 // ValidateDisaggregatedSetAnnotation for why.
-func (l *LLMInferenceServiceValidator) validateDisaggregatedSetAnnotation(llmSvc *LLMInferenceService) field.ErrorList {
+func (l *LLMInferenceServiceValidatorV1Alpha2) validateDisaggregatedSetAnnotation(llmSvc *v1alpha2.LLMInferenceService) field.ErrorList {
 	return kservevalidation.ValidateDisaggregatedSetAnnotation(llmSvc.Spec.Annotations, field.NewPath("spec", "annotations"))
 }
 

@@ -140,12 +140,12 @@ func SetupWebhooks(cfg *rest.Config, mgr ctrl.Manager) error {
 	}
 
 	// Register v1alpha1 validators
-	v1alpha1LLMValidator := &v1alpha1.LLMInferenceServiceValidator{}
+	v1alpha1LLMValidator := &llmisvcwebhook.LLMInferenceServiceValidatorV1Alpha1{}
 	if err := v1alpha1LLMValidator.SetupWithManager(mgr); err != nil {
 		return err
 	}
 
-	v1alpha1ConfigValidator := &v1alpha1.LLMInferenceServiceConfigValidator{
+	v1alpha1ConfigValidator := &llmisvcwebhook.LLMInferenceServiceConfigValidatorV1Alpha1{
 		ConfigValidationFunc: v1ConfigValidationFunc,
 	}
 	if err := v1alpha1ConfigValidator.SetupWithManager(mgr); err != nil {
@@ -153,12 +153,12 @@ func SetupWebhooks(cfg *rest.Config, mgr ctrl.Manager) error {
 	}
 
 	// Register v1alpha2 validators
-	v1alpha2LLMValidator := &v1alpha2.LLMInferenceServiceValidator{}
+	v1alpha2LLMValidator := &llmisvcwebhook.LLMInferenceServiceValidatorV1Alpha2{}
 	if err := v1alpha2LLMValidator.SetupWithManager(mgr); err != nil {
 		return err
 	}
 
-	v1alpha2ConfigValidator := &v1alpha2.LLMInferenceServiceConfigValidator{
+	v1alpha2ConfigValidator := &llmisvcwebhook.LLMInferenceServiceConfigValidatorV1Alpha2{
 		ConfigValidationFunc: v2ConfigValidationFunc,
 	}
 	if err := v1alpha2ConfigValidator.SetupWithManager(mgr); err != nil {

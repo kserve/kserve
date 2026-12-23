@@ -50,8 +50,11 @@ import (
 	"github.com/kserve/kserve/pkg/oteljson"
 	kservescheme "github.com/kserve/kserve/pkg/scheme"
 	kserveutils "github.com/kserve/kserve/pkg/utils"
+	"github.com/kserve/kserve/pkg/webhook/admission/inferencegraph"
+	"github.com/kserve/kserve/pkg/webhook/admission/inferenceservice"
 	"github.com/kserve/kserve/pkg/webhook/admission/pod"
 	"github.com/kserve/kserve/pkg/webhook/admission/servingruntime"
+	"github.com/kserve/kserve/pkg/webhook/admission/trainedmodel"
 )
 
 var setupLog = ctrl.Log.WithName("setup")
@@ -290,22 +293,22 @@ func main() {
 	})
 
 	if err = ctrl.NewWebhookManagedBy(mgr, &v1alpha1.TrainedModel{}).
-		WithValidator(&v1alpha1.TrainedModelValidator{}).
+		WithValidator(&trainedmodel.TrainedModelValidator{}).
 		Complete(); err != nil {
 		setupLog.Error(err, "unable to create webhook", "webhook", "v1alpha1")
 		os.Exit(1)
 	}
 
 	if err = ctrl.NewWebhookManagedBy(mgr, &v1alpha1.InferenceGraph{}).
-		WithValidator(&v1alpha1.InferenceGraphValidator{}).
+		WithValidator(&inferencegraph.InferenceGraphValidator{}).
 		Complete(); err != nil {
 		setupLog.Error(err, "unable to create webhook", "webhook", "v1alpha1")
 		os.Exit(1)
 	}
 
 	if err = ctrl.NewWebhookManagedBy(mgr, &v1beta1.InferenceService{}).
-		WithDefaulter(&v1beta1.InferenceServiceDefaulter{}).
-		WithValidator(&v1beta1.InferenceServiceValidator{}).
+		WithDefaulter(&inferenceservice.InferenceServiceDefaulter{}).
+		WithValidator(&inferenceservice.InferenceServiceValidator{}).
 		Complete(); err != nil {
 		setupLog.Error(err, "unable to create webhook", "webhook", "v1beta1")
 		os.Exit(1)

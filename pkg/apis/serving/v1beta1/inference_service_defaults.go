@@ -17,7 +17,6 @@ limitations under the License.
 package v1beta1
 
 import (
-	"context"
 	"fmt"
 	"reflect"
 	"strconv"
@@ -25,12 +24,6 @@ import (
 	"google.golang.org/protobuf/proto"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/client-go/kubernetes"
-	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/config"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
 	"github.com/kserve/kserve/pkg/constants"
@@ -38,22 +31,6 @@ import (
 	"github.com/kserve/kserve/pkg/utils"
 	"github.com/kserve/kserve/pkg/validation"
 )
-
-// logger for the mutating webhook.
-var mutatorLogger = logf.Log.WithName("inferenceservice-v1beta1-mutating-webhook")
-
-// +kubebuilder:object:generate=false
-// +k8s:openapi-gen=false
-
-// InferenceServiceDefaulter is responsible for setting default values on the InferenceService
-// when created or updated.
-//
-// NOTE: The +kubebuilder:object:generate=false marker prevents controller-gen from generating DeepCopy methods,
-// as it is used only for temporary operations and does not need to be deeply copied.
-type InferenceServiceDefaulter struct{}
-
-// +kubebuilder:webhook:path=/mutate-inferenceservices,mutating=true,failurePolicy=fail,groups=serving.kserve.io,resources=inferenceservices,verbs=create;update,versions=v1beta1,name=inferenceservice.kserve-webhook-server.defaulter
-var _ admission.Defaulter[*InferenceService] = &InferenceServiceDefaulter{}
 
 func setResourceRequirementDefaults(config *InferenceServicesConfig, requirements *corev1.ResourceRequirements) {
 	defaultResourceRequests := corev1.ResourceList{}
@@ -90,72 +67,6 @@ func setResourceRequirementDefaults(config *InferenceServicesConfig, requirement
 			requirements.Limits[k] = v
 		}
 	}
-
-	logf.Log.Info("Setting default resource requirements ", "requests", requirements.Requests, "limits", requirements.Limits)
-}
-
-func (d *InferenceServiceDefaulter) Default(ctx context.Context, isvc *InferenceService) error {
-	mutatorLogger.Info("Defaulting InferenceService", "namespace", isvc.Namespace, "isvc", isvc.Spec.Predictor)
-	cfg, err := config.GetConfig()
-	if err != nil {
-		mutatorLogger.Error(err, "unable to set up client config")
-		return err
-	}
-	clientSet, err := kubernetes.NewForConfig(cfg)
-	if err != nil {
-		mutatorLogger.Error(err, "unable to create clientSet")
-		return err
-	}
-	configMap, err := GetInferenceServiceConfigMap(ctx, clientSet)
-	if err != nil {
-		mutatorLogger.Error(err, "unable to get configmap", "name", constants.InferenceServiceConfigMapName, "namespace", constants.KServeNamespace)
-		return err
-	}
-	isvcConfig, err := NewInferenceServicesConfig(configMap)
-	if err != nil {
-		return err
-	}
-	deployConfig, err := NewDeployConfig(configMap)
-	if err != nil {
-		return err
-	}
-	localModelConfig, err := NewLocalModelConfig(configMap)
-	if err != nil {
-		return err
-	}
-	securityConfig, err := NewSecurityConfig(configMap)
-	if err != nil {
-		return err
-	}
-
-	_, localModelDisabledForIsvc := isvc.Annotations[constants.DisableLocalModelKey]
-	var models *v1alpha1.LocalModelCacheList
-	var nsModels *v1alpha1.LocalModelNamespaceCacheList
-	if !localModelDisabledForIsvc && localModelConfig.Enabled {
-		modelScheme := runtime.NewScheme()
-		if err := v1alpha1.AddToScheme(modelScheme); err != nil {
-			return err
-		}
-		var c client.Client
-		if c, err = client.New(cfg, client.Options{Scheme: modelScheme}); err != nil {
-			mutatorLogger.Error(err, "Failed to start client")
-			return err
-		}
-		models = &v1alpha1.LocalModelCacheList{}
-		if err := c.List(ctx, models); err != nil {
-			mutatorLogger.Error(err, "Cannot List local models")
-			return err
-		}
-		// List namespace-scoped LocalModelNamespaceCache in the ISVC's namespace
-		nsModels = &v1alpha1.LocalModelNamespaceCacheList{}
-		if err := c.List(ctx, nsModels, client.InNamespace(isvc.Namespace)); err != nil {
-			mutatorLogger.Error(err, "Cannot List namespace-scoped local models", "namespace", isvc.Namespace)
-			return err
-		}
-	}
-
-	isvc.DefaultInferenceService(isvcConfig, deployConfig, securityConfig, models, nsModels)
-	return nil
 }
 
 func (isvc *InferenceService) DefaultInferenceService(config *InferenceServicesConfig, deployConfig *DeployConfig, securityConfig *SecurityConfig, models *v1alpha1.LocalModelCacheList, nsModels *v1alpha1.LocalModelNamespaceCacheList) {
@@ -191,21 +102,13 @@ func (isvc *InferenceService) DefaultInferenceService(config *InferenceServicesC
 		// Only attempt to assign runtimes and apply defaulting logic for non-modelmesh predictors
 		isvc.setPredictorModelDefaults()
 		components = append(components, &isvc.Spec.Predictor)
-	} else {
-		// If this is a modelmesh predictor, we still want to do "Exactly One" validation.
-		if err := validateExactlyOneImplementation(&isvc.Spec.Predictor); err != nil {
-			mutatorLogger.Error(ExactlyOneErrorFor(&isvc.Spec.Predictor), "Missing component implementation")
-		}
 	}
 
 	for _, component := range components {
-		if !reflect.ValueOf(component).IsNil() {
-			if err := validateExactlyOneImplementation(component); err != nil {
-				mutatorLogger.Error(ExactlyOneErrorFor(component), "Missing component implementation")
-			} else {
-				component.GetImplementation().Default(config)
-				component.GetExtensions().Default(config)
-			}
+		// Only a component with exactly one implementation has defaults to apply.
+		if !reflect.ValueOf(component).IsNil() && ValidateExactlyOneImplementation(component) == nil {
+			component.GetImplementation().Default(config)
+			component.GetExtensions().Default(config)
 		}
 	}
 
@@ -608,8 +511,6 @@ func (isvc *InferenceService) setLocalModelLabel(models *v1alpha1.LocalModelCach
 	} else {
 		delete(isvc.Annotations, constants.LocalModelCacheWaitIntentInternalAnnotationKey)
 	}
-
-	mutatorLogger.Info("LocalModelCache found", "model", match.Cache, "modelNamespace", match.Namespace, "isvcNamespace", isvc.Namespace, "isvc", isvc.Name)
 }
 
 // sharedPVCCacheStillImporting reports whether match refers to a

@@ -47,6 +47,7 @@ import (
 	"github.com/kserve/kserve/pkg/constants"
 	kservetesting "github.com/kserve/kserve/pkg/testing"
 	"github.com/kserve/kserve/pkg/utils"
+	"github.com/kserve/kserve/pkg/webhook/admission/llminferenceservice"
 )
 
 func mainContainerForMergeTest(t *testing.T, podSpec *corev1.PodSpec) *corev1.Container {
@@ -334,7 +335,7 @@ func TestReconcileBaseRefs_DryRunUpdateRetainsWVA(t *testing.T) {
 						}
 						previous := &v1alpha2.LLMInferenceService{}
 						require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(obj), previous))
-						_, err := (&v1alpha2.LLMInferenceServiceValidator{}).ValidateUpdate(ctx, previous, validated)
+						_, err := (&llminferenceservice.LLMInferenceServiceValidatorV1Alpha2{}).ValidateUpdate(ctx, previous, validated)
 						return err
 					},
 				}).Build()

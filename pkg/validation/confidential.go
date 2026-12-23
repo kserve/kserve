@@ -21,7 +21,6 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/util/validation/field"
-	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
 // KBSResourceIdRegexp validates KBS resource ID format: kbs:///<repo>/<type>/<tag>.
@@ -33,8 +32,8 @@ var KBSResourceIdRegexp = regexp.MustCompile(`^kbs:///[a-zA-Z0-9_.-]+/[a-zA-Z0-9
 // ValidateConfidentialSpec validates confidential model serving configuration.
 // It is shared between InferenceService (v1beta1) and LLMInferenceService (v1alpha2)
 // webhooks to avoid duplicating the validation logic.
-func ValidateConfidentialSpec(enabled bool, resourceId *string, uri string, basePath *field.Path) (admission.Warnings, field.ErrorList) {
-	var warnings admission.Warnings
+func ValidateConfidentialSpec(enabled bool, resourceId *string, uri string, basePath *field.Path) ([]string, field.ErrorList) {
+	var warnings []string
 	var allErrs field.ErrorList
 
 	if !enabled {

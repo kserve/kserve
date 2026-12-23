@@ -14,14 +14,12 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package v1alpha2
+package llminferenceservice
 
 import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/kserve/kserve/pkg/constants"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -33,13 +31,17 @@ import (
 	"k8s.io/utils/ptr"
 	"knative.dev/pkg/apis"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
+
+	kedav1alpha1 "github.com/kserve/kserve/pkg/apis/keda/v1alpha1"
+	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
+	"github.com/kserve/kserve/pkg/constants"
 )
 
 func TestParentRefsMatchGatewayRefs(t *testing.T) {
 	tests := []struct {
 		name       string
 		parentRefs []gwapiv1.ParentReference
-		gwRefs     []GatewayObjectReference
+		gwRefs     []v1alpha2.GatewayObjectReference
 		want       bool
 	}{
 		{
@@ -53,8 +55,8 @@ func TestParentRefsMatchGatewayRefs(t *testing.T) {
 			parentRefs: []gwapiv1.ParentReference{
 				{Name: "gw-1", Namespace: ptr.To(gwapiv1.Namespace("ns-a"))},
 			},
-			gwRefs: []GatewayObjectReference{
-				{UntypedObjectReference: UntypedObjectReference{Name: "gw-1", Namespace: "ns-a"}},
+			gwRefs: []v1alpha2.GatewayObjectReference{
+				{UntypedObjectReference: v1alpha2.UntypedObjectReference{Name: "gw-1", Namespace: "ns-a"}},
 			},
 			want: true,
 		},
@@ -63,8 +65,8 @@ func TestParentRefsMatchGatewayRefs(t *testing.T) {
 			parentRefs: []gwapiv1.ParentReference{
 				{Name: "gw-1", Namespace: ptr.To(gwapiv1.Namespace("ns-a"))},
 			},
-			gwRefs: []GatewayObjectReference{
-				{UntypedObjectReference: UntypedObjectReference{Name: "gw-other", Namespace: "ns-a"}},
+			gwRefs: []v1alpha2.GatewayObjectReference{
+				{UntypedObjectReference: v1alpha2.UntypedObjectReference{Name: "gw-other", Namespace: "ns-a"}},
 			},
 			want: false,
 		},
@@ -73,8 +75,8 @@ func TestParentRefsMatchGatewayRefs(t *testing.T) {
 			parentRefs: []gwapiv1.ParentReference{
 				{Name: "gw-1", Namespace: ptr.To(gwapiv1.Namespace("ns-a"))},
 			},
-			gwRefs: []GatewayObjectReference{
-				{UntypedObjectReference: UntypedObjectReference{Name: "gw-1", Namespace: "ns-b"}},
+			gwRefs: []v1alpha2.GatewayObjectReference{
+				{UntypedObjectReference: v1alpha2.UntypedObjectReference{Name: "gw-1", Namespace: "ns-b"}},
 			},
 			want: false,
 		},
@@ -83,8 +85,8 @@ func TestParentRefsMatchGatewayRefs(t *testing.T) {
 			parentRefs: []gwapiv1.ParentReference{
 				{Name: "gw-1"},
 			},
-			gwRefs: []GatewayObjectReference{
-				{UntypedObjectReference: UntypedObjectReference{Name: "gw-1", Namespace: ""}},
+			gwRefs: []v1alpha2.GatewayObjectReference{
+				{UntypedObjectReference: v1alpha2.UntypedObjectReference{Name: "gw-1", Namespace: ""}},
 			},
 			want: true,
 		},
@@ -93,8 +95,8 @@ func TestParentRefsMatchGatewayRefs(t *testing.T) {
 			parentRefs: []gwapiv1.ParentReference{
 				{Name: "gw-1"},
 			},
-			gwRefs: []GatewayObjectReference{
-				{UntypedObjectReference: UntypedObjectReference{Name: "gw-1", Namespace: "ns-a"}},
+			gwRefs: []v1alpha2.GatewayObjectReference{
+				{UntypedObjectReference: v1alpha2.UntypedObjectReference{Name: "gw-1", Namespace: "ns-a"}},
 			},
 			want: false,
 		},
@@ -104,8 +106,8 @@ func TestParentRefsMatchGatewayRefs(t *testing.T) {
 				{Name: "gw-1", Namespace: ptr.To(gwapiv1.Namespace("ns-a"))},
 				{Name: "gw-2", Namespace: ptr.To(gwapiv1.Namespace("ns-a"))},
 			},
-			gwRefs: []GatewayObjectReference{
-				{UntypedObjectReference: UntypedObjectReference{Name: "gw-1", Namespace: "ns-a"}},
+			gwRefs: []v1alpha2.GatewayObjectReference{
+				{UntypedObjectReference: v1alpha2.UntypedObjectReference{Name: "gw-1", Namespace: "ns-a"}},
 			},
 			want: false,
 		},
@@ -115,9 +117,9 @@ func TestParentRefsMatchGatewayRefs(t *testing.T) {
 				{Name: "gw-1", Namespace: ptr.To(gwapiv1.Namespace("ns-a"))},
 				{Name: "gw-2", Namespace: ptr.To(gwapiv1.Namespace("ns-b"))},
 			},
-			gwRefs: []GatewayObjectReference{
-				{UntypedObjectReference: UntypedObjectReference{Name: "gw-1", Namespace: "ns-a"}},
-				{UntypedObjectReference: UntypedObjectReference{Name: "gw-2", Namespace: "ns-b"}},
+			gwRefs: []v1alpha2.GatewayObjectReference{
+				{UntypedObjectReference: v1alpha2.UntypedObjectReference{Name: "gw-1", Namespace: "ns-a"}},
+				{UntypedObjectReference: v1alpha2.UntypedObjectReference{Name: "gw-2", Namespace: "ns-b"}},
 			},
 			want: true,
 		},
@@ -127,9 +129,9 @@ func TestParentRefsMatchGatewayRefs(t *testing.T) {
 				{Name: "gw-2", Namespace: ptr.To(gwapiv1.Namespace("ns-b"))},
 				{Name: "gw-1", Namespace: ptr.To(gwapiv1.Namespace("ns-a"))},
 			},
-			gwRefs: []GatewayObjectReference{
-				{UntypedObjectReference: UntypedObjectReference{Name: "gw-1", Namespace: "ns-a"}},
-				{UntypedObjectReference: UntypedObjectReference{Name: "gw-2", Namespace: "ns-b"}},
+			gwRefs: []v1alpha2.GatewayObjectReference{
+				{UntypedObjectReference: v1alpha2.UntypedObjectReference{Name: "gw-1", Namespace: "ns-a"}},
+				{UntypedObjectReference: v1alpha2.UntypedObjectReference{Name: "gw-2", Namespace: "ns-b"}},
 			},
 			want: true,
 		},
@@ -139,9 +141,9 @@ func TestParentRefsMatchGatewayRefs(t *testing.T) {
 				{Name: "gw-1", Namespace: ptr.To(gwapiv1.Namespace("ns-a"))},
 				{Name: "gw-3", Namespace: ptr.To(gwapiv1.Namespace("ns-b"))},
 			},
-			gwRefs: []GatewayObjectReference{
-				{UntypedObjectReference: UntypedObjectReference{Name: "gw-1", Namespace: "ns-a"}},
-				{UntypedObjectReference: UntypedObjectReference{Name: "gw-2", Namespace: "ns-b"}},
+			gwRefs: []v1alpha2.GatewayObjectReference{
+				{UntypedObjectReference: v1alpha2.UntypedObjectReference{Name: "gw-1", Namespace: "ns-a"}},
+				{UntypedObjectReference: v1alpha2.UntypedObjectReference{Name: "gw-2", Namespace: "ns-b"}},
 			},
 			want: false,
 		},
@@ -150,9 +152,9 @@ func TestParentRefsMatchGatewayRefs(t *testing.T) {
 			parentRefs: []gwapiv1.ParentReference{
 				{Name: "gw-1", Namespace: ptr.To(gwapiv1.Namespace("ns-a")), SectionName: ptr.To(gwapiv1.SectionName("https"))},
 			},
-			gwRefs: []GatewayObjectReference{
+			gwRefs: []v1alpha2.GatewayObjectReference{
 				{
-					UntypedObjectReference: UntypedObjectReference{Name: "gw-1", Namespace: "ns-a"},
+					UntypedObjectReference: v1alpha2.UntypedObjectReference{Name: "gw-1", Namespace: "ns-a"},
 					SectionName:            ptr.To(gwapiv1.SectionName("https")),
 				},
 			},
@@ -163,9 +165,9 @@ func TestParentRefsMatchGatewayRefs(t *testing.T) {
 			parentRefs: []gwapiv1.ParentReference{
 				{Name: "gw-1", Namespace: ptr.To(gwapiv1.Namespace("ns-a")), SectionName: ptr.To(gwapiv1.SectionName("https"))},
 			},
-			gwRefs: []GatewayObjectReference{
+			gwRefs: []v1alpha2.GatewayObjectReference{
 				{
-					UntypedObjectReference: UntypedObjectReference{Name: "gw-1", Namespace: "ns-a"},
+					UntypedObjectReference: v1alpha2.UntypedObjectReference{Name: "gw-1", Namespace: "ns-a"},
 					SectionName:            ptr.To(gwapiv1.SectionName("http")),
 				},
 			},
@@ -176,8 +178,8 @@ func TestParentRefsMatchGatewayRefs(t *testing.T) {
 			parentRefs: []gwapiv1.ParentReference{
 				{Name: "gw-1", Namespace: ptr.To(gwapiv1.Namespace("ns-a")), SectionName: ptr.To(gwapiv1.SectionName("https"))},
 			},
-			gwRefs: []GatewayObjectReference{
-				{UntypedObjectReference: UntypedObjectReference{Name: "gw-1", Namespace: "ns-a"}},
+			gwRefs: []v1alpha2.GatewayObjectReference{
+				{UntypedObjectReference: v1alpha2.UntypedObjectReference{Name: "gw-1", Namespace: "ns-a"}},
 			},
 			want: false,
 		},
@@ -186,9 +188,9 @@ func TestParentRefsMatchGatewayRefs(t *testing.T) {
 			parentRefs: []gwapiv1.ParentReference{
 				{Name: "gw-1", Namespace: ptr.To(gwapiv1.Namespace("ns-a"))},
 			},
-			gwRefs: []GatewayObjectReference{
+			gwRefs: []v1alpha2.GatewayObjectReference{
 				{
-					UntypedObjectReference: UntypedObjectReference{Name: "gw-1", Namespace: "ns-a"},
+					UntypedObjectReference: v1alpha2.UntypedObjectReference{Name: "gw-1", Namespace: "ns-a"},
 					SectionName:            ptr.To(gwapiv1.SectionName("https")),
 				},
 			},
@@ -206,14 +208,14 @@ func TestParentRefsMatchGatewayRefs(t *testing.T) {
 	}
 }
 
-func newBaseLLMInferenceServiceV1Alpha2() *LLMInferenceService {
-	return &LLMInferenceService{
+func newBaseLLMInferenceServiceV1Alpha2() *v1alpha2.LLMInferenceService {
+	return &v1alpha2.LLMInferenceService{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-llm-isvc",
 			Namespace: "default",
 		},
-		Spec: LLMInferenceServiceSpec{
-			Model: LLMModelSpec{
+		Spec: v1alpha2.LLMInferenceServiceSpec{
+			Model: v1alpha2.LLMModelSpec{
 				URI: apis.URL{Scheme: "hf", Host: "meta-llama/Llama-2-7b"},
 			},
 		},
@@ -221,13 +223,13 @@ func newBaseLLMInferenceServiceV1Alpha2() *LLMInferenceService {
 }
 
 func TestValidateUpdate_DeletionBypass(t *testing.T) {
-	validator := &LLMInferenceServiceValidator{}
+	validator := &LLMInferenceServiceValidatorV1Alpha2{}
 
 	oldSvc := newBaseLLMInferenceServiceV1Alpha2()
 	newSvc := newBaseLLMInferenceServiceV1Alpha2()
-	newSvc.Spec.WorkloadSpec = WorkloadSpec{
+	newSvc.Spec.WorkloadSpec = v1alpha2.WorkloadSpec{
 		Replicas: ptr.To(int32(3)),
-		Scaling:  &ScalingSpec{MaxReplicas: 5},
+		Scaling:  &v1alpha2.ScalingSpec{MaxReplicas: 5},
 	}
 
 	// Without DeletionTimestamp, this should be rejected (replicas + scaling are mutually exclusive)
@@ -245,13 +247,13 @@ func TestValidateUpdate_DeletionBypass(t *testing.T) {
 }
 
 func TestValidateWVAConfiguration(t *testing.T) {
-	makeWVAWorkload := func() WorkloadSpec {
-		return WorkloadSpec{Scaling: &ScalingSpec{
+	makeWVAWorkload := func() v1alpha2.WorkloadSpec {
+		return v1alpha2.WorkloadSpec{Scaling: &v1alpha2.ScalingSpec{
 			MinReplicas: ptr.To(int32(1)),
 			MaxReplicas: 2,
-			WVA: &WVASpec{
+			WVA: &v1alpha2.WVASpec{
 				VariantCost: "10.0",
-				ActuatorSpec: ActuatorSpec{KEDA: &KEDAScalingSpec{
+				ActuatorSpec: v1alpha2.ActuatorSpec{KEDA: &v1alpha2.KEDAScalingSpec{
 					PollingInterval:  ptr.To(int32(30)),
 					IdleReplicaCount: ptr.To(int32(0)),
 				}},
@@ -261,15 +263,15 @@ func TestValidateWVAConfiguration(t *testing.T) {
 
 	type testCase struct {
 		name    string
-		old     *LLMInferenceService
-		current *LLMInferenceService
+		old     *v1alpha2.LLMInferenceService
+		current *v1alpha2.LLMInferenceService
 		wantErr bool
 	}
 	tests := make([]testCase, 0, 8)
 	tests = append(tests, []testCase{
 		{
 			name: "create with WVA is rejected",
-			current: func() *LLMInferenceService {
+			current: func() *v1alpha2.LLMInferenceService {
 				svc := newBaseLLMInferenceServiceV1Alpha2()
 				svc.Spec.WorkloadSpec = makeWVAWorkload()
 				return svc
@@ -279,7 +281,7 @@ func TestValidateWVAConfiguration(t *testing.T) {
 		{
 			name: "update adding WVA is rejected",
 			old:  newBaseLLMInferenceServiceV1Alpha2(),
-			current: func() *LLMInferenceService {
+			current: func() *v1alpha2.LLMInferenceService {
 				svc := newBaseLLMInferenceServiceV1Alpha2()
 				svc.Spec.WorkloadSpec = makeWVAWorkload()
 				return svc
@@ -288,12 +290,12 @@ func TestValidateWVAConfiguration(t *testing.T) {
 		},
 		{
 			name: "update retaining existing WVA is allowed",
-			old: func() *LLMInferenceService {
+			old: func() *v1alpha2.LLMInferenceService {
 				svc := newBaseLLMInferenceServiceV1Alpha2()
 				svc.Spec.WorkloadSpec = makeWVAWorkload()
 				return svc
 			}(),
-			current: func() *LLMInferenceService {
+			current: func() *v1alpha2.LLMInferenceService {
 				svc := newBaseLLMInferenceServiceV1Alpha2()
 				svc.Spec.WorkloadSpec = makeWVAWorkload()
 				svc.Labels = map[string]string{"updated": "true"}
@@ -303,7 +305,7 @@ func TestValidateWVAConfiguration(t *testing.T) {
 		},
 		{
 			name: "update removing existing WVA is allowed",
-			old: func() *LLMInferenceService {
+			old: func() *v1alpha2.LLMInferenceService {
 				svc := newBaseLLMInferenceServiceV1Alpha2()
 				svc.Spec.WorkloadSpec = makeWVAWorkload()
 				return svc
@@ -314,14 +316,14 @@ func TestValidateWVAConfiguration(t *testing.T) {
 
 	for _, mutation := range []struct {
 		name   string
-		modify func(*WVASpec)
+		modify func(*v1alpha2.WVASpec)
 	}{
-		{"variant cost", func(wva *WVASpec) { wva.VariantCost = "20.0" }},
-		{"polling interval", func(wva *WVASpec) { wva.KEDA.PollingInterval = ptr.To(int32(60)) }},
-		{"idle replica count", func(wva *WVASpec) { wva.KEDA.IdleReplicaCount = ptr.To(int32(1)) }},
-		{"actuator", func(wva *WVASpec) {
+		{"variant cost", func(wva *v1alpha2.WVASpec) { wva.VariantCost = "20.0" }},
+		{"polling interval", func(wva *v1alpha2.WVASpec) { wva.KEDA.PollingInterval = ptr.To(int32(60)) }},
+		{"idle replica count", func(wva *v1alpha2.WVASpec) { wva.KEDA.IdleReplicaCount = ptr.To(int32(1)) }},
+		{"actuator", func(wva *v1alpha2.WVASpec) {
 			wva.KEDA = nil
-			wva.HPA = &HPAScalingSpec{}
+			wva.HPA = &v1alpha2.HPAScalingSpec{}
 		}},
 	} {
 		old := newBaseLLMInferenceServiceV1Alpha2()
@@ -345,13 +347,13 @@ func TestValidateWVAConfiguration(t *testing.T) {
 					if workload == "prefill" {
 						path = "spec.prefill.scaling.wva"
 						if old != nil {
-							old.Spec.Prefill = &WorkloadSpec{Scaling: old.Spec.Scaling}
+							old.Spec.Prefill = &v1alpha2.WorkloadSpec{Scaling: old.Spec.Scaling}
 							old.Spec.Scaling = nil
 						}
-						current.Spec.Prefill = &WorkloadSpec{Scaling: current.Spec.Scaling}
+						current.Spec.Prefill = &v1alpha2.WorkloadSpec{Scaling: current.Spec.Scaling}
 						current.Spec.Scaling = nil
 					}
-					err := (&LLMInferenceServiceValidator{}).validateWVAConfig(old, current)
+					err := (&LLMInferenceServiceValidatorV1Alpha2{}).validateWVAConfig(old, current)
 					if tt.wantErr {
 						require.Len(t, err, 1)
 						assert.Equal(t, path, err[0].Field)
@@ -367,17 +369,17 @@ func TestValidateWVAConfiguration(t *testing.T) {
 }
 
 func TestValidateLoRAAdapters(t *testing.T) {
-	validator := &LLMInferenceServiceValidator{}
+	validator := &LLMInferenceServiceValidatorV1Alpha2{}
 
-	makeAdapter := func(name, uri string) LLMModelSpec {
-		return LLMModelSpec{URI: apis.URL{Scheme: "hf", Host: uri}, Name: ptr.To(name)}
+	makeAdapter := func(name, uri string) v1alpha2.LLMModelSpec {
+		return v1alpha2.LLMModelSpec{URI: apis.URL{Scheme: "hf", Host: uri}, Name: ptr.To(name)}
 	}
 
-	makeSvc := func(modelName string, loraSpec *LoRASpec) *LLMInferenceService {
-		return &LLMInferenceService{
+	makeSvc := func(modelName string, loraSpec *v1alpha2.LoRASpec) *v1alpha2.LLMInferenceService {
+		return &v1alpha2.LLMInferenceService{
 			ObjectMeta: metav1.ObjectMeta{Name: modelName, Namespace: "default"},
-			Spec: LLMInferenceServiceSpec{
-				Model: LLMModelSpec{
+			Spec: v1alpha2.LLMInferenceServiceSpec{
+				Model: v1alpha2.LLMModelSpec{
 					URI:  apis.URL{Scheme: "hf", Host: "base-model"},
 					Name: ptr.To(modelName),
 					LoRA: loraSpec,
@@ -392,15 +394,15 @@ func TestValidateLoRAAdapters(t *testing.T) {
 	})
 
 	t.Run("valid single adapter", func(t *testing.T) {
-		errs := validator.validateLoRAAdapters(makeSvc("base", &LoRASpec{
-			Adapters: []LLMModelSpec{makeAdapter("adapter-1", "adapter-1")},
+		errs := validator.validateLoRAAdapters(makeSvc("base", &v1alpha2.LoRASpec{
+			Adapters: []v1alpha2.LLMModelSpec{makeAdapter("adapter-1", "adapter-1")},
 		}))
 		assert.Empty(t, errs)
 	})
 
 	t.Run("adapter name missing", func(t *testing.T) {
-		svc := makeSvc("base", &LoRASpec{
-			Adapters: []LLMModelSpec{{URI: apis.URL{Scheme: "hf", Host: "adapter-1"}}},
+		svc := makeSvc("base", &v1alpha2.LoRASpec{
+			Adapters: []v1alpha2.LLMModelSpec{{URI: apis.URL{Scheme: "hf", Host: "adapter-1"}}},
 		})
 		errs := validator.validateLoRAAdapters(svc)
 		require.Len(t, errs, 1)
@@ -409,8 +411,8 @@ func TestValidateLoRAAdapters(t *testing.T) {
 	})
 
 	t.Run("adapter name is dot (path traversal)", func(t *testing.T) {
-		errs := validator.validateLoRAAdapters(makeSvc("base", &LoRASpec{
-			Adapters: []LLMModelSpec{makeAdapter(".", "adapter-dot")},
+		errs := validator.validateLoRAAdapters(makeSvc("base", &v1alpha2.LoRASpec{
+			Adapters: []v1alpha2.LLMModelSpec{makeAdapter(".", "adapter-dot")},
 		}))
 		require.Len(t, errs, 1)
 		assert.Contains(t, errs[0].Field, "spec.model.lora.adapters[0].name")
@@ -418,8 +420,8 @@ func TestValidateLoRAAdapters(t *testing.T) {
 	})
 
 	t.Run("adapter name is dotdot (path traversal)", func(t *testing.T) {
-		errs := validator.validateLoRAAdapters(makeSvc("base", &LoRASpec{
-			Adapters: []LLMModelSpec{makeAdapter("..", "adapter-dotdot")},
+		errs := validator.validateLoRAAdapters(makeSvc("base", &v1alpha2.LoRASpec{
+			Adapters: []v1alpha2.LLMModelSpec{makeAdapter("..", "adapter-dotdot")},
 		}))
 		require.Len(t, errs, 1)
 		assert.Contains(t, errs[0].Field, "spec.model.lora.adapters[0].name")
@@ -427,8 +429,8 @@ func TestValidateLoRAAdapters(t *testing.T) {
 	})
 
 	t.Run("duplicate adapter names", func(t *testing.T) {
-		errs := validator.validateLoRAAdapters(makeSvc("base", &LoRASpec{
-			Adapters: []LLMModelSpec{
+		errs := validator.validateLoRAAdapters(makeSvc("base", &v1alpha2.LoRASpec{
+			Adapters: []v1alpha2.LLMModelSpec{
 				makeAdapter("dup", "adapter-1"),
 				makeAdapter("dup", "adapter-2"),
 			},
@@ -439,8 +441,8 @@ func TestValidateLoRAAdapters(t *testing.T) {
 	})
 
 	t.Run("adapter name same as base model name", func(t *testing.T) {
-		errs := validator.validateLoRAAdapters(makeSvc("base-model", &LoRASpec{
-			Adapters: []LLMModelSpec{makeAdapter("base-model", "adapter-1")},
+		errs := validator.validateLoRAAdapters(makeSvc("base-model", &v1alpha2.LoRASpec{
+			Adapters: []v1alpha2.LLMModelSpec{makeAdapter("base-model", "adapter-1")},
 		}))
 		require.Len(t, errs, 1)
 		assert.Contains(t, errs[0].Field, "spec.model.lora.adapters[0].name")
@@ -448,38 +450,38 @@ func TestValidateLoRAAdapters(t *testing.T) {
 	})
 
 	t.Run("maxRank zero is invalid", func(t *testing.T) {
-		errs := validator.validateLoRAAdapters(makeSvc("base", &LoRASpec{
+		errs := validator.validateLoRAAdapters(makeSvc("base", &v1alpha2.LoRASpec{
 			MaxRank:  ptr.To(int32(0)),
-			Adapters: []LLMModelSpec{makeAdapter("adapter-1", "adapter-1")},
+			Adapters: []v1alpha2.LLMModelSpec{makeAdapter("adapter-1", "adapter-1")},
 		}))
 		require.Len(t, errs, 1)
 		assert.Contains(t, errs[0].Field, "spec.model.lora.maxRank")
 	})
 
 	t.Run("maxAdapters zero is invalid", func(t *testing.T) {
-		errs := validator.validateLoRAAdapters(makeSvc("base", &LoRASpec{
+		errs := validator.validateLoRAAdapters(makeSvc("base", &v1alpha2.LoRASpec{
 			MaxAdapters: ptr.To(int32(0)),
-			Adapters:    []LLMModelSpec{makeAdapter("adapter-1", "adapter-1")},
+			Adapters:    []v1alpha2.LLMModelSpec{makeAdapter("adapter-1", "adapter-1")},
 		}))
 		require.Len(t, errs, 1)
 		assert.Contains(t, errs[0].Field, "spec.model.lora.maxAdapters")
 	})
 
 	t.Run("maxCpuAdapters zero is invalid", func(t *testing.T) {
-		errs := validator.validateLoRAAdapters(makeSvc("base", &LoRASpec{
+		errs := validator.validateLoRAAdapters(makeSvc("base", &v1alpha2.LoRASpec{
 			MaxCpuAdapters: ptr.To(int32(0)),
-			Adapters:       []LLMModelSpec{makeAdapter("adapter-1", "adapter-1")},
+			Adapters:       []v1alpha2.LLMModelSpec{makeAdapter("adapter-1", "adapter-1")},
 		}))
 		require.Len(t, errs, 1)
 		assert.Contains(t, errs[0].Field, "spec.model.lora.maxCpuAdapters")
 	})
 
 	t.Run("all lora params valid", func(t *testing.T) {
-		errs := validator.validateLoRAAdapters(makeSvc("base", &LoRASpec{
+		errs := validator.validateLoRAAdapters(makeSvc("base", &v1alpha2.LoRASpec{
 			MaxRank:        ptr.To(int32(128)),
 			MaxAdapters:    ptr.To(int32(4)),
 			MaxCpuAdapters: ptr.To(int32(8)),
-			Adapters: []LLMModelSpec{
+			Adapters: []v1alpha2.LLMModelSpec{
 				makeAdapter("adapter-1", "adapter-1"),
 				makeAdapter("adapter-2", "adapter-2"),
 			},
@@ -489,7 +491,7 @@ func TestValidateLoRAAdapters(t *testing.T) {
 }
 
 func TestValidateLoRAModelRoutingStrategyAnnotation(t *testing.T) {
-	validator := &LLMInferenceServiceValidator{}
+	validator := &LLMInferenceServiceValidatorV1Alpha2{}
 	for _, tt := range []struct {
 		name    string
 		value   *string
@@ -522,7 +524,7 @@ func TestValidateLoRAModelRoutingStrategyAnnotation(t *testing.T) {
 }
 
 func TestValidateRouteRuleNamingAnnotation(t *testing.T) {
-	validator := &LLMInferenceServiceValidator{}
+	validator := &LLMInferenceServiceValidatorV1Alpha2{}
 	for _, tt := range []struct {
 		name    string
 		value   *string
@@ -554,7 +556,7 @@ func TestValidateRouteRuleNamingAnnotation(t *testing.T) {
 }
 
 func TestValidateManagedDRAAnnotations(t *testing.T) {
-	validator := &LLMInferenceServiceValidator{}
+	validator := &LLMInferenceServiceValidatorV1Alpha2{}
 
 	const (
 		deviceClassKey   = "serving.kserve.io/exp-dra-device-class"
@@ -804,7 +806,7 @@ func TestValidateManagedDRAAnnotations(t *testing.T) {
 func TestValidateConfidential(t *testing.T) {
 	tests := []struct {
 		name           string
-		confidential   *ConfidentialSpec
+		confidential   *v1alpha2.ConfidentialSpec
 		modelURI       apis.URL
 		wantErrCount   int
 		wantErrStrings []string
@@ -818,39 +820,39 @@ func TestValidateConfidential(t *testing.T) {
 		},
 		{
 			name:         "confidential disabled",
-			confidential: &ConfidentialSpec{Enabled: false},
+			confidential: &v1alpha2.ConfidentialSpec{Enabled: false},
 			modelURI:     apis.URL{Scheme: "hf", Host: "meta-llama/Llama-2-7b"},
 			wantErrCount: 0,
 		},
 		{
 			name:         "confidential enabled with valid resourceId",
-			confidential: &ConfidentialSpec{Enabled: true, ResourceId: ptr.To("kbs:///default/key/model-key")},
+			confidential: &v1alpha2.ConfidentialSpec{Enabled: true, ResourceId: ptr.To("kbs:///default/key/model-key")},
 			modelURI:     apis.URL{Scheme: "hf", Host: "meta-llama/Llama-2-7b"},
 			wantErrCount: 0,
 		},
 		{
 			name:         "confidential enabled without resourceId",
-			confidential: &ConfidentialSpec{Enabled: true},
+			confidential: &v1alpha2.ConfidentialSpec{Enabled: true},
 			modelURI:     apis.URL{Scheme: "hf", Host: "meta-llama/Llama-2-7b"},
 			wantErrCount: 0,
 		},
 		{
 			name:         "confidential enabled with OCI URI warns",
-			confidential: &ConfidentialSpec{Enabled: true},
+			confidential: &v1alpha2.ConfidentialSpec{Enabled: true},
 			modelURI:     apis.URL{Scheme: "oci", Host: "registry/model:latest"},
 			wantErrCount: 0,
 			wantWarnings: []string{"OCI URIs"},
 		},
 		{
 			name:         "confidential enabled with PVC URI warns",
-			confidential: &ConfidentialSpec{Enabled: true},
+			confidential: &v1alpha2.ConfidentialSpec{Enabled: true},
 			modelURI:     apis.URL{Scheme: "pvc", Host: "my-pvc/model-dir"},
 			wantErrCount: 0,
 			wantWarnings: []string{"PVC URIs"},
 		},
 		{
 			name:           "confidential with malformed resourceId",
-			confidential:   &ConfidentialSpec{Enabled: true, ResourceId: ptr.To("invalid-id")},
+			confidential:   &v1alpha2.ConfidentialSpec{Enabled: true, ResourceId: ptr.To("invalid-id")},
 			modelURI:       apis.URL{Scheme: "hf", Host: "meta-llama/Llama-2-7b"},
 			wantErrCount:   1,
 			wantErrStrings: []string{"kbs:///<repo>/<type>/<tag>"},
@@ -859,14 +861,14 @@ func TestValidateConfidential(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			validator := &LLMInferenceServiceValidator{}
-			llmSvc := &LLMInferenceService{
+			validator := &LLMInferenceServiceValidatorV1Alpha2{}
+			llmSvc := &v1alpha2.LLMInferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "test-llm-isvc",
 					Namespace: "default",
 				},
-				Spec: LLMInferenceServiceSpec{
-					Model: LLMModelSpec{
+				Spec: v1alpha2.LLMInferenceServiceSpec{
+					Model: v1alpha2.LLMModelSpec{
 						URI:          tt.modelURI,
 						Confidential: tt.confidential,
 					},
@@ -900,12 +902,12 @@ func TestValidateConfidential(t *testing.T) {
 }
 
 func TestValidateKVCacheOffloading(t *testing.T) {
-	validator := &LLMInferenceServiceValidator{}
+	validator := &LLMInferenceServiceValidatorV1Alpha2{}
 
-	makeSvc := func(kv *KVCacheOffloadingSpec) *LLMInferenceService {
-		return &LLMInferenceService{
-			Spec: LLMInferenceServiceSpec{
-				WorkloadSpec: WorkloadSpec{KVCacheOffloading: kv},
+	makeSvc := func(kv *v1alpha2.KVCacheOffloadingSpec) *v1alpha2.LLMInferenceService {
+		return &v1alpha2.LLMInferenceService{
+			Spec: v1alpha2.LLMInferenceServiceSpec{
+				WorkloadSpec: v1alpha2.WorkloadSpec{KVCacheOffloading: kv},
 			},
 		}
 	}
@@ -916,18 +918,18 @@ func TestValidateKVCacheOffloading(t *testing.T) {
 	})
 
 	t.Run("cpu-only (no secondary) produces no errors", func(t *testing.T) {
-		errs := validator.validateKVCacheOffloading(makeSvc(&KVCacheOffloadingSpec{
+		errs := validator.validateKVCacheOffloading(makeSvc(&v1alpha2.KVCacheOffloadingSpec{
 			CPU: resource.MustParse("10Gi"),
 		}))
 		assert.Empty(t, errs)
 	})
 
 	t.Run("valid emptyDir secondary tier", func(t *testing.T) {
-		errs := validator.validateKVCacheOffloading(makeSvc(&KVCacheOffloadingSpec{
+		errs := validator.validateKVCacheOffloading(makeSvc(&v1alpha2.KVCacheOffloadingSpec{
 			CPU: resource.MustParse("10Gi"),
-			Secondary: []SecondaryTierSpec{
-				{FileSystem: &FileSystemTierSpec{
-					EmptyDir: &EmptyDirTierSpec{Size: resource.MustParse("100Gi")},
+			Secondary: []v1alpha2.SecondaryTierSpec{
+				{FileSystem: &v1alpha2.FileSystemTierSpec{
+					EmptyDir: &v1alpha2.EmptyDirTierSpec{Size: resource.MustParse("100Gi")},
 				}},
 			},
 		}))
@@ -935,10 +937,10 @@ func TestValidateKVCacheOffloading(t *testing.T) {
 	})
 
 	t.Run("secondary without cpu produces error", func(t *testing.T) {
-		errs := validator.validateKVCacheOffloading(makeSvc(&KVCacheOffloadingSpec{
-			Secondary: []SecondaryTierSpec{
-				{FileSystem: &FileSystemTierSpec{
-					EmptyDir: &EmptyDirTierSpec{Size: resource.MustParse("100Gi")},
+		errs := validator.validateKVCacheOffloading(makeSvc(&v1alpha2.KVCacheOffloadingSpec{
+			Secondary: []v1alpha2.SecondaryTierSpec{
+				{FileSystem: &v1alpha2.FileSystemTierSpec{
+					EmptyDir: &v1alpha2.EmptyDirTierSpec{Size: resource.MustParse("100Gi")},
 				}},
 			},
 		}))
@@ -948,9 +950,9 @@ func TestValidateKVCacheOffloading(t *testing.T) {
 	})
 
 	t.Run("nil fileSystem produces error", func(t *testing.T) {
-		errs := validator.validateKVCacheOffloading(makeSvc(&KVCacheOffloadingSpec{
+		errs := validator.validateKVCacheOffloading(makeSvc(&v1alpha2.KVCacheOffloadingSpec{
 			CPU:       resource.MustParse("10Gi"),
-			Secondary: []SecondaryTierSpec{{FileSystem: nil}},
+			Secondary: []v1alpha2.SecondaryTierSpec{{FileSystem: nil}},
 		}))
 		require.Len(t, errs, 1)
 		assert.Equal(t, field.ErrorTypeRequired, errs[0].Type)
@@ -958,12 +960,12 @@ func TestValidateKVCacheOffloading(t *testing.T) {
 	})
 
 	t.Run("both emptyDir and pvc set produces error", func(t *testing.T) {
-		errs := validator.validateKVCacheOffloading(makeSvc(&KVCacheOffloadingSpec{
+		errs := validator.validateKVCacheOffloading(makeSvc(&v1alpha2.KVCacheOffloadingSpec{
 			CPU: resource.MustParse("10Gi"),
-			Secondary: []SecondaryTierSpec{
-				{FileSystem: &FileSystemTierSpec{
-					EmptyDir: &EmptyDirTierSpec{Size: resource.MustParse("100Gi")},
-					PVC:      &PVCTierSpec{},
+			Secondary: []v1alpha2.SecondaryTierSpec{
+				{FileSystem: &v1alpha2.FileSystemTierSpec{
+					EmptyDir: &v1alpha2.EmptyDirTierSpec{Size: resource.MustParse("100Gi")},
+					PVC:      &v1alpha2.PVCTierSpec{},
 				}},
 			},
 		}))
@@ -973,20 +975,20 @@ func TestValidateKVCacheOffloading(t *testing.T) {
 	})
 
 	t.Run("none of emptyDir/pvc set produces error", func(t *testing.T) {
-		errs := validator.validateKVCacheOffloading(makeSvc(&KVCacheOffloadingSpec{
+		errs := validator.validateKVCacheOffloading(makeSvc(&v1alpha2.KVCacheOffloadingSpec{
 			CPU:       resource.MustParse("10Gi"),
-			Secondary: []SecondaryTierSpec{{FileSystem: &FileSystemTierSpec{}}},
+			Secondary: []v1alpha2.SecondaryTierSpec{{FileSystem: &v1alpha2.FileSystemTierSpec{}}},
 		}))
 		require.Len(t, errs, 1)
 		assert.Equal(t, field.ErrorTypeRequired, errs[0].Type)
 	})
 
 	t.Run("pvc with neither spec nor ref produces error", func(t *testing.T) {
-		errs := validator.validateKVCacheOffloading(makeSvc(&KVCacheOffloadingSpec{
+		errs := validator.validateKVCacheOffloading(makeSvc(&v1alpha2.KVCacheOffloadingSpec{
 			CPU: resource.MustParse("10Gi"),
-			Secondary: []SecondaryTierSpec{
-				{FileSystem: &FileSystemTierSpec{
-					PVC: &PVCTierSpec{},
+			Secondary: []v1alpha2.SecondaryTierSpec{
+				{FileSystem: &v1alpha2.FileSystemTierSpec{
+					PVC: &v1alpha2.PVCTierSpec{},
 				}},
 			},
 		}))
@@ -995,11 +997,11 @@ func TestValidateKVCacheOffloading(t *testing.T) {
 	})
 
 	t.Run("pvc.ref with empty name produces error", func(t *testing.T) {
-		errs := validator.validateKVCacheOffloading(makeSvc(&KVCacheOffloadingSpec{
+		errs := validator.validateKVCacheOffloading(makeSvc(&v1alpha2.KVCacheOffloadingSpec{
 			CPU: resource.MustParse("10Gi"),
-			Secondary: []SecondaryTierSpec{
-				{FileSystem: &FileSystemTierSpec{
-					PVC: &PVCTierSpec{Ref: &PVCRefTierSpec{Name: ""}},
+			Secondary: []v1alpha2.SecondaryTierSpec{
+				{FileSystem: &v1alpha2.FileSystemTierSpec{
+					PVC: &v1alpha2.PVCTierSpec{Ref: &v1alpha2.PVCRefTierSpec{Name: ""}},
 				}},
 			},
 		}))
@@ -1009,13 +1011,13 @@ func TestValidateKVCacheOffloading(t *testing.T) {
 	})
 
 	t.Run("pvc with both spec and ref produces error", func(t *testing.T) {
-		errs := validator.validateKVCacheOffloading(makeSvc(&KVCacheOffloadingSpec{
+		errs := validator.validateKVCacheOffloading(makeSvc(&v1alpha2.KVCacheOffloadingSpec{
 			CPU: resource.MustParse("10Gi"),
-			Secondary: []SecondaryTierSpec{
-				{FileSystem: &FileSystemTierSpec{
-					PVC: &PVCTierSpec{
+			Secondary: []v1alpha2.SecondaryTierSpec{
+				{FileSystem: &v1alpha2.FileSystemTierSpec{
+					PVC: &v1alpha2.PVCTierSpec{
 						Spec: &corev1.PersistentVolumeClaimSpec{},
-						Ref:  &PVCRefTierSpec{Name: "my-pvc"},
+						Ref:  &v1alpha2.PVCRefTierSpec{Name: "my-pvc"},
 					},
 				}},
 			},
@@ -1025,10 +1027,10 @@ func TestValidateKVCacheOffloading(t *testing.T) {
 	})
 
 	t.Run("pvc.spec rejects ReadOnlyMany", func(t *testing.T) {
-		errs := validator.validateKVCacheOffloading(makeSvc(&KVCacheOffloadingSpec{
+		errs := validator.validateKVCacheOffloading(makeSvc(&v1alpha2.KVCacheOffloadingSpec{
 			CPU: resource.MustParse("10Gi"),
-			Secondary: []SecondaryTierSpec{{FileSystem: &FileSystemTierSpec{
-				PVC: &PVCTierSpec{
+			Secondary: []v1alpha2.SecondaryTierSpec{{FileSystem: &v1alpha2.FileSystemTierSpec{
+				PVC: &v1alpha2.PVCTierSpec{
 					Spec: &corev1.PersistentVolumeClaimSpec{
 						AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadOnlyMany},
 					},
@@ -1041,19 +1043,19 @@ func TestValidateKVCacheOffloading(t *testing.T) {
 	})
 
 	t.Run("prefill kvCacheOffloading is also validated", func(t *testing.T) {
-		svc := &LLMInferenceService{
-			Spec: LLMInferenceServiceSpec{
-				WorkloadSpec: WorkloadSpec{
-					KVCacheOffloading: &KVCacheOffloadingSpec{
+		svc := &v1alpha2.LLMInferenceService{
+			Spec: v1alpha2.LLMInferenceServiceSpec{
+				WorkloadSpec: v1alpha2.WorkloadSpec{
+					KVCacheOffloading: &v1alpha2.KVCacheOffloadingSpec{
 						CPU: resource.MustParse("10Gi"),
 					},
 				},
-				Prefill: &WorkloadSpec{
-					KVCacheOffloading: &KVCacheOffloadingSpec{
+				Prefill: &v1alpha2.WorkloadSpec{
+					KVCacheOffloading: &v1alpha2.KVCacheOffloadingSpec{
 						// secondary set but cpu is zero
-						Secondary: []SecondaryTierSpec{
-							{FileSystem: &FileSystemTierSpec{
-								EmptyDir: &EmptyDirTierSpec{Size: resource.MustParse("100Gi")},
+						Secondary: []v1alpha2.SecondaryTierSpec{
+							{FileSystem: &v1alpha2.FileSystemTierSpec{
+								EmptyDir: &v1alpha2.EmptyDirTierSpec{Size: resource.MustParse("100Gi")},
 							}},
 						},
 					},
@@ -1068,16 +1070,16 @@ func TestValidateKVCacheOffloading(t *testing.T) {
 }
 
 func TestValidateKVCacheOffloadingNegativeCPU(t *testing.T) {
-	validator := &LLMInferenceServiceValidator{}
+	validator := &LLMInferenceServiceValidatorV1Alpha2{}
 
-	makeSvc := func(kv *KVCacheOffloadingSpec) *LLMInferenceService {
-		return &LLMInferenceService{
-			Spec: LLMInferenceServiceSpec{
-				WorkloadSpec: WorkloadSpec{KVCacheOffloading: kv},
+	makeSvc := func(kv *v1alpha2.KVCacheOffloadingSpec) *v1alpha2.LLMInferenceService {
+		return &v1alpha2.LLMInferenceService{
+			Spec: v1alpha2.LLMInferenceServiceSpec{
+				WorkloadSpec: v1alpha2.WorkloadSpec{KVCacheOffloading: kv},
 			},
 		}
 	}
-	negative := &KVCacheOffloadingSpec{CPU: resource.MustParse("-1Gi")}
+	negative := &v1alpha2.KVCacheOffloadingSpec{CPU: resource.MustParse("-1Gi")}
 
 	t.Run("rejected", func(t *testing.T) {
 		errs := validator.validateKVCacheOffloading(makeSvc(negative))
@@ -1090,16 +1092,16 @@ func TestValidateKVCacheOffloadingNegativeCPU(t *testing.T) {
 	// though the rule is not ratcheted against the previous object.
 	t.Run("correcting it is accepted", func(t *testing.T) {
 		assert.Empty(t, validator.validateKVCacheOffloading(
-			makeSvc(&KVCacheOffloadingSpec{CPU: resource.MustParse("10Gi")})))
+			makeSvc(&v1alpha2.KVCacheOffloadingSpec{CPU: resource.MustParse("10Gi")})))
 	})
 
 	t.Run("zero is left alone", func(t *testing.T) {
-		assert.Empty(t, validator.validateKVCacheOffloading(makeSvc(&KVCacheOffloadingSpec{})))
+		assert.Empty(t, validator.validateKVCacheOffloading(makeSvc(&v1alpha2.KVCacheOffloadingSpec{})))
 	})
 
 	t.Run("prefill is checked too", func(t *testing.T) {
-		svc := makeSvc(&KVCacheOffloadingSpec{CPU: resource.MustParse("10Gi")})
-		svc.Spec.Prefill = &WorkloadSpec{KVCacheOffloading: negative}
+		svc := makeSvc(&v1alpha2.KVCacheOffloadingSpec{CPU: resource.MustParse("10Gi")})
+		svc.Spec.Prefill = &v1alpha2.WorkloadSpec{KVCacheOffloading: negative}
 		errs := validator.validateKVCacheOffloading(svc)
 		require.Len(t, errs, 1)
 		assert.Contains(t, errs[0].Field, "prefill")
@@ -1107,12 +1109,12 @@ func TestValidateKVCacheOffloadingNegativeCPU(t *testing.T) {
 }
 
 func TestValidateRolloutStrategy(t *testing.T) {
-	validator := &LLMInferenceServiceValidator{}
+	validator := &LLMInferenceServiceValidatorV1Alpha2{}
 
-	makeSvc := func(rs *RolloutStrategy) *LLMInferenceService {
-		return &LLMInferenceService{
-			Spec: LLMInferenceServiceSpec{
-				WorkloadSpec: WorkloadSpec{RolloutStrategy: rs},
+	makeSvc := func(rs *v1alpha2.RolloutStrategy) *v1alpha2.LLMInferenceService {
+		return &v1alpha2.LLMInferenceService{
+			Spec: v1alpha2.LLMInferenceServiceSpec{
+				WorkloadSpec: v1alpha2.WorkloadSpec{RolloutStrategy: rs},
 			},
 		}
 	}
@@ -1124,20 +1126,20 @@ func TestValidateRolloutStrategy(t *testing.T) {
 
 	t.Run("valid integer maxUnavailable", func(t *testing.T) {
 		v := intstr.FromInt32(1)
-		errs := validator.validateRolloutStrategy(makeSvc(&RolloutStrategy{MaxUnavailable: &v}))
+		errs := validator.validateRolloutStrategy(makeSvc(&v1alpha2.RolloutStrategy{MaxUnavailable: &v}))
 		assert.Empty(t, errs)
 	})
 
 	t.Run("valid percentage maxSurge", func(t *testing.T) {
 		v := intstr.FromString("100%")
-		errs := validator.validateRolloutStrategy(makeSvc(&RolloutStrategy{MaxSurge: &v}))
+		errs := validator.validateRolloutStrategy(makeSvc(&v1alpha2.RolloutStrategy{MaxSurge: &v}))
 		assert.Empty(t, errs)
 	})
 
 	t.Run("valid combination maxUnavailable=0% maxSurge=100%", func(t *testing.T) {
 		mu := intstr.FromString("0%")
 		ms := intstr.FromString("100%")
-		errs := validator.validateRolloutStrategy(makeSvc(&RolloutStrategy{
+		errs := validator.validateRolloutStrategy(makeSvc(&v1alpha2.RolloutStrategy{
 			MaxUnavailable: &mu,
 			MaxSurge:       &ms,
 		}))
@@ -1147,7 +1149,7 @@ func TestValidateRolloutStrategy(t *testing.T) {
 	t.Run("valid combination maxUnavailable=1 maxSurge=0", func(t *testing.T) {
 		mu := intstr.FromInt32(1)
 		ms := intstr.FromInt32(0)
-		errs := validator.validateRolloutStrategy(makeSvc(&RolloutStrategy{
+		errs := validator.validateRolloutStrategy(makeSvc(&v1alpha2.RolloutStrategy{
 			MaxUnavailable: &mu,
 			MaxSurge:       &ms,
 		}))
@@ -1156,7 +1158,7 @@ func TestValidateRolloutStrategy(t *testing.T) {
 
 	t.Run("negative integer rejected", func(t *testing.T) {
 		v := intstr.FromInt32(-1)
-		errs := validator.validateRolloutStrategy(makeSvc(&RolloutStrategy{MaxUnavailable: &v}))
+		errs := validator.validateRolloutStrategy(makeSvc(&v1alpha2.RolloutStrategy{MaxUnavailable: &v}))
 		require.Len(t, errs, 1)
 		assert.Equal(t, field.ErrorTypeInvalid, errs[0].Type)
 		assert.Contains(t, errs[0].Field, "maxUnavailable")
@@ -1164,7 +1166,7 @@ func TestValidateRolloutStrategy(t *testing.T) {
 
 	t.Run("non-percentage string rejected", func(t *testing.T) {
 		v := intstr.FromString("abc")
-		errs := validator.validateRolloutStrategy(makeSvc(&RolloutStrategy{MaxSurge: &v}))
+		errs := validator.validateRolloutStrategy(makeSvc(&v1alpha2.RolloutStrategy{MaxSurge: &v}))
 		require.Len(t, errs, 1)
 		assert.Equal(t, field.ErrorTypeInvalid, errs[0].Type)
 		assert.Contains(t, errs[0].Field, "maxSurge")
@@ -1172,7 +1174,7 @@ func TestValidateRolloutStrategy(t *testing.T) {
 
 	t.Run("percentage over 100 rejected", func(t *testing.T) {
 		v := intstr.FromString("150%")
-		errs := validator.validateRolloutStrategy(makeSvc(&RolloutStrategy{MaxSurge: &v}))
+		errs := validator.validateRolloutStrategy(makeSvc(&v1alpha2.RolloutStrategy{MaxSurge: &v}))
 		require.Len(t, errs, 1)
 		assert.Equal(t, field.ErrorTypeInvalid, errs[0].Type)
 	})
@@ -1180,7 +1182,7 @@ func TestValidateRolloutStrategy(t *testing.T) {
 	t.Run("both zero deadlock rejected", func(t *testing.T) {
 		mu := intstr.FromInt32(0)
 		ms := intstr.FromInt32(0)
-		errs := validator.validateRolloutStrategy(makeSvc(&RolloutStrategy{
+		errs := validator.validateRolloutStrategy(makeSvc(&v1alpha2.RolloutStrategy{
 			MaxUnavailable: &mu,
 			MaxSurge:       &ms,
 		}))
@@ -1191,7 +1193,7 @@ func TestValidateRolloutStrategy(t *testing.T) {
 	t.Run("both zero percentage deadlock rejected", func(t *testing.T) {
 		mu := intstr.FromString("0%")
 		ms := intstr.FromString("0%")
-		errs := validator.validateRolloutStrategy(makeSvc(&RolloutStrategy{
+		errs := validator.validateRolloutStrategy(makeSvc(&v1alpha2.RolloutStrategy{
 			MaxUnavailable: &mu,
 			MaxSurge:       &ms,
 		}))
@@ -1201,13 +1203,13 @@ func TestValidateRolloutStrategy(t *testing.T) {
 
 	t.Run("maxUnavailable=0 alone allowed for single-node", func(t *testing.T) {
 		v := intstr.FromInt32(0)
-		errs := validator.validateRolloutStrategy(makeSvc(&RolloutStrategy{MaxUnavailable: &v}))
+		errs := validator.validateRolloutStrategy(makeSvc(&v1alpha2.RolloutStrategy{MaxUnavailable: &v}))
 		assert.Empty(t, errs)
 	})
 
 	t.Run("maxUnavailable=0 alone rejected for multi-node", func(t *testing.T) {
 		v := intstr.FromInt32(0)
-		svc := makeSvc(&RolloutStrategy{MaxUnavailable: &v})
+		svc := makeSvc(&v1alpha2.RolloutStrategy{MaxUnavailable: &v})
 		svc.Spec.Worker = &corev1.PodSpec{}
 		errs := validator.validateRolloutStrategy(svc)
 		require.Len(t, errs, 1)
@@ -1217,7 +1219,7 @@ func TestValidateRolloutStrategy(t *testing.T) {
 
 	t.Run("maxUnavailable=1 alone allowed for multi-node", func(t *testing.T) {
 		v := intstr.FromInt32(1)
-		svc := makeSvc(&RolloutStrategy{MaxUnavailable: &v})
+		svc := makeSvc(&v1alpha2.RolloutStrategy{MaxUnavailable: &v})
 		svc.Spec.Worker = &corev1.PodSpec{}
 		errs := validator.validateRolloutStrategy(svc)
 		assert.Empty(t, errs)
@@ -1225,10 +1227,10 @@ func TestValidateRolloutStrategy(t *testing.T) {
 
 	t.Run("prefill rollout strategy validated independently", func(t *testing.T) {
 		v := intstr.FromInt32(-1)
-		svc := &LLMInferenceService{
-			Spec: LLMInferenceServiceSpec{
-				Prefill: &WorkloadSpec{
-					RolloutStrategy: &RolloutStrategy{MaxUnavailable: &v},
+		svc := &v1alpha2.LLMInferenceService{
+			Spec: v1alpha2.LLMInferenceServiceSpec{
+				Prefill: &v1alpha2.WorkloadSpec{
+					RolloutStrategy: &v1alpha2.RolloutStrategy{MaxUnavailable: &v},
 				},
 			},
 		}
@@ -1240,7 +1242,7 @@ func TestValidateRolloutStrategy(t *testing.T) {
 }
 
 func TestValidateDisaggregatedSetAnnotation(t *testing.T) {
-	validator := &LLMInferenceServiceValidator{}
+	validator := &LLMInferenceServiceValidatorV1Alpha2{}
 	for _, tt := range []struct {
 		name       string
 		value      *string
@@ -1276,8 +1278,8 @@ func TestValidateDisaggregatedSetAnnotation(t *testing.T) {
 				}
 			}
 			if tt.scaling {
-				svc.Spec.Scaling = &ScalingSpec{}
-				svc.Spec.Prefill = &WorkloadSpec{Scaling: &ScalingSpec{}}
+				svc.Spec.Scaling = &v1alpha2.ScalingSpec{}
+				svc.Spec.Prefill = &v1alpha2.WorkloadSpec{Scaling: &v1alpha2.ScalingSpec{}}
 			}
 
 			errs := validator.validateDisaggregatedSetAnnotation(svc)
@@ -1294,7 +1296,7 @@ func TestValidateDisaggregatedSetAnnotation(t *testing.T) {
 }
 
 func TestValidateModelExpress(t *testing.T) {
-	validator := &LLMInferenceServiceValidator{}
+	validator := &LLMInferenceServiceValidatorV1Alpha2{}
 	uriField := field.NewPath("spec", "model", "uri").String()
 
 	parse := func(t *testing.T, uri string) apis.URL {
@@ -1336,9 +1338,9 @@ func TestValidateModelExpress(t *testing.T) {
 				svc.Spec.Model.URI = parse(t, tt.modelURI)
 			}
 			if len(tt.loraURIs) > 0 {
-				svc.Spec.Model.LoRA = &LoRASpec{}
+				svc.Spec.Model.LoRA = &v1alpha2.LoRASpec{}
 				for i, uri := range tt.loraURIs {
-					svc.Spec.Model.LoRA.Adapters = append(svc.Spec.Model.LoRA.Adapters, LLMModelSpec{Name: ptr.To("a" + strconv.Itoa(i)), URI: parse(t, uri)})
+					svc.Spec.Model.LoRA.Adapters = append(svc.Spec.Model.LoRA.Adapters, v1alpha2.LLMModelSpec{Name: ptr.To("a" + strconv.Itoa(i)), URI: parse(t, uri)})
 				}
 			}
 
@@ -1352,7 +1354,7 @@ func TestValidateModelExpress(t *testing.T) {
 }
 
 func TestValidateCreateRejectsUnsupportedLocalModelCachePolicyAnnotation(t *testing.T) {
-	validator := &LLMInferenceServiceValidator{}
+	validator := &LLMInferenceServiceValidatorV1Alpha2{}
 	for _, tt := range []struct {
 		name    string
 		value   string
@@ -1377,5 +1379,19 @@ func TestValidateCreateRejectsUnsupportedLocalModelCachePolicyAnnotation(t *test
 			}
 			require.ErrorContains(t, err, constants.LocalModelCachePolicyAnnotationKey)
 		})
+	}
+}
+
+func TestValidateWorkloadScalingDirectKEDA(t *testing.T) {
+	workload := &v1alpha2.WorkloadSpec{Scaling: &v1alpha2.ScalingSpec{MinReplicas: ptr.To(int32(1)), MaxReplicas: 4, KEDA: &v1alpha2.DirectKEDAScalingSpec{Triggers: []kedav1alpha1.ScaleTriggers{{Type: "cpu"}}}}}
+	if errs := ValidateWorkloadScaling(field.NewPath("spec"), workload); len(errs) != 0 {
+		t.Fatalf("unexpected validation errors: %v", errs)
+	}
+}
+
+func TestValidateWorkloadScalingRequiresKEDA(t *testing.T) {
+	workload := &v1alpha2.WorkloadSpec{Scaling: &v1alpha2.ScalingSpec{MaxReplicas: 4}}
+	if errs := ValidateWorkloadScaling(field.NewPath("spec"), workload); len(errs) == 0 {
+		t.Fatal("expected missing KEDA validation error")
 	}
 }
