@@ -781,22 +781,23 @@ type GatewayObjectReference struct {
 	SectionName *gwapiv1.SectionName `json:"sectionName,omitempty"`
 }
 
-// ObservedGateway is a Gateway this service is configured to use, with the
-// listeners it targets and the HTTPRoutes of the service that name the Gateway as
-// a parent. Used in status to record observed routing topology.
+// ObservedGateway is a Gateway, or a ListenerSet attached to one, that this service
+// is configured to use, with the listeners it targets and the HTTPRoutes of the
+// service that name it as a parent. Used in status to record observed routing topology.
 type ObservedGateway struct {
-	// Embedded ObjectReference carries group, kind, name, namespace of the Gateway.
+	// Embedded ObjectReference carries group, kind, name, namespace of the route parent:
+	// a Gateway, or a ListenerSet when the route attaches to a Gateway through one.
 	gwapiv1.ObjectReference `json:",inline"`
 
-	// Listeners lists the SectionNames of the Gateway listeners this service
+	// Listeners lists the SectionNames of the parent's listeners this service
 	// targets, whether or not they accepted its routes. Nil means all listeners
 	// (no SectionName was specified on the parentRef or gateway ref).
 	// +optional
 	// +listType=atomic
 	Listeners []gwapiv1.SectionName `json:"listeners,omitempty"`
 
-	// HTTPRoutes lists the HTTPRoutes of this service that name this Gateway as a
-	// parent, whether or not the Gateway accepted them.
+	// HTTPRoutes lists the HTTPRoutes of this service that name this Gateway or
+	// ListenerSet as a parent, whether or not it accepted them.
 	// +optional
 	// +listType=atomic
 	HTTPRoutes []gwapiv1.ObjectReference `json:"httpRoutes,omitempty"`
@@ -859,11 +860,11 @@ const (
 // successful routing reconciliation.
 // Nil when the service is stopped or has no route, no gateway refs and no scheduler.
 type RouterStatus struct {
-	// Gateways lists the Gateways this service is configured to use: the parents
-	// of its HTTPRoutes or, without spec.router.route, the Gateways in
-	// spec.router.gateway.refs. Being listed does not mean that a Gateway accepted
-	// the service: after it rejects a route, the Gateway and the route stay listed.
-	// The HTTPRoutesReady condition is True only when every listed Gateway has
+	// Gateways lists the Gateways and ListenerSets this service is configured to
+	// use: the parents of its HTTPRoutes or, without spec.router.route, the Gateways
+	// in spec.router.gateway.refs. Being listed does not mean that a parent accepted
+	// the service: after it rejects a route, the parent and the route stay listed.
+	// The HTTPRoutesReady condition is True only when every listed parent has
 	// accepted its routes. Without a route, httpRoutes is empty and HTTPRoutesReady
 	// does not apply. InferencePoolReady is then True only when the listed Gateways
 	// that report on the InferencePool, at least one, have all accepted it; it does
@@ -964,7 +965,9 @@ type SourcedAddress struct {
 
 	// Origin identifies the networking resource that produced this address,
 	// usually a Gateway. Other kinds are possible, so match on group, kind,
-	// namespace and name. An origin does not mean that the Gateway accepted the
+	// namespace and name. For a route attached through a ListenerSet it is the
+	// Gateway behind the ListenerSet, while status.router.gateways lists the
+	// ListenerSet itself. An origin does not mean that the Gateway accepted the
 	// route (see status.router.gateways). Nil for the in-cluster address of a
 	// service without a route, which points at the workload Service, and when the
 	// address was converted from an older API version.

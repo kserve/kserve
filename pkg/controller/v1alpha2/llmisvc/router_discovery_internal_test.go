@@ -20,15 +20,21 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	igwapi "sigs.k8s.io/gateway-api-inference-extension/api/v1"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
+
+	igwapiv1alpha2 "github.com/kserve/kserve/pkg/apis/gie/v1alpha2pool"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 )
+
+func noneListed(types.NamespacedName) bool { return false }
 
 func TestResolvedGatewayKeys(t *testing.T) {
 	tests := []struct {
@@ -78,7 +84,7 @@ func TestResolvedGatewayKeys(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := resolvedGatewayKeys(tt.input)
+			got := resolvedGatewayKeys(tt.input, noneListed)
 			if len(got) != len(tt.expected) {
 				t.Fatalf("got %d keys, want %d", len(got), len(tt.expected))
 			}
@@ -89,6 +95,157 @@ func TestResolvedGatewayKeys(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Istio names the ListenerSet as the pool parent, agentgateway the Gateway behind it.
+func TestPoolReadinessWithListenerSetParents(t *testing.T) {
+	const (
+		ns           = "ingress"
+		istio        = "networking.istio.io"
+		gatewayAPI   = gwapiv1.GroupName
+		defaultGroup = ""
+	)
+	gateway := &gwapiv1.Gateway{ObjectMeta: metav1.ObjectMeta{Name: "shared-gw", Namespace: ns}}
+	viaGateway := ResolvedGateway{Gateway: gateway, ParentRef: gwapiv1.ParentReference{Name: "shared-gw"}}
+	via := func(listenerSet string) ResolvedGateway {
+		return ResolvedGateway{
+			Gateway:     gateway,
+			ListenerSet: &gwapiv1.ListenerSet{ObjectMeta: metav1.ObjectMeta{Name: listenerSet, Namespace: ns}},
+			ParentRef:   gwapiv1.ParentReference{Kind: ptr.To(gwapiv1.Kind("ListenerSet")), Name: gwapiv1.ObjectName(listenerSet)},
+		}
+	}
+
+	type poolParent struct {
+		group    string
+		name     string
+		accepted metav1.ConditionStatus
+	}
+	tests := []struct {
+		name     string
+		resolved []ResolvedGateway
+		parents  []poolParent
+		want     bool
+	}{
+		{
+			name:     "pool parent names the Gateway",
+			resolved: []ResolvedGateway{via("tenant-a")},
+			parents:  []poolParent{{gatewayAPI, "shared-gw", metav1.ConditionTrue}},
+			want:     true,
+		},
+		{
+			name:     "pool parent names the ListenerSet",
+			resolved: []ResolvedGateway{via("tenant-a")},
+			parents:  []poolParent{{istio, "tenant-a", metav1.ConditionTrue}},
+			want:     true,
+		},
+		{
+			name:     "pool rejected under the ListenerSet's name",
+			resolved: []ResolvedGateway{via("tenant-a")},
+			parents:  []poolParent{{istio, "shared-gw", metav1.ConditionTrue}, {istio, "tenant-a", metav1.ConditionFalse}},
+		},
+		{
+			name:     "Gateway entry left from an earlier direct attachment is out of scope",
+			resolved: []ResolvedGateway{via("tenant-a")},
+			parents:  []poolParent{{istio, "shared-gw", metav1.ConditionFalse}, {istio, "tenant-a", metav1.ConditionTrue}},
+			want:     true,
+		},
+		{
+			name:     "pool parent names an unrelated ListenerSet",
+			resolved: []ResolvedGateway{via("tenant-a")},
+			parents:  []poolParent{{istio, "tenant-b", metav1.ConditionTrue}},
+		},
+		{
+			name:     "a Gateway parent is not satisfied by a ListenerSet's name",
+			resolved: []ResolvedGateway{viaGateway, via("tenant-a")},
+			parents:  []poolParent{{istio, "tenant-a", metav1.ConditionTrue}},
+		},
+		{
+			name:     "two ListenerSets on one Gateway, both named",
+			resolved: []ResolvedGateway{via("tenant-a"), via("tenant-b")},
+			parents:  []poolParent{{istio, "tenant-a", metav1.ConditionTrue}, {istio, "tenant-b", metav1.ConditionTrue}},
+			want:     true,
+		},
+		{
+			name:     "two ListenerSets on one Gateway, the second not named yet",
+			resolved: []ResolvedGateway{via("tenant-a"), via("tenant-b")},
+			parents:  []poolParent{{istio, "tenant-a", metav1.ConditionTrue}},
+		},
+		{
+			name:     "two ListenerSets on one Gateway, the second rejected",
+			resolved: []ResolvedGateway{via("tenant-a"), via("tenant-b")},
+			parents:  []poolParent{{istio, "tenant-a", metav1.ConditionTrue}, {istio, "tenant-b", metav1.ConditionFalse}},
+		},
+		{
+			name:     "two ListenerSets on one Gateway, the Gateway named",
+			resolved: []ResolvedGateway{via("tenant-a"), via("tenant-b")},
+			parents:  []poolParent{{gatewayAPI, "shared-gw", metav1.ConditionTrue}},
+			want:     true,
+		},
+		{
+			name:     "rejected Gateway sharing the ListenerSet's name is out of scope",
+			resolved: []ResolvedGateway{via("tenant-a")},
+			parents:  []poolParent{{gatewayAPI, "tenant-a", metav1.ConditionFalse}, {gatewayAPI, "shared-gw", metav1.ConditionTrue}},
+			want:     true,
+		},
+		{
+			name:     "accepted Gateway sharing the ListenerSet's name does not hide a rejection",
+			resolved: []ResolvedGateway{via("tenant-a")},
+			parents:  []poolParent{{gatewayAPI, "tenant-a", metav1.ConditionTrue}, {gatewayAPI, "shared-gw", metav1.ConditionFalse}},
+		},
+		{
+			name:     "accepted Gateway sharing the ListenerSet's name does not stand in for its Gateway",
+			resolved: []ResolvedGateway{via("tenant-a")},
+			parents:  []poolParent{{defaultGroup, "tenant-a", metav1.ConditionTrue}},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v1Pool := &igwapi.InferencePool{ObjectMeta: metav1.ObjectMeta{Name: "pool", Namespace: "tenant"}}
+			v1alpha2Pool := &igwapiv1alpha2.InferencePool{ObjectMeta: metav1.ObjectMeta{Name: "pool", Namespace: "tenant"}}
+			for _, p := range tt.parents {
+				conditions := []metav1.Condition{{Type: string(igwapi.InferencePoolConditionAccepted), Status: p.accepted}}
+				v1Pool.Status.Parents = append(v1Pool.Status.Parents, igwapi.ParentStatus{
+					ParentRef: igwapi.ParentReference{
+						Group: ptr.To(igwapi.Group(p.group)), Kind: "Gateway",
+						Name: igwapi.ObjectName(p.name), Namespace: ns,
+					},
+					Conditions: conditions,
+				})
+				v1alpha2Pool.Status.Parents = append(v1alpha2Pool.Status.Parents, igwapiv1alpha2.PoolStatus{
+					GatewayRef: igwapiv1alpha2.ParentGatewayReference{
+						Group: ptr.To(igwapiv1alpha2.Group(p.group)), Kind: ptr.To(igwapiv1alpha2.Kind("Gateway")),
+						Name: igwapiv1alpha2.ObjectName(p.name), Namespace: ptr.To(igwapiv1alpha2.Namespace(ns)),
+					},
+					Conditions: conditions,
+				})
+			}
+
+			resolved := uniqueResolvedGateways(tt.resolved)
+			assert.Equal(t, tt.want, IsInferencePoolReadyForGateways(v1Pool, v1GatewayKeys(v1Pool, resolved)), "v1")
+			assert.Equal(t, tt.want, IsInferencePoolV1Alpha2ReadyForGateways(v1alpha2Pool, v1alpha2GatewayKeys(v1alpha2Pool, resolved)), "v1alpha2")
+		})
+	}
+}
+
+func TestGatewaysNotReadyNamesGatewayBehindTwoListenerSetsOnce(t *testing.T) {
+	gateway := &gwapiv1.Gateway{ObjectMeta: metav1.ObjectMeta{Name: "shared-gw", Namespace: "ingress"}}
+	via := func(listenerSet string) ResolvedGateway {
+		return ResolvedGateway{
+			Gateway:     gateway,
+			ListenerSet: &gwapiv1.ListenerSet{ObjectMeta: metav1.ObjectMeta{Name: listenerSet, Namespace: "ingress"}},
+		}
+	}
+	llmSvc := &v1alpha2.LLMInferenceService{Spec: v1alpha2.LLMInferenceServiceSpec{
+		Router: &v1alpha2.RouterSpec{Gateway: &v1alpha2.GatewaySpec{Refs: []v1alpha2.GatewayObjectReference{{}}}},
+	}}
+
+	resolved := uniqueResolvedGateways([]ResolvedGateway{via("tenant-a"), via("tenant-b")})
+	(&LLMISVCReconciler{}).EvaluateGatewayConditions(t.Context(), llmSvc, resolved)
+
+	cond := llmSvc.Status.GetCondition(v1alpha2.GatewaysReady)
+	require.NotNil(t, cond)
+	assert.Equal(t, "The following Gateways are not ready: [ingress/shared-gw]", cond.Message)
 }
 
 // TestModelRoutingHeaderRecognitionIsShared pins that every model-routing path
@@ -171,7 +328,7 @@ func TestResolveSpecRefGateways(t *testing.T) {
 			t.Errorf("sectionName not carried through: %#v", pr.SectionName)
 		}
 		// The key must line up with how InferencePool parents are matched.
-		if keys := resolvedGatewayKeys(got); keys[0] != (types.NamespacedName{Name: "byo-gw", Namespace: "gw-ns"}) {
+		if keys := resolvedGatewayKeys(got, noneListed); keys[0] != (types.NamespacedName{Name: "byo-gw", Namespace: "gw-ns"}) {
 			t.Errorf("resolved key = %v", keys[0])
 		}
 	})

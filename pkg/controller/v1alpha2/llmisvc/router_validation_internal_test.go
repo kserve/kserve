@@ -17,13 +17,25 @@ limitations under the License.
 package llmisvc
 
 import (
+	"path/filepath"
 	"slices"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
+	kservescheme "github.com/kserve/kserve/pkg/scheme"
+	pkgtest "github.com/kserve/kserve/pkg/testing"
+	"github.com/kserve/kserve/pkg/utils"
 )
 
 func newLLMISVC(name string, opts ...func(*v1alpha2.LLMInferenceService)) v1alpha2.LLMInferenceService {
@@ -310,4 +322,118 @@ func TestFindModelNameCollisions(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestValidateParentRef(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := gwapiv1.Install(scheme); err != nil {
+		t.Fatal(err)
+	}
+	r := &LLMISVCReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		&gwapiv1.Gateway{ObjectMeta: metav1.ObjectMeta{Name: "shared-gw", Namespace: "ingress"}},
+		&gwapiv1.ListenerSet{
+			ObjectMeta: metav1.ObjectMeta{Name: "tenant-https", Namespace: "ingress"},
+			Spec:       gwapiv1.ListenerSetSpec{ParentRef: gwapiv1.ParentGatewayReference{Name: "shared-gw"}},
+		},
+		&gwapiv1.ListenerSet{
+			ObjectMeta: metav1.ObjectMeta{Name: "orphan-https", Namespace: "ingress"},
+			Spec:       gwapiv1.ListenerSetSpec{ParentRef: gwapiv1.ParentGatewayReference{Name: "gone-gw"}},
+		},
+		&gwapiv1.ListenerSet{
+			ObjectMeta: metav1.ObjectMeta{Name: "tenant-https", Namespace: "tenant"},
+			Spec: gwapiv1.ListenerSetSpec{ParentRef: gwapiv1.ParentGatewayReference{
+				Name: "shared-gw", Namespace: ptr.To(gwapiv1.Namespace("ingress")),
+			}},
+		},
+	).Build()}
+	listenerSetRef := func(name string) gwapiv1.ParentReference {
+		return gwapiv1.ParentReference{Kind: ptr.To(gwapiv1.Kind("ListenerSet")), Name: gwapiv1.ObjectName(name), Namespace: ptr.To(gwapiv1.Namespace("ingress"))}
+	}
+
+	tests := []struct {
+		name string
+		ref  gwapiv1.ParentReference
+		want string
+	}{
+		{
+			name: "existing Gateway",
+			ref:  gwapiv1.ParentReference{Name: "shared-gw", Namespace: ptr.To(gwapiv1.Namespace("ingress"))},
+		},
+		{
+			name: "missing Gateway",
+			ref:  gwapiv1.ParentReference{Name: "missing-gw", Namespace: ptr.To(gwapiv1.Namespace("ingress"))},
+			want: "non-existent Gateway ingress/missing-gw",
+		},
+		{
+			name: "ListenerSet whose Gateway exists",
+			ref:  listenerSetRef("tenant-https"),
+		},
+		{
+			name: "ListenerSet whose Gateway is in another namespace",
+			ref:  gwapiv1.ParentReference{Kind: ptr.To(gwapiv1.Kind("ListenerSet")), Name: "tenant-https"},
+		},
+		{
+			name: "missing ListenerSet",
+			ref:  listenerSetRef("missing-https"),
+			want: "non-existent ListenerSet ingress/missing-https",
+		},
+		{
+			name: "ListenerSet whose Gateway is missing",
+			ref:  listenerSetRef("orphan-https"),
+			want: "ListenerSet ingress/orphan-https whose Gateway ingress/gone-gw does not exist",
+		},
+		{
+			name: "parent of an unsupported kind",
+			ref:  gwapiv1.ParentReference{Group: ptr.To(gwapiv1.Group("")), Kind: ptr.To(gwapiv1.Kind("Service")), Name: "mesh-svc"},
+			want: "parent tenant/mesh-svc of unsupported kind Service (core group); only Gateway and ListenerSet parents are supported",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := r.validateParentRef(t.Context(), tt.ref, "tenant")
+			if tt.want == "" {
+				if err != nil {
+					t.Fatalf("validateParentRef() = %v, want no error", err)
+				}
+				return
+			}
+			if !IsValidationError(err) || err.Error() != tt.want {
+				t.Errorf("validateParentRef() = %v, want validation error %q", err, tt.want)
+			}
+		})
+	}
+}
+
+// The client is built as in production: a fake cannot show that a read of an uncached
+// kind stops at ErrResourceNotCached before the API server reports the missing CRD.
+func TestValidateParentRef_ListenerSetCRDNotInstalled(t *testing.T) {
+	pkgtest.SetupTestLogger()
+	utils.ResetAPIResourceDiscoveryCacheForTest()
+	t.Cleanup(utils.ResetAPIResourceDiscoveryCacheForTest)
+	env := pkgtest.Configure(
+		pkgtest.WithCRDs(filepath.Join(pkgtest.ProjectRoot(), "test", "crds", "gatewayapi_gateway.yaml")),
+		pkgtest.WithScheme(clientgoscheme.AddToScheme, kservescheme.AddLLMISVCAPIs),
+	).BuildEnvironment()
+	env.ControlPlane.GetAPIServer().Configure().
+		Set("advertise-address", "127.0.0.1").
+		Set("endpoint-reconciler-type", "none")
+	cfg, err := env.Start()
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, env.Stop()) })
+
+	opts, err := NewClientOptions(cfg)
+	require.NoError(t, err)
+	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
+		Scheme: env.Scheme, Cache: NewCacheOptions(opts), Client: opts,
+		Metrics: metricsserver.Options{BindAddress: "0"},
+	})
+	require.NoError(t, err)
+
+	r := &LLMISVCReconciler{Client: mgr.GetClient()}
+	err = r.validateParentRef(t.Context(), gwapiv1.ParentReference{
+		Kind: ptr.To(gwapiv1.Kind("ListenerSet")), Name: "tenant-https", Namespace: ptr.To(gwapiv1.Namespace("ingress")),
+	}, "tenant")
+	require.EqualError(t, err, "ListenerSet ingress/tenant-https, but the ListenerSet CRD is not installed")
+	assert.True(t, IsValidationError(err))
 }
