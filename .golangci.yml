@@ -189,6 +189,23 @@ linters:
               desc: "pulls cloud storage SDKs into the API types; use pkg/types for shared definitions"
             - pkg: "github.com/kserve/kserve/pkg/credentials"
               desc: "pulls cloud storage SDKs into the API types"
+        # kserve-kueue is a separate Go module. From the root module it
+        # imports only the API types and the shared manager helpers. A
+        # trailing "$" matches one package and a trailing "/" its subtree.
+        kserve-kueue:
+          list-mode: lax
+          files:
+            - "**/kserve-kueue/**"
+          allow:
+            - "github.com/kserve/kserve/kserve-kueue$"
+            - "github.com/kserve/kserve/kserve-kueue/"
+            - "github.com/kserve/kserve/pkg/apis/"
+            - "github.com/kserve/kserve/pkg/metrics$"
+            - "github.com/kserve/kserve/pkg/oteljson$"
+            - "github.com/kserve/kserve/pkg/tls$"
+          deny:
+            - pkg: "github.com/kserve/kserve/"
+              desc: "kserve-kueue imports only pkg/apis/..., pkg/metrics, pkg/oteljson and pkg/tls from the root module"
     forbidigo:
       forbid:
         - pattern: '\.SetLogger\('
