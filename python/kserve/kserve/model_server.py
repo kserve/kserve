@@ -142,6 +142,12 @@ parser.add_argument(
         "to avoid intermittent 503 errors from the proxy (e.g. Istio/Envoy)."
     ),
 )
+parser.add_argument(
+    "--grace_period",
+    default=30,
+    type=utils.non_negative_int,
+    help="The grace period in seconds to wait for the server to stop.",
+)
 
 # Model arguments: The arguments are passed to the kserve.Model object
 parser.add_argument(
@@ -248,7 +254,7 @@ class ModelServer:
         access_log_format: str = args.access_log_format,
         event_loop: str = args.event_loop,
         timeout_keep_alive: int = args.timeout_keep_alive,
-        grace_period: int = 30,
+        grace_period: int = args.grace_period,
         predictor_config: Optional[PredictorConfig] = None,
         ssl_certfile: Optional[str] = args.ssl_certfile,
         ssl_keyfile: Optional[str] = args.ssl_keyfile,
@@ -316,6 +322,12 @@ class ModelServer:
         self.model_repository_extension = ModelRepositoryExtension(
             model_registry=self.registered_models
         )
+        if (
+            isinstance(grace_period, bool)
+            or not isinstance(grace_period, int)
+            or grace_period < 0
+        ):
+            raise ValueError("grace_period must be a non-negative integer")
         self.grace_period = grace_period
         if args.configure_logging:
             # If the logger does not have any handlers, then the logger is not configured.
