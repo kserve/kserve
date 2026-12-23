@@ -204,3 +204,63 @@ func TestResolveSpecRefGateways(t *testing.T) {
 		}
 	})
 }
+
+func TestHTTPRouteReadinessIgnoresRemovedParents(t *testing.T) {
+	const generation = 2
+
+	parent := func(name gwapiv1.ObjectName, accepted metav1.ConditionStatus, observedGeneration int64) gwapiv1.RouteParentStatus {
+		return gwapiv1.RouteParentStatus{
+			ParentRef: gwapiv1.ParentReference{Name: name},
+			Conditions: []metav1.Condition{
+				{Type: string(gwapiv1.RouteConditionAccepted), Status: accepted, Reason: string(name), ObservedGeneration: observedGeneration},
+				{Type: string(gwapiv1.RouteConditionResolvedRefs), Status: metav1.ConditionTrue, Reason: string(name), ObservedGeneration: observedGeneration},
+			},
+		}
+	}
+
+	tests := []struct {
+		name       string
+		parents    []gwapiv1.RouteParentStatus
+		wantReady  bool
+		wantReason string
+	}{
+		{
+			name:      "stale entry of a removed parent",
+			parents:   []gwapiv1.RouteParentStatus{parent("removed", metav1.ConditionTrue, 1), parent("kept", metav1.ConditionTrue, generation)},
+			wantReady: true,
+		},
+		{
+			name:       "stale entry of a kept parent",
+			parents:    []gwapiv1.RouteParentStatus{parent("kept", metav1.ConditionTrue, 1)},
+			wantReason: "kept",
+		},
+		{
+			name:       "rejection by a kept parent is the one reported",
+			parents:    []gwapiv1.RouteParentStatus{parent("removed", metav1.ConditionFalse, 1), parent("kept", metav1.ConditionFalse, generation)},
+			wantReason: "kept",
+		},
+		{
+			name:    "only a removed parent has reported",
+			parents: []gwapiv1.RouteParentStatus{parent("removed", metav1.ConditionTrue, 1)},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			route := &gwapiv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Generation: generation}}
+			route.Spec.ParentRefs = []gwapiv1.ParentReference{{Name: "kept"}}
+			route.Status.Parents = tt.parents
+
+			assert.Equal(t, tt.wantReady, IsHTTPRouteReady(route))
+
+			cond := findNonReadyGatewayCondition(route)
+			if tt.wantReason == "" {
+				assert.Nil(t, cond)
+				return
+			}
+			if assert.NotNil(t, cond) {
+				assert.Equal(t, tt.wantReason, cond.Reason)
+			}
+		})
+	}
+}
