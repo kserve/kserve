@@ -631,6 +631,52 @@ class TestInferRequest:
         assert infer_request.inputs[0].data == [1, 2, 3]
         assert infer_request.request_outputs is None
 
+    def test_to_grpc_flattens_nested_json_data(self):
+        json_bytes = orjson.dumps(
+            {
+                "id": "123",
+                "inputs": [
+                    {
+                        "name": "input-0",
+                        "shape": [2, 2],
+                        "datatype": "FP32",
+                        "data": [[1.0, 2.0], [3.0, 4.0]],
+                    },
+                    {
+                        "name": "input-1",
+                        "shape": [2, 1],
+                        "datatype": "BYTES",
+                        "data": [["cat"], ["dog"]],
+                    },
+                ],
+            }
+        )
+        infer_req = InferRequest.from_bytes(json_bytes, len(json_bytes), "TestModel")
+
+        res = infer_req.to_grpc()
+
+        assert list(res.inputs[0].contents.fp32_contents) == [1.0, 2.0, 3.0, 4.0]
+        assert list(res.inputs[1].contents.bytes_contents) == [b"cat", b"dog"]
+        np.testing.assert_array_equal(
+            InferRequest.from_grpc(res).inputs[0].as_numpy(),
+            np.array([[1.0, 2.0], [3.0, 4.0]], dtype=np.float32),
+        )
+
+    @pytest.mark.parametrize("data", [["cat", "dog"], [["cat"], ["dog"]]])
+    def test_to_grpc_leaves_request_data_unchanged(self, data):
+        infer_req = InferRequest(
+            model_name="TestModel",
+            request_id="123",
+            infer_inputs=[
+                InferInput(name="input-0", shape=[2, 1], datatype="BYTES", data=data)
+            ],
+        )
+        rest_before = orjson.dumps(infer_req.to_rest()[0])
+
+        infer_req.to_grpc()
+
+        assert orjson.dumps(infer_req.to_rest()[0]) == rest_before
+
 
 class TestInferResponse:
     def test_to_grpc(self):
@@ -678,6 +724,40 @@ class TestInferResponse:
         )
         res = infer_res.to_grpc()
         assert res == expected
+
+    def test_to_grpc_flattens_nested_json_data(self):
+        infer_res = InferResponse.from_rest(
+            {
+                "id": "123",
+                "model_name": "TestModel",
+                "outputs": [
+                    {
+                        "name": "output-0",
+                        "shape": [2, 2],
+                        "datatype": "INT32",
+                        "data": [[1, 2], [3, 4]],
+                    }
+                ],
+            }
+        )
+
+        res = infer_res.to_grpc()
+
+        assert list(res.outputs[0].contents.int_contents) == [1, 2, 3, 4]
+
+    @pytest.mark.parametrize("data", [["cat", "dog"], [["cat"], ["dog"]]])
+    def test_to_grpc_leaves_response_data_unchanged(self, data):
+        infer_res = InferResponse(
+            model_name="TestModel",
+            response_id="123",
+            infer_outputs=[
+                InferOutput(name="output-0", shape=[2, 1], datatype="BYTES", data=data)
+            ],
+        )
+
+        infer_res.to_grpc()
+
+        assert infer_res.outputs[0].data == data
 
     def test_from_grpc(self):
         infer_res = ModelInferResponse(
