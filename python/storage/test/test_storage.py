@@ -30,6 +30,7 @@ import requests
 from kserve_storage import Storage
 from kserve_storage.kserve_storage import (
     _assert_http_storage_uri_allowed,
+    _contained_path,
     _is_under_prefix,
     _parse_patterns_from_env,
     _pinned_http_get,
@@ -945,3 +946,38 @@ class TestParsePatterns:
         with mock.patch.dict(os.environ, {"STORAGE_ALLOW_PATTERNS": '"*.safetensors"'}):
             result = _parse_patterns_from_env("STORAGE_ALLOW_PATTERNS")
             assert result == ["*.safetensors"]
+
+
+@pytest.mark.parametrize(
+    "relative_path", ["../escaped.txt", "a/../../escaped.txt", "/escaped.txt"]
+)
+def test_contained_path_refuses_a_path_outside_the_destination(tmp_path, relative_path):
+    with pytest.raises(RuntimeError, match="outside of"):
+        _contained_path(str(tmp_path), relative_path)
+
+
+def test_contained_path_keeps_a_path_inside_the_destination(tmp_path):
+    assert _contained_path(str(tmp_path), "model/config.json") == str(
+        tmp_path / "model" / "config.json"
+    )
+
+
+def test_contained_path_keeps_a_relative_or_root_destination(tmp_path):
+    assert _contained_path(".", "config.json") == "config.json"
+    assert _contained_path("/", "tmp/model.bin") == "/tmp/model.bin"
+    assert _contained_path(str(tmp_path), "model.bin") == str(tmp_path / "model.bin")
+
+
+def test_contained_path_refuses_a_link_inside_the_destination(tmp_path):
+    destination = tmp_path / "model"
+    destination.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (destination / "weights").symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(RuntimeError, match="through the link"):
+        _contained_path(str(destination), "weights/config.json")
+
+    assert _contained_path(str(destination), "config.json") == str(
+        destination / "config.json"
+    )

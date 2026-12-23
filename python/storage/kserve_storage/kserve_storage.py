@@ -373,6 +373,33 @@ def _is_under_prefix(key: str, prefix: str) -> bool:
     )
 
 
+def _contained_path(directory: str, relative_path: str) -> str:
+    """Join relative_path to directory, refusing a path that escapes it.
+
+    Object store keys may hold "..", and joining one to the destination would
+    write outside the model directory.
+    """
+    destination = os.path.normpath(os.path.join(directory, relative_path))
+    # Compare absolute forms so a destination such as "." or "/" compares as
+    # itself, and return the path in the form the caller asked for.
+    root = os.path.abspath(directory)
+    resolved = os.path.abspath(destination)
+    if resolved != root and not resolved.startswith(root.rstrip(os.sep) + os.sep):
+        raise RuntimeError(
+            "Refusing to download %s outside of %s" % (relative_path, directory)
+        )
+    # A link inside the destination can point outside it, so no directory the
+    # file is written through may be one.
+    current = root
+    for part in os.path.relpath(resolved, root).split(os.sep)[:-1]:
+        current = os.path.join(current, part)
+        if os.path.islink(current):
+            raise RuntimeError(
+                "Refusing to download %s through the link %s" % (relative_path, current)
+            )
+    return destination
+
+
 def _should_download(
     relative_path: str,
     allow_patterns: Optional[List[str]] = None,
@@ -1027,7 +1054,7 @@ class Storage(object):
                     logger.info("Skipping %s due to file pattern filter", obj.key)
                     continue
 
-                target_path = f"{temp_dir}/{target_key}"
+                target_path = _contained_path(temp_dir, target_key)
 
                 # Create target directory if it doesn't exist
                 if not os.path.exists(dir_path := os.path.dirname(target_path)):
@@ -1247,13 +1274,6 @@ class Storage(object):
                     subdir_object_key = blob.name.replace(bucket_path, "", 1).lstrip(
                         "/"
                     )
-                    # Create necessary subdirectory to store the object locally
-                    if "/" in subdir_object_key:
-                        local_object_dir = os.path.join(
-                            temp_dir, subdir_object_key.rsplit("/", 1)[0]
-                        )
-                        if not os.path.isdir(local_object_dir):
-                            os.makedirs(local_object_dir, exist_ok=True)
                     if (
                         subdir_object_key.strip() != ""
                         and not subdir_object_key.endswith("/")
@@ -1265,7 +1285,15 @@ class Storage(object):
                                 "Skipping %s due to file pattern filter", blob.name
                             )
                             continue
-                        dest_path = os.path.join(temp_dir, subdir_object_key)
+                        # Containment comes before the directory is created, so a
+                        # key that escapes the destination cannot create one
+                        # outside it. A directory marker stores nothing and makes
+                        # no directory: the object under it creates the one it
+                        # needs.
+                        dest_path = _contained_path(temp_dir, subdir_object_key)
+                        local_object_dir = os.path.dirname(dest_path)
+                        if not os.path.isdir(local_object_dir):
+                            os.makedirs(local_object_dir, exist_ok=True)
                         logger.info("Downloading: %s", dest_path)
                         blob.download_to_filename(dest_path)
                         file_count += 1
@@ -1543,7 +1571,7 @@ class Storage(object):
             file_name = blob.name.replace(prefix, "", 1).lstrip("/")
             if not file_name:
                 file_name = os.path.basename(prefix)
-            dest_path = os.path.join(out_dir, file_name)
+            dest_path = _contained_path(out_dir, file_name)
             Path(os.path.dirname(dest_path)).mkdir(parents=True, exist_ok=True)
 
             logger.info("Downloading: %s to %s", blob.name, dest_path)
@@ -1597,19 +1625,17 @@ class Storage(object):
             share_client = share_service_client.get_share_client(share_name)
             file_count = 0
             share_files = []
-            max_depth = 5
-            stack = [(prefix, max_depth)]
+            # Walk every directory below the prefix. A share is a tree, so the
+            # walk terminates on its own; a depth limit silently dropped the
+            # files of a model that nested deeper than it.
+            stack = [prefix]
             while stack:
-                curr_prefix, depth = stack.pop()
-                if depth < 0:
-                    continue
+                curr_prefix = stack.pop()
                 for item in share_client.list_directories_and_files(
                     directory_name=curr_prefix
                 ):
                     if item.is_directory:
-                        stack.append(
-                            ("/".join([curr_prefix, item.name]).strip("/"), depth - 1)
-                        )
+                        stack.append("/".join([curr_prefix, item.name]).strip("/"))
                     else:
                         share_files.append((curr_prefix, item))
             for prefix, file_item in share_files:
@@ -1619,7 +1645,7 @@ class Storage(object):
                 if not _should_download(file_path, allow_patterns, ignore_patterns):
                     logger.info("Skipping %s due to file pattern filter", file_path)
                     continue
-                dest_path = os.path.join(out_dir, file_path)
+                dest_path = _contained_path(out_dir, file_path)
                 Path(os.path.dirname(dest_path)).mkdir(parents=True, exist_ok=True)
                 logger.info("Downloading: %s to %s", file_item.name, dest_path)
                 file_client = share_client.get_file_client(file_path)
