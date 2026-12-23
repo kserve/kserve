@@ -39,13 +39,17 @@ kserve:
     cpuModelcar: 10m
     memoryModelcar: 15Mi
     # enableOciModelSupport turns on any OCI-backed model storage path (modelcar,
-    # native ImageVolume, or fetch). Only rendered into the storageInitializer
+    # native ImageVolume, fetch, or csi). Only rendered into the storageInitializer
     # config when true, so the default leaves the shipped config untouched.
     enableOciModelSupport: false
     # ociModelMode picks the materialization strategy for oci:// storageUris that
-    # carry no explicit suffix. One of: modelcar | native | fetch.
+    # carry no explicit suffix. One of: modelcar | native | fetch | csi.
     # Only rendered into the storageInitializer config when non-empty.
     ociModelMode: ''
+    # ociCsiDriverName is the name of the CSI driver that serves oci+csi:// and
+    # ociModelMode csi volumes. Empty means model.csi.modelpack.org.
+    # Only rendered into the storageInitializer config when non-empty.
+    ociCsiDriverName: ''
     caBundleConfigMapName: ''
     caBundleVolumeMountPath: /etc/ssl/custom-certs
     storageSpecSecretName: storage-config

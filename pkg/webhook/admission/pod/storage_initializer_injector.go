@@ -234,6 +234,8 @@ func (mi *StorageInitializerInjector) InjectModelcar(pod *corev1.Pod) error {
 		switch effectiveMode {
 		case types.OciModelModeNative:
 			return utils.ConfigureOciNativeToContainer(normalizedURI, &pod.Spec, containerName, constants.DefaultModelLocalMountPath, mi.config)
+		case types.OciModelModeCsi:
+			return utils.ConfigureOciCsiToContainer(normalizedURI, &pod.Spec, containerName, constants.DefaultModelLocalMountPath, mi.config)
 		case types.OciModelModeFetch:
 			return ConfigureOciFetchToContainer(normalizedURI, &pod.Spec, containerName, constants.DefaultModelLocalMountPath, mi.config, pod.Namespace)
 		default:
@@ -308,7 +310,7 @@ func CommonStorageInitialization(ctx context.Context, params *StorageInitializer
 	}
 
 	// Handle OCI URIs via OCI-mode injection instead of init-containers.
-	// Covers both oci+native:// (explicit native mode) and oci:// (mode from config).
+	// Covers both oci+native:// / oci+csi:// (explicit mode) and oci:// (mode from config).
 	if len(params.StorageURIs) > 0 {
 		hasOciUri := false
 		for _, storageUri := range params.StorageURIs {
@@ -339,20 +341,22 @@ func CommonStorageInitialization(ctx context.Context, params *StorageInitializer
 			}
 
 			ociIndex := 0
-			// Collect OCI mount paths for collision check and count validation
-			var ociMountPaths []string
+			// Collect OCI sources with their effective modes for collision check and count validation
+			var ociSources []utils.OCIMountSource
 			for _, storageUri := range params.StorageURIs {
-				// Match any OCI variant (bare oci://, oci+native://, oci+fetch://) so the
+				// Match any OCI variant (bare oci://, oci+native://, oci+fetch://, oci+csi://) so the
 				// collision/count checks below cover fetch sources too, not just bare oci://.
-				if _, _, isOci := utils.ParseOciScheme(storageUri.Uri); isOci {
-					ociMountPaths = append(ociMountPaths, storageUri.MountPath)
+				if mode, _, isOci := utils.ParseOciScheme(storageUri.Uri); isOci {
+					if mode == "" {
+						mode = types.ResolveOciModelMode(params.Config)
+					}
+					ociSources = append(ociSources, utils.OCIMountSource{Mode: mode, MountPath: storageUri.MountPath})
 				}
 			}
-			if len(ociMountPaths) > utils.MaxOCISourcesPerPod {
-				return fmt.Errorf("too many OCI sources (%d); maximum is %d per pod", len(ociMountPaths), utils.MaxOCISourcesPerPod)
+			if len(ociSources) > utils.MaxOCISourcesPerPod {
+				return fmt.Errorf("too many OCI sources (%d); maximum is %d per pod", len(ociSources), utils.MaxOCISourcesPerPod)
 			}
-			configMode := types.ResolveOciModelMode(params.Config)
-			if err := utils.ValidateOCIMountPaths(ociMountPaths, configMode); err != nil {
+			if err := utils.ValidateOCIMountPaths(ociSources); err != nil {
 				return err
 			}
 
@@ -381,6 +385,17 @@ func CommonStorageInitialization(ctx context.Context, params *StorageInitializer
 					}
 					if utils.GetContainerWithName(params.PodSpec, constants.TransformerContainerName) != nil {
 						if err := utils.ConfigureOciNativeToContainer(normalizedURI, params.PodSpec, constants.TransformerContainerName, storageUri.MountPath, params.Config); err != nil {
+							return err
+						}
+					}
+				case types.OciModelModeCsi:
+					// The node's CSI driver pulls and mounts the model, so no storage initializer
+					// or modelcar sidecar is added; the OCI skip further down keeps it that way.
+					if err := utils.ConfigureOciCsiToContainer(normalizedURI, params.PodSpec, targetContainerName, storageUri.MountPath, params.Config); err != nil {
+						return err
+					}
+					if utils.GetContainerWithName(params.PodSpec, constants.TransformerContainerName) != nil {
+						if err := utils.ConfigureOciCsiToContainer(normalizedURI, params.PodSpec, constants.TransformerContainerName, storageUri.MountPath, params.Config); err != nil {
 							return err
 						}
 					}
@@ -458,7 +473,7 @@ func CommonStorageInitialization(ctx context.Context, params *StorageInitializer
 		// - Other URIs require init container to download artifacts first
 		for _, storageUri := range params.StorageURIs {
 			if _, _, isOci := utils.ParseOciScheme(storageUri.Uri); isOci {
-				// All OCI-scheme URIs (oci://, oci+native://, oci+fetch://, …) are
+				// All OCI-scheme URIs (oci://, oci+native://, oci+fetch://, oci+csi://, …) are
 				// already handled by the dispatch block above; skip here.
 				continue
 			}
@@ -500,6 +515,9 @@ func CommonStorageInitialization(ctx context.Context, params *StorageInitializer
 		if len(nonPVCStorageURIs) > 0 {
 			// Find common parent path for non-PVC storage URIs
 			nonPVCMountPath := utils.FindCommonParentPath(nonPVCMountPaths)
+			if readOnlyCSIMountAt(params.PodSpec, userContainer.Name, nonPVCMountPath) {
+				return fmt.Errorf("storage URIs cannot be downloaded into the read-only CSI volume mounted at %q; use a mount path outside it", nonPVCMountPath)
+			}
 
 			// Build init container arguments: alternating pairs of source URI and target path
 			for _, storageUri := range nonPVCStorageURIs {
@@ -750,6 +768,26 @@ var storageAuthEnvSources = []string{
 // containers onto the storage-initializer when an hf:// source needs it.
 // ValueFrom (including secretKeyRef) is preserved. An existing credential on
 // the init container is left unchanged, including one using the legacy alias.
+// readOnlyCSIMountAt reports whether a read-only CSI volume is mounted at path on the named
+// container. The storage initializer cannot write there; a child path gets its own volume.
+func readOnlyCSIMountAt(podSpec *corev1.PodSpec, containerName, path string) bool {
+	container := utils.GetContainerWithName(podSpec, containerName)
+	if container == nil {
+		return false
+	}
+	for _, m := range container.VolumeMounts {
+		if strings.TrimSuffix(path, "/") != strings.TrimSuffix(m.MountPath, "/") {
+			continue
+		}
+		for _, v := range podSpec.Volumes {
+			if v.Name == m.Name && v.CSI != nil && (m.ReadOnly || (v.CSI.ReadOnly != nil && *v.CSI.ReadOnly)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func propagateStorageAuthEnvVars(storageURIs []v1beta1.StorageUri, podSpec *corev1.PodSpec, initContainer *corev1.Container) {
 	if podSpec == nil || initContainer == nil {
 		return
