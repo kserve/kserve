@@ -390,9 +390,8 @@ const vllmRustFrontendEnv = "VLLM_USE_RUST_FRONTEND"
 // must skip the ones on that list for a container that selects it.
 //
 // Only directly-set env entries are visible here; a value coming from envFrom
-// or a secret/configmap reference is not statically resolvable, and the launch
-// script in the presets re-runs the same check at runtime for the arguments it
-// injects itself.
+// or a secret/configmap reference is not statically resolvable, so the launch
+// script in the presets re-runs the same check at runtime.
 func rustFrontendSelected(container *corev1.Container) bool {
 	if container == nil {
 		return false

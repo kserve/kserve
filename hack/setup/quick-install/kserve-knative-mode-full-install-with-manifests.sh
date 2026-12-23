@@ -2875,10 +2875,8 @@ spec:
         # The vLLM Rust frontend, forced on with VLLM_USE_RUST_FRONTEND (parsed by
         # vLLM as bool(int(value)); any non-zero integer selects it), exits at startup
         # when it receives an argument on its unsupported list instead of ignoring it.
-        # --enable-ssl-refresh (TLS certificate hot-reload) is not implemented by the
-        # Rust frontend, and --root-path is redundant for these pods: the router's
-        # catch-all rule rewrites the /<namespace>/<name> prefix away before requests
-        # reach the pod. Skip both whenever the Rust frontend is forced on;
+        # --root-path is redundant for these pods: the router's catch-all rule rewrites
+        # the /<namespace>/<name> prefix away before requests reach the pod.
         # Python-frontend launches keep the full argument set.
         ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
         SSL_REFRESH_ARGS="--enable-ssl-refresh"
@@ -2886,10 +2884,27 @@ spec:
         # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
         # octal and fails the launch, while vLLM's int() parse is decimal.
         if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
-          SSL_REFRESH_ARGS=""
           ROOT_PATH_ARGS=""
           echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
-          echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend does not implement certificate hot-reload yet" >&2
+          # The Rust frontend reloads certificates since vLLM 0.36.0 (vllm-project/vllm#47362).
+          if [[ ! "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] || [ "$(printf '%s\n%s\n' "0.36.0" "${VLLM_VERSION}" | sort -V | head -1)" != "0.36.0" ]; then
+            SSL_REFRESH_ARGS=""
+            echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend reloads certificates only since vLLM 0.36.0" >&2
+          fi
+          # The Rust frontend has no tracing (vllm-project/vllm#44757). The controller adds these
+          # flags for spec.tracing when it cannot see the variable: envFrom, valueFrom, image ENV.
+          KEPT_ARGS=()
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              --otlp[-_]traces[-_]endpoint*|--collect[-_]detailed[-_]traces*)
+                echo "[rust-frontend] warning: skipping ${1%%=*}: the Rust frontend does not support tracing, so vLLM sends no traces" >&2
+                while [ $# -gt 1 ] && [[ "$2" != -* ]]; do shift; done
+                ;;
+              *) KEPT_ARGS+=("$1") ;;
+            esac
+            shift
+          done
+          set -- "${KEPT_ARGS[@]}"
         fi
 
         eval "exec vllm serve ${KSERVE_MODEL_ARGS:-/mnt/models} \
@@ -3290,10 +3305,8 @@ spec:
         # The vLLM Rust frontend, forced on with VLLM_USE_RUST_FRONTEND (parsed by
         # vLLM as bool(int(value)); any non-zero integer selects it), exits at startup
         # when it receives an argument on its unsupported list instead of ignoring it.
-        # --enable-ssl-refresh (TLS certificate hot-reload) is not implemented by the
-        # Rust frontend, and --root-path is redundant for these pods: the router's
-        # catch-all rule rewrites the /<namespace>/<name> prefix away before requests
-        # reach the pod. Skip both whenever the Rust frontend is forced on;
+        # --root-path is redundant for these pods: the router's catch-all rule rewrites
+        # the /<namespace>/<name> prefix away before requests reach the pod.
         # Python-frontend launches keep the full argument set.
         ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
         SSL_REFRESH_ARGS="--enable-ssl-refresh"
@@ -3301,10 +3314,27 @@ spec:
         # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
         # octal and fails the launch, while vLLM's int() parse is decimal.
         if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
-          SSL_REFRESH_ARGS=""
           ROOT_PATH_ARGS=""
           echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
-          echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend does not implement certificate hot-reload yet" >&2
+          # The Rust frontend reloads certificates since vLLM 0.36.0 (vllm-project/vllm#47362).
+          if [[ ! "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] || [ "$(printf '%s\n%s\n' "0.36.0" "${VLLM_VERSION}" | sort -V | head -1)" != "0.36.0" ]; then
+            SSL_REFRESH_ARGS=""
+            echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend reloads certificates only since vLLM 0.36.0" >&2
+          fi
+          # The Rust frontend has no tracing (vllm-project/vllm#44757). The controller adds these
+          # flags for spec.tracing when it cannot see the variable: envFrom, valueFrom, image ENV.
+          KEPT_ARGS=()
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              --otlp[-_]traces[-_]endpoint*|--collect[-_]detailed[-_]traces*)
+                echo "[rust-frontend] warning: skipping ${1%%=*}: the Rust frontend does not support tracing, so vLLM sends no traces" >&2
+                while [ $# -gt 1 ] && [[ "$2" != -* ]]; do shift; done
+                ;;
+              *) KEPT_ARGS+=("$1") ;;
+            esac
+            shift
+          done
+          set -- "${KEPT_ARGS[@]}"
         fi
 
         {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}TLS_CIPHER_ARGS=""
@@ -3698,10 +3728,8 @@ spec:
         # The vLLM Rust frontend, forced on with VLLM_USE_RUST_FRONTEND (parsed by
         # vLLM as bool(int(value)); any non-zero integer selects it), exits at startup
         # when it receives an argument on its unsupported list instead of ignoring it.
-        # --enable-ssl-refresh (TLS certificate hot-reload) is not implemented by the
-        # Rust frontend, and --root-path is redundant for these pods: the router's
-        # catch-all rule rewrites the /<namespace>/<name> prefix away before requests
-        # reach the pod. Skip both whenever the Rust frontend is forced on;
+        # --root-path is redundant for these pods: the router's catch-all rule rewrites
+        # the /<namespace>/<name> prefix away before requests reach the pod.
         # Python-frontend launches keep the full argument set.
         ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
         SSL_REFRESH_ARGS="--enable-ssl-refresh"
@@ -3709,10 +3737,27 @@ spec:
         # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
         # octal and fails the launch, while vLLM's int() parse is decimal.
         if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
-          SSL_REFRESH_ARGS=""
           ROOT_PATH_ARGS=""
           echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
-          echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend does not implement certificate hot-reload yet" >&2
+          # The Rust frontend reloads certificates since vLLM 0.36.0 (vllm-project/vllm#47362).
+          if [[ ! "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] || [ "$(printf '%s\n%s\n' "0.36.0" "${VLLM_VERSION}" | sort -V | head -1)" != "0.36.0" ]; then
+            SSL_REFRESH_ARGS=""
+            echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend reloads certificates only since vLLM 0.36.0" >&2
+          fi
+          # The Rust frontend has no tracing (vllm-project/vllm#44757). The controller adds these
+          # flags for spec.tracing when it cannot see the variable: envFrom, valueFrom, image ENV.
+          KEPT_ARGS=()
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              --otlp[-_]traces[-_]endpoint*|--collect[-_]detailed[-_]traces*)
+                echo "[rust-frontend] warning: skipping ${1%%=*}: the Rust frontend does not support tracing, so vLLM sends no traces" >&2
+                while [ $# -gt 1 ] && [[ "$2" != -* ]]; do shift; done
+                ;;
+              *) KEPT_ARGS+=("$1") ;;
+            esac
+            shift
+          done
+          set -- "${KEPT_ARGS[@]}"
         fi
 
         {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}TLS_CIPHER_ARGS=""
@@ -4051,10 +4096,8 @@ spec:
         # The vLLM Rust frontend, forced on with VLLM_USE_RUST_FRONTEND (parsed by
         # vLLM as bool(int(value)); any non-zero integer selects it), exits at startup
         # when it receives an argument on its unsupported list instead of ignoring it.
-        # --enable-ssl-refresh (TLS certificate hot-reload) is not implemented by the
-        # Rust frontend, and --root-path is redundant for these pods: the router's
-        # catch-all rule rewrites the /<namespace>/<name> prefix away before requests
-        # reach the pod. Skip both whenever the Rust frontend is forced on;
+        # --root-path is redundant for these pods: the router's catch-all rule rewrites
+        # the /<namespace>/<name> prefix away before requests reach the pod.
         # Python-frontend launches keep the full argument set.
         ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
         SSL_REFRESH_ARGS="--enable-ssl-refresh"
@@ -4062,10 +4105,27 @@ spec:
         # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
         # octal and fails the launch, while vLLM's int() parse is decimal.
         if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
-          SSL_REFRESH_ARGS=""
           ROOT_PATH_ARGS=""
           echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
-          echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend does not implement certificate hot-reload yet" >&2
+          # The Rust frontend reloads certificates since vLLM 0.36.0 (vllm-project/vllm#47362).
+          if [[ ! "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] || [ "$(printf '%s\n%s\n' "0.36.0" "${VLLM_VERSION}" | sort -V | head -1)" != "0.36.0" ]; then
+            SSL_REFRESH_ARGS=""
+            echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend reloads certificates only since vLLM 0.36.0" >&2
+          fi
+          # The Rust frontend has no tracing (vllm-project/vllm#44757). The controller adds these
+          # flags for spec.tracing when it cannot see the variable: envFrom, valueFrom, image ENV.
+          KEPT_ARGS=()
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              --otlp[-_]traces[-_]endpoint*|--collect[-_]detailed[-_]traces*)
+                echo "[rust-frontend] warning: skipping ${1%%=*}: the Rust frontend does not support tracing, so vLLM sends no traces" >&2
+                while [ $# -gt 1 ] && [[ "$2" != -* ]]; do shift; done
+                ;;
+              *) KEPT_ARGS+=("$1") ;;
+            esac
+            shift
+          done
+          set -- "${KEPT_ARGS[@]}"
         fi
 
         eval "exec vllm serve \
@@ -4524,10 +4584,8 @@ spec:
         # The vLLM Rust frontend, forced on with VLLM_USE_RUST_FRONTEND (parsed by
         # vLLM as bool(int(value)); any non-zero integer selects it), exits at startup
         # when it receives an argument on its unsupported list instead of ignoring it.
-        # --enable-ssl-refresh (TLS certificate hot-reload) is not implemented by the
-        # Rust frontend, and --root-path is redundant for these pods: the router's
-        # catch-all rule rewrites the /<namespace>/<name> prefix away before requests
-        # reach the pod. Skip both whenever the Rust frontend is forced on;
+        # --root-path is redundant for these pods: the router's catch-all rule rewrites
+        # the /<namespace>/<name> prefix away before requests reach the pod.
         # Python-frontend launches keep the full argument set.
         ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
         SSL_REFRESH_ARGS="--enable-ssl-refresh"
@@ -4535,10 +4593,27 @@ spec:
         # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
         # octal and fails the launch, while vLLM's int() parse is decimal.
         if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
-          SSL_REFRESH_ARGS=""
           ROOT_PATH_ARGS=""
           echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
-          echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend does not implement certificate hot-reload yet" >&2
+          # The Rust frontend reloads certificates since vLLM 0.36.0 (vllm-project/vllm#47362).
+          if [[ ! "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] || [ "$(printf '%s\n%s\n' "0.36.0" "${VLLM_VERSION}" | sort -V | head -1)" != "0.36.0" ]; then
+            SSL_REFRESH_ARGS=""
+            echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend reloads certificates only since vLLM 0.36.0" >&2
+          fi
+          # The Rust frontend has no tracing (vllm-project/vllm#44757). The controller adds these
+          # flags for spec.tracing when it cannot see the variable: envFrom, valueFrom, image ENV.
+          KEPT_ARGS=()
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              --otlp[-_]traces[-_]endpoint*|--collect[-_]detailed[-_]traces*)
+                echo "[rust-frontend] warning: skipping ${1%%=*}: the Rust frontend does not support tracing, so vLLM sends no traces" >&2
+                while [ $# -gt 1 ] && [[ "$2" != -* ]]; do shift; done
+                ;;
+              *) KEPT_ARGS+=("$1") ;;
+            esac
+            shift
+          done
+          set -- "${KEPT_ARGS[@]}"
         fi
 
         eval "exec vllm serve \
@@ -5030,10 +5105,8 @@ spec:
           # The vLLM Rust frontend, forced on with VLLM_USE_RUST_FRONTEND (parsed by
           # vLLM as bool(int(value)); any non-zero integer selects it), exits at startup
           # when it receives an argument on its unsupported list instead of ignoring it.
-          # --enable-ssl-refresh (TLS certificate hot-reload) is not implemented by the
-          # Rust frontend, and --root-path is redundant for these pods: the router's
-          # catch-all rule rewrites the /<namespace>/<name> prefix away before requests
-          # reach the pod. Skip both whenever the Rust frontend is forced on;
+          # --root-path is redundant for these pods: the router's catch-all rule rewrites
+          # the /<namespace>/<name> prefix away before requests reach the pod.
           # Python-frontend launches keep the full argument set.
           ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
           SSL_REFRESH_ARGS="--enable-ssl-refresh"
@@ -5041,10 +5114,27 @@ spec:
           # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
           # octal and fails the launch, while vLLM's int() parse is decimal.
           if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
-            SSL_REFRESH_ARGS=""
             ROOT_PATH_ARGS=""
             echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
-            echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend does not implement certificate hot-reload yet" >&2
+            # The Rust frontend reloads certificates since vLLM 0.36.0 (vllm-project/vllm#47362).
+            if [[ ! "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] || [ "$(printf '%s\n%s\n' "0.36.0" "${VLLM_VERSION}" | sort -V | head -1)" != "0.36.0" ]; then
+              SSL_REFRESH_ARGS=""
+              echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend reloads certificates only since vLLM 0.36.0" >&2
+            fi
+            # The Rust frontend has no tracing (vllm-project/vllm#44757). The controller adds these
+            # flags for spec.tracing when it cannot see the variable: envFrom, valueFrom, image ENV.
+            KEPT_ARGS=()
+            while [ $# -gt 0 ]; do
+              case "$1" in
+                --otlp[-_]traces[-_]endpoint*|--collect[-_]detailed[-_]traces*)
+                  echo "[rust-frontend] warning: skipping ${1%%=*}: the Rust frontend does not support tracing, so vLLM sends no traces" >&2
+                  while [ $# -gt 1 ] && [[ "$2" != -* ]]; do shift; done
+                  ;;
+                *) KEPT_ARGS+=("$1") ;;
+              esac
+              shift
+            done
+            set -- "${KEPT_ARGS[@]}"
           fi
 
           eval "exec vllm serve ${KSERVE_MODEL_ARGS:-/mnt/models} \
@@ -5363,10 +5453,8 @@ spec:
           # The vLLM Rust frontend, forced on with VLLM_USE_RUST_FRONTEND (parsed by
           # vLLM as bool(int(value)); any non-zero integer selects it), exits at startup
           # when it receives an argument on its unsupported list instead of ignoring it.
-          # --enable-ssl-refresh (TLS certificate hot-reload) is not implemented by the
-          # Rust frontend, and --root-path is redundant for these pods: the router's
-          # catch-all rule rewrites the /<namespace>/<name> prefix away before requests
-          # reach the pod. Skip both whenever the Rust frontend is forced on;
+          # --root-path is redundant for these pods: the router's catch-all rule rewrites
+          # the /<namespace>/<name> prefix away before requests reach the pod.
           # Python-frontend launches keep the full argument set.
           ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
           SSL_REFRESH_ARGS="--enable-ssl-refresh"
@@ -5374,10 +5462,27 @@ spec:
           # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
           # octal and fails the launch, while vLLM's int() parse is decimal.
           if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
-            SSL_REFRESH_ARGS=""
             ROOT_PATH_ARGS=""
             echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
-            echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend does not implement certificate hot-reload yet" >&2
+            # The Rust frontend reloads certificates since vLLM 0.36.0 (vllm-project/vllm#47362).
+            if [[ ! "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] || [ "$(printf '%s\n%s\n' "0.36.0" "${VLLM_VERSION}" | sort -V | head -1)" != "0.36.0" ]; then
+              SSL_REFRESH_ARGS=""
+              echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend reloads certificates only since vLLM 0.36.0" >&2
+            fi
+            # The Rust frontend has no tracing (vllm-project/vllm#44757). The controller adds these
+            # flags for spec.tracing when it cannot see the variable: envFrom, valueFrom, image ENV.
+            KEPT_ARGS=()
+            while [ $# -gt 0 ]; do
+              case "$1" in
+                --otlp[-_]traces[-_]endpoint*|--collect[-_]detailed[-_]traces*)
+                  echo "[rust-frontend] warning: skipping ${1%%=*}: the Rust frontend does not support tracing, so vLLM sends no traces" >&2
+                  while [ $# -gt 1 ] && [[ "$2" != -* ]]; do shift; done
+                  ;;
+                *) KEPT_ARGS+=("$1") ;;
+              esac
+              shift
+            done
+            set -- "${KEPT_ARGS[@]}"
           fi
 
           {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}TLS_CIPHER_ARGS=""
@@ -5704,10 +5809,8 @@ spec:
           # The vLLM Rust frontend, forced on with VLLM_USE_RUST_FRONTEND (parsed by
           # vLLM as bool(int(value)); any non-zero integer selects it), exits at startup
           # when it receives an argument on its unsupported list instead of ignoring it.
-          # --enable-ssl-refresh (TLS certificate hot-reload) is not implemented by the
-          # Rust frontend, and --root-path is redundant for these pods: the router's
-          # catch-all rule rewrites the /<namespace>/<name> prefix away before requests
-          # reach the pod. Skip both whenever the Rust frontend is forced on;
+          # --root-path is redundant for these pods: the router's catch-all rule rewrites
+          # the /<namespace>/<name> prefix away before requests reach the pod.
           # Python-frontend launches keep the full argument set.
           ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
           SSL_REFRESH_ARGS="--enable-ssl-refresh"
@@ -5715,10 +5818,27 @@ spec:
           # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
           # octal and fails the launch, while vLLM's int() parse is decimal.
           if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
-            SSL_REFRESH_ARGS=""
             ROOT_PATH_ARGS=""
             echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
-            echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend does not implement certificate hot-reload yet" >&2
+            # The Rust frontend reloads certificates since vLLM 0.36.0 (vllm-project/vllm#47362).
+            if [[ ! "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] || [ "$(printf '%s\n%s\n' "0.36.0" "${VLLM_VERSION}" | sort -V | head -1)" != "0.36.0" ]; then
+              SSL_REFRESH_ARGS=""
+              echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend reloads certificates only since vLLM 0.36.0" >&2
+            fi
+            # The Rust frontend has no tracing (vllm-project/vllm#44757). The controller adds these
+            # flags for spec.tracing when it cannot see the variable: envFrom, valueFrom, image ENV.
+            KEPT_ARGS=()
+            while [ $# -gt 0 ]; do
+              case "$1" in
+                --otlp[-_]traces[-_]endpoint*|--collect[-_]detailed[-_]traces*)
+                  echo "[rust-frontend] warning: skipping ${1%%=*}: the Rust frontend does not support tracing, so vLLM sends no traces" >&2
+                  while [ $# -gt 1 ] && [[ "$2" != -* ]]; do shift; done
+                  ;;
+                *) KEPT_ARGS+=("$1") ;;
+              esac
+              shift
+            done
+            set -- "${KEPT_ARGS[@]}"
           fi
 
           {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}TLS_CIPHER_ARGS=""
@@ -6040,10 +6160,8 @@ spec:
           # The vLLM Rust frontend, forced on with VLLM_USE_RUST_FRONTEND (parsed by
           # vLLM as bool(int(value)); any non-zero integer selects it), exits at startup
           # when it receives an argument on its unsupported list instead of ignoring it.
-          # --enable-ssl-refresh (TLS certificate hot-reload) is not implemented by the
-          # Rust frontend, and --root-path is redundant for these pods: the router's
-          # catch-all rule rewrites the /<namespace>/<name> prefix away before requests
-          # reach the pod. Skip both whenever the Rust frontend is forced on;
+          # --root-path is redundant for these pods: the router's catch-all rule rewrites
+          # the /<namespace>/<name> prefix away before requests reach the pod.
           # Python-frontend launches keep the full argument set.
           ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
           SSL_REFRESH_ARGS="--enable-ssl-refresh"
@@ -6051,10 +6169,27 @@ spec:
           # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
           # octal and fails the launch, while vLLM's int() parse is decimal.
           if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
-            SSL_REFRESH_ARGS=""
             ROOT_PATH_ARGS=""
             echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
-            echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend does not implement certificate hot-reload yet" >&2
+            # The Rust frontend reloads certificates since vLLM 0.36.0 (vllm-project/vllm#47362).
+            if [[ ! "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] || [ "$(printf '%s\n%s\n' "0.36.0" "${VLLM_VERSION}" | sort -V | head -1)" != "0.36.0" ]; then
+              SSL_REFRESH_ARGS=""
+              echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend reloads certificates only since vLLM 0.36.0" >&2
+            fi
+            # The Rust frontend has no tracing (vllm-project/vllm#44757). The controller adds these
+            # flags for spec.tracing when it cannot see the variable: envFrom, valueFrom, image ENV.
+            KEPT_ARGS=()
+            while [ $# -gt 0 ]; do
+              case "$1" in
+                --otlp[-_]traces[-_]endpoint*|--collect[-_]detailed[-_]traces*)
+                  echo "[rust-frontend] warning: skipping ${1%%=*}: the Rust frontend does not support tracing, so vLLM sends no traces" >&2
+                  while [ $# -gt 1 ] && [[ "$2" != -* ]]; do shift; done
+                  ;;
+                *) KEPT_ARGS+=("$1") ;;
+              esac
+              shift
+            done
+            set -- "${KEPT_ARGS[@]}"
           fi
 
           eval "exec vllm serve \
@@ -6424,10 +6559,8 @@ spec:
           # The vLLM Rust frontend, forced on with VLLM_USE_RUST_FRONTEND (parsed by
           # vLLM as bool(int(value)); any non-zero integer selects it), exits at startup
           # when it receives an argument on its unsupported list instead of ignoring it.
-          # --enable-ssl-refresh (TLS certificate hot-reload) is not implemented by the
-          # Rust frontend, and --root-path is redundant for these pods: the router's
-          # catch-all rule rewrites the /<namespace>/<name> prefix away before requests
-          # reach the pod. Skip both whenever the Rust frontend is forced on;
+          # --root-path is redundant for these pods: the router's catch-all rule rewrites
+          # the /<namespace>/<name> prefix away before requests reach the pod.
           # Python-frontend launches keep the full argument set.
           ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
           SSL_REFRESH_ARGS="--enable-ssl-refresh"
@@ -6435,10 +6568,27 @@ spec:
           # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
           # octal and fails the launch, while vLLM's int() parse is decimal.
           if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
-            SSL_REFRESH_ARGS=""
             ROOT_PATH_ARGS=""
             echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
-            echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend does not implement certificate hot-reload yet" >&2
+            # The Rust frontend reloads certificates since vLLM 0.36.0 (vllm-project/vllm#47362).
+            if [[ ! "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] || [ "$(printf '%s\n%s\n' "0.36.0" "${VLLM_VERSION}" | sort -V | head -1)" != "0.36.0" ]; then
+              SSL_REFRESH_ARGS=""
+              echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend reloads certificates only since vLLM 0.36.0" >&2
+            fi
+            # The Rust frontend has no tracing (vllm-project/vllm#44757). The controller adds these
+            # flags for spec.tracing when it cannot see the variable: envFrom, valueFrom, image ENV.
+            KEPT_ARGS=()
+            while [ $# -gt 0 ]; do
+              case "$1" in
+                --otlp[-_]traces[-_]endpoint*|--collect[-_]detailed[-_]traces*)
+                  echo "[rust-frontend] warning: skipping ${1%%=*}: the Rust frontend does not support tracing, so vLLM sends no traces" >&2
+                  while [ $# -gt 1 ] && [[ "$2" != -* ]]; do shift; done
+                  ;;
+                *) KEPT_ARGS+=("$1") ;;
+              esac
+              shift
+            done
+            set -- "${KEPT_ARGS[@]}"
           fi
 
           eval "exec vllm serve \
@@ -7434,10 +7584,8 @@ spec:
         # The vLLM Rust frontend, forced on with VLLM_USE_RUST_FRONTEND (parsed by
         # vLLM as bool(int(value)); any non-zero integer selects it), exits at startup
         # when it receives an argument on its unsupported list instead of ignoring it.
-        # --enable-ssl-refresh (TLS certificate hot-reload) is not implemented by the
-        # Rust frontend, and --root-path is redundant for these pods: the router's
-        # catch-all rule rewrites the /<namespace>/<name> prefix away before requests
-        # reach the pod. Skip both whenever the Rust frontend is forced on;
+        # --root-path is redundant for these pods: the router's catch-all rule rewrites
+        # the /<namespace>/<name> prefix away before requests reach the pod.
         # Python-frontend launches keep the full argument set.
         ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
         SSL_REFRESH_ARGS="--enable-ssl-refresh"
@@ -7445,10 +7593,27 @@ spec:
         # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
         # octal and fails the launch, while vLLM's int() parse is decimal.
         if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
-          SSL_REFRESH_ARGS=""
           ROOT_PATH_ARGS=""
           echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
-          echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend does not implement certificate hot-reload yet" >&2
+          # The Rust frontend reloads certificates since vLLM 0.36.0 (vllm-project/vllm#47362).
+          if [[ ! "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] || [ "$(printf '%s\n%s\n' "0.36.0" "${VLLM_VERSION}" | sort -V | head -1)" != "0.36.0" ]; then
+            SSL_REFRESH_ARGS=""
+            echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend reloads certificates only since vLLM 0.36.0" >&2
+          fi
+          # The Rust frontend has no tracing (vllm-project/vllm#44757). The controller adds these
+          # flags for spec.tracing when it cannot see the variable: envFrom, valueFrom, image ENV.
+          KEPT_ARGS=()
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              --otlp[-_]traces[-_]endpoint*|--collect[-_]detailed[-_]traces*)
+                echo "[rust-frontend] warning: skipping ${1%%=*}: the Rust frontend does not support tracing, so vLLM sends no traces" >&2
+                while [ $# -gt 1 ] && [[ "$2" != -* ]]; do shift; done
+                ;;
+              *) KEPT_ARGS+=("$1") ;;
+            esac
+            shift
+          done
+          set -- "${KEPT_ARGS[@]}"
         fi
 
         {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}# Probe the flag itself because product images may report a product version.
@@ -7921,10 +8086,8 @@ spec:
         # The vLLM Rust frontend, forced on with VLLM_USE_RUST_FRONTEND (parsed by
         # vLLM as bool(int(value)); any non-zero integer selects it), exits at startup
         # when it receives an argument on its unsupported list instead of ignoring it.
-        # --enable-ssl-refresh (TLS certificate hot-reload) is not implemented by the
-        # Rust frontend, and --root-path is redundant for these pods: the router's
-        # catch-all rule rewrites the /<namespace>/<name> prefix away before requests
-        # reach the pod. Skip both whenever the Rust frontend is forced on;
+        # --root-path is redundant for these pods: the router's catch-all rule rewrites
+        # the /<namespace>/<name> prefix away before requests reach the pod.
         # Python-frontend launches keep the full argument set.
         ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
         SSL_REFRESH_ARGS="--enable-ssl-refresh"
@@ -7932,10 +8095,27 @@ spec:
         # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
         # octal and fails the launch, while vLLM's int() parse is decimal.
         if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
-          SSL_REFRESH_ARGS=""
           ROOT_PATH_ARGS=""
           echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
-          echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend does not implement certificate hot-reload yet" >&2
+          # The Rust frontend reloads certificates since vLLM 0.36.0 (vllm-project/vllm#47362).
+          if [[ ! "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] || [ "$(printf '%s\n%s\n' "0.36.0" "${VLLM_VERSION}" | sort -V | head -1)" != "0.36.0" ]; then
+            SSL_REFRESH_ARGS=""
+            echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend reloads certificates only since vLLM 0.36.0" >&2
+          fi
+          # The Rust frontend has no tracing (vllm-project/vllm#44757). The controller adds these
+          # flags for spec.tracing when it cannot see the variable: envFrom, valueFrom, image ENV.
+          KEPT_ARGS=()
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              --otlp[-_]traces[-_]endpoint*|--collect[-_]detailed[-_]traces*)
+                echo "[rust-frontend] warning: skipping ${1%%=*}: the Rust frontend does not support tracing, so vLLM sends no traces" >&2
+                while [ $# -gt 1 ] && [[ "$2" != -* ]]; do shift; done
+                ;;
+              *) KEPT_ARGS+=("$1") ;;
+            esac
+            shift
+          done
+          set -- "${KEPT_ARGS[@]}"
         fi
 
         {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}TLS_CIPHER_ARGS=""
@@ -8245,10 +8425,8 @@ spec:
         # The vLLM Rust frontend, forced on with VLLM_USE_RUST_FRONTEND (parsed by
         # vLLM as bool(int(value)); any non-zero integer selects it), exits at startup
         # when it receives an argument on its unsupported list instead of ignoring it.
-        # --enable-ssl-refresh (TLS certificate hot-reload) is not implemented by the
-        # Rust frontend, and --root-path is redundant for these pods: the router's
-        # catch-all rule rewrites the /<namespace>/<name> prefix away before requests
-        # reach the pod. Skip both whenever the Rust frontend is forced on;
+        # --root-path is redundant for these pods: the router's catch-all rule rewrites
+        # the /<namespace>/<name> prefix away before requests reach the pod.
         # Python-frontend launches keep the full argument set.
         ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
         SSL_REFRESH_ARGS="--enable-ssl-refresh"
@@ -8256,10 +8434,27 @@ spec:
         # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
         # octal and fails the launch, while vLLM's int() parse is decimal.
         if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
-          SSL_REFRESH_ARGS=""
           ROOT_PATH_ARGS=""
           echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
-          echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend does not implement certificate hot-reload yet" >&2
+          # The Rust frontend reloads certificates since vLLM 0.36.0 (vllm-project/vllm#47362).
+          if [[ ! "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] || [ "$(printf '%s\n%s\n' "0.36.0" "${VLLM_VERSION}" | sort -V | head -1)" != "0.36.0" ]; then
+            SSL_REFRESH_ARGS=""
+            echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend reloads certificates only since vLLM 0.36.0" >&2
+          fi
+          # The Rust frontend has no tracing (vllm-project/vllm#44757). The controller adds these
+          # flags for spec.tracing when it cannot see the variable: envFrom, valueFrom, image ENV.
+          KEPT_ARGS=()
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              --otlp[-_]traces[-_]endpoint*|--collect[-_]detailed[-_]traces*)
+                echo "[rust-frontend] warning: skipping ${1%%=*}: the Rust frontend does not support tracing, so vLLM sends no traces" >&2
+                while [ $# -gt 1 ] && [[ "$2" != -* ]]; do shift; done
+                ;;
+              *) KEPT_ARGS+=("$1") ;;
+            esac
+            shift
+          done
+          set -- "${KEPT_ARGS[@]}"
         fi
 
         eval "exec vllm serve \

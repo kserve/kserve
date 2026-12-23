@@ -219,6 +219,39 @@ func TestInjectServerTracing_RustFrontendSkipsCLIArgs(t *testing.T) {
 	})
 }
 
+func TestRustFrontendTracingWarning(t *testing.T) {
+	pod := func(rustFrontend string) *corev1.PodSpec {
+		return &corev1.PodSpec{Containers: []corev1.Container{
+			{Name: "main", Env: []corev1.EnvVar{{Name: vllmRustFrontendEnv, Value: rustFrontend}}},
+		}}
+	}
+	tracing := &v1alpha2.TracingSpec{ExporterEndpoint: ptr.To("http://collector:4317")}
+
+	tests := map[string]struct {
+		spec v1alpha2.LLMInferenceServiceSpec
+		want string // roles named in the warning, empty for no warning
+	}{
+		"main workload":   {want: "template", spec: v1alpha2.LLMInferenceServiceSpec{Tracing: tracing, WorkloadSpec: v1alpha2.WorkloadSpec{Template: pod("1")}}},
+		"worker only":     {want: "worker", spec: v1alpha2.LLMInferenceServiceSpec{Tracing: tracing, WorkloadSpec: v1alpha2.WorkloadSpec{Template: pod("0"), Worker: pod("1")}}},
+		"several roles":   {want: "prefill template, prefill worker, template", spec: v1alpha2.LLMInferenceServiceSpec{Tracing: tracing, WorkloadSpec: v1alpha2.WorkloadSpec{Template: pod("1")}, Prefill: &v1alpha2.WorkloadSpec{Template: pod("1"), Worker: pod("1")}}},
+		"Python frontend": {spec: v1alpha2.LLMInferenceServiceSpec{Tracing: tracing, WorkloadSpec: v1alpha2.WorkloadSpec{Template: pod("0")}}},
+		"auto":            {spec: v1alpha2.LLMInferenceServiceSpec{Tracing: tracing, WorkloadSpec: v1alpha2.WorkloadSpec{Template: pod("auto")}}},
+		"no tracing":      {spec: v1alpha2.LLMInferenceServiceSpec{WorkloadSpec: v1alpha2.WorkloadSpec{Template: pod("1")}}},
+		"no endpoint":     {spec: v1alpha2.LLMInferenceServiceSpec{Tracing: &v1alpha2.TracingSpec{}, WorkloadSpec: v1alpha2.WorkloadSpec{Template: pod("1")}}},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			got := rustFrontendTracingWarning(tc.spec)
+			if tc.want == "" {
+				g.Expect(got).To(BeEmpty())
+				return
+			}
+			g.Expect(got).To(HavePrefix("vLLM sends no traces from " + tc.want + ": "))
+		})
+	}
+}
+
 func TestInjectTokenizerTracing_RustFrontendEnvKeepsTracingArgs(t *testing.T) {
 	g := NewGomegaWithT(t)
 	spec := &v1alpha2.TracingSpec{ExporterEndpoint: ptr.To("http://collector:4317")}
