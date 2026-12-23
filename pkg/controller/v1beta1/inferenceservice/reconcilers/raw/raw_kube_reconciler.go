@@ -30,6 +30,7 @@ import (
 	"github.com/kserve/kserve/pkg/controller/v1beta1/inferenceservice/reconcilers/otel"
 	isvcutils "github.com/kserve/kserve/pkg/controller/v1beta1/inferenceservice/utils"
 	"github.com/kserve/kserve/pkg/credentials"
+	"github.com/kserve/kserve/pkg/kubeutil"
 	kserveTypes "github.com/kserve/kserve/pkg/types"
 	"github.com/kserve/kserve/pkg/webhook/admission/pod"
 
@@ -73,7 +74,7 @@ func NewRawKubeReconciler(ctx context.Context,
 	storageContainerSpec *v1alpha1.StorageContainerSpec,
 ) (*RawKubeReconciler, error) {
 	var otelCollector *otel.OtelReconciler
-	isvcConfigMap, err := v1beta1.GetInferenceServiceConfigMap(ctx, clientset)
+	isvcConfigMap, err := kubeutil.GetInferenceServiceConfigMap(ctx, clientset)
 	if err != nil {
 		log.Error(err, "unable to get configmap", "name", constants.InferenceServiceConfigMapName, "namespace", constants.KServeNamespace)
 		return nil, err

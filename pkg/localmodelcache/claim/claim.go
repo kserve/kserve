@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package localmodelcache
+package claim
 
 import (
 	"context"
@@ -27,7 +27,7 @@ import (
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
 )
 
-// ClaimHoldsImportedModel reports whether the claim (PVC) that nsCache.Spec.PVCRef
+// HoldsImportedModel reports whether the claim (PVC) that nsCache.Spec.PVCRef
 // names in the cache namespace currently holds the cache's imported model: the PVC
 // exists and the cache's import record names this exact claim (same UID). It is
 // the serving gate for workloads already bound to a shared-PVC cache under the
@@ -42,7 +42,7 @@ import (
 // The reader only needs list-less direct reads of one claim; callers that run in
 // the manager binary (the pod webhook) must pass an APIReader, since the manager
 // role grants no PVC verbs and the cached client has no PVC informer.
-func ClaimHoldsImportedModel(ctx context.Context, c client.Reader, nsCache *v1alpha1.LocalModelNamespaceCache) (bool, error) {
+func HoldsImportedModel(ctx context.Context, c client.Reader, nsCache *v1alpha1.LocalModelNamespaceCache) (bool, error) {
 	if nsCache == nil || nsCache.Spec.PVCRef == nil || *nsCache.Spec.PVCRef == "" {
 		return false, fmt.Errorf("namespace cache %s/%s has no PVC reference", nsCache.GetNamespace(), nsCache.GetName())
 	}

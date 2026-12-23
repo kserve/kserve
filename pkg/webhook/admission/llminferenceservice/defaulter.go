@@ -30,6 +30,7 @@ import (
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
 	"github.com/kserve/kserve/pkg/constants"
+	"github.com/kserve/kserve/pkg/kubeutil"
 	"github.com/kserve/kserve/pkg/localmodelcache"
 	kservevalidation "github.com/kserve/kserve/pkg/validation"
 )
@@ -129,7 +130,7 @@ func applyDefaults(
 ) error {
 	llmSvc.SetDefaults(ctx)
 
-	configMap, err := v1beta1.GetInferenceServiceConfigMap(ctx, clientset)
+	configMap, err := kubeutil.GetInferenceServiceConfigMap(ctx, clientset)
 	if err != nil {
 		defaulterLogger.Error(err, "unable to get configmap", "name", constants.InferenceServiceConfigMapName, "namespace", constants.KServeNamespace)
 		return err

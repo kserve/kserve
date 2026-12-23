@@ -37,6 +37,7 @@ import (
 	"github.com/kserve/kserve/pkg/credentials"
 	"github.com/kserve/kserve/pkg/credentials/s3"
 	"github.com/kserve/kserve/pkg/localmodelcache"
+	"github.com/kserve/kserve/pkg/localmodelcache/claim"
 	kserveTypes "github.com/kserve/kserve/pkg/types"
 	"github.com/kserve/kserve/pkg/utils"
 	"github.com/kserve/kserve/pkg/validation"
@@ -131,7 +132,7 @@ func resolveSharedPVCCacheBinding(ctx context.Context, c client.Client, nsCache 
 	if !cacheRequired {
 		return sharedPVCBinding{sourceURI: nsCache.Spec.SourceModelUri, pvcName: *nsCache.Spec.PVCRef}, nil
 	}
-	imported, err := localmodelcache.ClaimHoldsImportedModel(ctx, c, nsCache)
+	imported, err := claim.HoldsImportedModel(ctx, c, nsCache)
 	if err != nil {
 		return sharedPVCBinding{}, err
 	}

@@ -53,6 +53,7 @@ import (
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/constants"
+	"github.com/kserve/kserve/pkg/kubeutil"
 	"github.com/kserve/kserve/pkg/utils"
 )
 
@@ -268,7 +269,7 @@ func (r *LLMISVCReconciler) reconcileV1Alpha2InferencePool(ctx context.Context, 
 		// cleanup to reach the delete path below.
 		return nil
 	}
-	ok, err := utils.IsCrdAvailable(r.Config, igwapiv1alpha2.GroupVersion.String(), "InferencePool")
+	ok, err := kubeutil.IsCrdAvailable(r.Config, igwapiv1alpha2.GroupVersion.String(), "InferencePool")
 	if err != nil {
 		return fmt.Errorf("checking v1alpha2 InferencePool CRD availability: %w", err)
 	}

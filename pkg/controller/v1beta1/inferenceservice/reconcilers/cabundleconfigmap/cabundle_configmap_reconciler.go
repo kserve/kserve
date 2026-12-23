@@ -31,8 +31,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
-	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
 	"github.com/kserve/kserve/pkg/constants"
+	"github.com/kserve/kserve/pkg/kubeutil"
 	"github.com/kserve/kserve/pkg/types"
 )
 
@@ -52,7 +52,7 @@ func NewCaBundleConfigMapReconciler(client client.Client, clientset kubernetes.I
 
 func (c *CaBundleConfigMapReconciler) Reconcile(ctx context.Context, namespace string) error {
 	log.Info("Reconciling CaBundleConfigMap", "namespace", namespace)
-	isvcConfigMap, err := v1beta1.GetInferenceServiceConfigMap(ctx, c.clientset)
+	isvcConfigMap, err := kubeutil.GetInferenceServiceConfigMap(ctx, c.clientset)
 	if err != nil {
 		log.Error(err, "unable to get configmap", "name", constants.InferenceServiceConfigMapName, "namespace", constants.KServeNamespace)
 		return err

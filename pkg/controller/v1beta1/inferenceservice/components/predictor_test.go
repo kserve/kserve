@@ -17,12 +17,19 @@ package components
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
 	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
@@ -258,6 +265,69 @@ func TestAdjustStableMinReplicasForCanaries(t *testing.T) {
 			componentExt := isvc.Spec.Predictor.ComponentExtensionSpec
 			adjustStableMinReplicasForCanaries(isvc, &componentExt)
 			assert.Equal(t, tt.expectedStable, *componentExt.MinReplicas)
+		})
+	}
+}
+
+func TestListSupportingRuntimes(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
+
+	spec := v1alpha1.ServingRuntimeSpec{
+		SupportedModelFormats: []v1alpha1.SupportedModelFormat{{Name: "sklearn", AutoSelect: ptr.To(true)}},
+		ProtocolVersions:      []constants.InferenceServiceProtocol{constants.ProtocolV1},
+	}
+	objects := []client.Object{
+		&v1alpha1.ServingRuntime{ObjectMeta: metav1.ObjectMeta{Name: "same-namespace", Namespace: "ns"}, Spec: spec},
+		&v1alpha1.ServingRuntime{ObjectMeta: metav1.ObjectMeta{Name: "other-namespace", Namespace: "other"}, Spec: spec},
+		&v1alpha1.ClusterServingRuntime{ObjectMeta: metav1.ObjectMeta{Name: "cluster"}, Spec: spec},
+	}
+	isvc := &v1beta1.InferenceService{
+		ObjectMeta: metav1.ObjectMeta{Name: "isvc", Namespace: "ns"},
+		Spec: v1beta1.InferenceServiceSpec{Predictor: v1beta1.PredictorSpec{
+			Model: &v1beta1.ModelSpec{ModelFormat: v1beta1.ModelFormat{Name: "sklearn"}},
+		}},
+	}
+
+	tests := map[string]struct {
+		clusterListErr error
+		want           []string
+		wantErr        bool
+	}{
+		"namespaced runtimes come before cluster runtimes": {
+			want: []string{"same-namespace", "cluster"},
+		},
+		"a missing ClusterServingRuntime CRD is an empty list": {
+			clusterListErr: &meta.NoKindMatchError{GroupKind: schema.GroupKind{Kind: "ClusterServingRuntime"}},
+			want:           []string{"same-namespace"},
+		},
+		"another list error is returned": {
+			clusterListErr: errors.New("list failed"),
+			wantErr:        true,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithInterceptorFuncs(interceptor.Funcs{
+				List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+					if _, ok := list.(*v1alpha1.ClusterServingRuntimeList); ok && tt.clusterListErr != nil {
+						return tt.clusterListErr
+					}
+					return c.List(ctx, list, opts...)
+				},
+			}).Build()
+
+			runtimes, err := (&Predictor{client: c}).listSupportingRuntimes(t.Context(), isvc, false)
+			if tt.wantErr {
+				require.ErrorIs(t, err, tt.clusterListErr)
+				return
+			}
+			require.NoError(t, err)
+			var got []string
+			for _, r := range runtimes {
+				got = append(got, r.Name)
+			}
+			assert.Equal(t, tt.want, got)
 		})
 	}
 }

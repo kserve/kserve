@@ -47,7 +47,7 @@ import (
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
 	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
 	"github.com/kserve/kserve/pkg/constants"
-	"github.com/kserve/kserve/pkg/utils"
+	"github.com/kserve/kserve/pkg/kubeutil"
 )
 
 var _ = Describe("v1beta1 inference service controller", func() {
@@ -732,11 +732,11 @@ var _ = Describe("v1beta1 inference service controller", func() {
 		})
 
 		It("Should fail if Knative Serving is not installed", func() {
-			// Simulate Knative Serving is absent by setting to false the relevant item in utils.gvResourcesCache variable
-			servingResources, getServingResourcesErr := utils.GetAvailableResourcesForApi(cfg, knservingv1.SchemeGroupVersion.String())
+			// Simulate Knative Serving is absent by setting to false the relevant item in kubeutil.gvResourcesCache variable
+			servingResources, getServingResourcesErr := kubeutil.GetAvailableResourcesForApi(cfg, knservingv1.SchemeGroupVersion.String())
 			Expect(getServingResourcesErr).ToNot(HaveOccurred())
-			defer utils.SetAvailableResourcesForApi(knservingv1.SchemeGroupVersion.String(), servingResources)
-			utils.SetAvailableResourcesForApi(knservingv1.SchemeGroupVersion.String(), nil)
+			defer kubeutil.SetAvailableResourcesForApi(knservingv1.SchemeGroupVersion.String(), servingResources)
+			kubeutil.SetAvailableResourcesForApi(knservingv1.SchemeGroupVersion.String(), nil)
 
 			// Create configmap
 			configMap := createInferenceServiceConfigMap(configs)

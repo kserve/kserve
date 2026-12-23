@@ -73,6 +73,7 @@ import (
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
+	"github.com/kserve/kserve/pkg/kubeutil"
 	kserveTypes "github.com/kserve/kserve/pkg/types"
 )
 
@@ -579,45 +580,45 @@ func (r *LLMISVCReconciler) SetupWithManager(mgr ctrl.Manager, clientOpts client
 		return fmt.Errorf("failed to extend controller setup: %w", err)
 	}
 
-	if ok, err := utils.IsCrdAvailable(mgr.GetConfig(), gwapiv1.GroupVersion.String(), "HTTPRoute"); ok && err == nil {
+	if ok, err := kubeutil.IsCrdAvailable(mgr.GetConfig(), gwapiv1.GroupVersion.String(), "HTTPRoute"); ok && err == nil {
 		b = b.Owns(&gwapiv1.HTTPRoute{}, builder.WithPredicates(childResourcesPredicate)).
 			Watches(&gwapiv1.HTTPRoute{}, r.enqueueOnHttpRouteChange(logger))
 	}
-	if ok, err := utils.IsCrdAvailable(mgr.GetConfig(), gwapiv1.GroupVersion.String(), "Gateway"); ok && err == nil {
+	if ok, err := kubeutil.IsCrdAvailable(mgr.GetConfig(), gwapiv1.GroupVersion.String(), "Gateway"); ok && err == nil {
 		b = b.Watches(&gwapiv1.Gateway{}, r.enqueueOnGatewayChange(logger))
 	}
 
-	if ok, err := utils.IsCrdAvailable(mgr.GetConfig(), igwapi.GroupVersion.String(), "InferencePool"); ok && err == nil {
+	if ok, err := kubeutil.IsCrdAvailable(mgr.GetConfig(), igwapi.GroupVersion.String(), "InferencePool"); ok && err == nil {
 		b = b.Owns(&igwapi.InferencePool{}, builder.WithPredicates(childResourcesPredicate)).
 			Watches(&igwapi.InferencePool{}, r.enqueueOnInferencePoolChange(logger))
 	}
 
-	if ok, err := utils.IsCrdAvailable(mgr.GetConfig(), igwapiv1alpha2.GroupVersion.String(), "InferencePool"); ok && err == nil {
+	if ok, err := kubeutil.IsCrdAvailable(mgr.GetConfig(), igwapiv1alpha2.GroupVersion.String(), "InferencePool"); ok && err == nil {
 		b = b.Owns(&igwapiv1alpha2.InferencePool{}, builder.WithPredicates(childResourcesPredicate)).
 			Watches(&igwapiv1alpha2.InferencePool{}, r.enqueueOnInferencePoolChange(logger))
 	}
 
-	if ok, err := utils.IsCrdAvailable(mgr.GetConfig(), kedav1alpha1.SchemeGroupVersion.String(), "ScaledObject"); ok && err == nil {
+	if ok, err := kubeutil.IsCrdAvailable(mgr.GetConfig(), kedav1alpha1.SchemeGroupVersion.String(), "ScaledObject"); ok && err == nil {
 		b = b.Owns(&kedav1alpha1.ScaledObject{}, builder.WithPredicates(childResourcesPredicate))
 	}
 
-	if ok, err := utils.IsCrdAvailable(mgr.GetConfig(), lwsapi.GroupVersion.String(), "LeaderWorkerSet"); ok && err == nil {
+	if ok, err := kubeutil.IsCrdAvailable(mgr.GetConfig(), lwsapi.GroupVersion.String(), "LeaderWorkerSet"); ok && err == nil {
 		b = b.Owns(&lwsapi.LeaderWorkerSet{}, builder.WithPredicates(childResourcesPredicate))
 	}
 
-	if ok, err := utils.IsCrdAvailable(mgr.GetConfig(), disaggregatedsetv1.GroupVersion.String(), "DisaggregatedSet"); ok && err == nil {
+	if ok, err := kubeutil.IsCrdAvailable(mgr.GetConfig(), disaggregatedsetv1.GroupVersion.String(), "DisaggregatedSet"); ok && err == nil {
 		r.DisaggregatedSetAvailable = true
 		b = b.Owns(&disaggregatedsetv1.DisaggregatedSet{}, builder.WithPredicates(childResourcesPredicate))
 	}
 
-	if ok, err := utils.IsCrdAvailable(mgr.GetConfig(), disaggregatedsetv1.GroupVersion.String(), "DisaggregatedSetRoleScaler"); ok && err == nil {
+	if ok, err := kubeutil.IsCrdAvailable(mgr.GetConfig(), disaggregatedsetv1.GroupVersion.String(), "DisaggregatedSetRoleScaler"); ok && err == nil {
 		r.DisaggregatedSetRoleScalerAvailable = true
 		b = b.Watches(&disaggregatedsetv1.DisaggregatedSetRoleScaler{},
 			handler.EnqueueRequestsFromMapFunc(r.enqueueOnDisaggregatedSetRoleScalerChange(logger)),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{}))
 	}
 
-	if ok, err := utils.IsCrdAvailable(mgr.GetConfig(), resourcev1.SchemeGroupVersion.String(), "ResourceClaimTemplate"); ok && err == nil {
+	if ok, err := kubeutil.IsCrdAvailable(mgr.GetConfig(), resourcev1.SchemeGroupVersion.String(), "ResourceClaimTemplate"); ok && err == nil {
 		b = b.Owns(&resourcev1.ResourceClaimTemplate{}, builder.WithPredicates(childResourcesPredicate))
 	}
 
@@ -627,12 +628,12 @@ func (r *LLMISVCReconciler) SetupWithManager(mgr ctrl.Manager, clientOpts client
 	// deletes are ignored because they can't retroactively affect existing services
 	// (a new runtime has no consumers yet; a deleted runtime falls through silently
 	// during merge).
-	if ok, err := utils.IsCrdAvailable(mgr.GetConfig(), v1alpha1.SchemeGroupVersion.String(), "ClusterServingRuntime"); ok && err == nil {
+	if ok, err := kubeutil.IsCrdAvailable(mgr.GetConfig(), v1alpha1.SchemeGroupVersion.String(), "ClusterServingRuntime"); ok && err == nil {
 		b = b.Watches(&v1alpha1.ClusterServingRuntime{},
 			handler.EnqueueRequestsFromMapFunc(r.enqueueOnClusterServingRuntimeChange(logger)),
 			builder.WithPredicates(servingRuntimeSpecChangedPredicate()))
 	}
-	if ok, err := utils.IsCrdAvailable(mgr.GetConfig(), v1alpha1.SchemeGroupVersion.String(), "ServingRuntime"); ok && err == nil {
+	if ok, err := kubeutil.IsCrdAvailable(mgr.GetConfig(), v1alpha1.SchemeGroupVersion.String(), "ServingRuntime"); ok && err == nil {
 		b = b.Watches(&v1alpha1.ServingRuntime{},
 			handler.EnqueueRequestsFromMapFunc(r.enqueueOnServingRuntimeChange(logger)),
 			builder.WithPredicates(servingRuntimeSpecChangedPredicate()))
@@ -641,12 +642,12 @@ func (r *LLMISVCReconciler) SetupWithManager(mgr ctrl.Manager, clientOpts client
 	// Watch local model caches so LLMInferenceServices waiting for a cache
 	// import (fail closed, see resolveBaseModelCachePVC) resume as soon as the
 	// cache becomes Ready instead of on the next requeue backoff.
-	if ok, err := utils.IsCrdAvailable(mgr.GetConfig(), v1alpha1.SchemeGroupVersion.String(), "LocalModelNamespaceCache"); ok && err == nil {
+	if ok, err := kubeutil.IsCrdAvailable(mgr.GetConfig(), v1alpha1.SchemeGroupVersion.String(), "LocalModelNamespaceCache"); ok && err == nil {
 		b = b.Watches(&v1alpha1.LocalModelNamespaceCache{},
 			handler.EnqueueRequestsFromMapFunc(r.enqueueOnLocalModelCacheChange(logger)),
 			builder.WithPredicates(localModelCacheReadinessChangePredicate()))
 	}
-	if ok, err := utils.IsCrdAvailable(mgr.GetConfig(), v1alpha1.SchemeGroupVersion.String(), "LocalModelCache"); ok && err == nil {
+	if ok, err := kubeutil.IsCrdAvailable(mgr.GetConfig(), v1alpha1.SchemeGroupVersion.String(), "LocalModelCache"); ok && err == nil {
 		b = b.Watches(&v1alpha1.LocalModelCache{},
 			handler.EnqueueRequestsFromMapFunc(r.enqueueOnLocalModelCacheChange(logger)),
 			builder.WithPredicates(localModelCacheReadinessChangePredicate()))

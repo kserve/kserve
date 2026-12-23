@@ -30,6 +30,7 @@ import (
 	"github.com/pkg/errors"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -50,6 +51,7 @@ import (
 	"github.com/kserve/kserve/pkg/controller/v1beta1/inferenceservice/reconcilers/raw"
 	isvcutils "github.com/kserve/kserve/pkg/controller/v1beta1/inferenceservice/utils"
 	"github.com/kserve/kserve/pkg/credentials"
+	"github.com/kserve/kserve/pkg/kubeutil"
 	"github.com/kserve/kserve/pkg/utils"
 	"github.com/kserve/kserve/pkg/webhook/admission/pod"
 )
@@ -421,7 +423,7 @@ func (p *Predictor) reconcileModel(ctx context.Context, isvc *v1beta1.InferenceS
 			isvc.Status.ClusterServingRuntimeName = ""
 		}
 	} else {
-		runtimes, err := isvc.Spec.Predictor.Model.GetSupportingRuntimes(ctx, p.client, isvc.Namespace, false, multiNodeEnabled)
+		runtimes, err := p.listSupportingRuntimes(ctx, isvc, multiNodeEnabled)
 		if err != nil {
 			return sRuntime, nil, err
 		}
@@ -810,7 +812,7 @@ func computeMpNodeAndGPUs(pipelineParallelSize, tensorParallelSize int) (int, in
 }
 
 func (p *Predictor) reconcileRawDeployment(ctx context.Context, isvc *v1beta1.InferenceService, objectMeta, workerObjectMeta metav1.ObjectMeta, podSpec, workerPodSpec *corev1.PodSpec) (*raw.RawKubeReconciler, error) {
-	isvcConfigMap, err := v1beta1.GetInferenceServiceConfigMap(ctx, p.clientset)
+	isvcConfigMap, err := kubeutil.GetInferenceServiceConfigMap(ctx, p.clientset)
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to get InferenceService ConfigMap")
 	}
@@ -860,7 +862,7 @@ func (p *Predictor) reconcileRawDeployment(ctx context.Context, isvc *v1beta1.In
 }
 
 func (p *Predictor) reconcileKnativeDeployment(ctx context.Context, isvc *v1beta1.InferenceService, objectMeta *metav1.ObjectMeta, podSpec *corev1.PodSpec) (*knservingv1.ServiceStatus, error) {
-	isvcConfigMap, err := v1beta1.GetInferenceServiceConfigMap(ctx, p.clientset)
+	isvcConfigMap, err := kubeutil.GetInferenceServiceConfigMap(ctx, p.clientset)
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to get InferenceService ConfigMap")
 	}
@@ -1053,4 +1055,18 @@ func (p *Predictor) reconcileCanaryDeployments(ctx context.Context, isvc *v1beta
 	}
 
 	return expectedNames, nil
+}
+
+// listSupportingRuntimes returns the single-model runtimes that support the predictor model, best match first.
+func (p *Predictor) listSupportingRuntimes(ctx context.Context, isvc *v1beta1.InferenceService, multiNodeEnabled bool) ([]v1alpha1.SupportedRuntime, error) {
+	runtimes := &v1alpha1.ServingRuntimeList{}
+	if err := p.client.List(ctx, runtimes, client.InNamespace(isvc.Namespace)); err != nil {
+		return nil, err
+	}
+	clusterRuntimes := &v1alpha1.ClusterServingRuntimeList{}
+	// A missing ClusterServingRuntime CRD counts as an empty list.
+	if err := p.client.List(ctx, clusterRuntimes); err != nil && !apimeta.IsNoMatchError(err) {
+		return nil, err
+	}
+	return isvc.Spec.Predictor.Model.GetSupportingRuntimes(runtimes.Items, clusterRuntimes.Items, false, multiNodeEnabled), nil
 }

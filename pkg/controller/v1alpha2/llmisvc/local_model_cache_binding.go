@@ -31,6 +31,7 @@ import (
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
 	"github.com/kserve/kserve/pkg/constants"
+	"github.com/kserve/kserve/pkg/kubeutil"
 	"github.com/kserve/kserve/pkg/localmodelcache"
 	kservevalidation "github.com/kserve/kserve/pkg/validation"
 	llmisvcwebhook "github.com/kserve/kserve/pkg/webhook/admission/llminferenceservice"
@@ -72,7 +73,7 @@ func (r *LLMISVCReconciler) ensureLocalModelCacheBinding(ctx context.Context, ll
 	// read them either, so a cluster without the optional cache CRDs
 	// installed can still reconcile CacheRequired workloads, including
 	// pvc:// ones that never need a cache.
-	configMap, err := v1beta1.GetInferenceServiceConfigMap(ctx, r.Clientset)
+	configMap, err := kubeutil.GetInferenceServiceConfigMap(ctx, r.Clientset)
 	if err != nil {
 		return fmt.Errorf("cannot read inference service config: %w", err)
 	}

@@ -17,7 +17,6 @@ limitations under the License.
 package v1beta1
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,9 +25,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
-	"k8s.io/client-go/kubernetes"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
 	"github.com/kserve/kserve/pkg/constants"
@@ -447,15 +444,6 @@ type ServiceConfig struct {
 	// ServiceClusterIPNone is a boolean flag to indicate if the service should have a clusterIP set to None.
 	// If the DeploymentMode is Raw, the default value for ServiceClusterIPNone is false when the value is absent.
 	ServiceClusterIPNone bool `json:"serviceClusterIPNone,omitempty"`
-}
-
-func GetInferenceServiceConfigMap(ctx context.Context, clientset kubernetes.Interface) (*corev1.ConfigMap, error) {
-	if configMap, err := clientset.CoreV1().ConfigMaps(constants.KServeNamespace).Get(
-		ctx, constants.InferenceServiceConfigMapName, metav1.GetOptions{}); err != nil {
-		return nil, err
-	} else {
-		return configMap, nil
-	}
 }
 
 func NewOtelCollectorConfig(isvcConfigMap *corev1.ConfigMap) (*OtelCollectorConfig, error) {

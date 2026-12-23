@@ -48,7 +48,7 @@ import (
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/constants"
-	"github.com/kserve/kserve/pkg/utils"
+	"github.com/kserve/kserve/pkg/kubeutil"
 )
 
 type metricsOwnerKind struct {
@@ -207,7 +207,7 @@ func NewClientOptions(cfg *rest.Config) (client.Options, error) {
 		{resourcev1.SchemeGroupVersion.String(), "ResourceClaimTemplate", &resourcev1.ResourceClaimTemplate{}},
 	}
 	for _, optional := range optionalKinds {
-		found, err := utils.IsCrdAvailable(cfg, optional.groupVersion, optional.kind)
+		found, err := kubeutil.IsCrdAvailable(cfg, optional.groupVersion, optional.kind)
 		if err != nil {
 			return client.Options{}, err
 		}

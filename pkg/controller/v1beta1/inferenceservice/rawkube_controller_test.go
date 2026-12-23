@@ -49,6 +49,7 @@ import (
 	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
 	"github.com/kserve/kserve/pkg/constants"
 	"github.com/kserve/kserve/pkg/controller/v1beta1/inferenceservice/components"
+	"github.com/kserve/kserve/pkg/kubeutil"
 	"github.com/kserve/kserve/pkg/utils"
 )
 
@@ -4778,7 +4779,7 @@ var _ = Describe("v1beta1 inference service controller", func() {
 					},
 				},
 			}
-			isvcConfigMap, err := v1beta1.GetInferenceServiceConfigMap(context.Background(), clientset)
+			isvcConfigMap, err := kubeutil.GetInferenceServiceConfigMap(context.Background(), clientset)
 			Expect(err).NotTo(HaveOccurred())
 			isvcConfig, err := v1beta1.NewInferenceServicesConfig(isvcConfigMap)
 			Expect(err).NotTo(HaveOccurred())
@@ -5990,7 +5991,7 @@ var _ = Describe("v1beta1 inference service controller", func() {
 					},
 				},
 			}
-			isvcConfigMap, err := v1beta1.GetInferenceServiceConfigMap(context.Background(), clientset)
+			isvcConfigMap, err := kubeutil.GetInferenceServiceConfigMap(context.Background(), clientset)
 			Expect(err).NotTo(HaveOccurred())
 			isvcConfig, err := v1beta1.NewInferenceServicesConfig(isvcConfigMap)
 			Expect(err).NotTo(HaveOccurred())
@@ -6821,7 +6822,7 @@ var _ = Describe("v1beta1 inference service controller", func() {
 					},
 				},
 			}
-			isvcConfigMap, err := v1beta1.GetInferenceServiceConfigMap(context.Background(), clientset)
+			isvcConfigMap, err := kubeutil.GetInferenceServiceConfigMap(context.Background(), clientset)
 			Expect(err).NotTo(HaveOccurred())
 			isvcConfig, err := v1beta1.NewInferenceServicesConfig(isvcConfigMap)
 			Expect(err).NotTo(HaveOccurred())

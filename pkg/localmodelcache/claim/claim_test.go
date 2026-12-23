@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package localmodelcache
+package claim
 
 import (
 	"context"
@@ -58,7 +58,7 @@ func fakeClientWithPVC(pvc *corev1.PersistentVolumeClaim) client.Client {
 	return fake.NewClientBuilder().WithScheme(s).WithObjects(pvc).Build()
 }
 
-func TestClaimHoldsImportedModel(t *testing.T) {
+func TestHoldsImportedModel(t *testing.T) {
 	g := gomega.NewWithT(t)
 	now := metav1.Now()
 
@@ -72,7 +72,7 @@ func TestClaimHoldsImportedModel(t *testing.T) {
 		terminating.Finalizers = []string{"test.kserve.io/hold"}
 		c := fakeClientWithPVC(terminating)
 
-		holds, err := ClaimHoldsImportedModel(context.Background(), c, testNSCacheWithPVC("uid-1"))
+		holds, err := HoldsImportedModel(context.Background(), c, testNSCacheWithPVC("uid-1"))
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 		g.Expect(holds).To(gomega.BeFalse())
 	})
@@ -80,7 +80,7 @@ func TestClaimHoldsImportedModel(t *testing.T) {
 	t.Run("import record naming the live claim holds the model", func(t *testing.T) {
 		c := fakeClientWithPVC(live)
 
-		holds, err := ClaimHoldsImportedModel(context.Background(), c, testNSCacheWithPVC("uid-1"))
+		holds, err := HoldsImportedModel(context.Background(), c, testNSCacheWithPVC("uid-1"))
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 		g.Expect(holds).To(gomega.BeTrue())
 	})
@@ -88,7 +88,7 @@ func TestClaimHoldsImportedModel(t *testing.T) {
 	t.Run("import record naming a recreated claim does not hold the model", func(t *testing.T) {
 		c := fakeClientWithPVC(live)
 
-		holds, err := ClaimHoldsImportedModel(context.Background(), c, testNSCacheWithPVC("uid-old"))
+		holds, err := HoldsImportedModel(context.Background(), c, testNSCacheWithPVC("uid-old"))
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 		g.Expect(holds).To(gomega.BeFalse())
 	})

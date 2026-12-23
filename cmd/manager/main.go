@@ -46,10 +46,10 @@ import (
 	trainedmodelcontroller "github.com/kserve/kserve/pkg/controller/v1alpha1/trainedmodel"
 	"github.com/kserve/kserve/pkg/controller/v1alpha1/trainedmodel/reconcilers/modelconfig"
 	v1beta1controller "github.com/kserve/kserve/pkg/controller/v1beta1/inferenceservice"
+	"github.com/kserve/kserve/pkg/kubeutil"
 	kservemetrics "github.com/kserve/kserve/pkg/metrics"
 	"github.com/kserve/kserve/pkg/oteljson"
 	kservescheme "github.com/kserve/kserve/pkg/scheme"
-	kserveutils "github.com/kserve/kserve/pkg/utils"
 	"github.com/kserve/kserve/pkg/webhook/admission/inferencegraph"
 	"github.com/kserve/kserve/pkg/webhook/admission/inferenceservice"
 	"github.com/kserve/kserve/pkg/webhook/admission/pod"
@@ -198,7 +198,7 @@ func main() {
 
 	setupLog.Info("Registering Components.")
 
-	isvcConfigMap, err := v1beta1.GetInferenceServiceConfigMap(context.Background(), clientSet)
+	isvcConfigMap, err := kubeutil.GetInferenceServiceConfigMap(context.Background(), clientSet)
 	if err != nil {
 		setupLog.Error(err, "unable to get configmap", "name", constants.InferenceServiceConfigMapName, "namespace", constants.KServeNamespace)
 		os.Exit(1)
@@ -275,7 +275,7 @@ func main() {
 		Handler: &pod.Mutator{Client: mgr.GetClient(), Clientset: clientSet, Decoder: admission.NewDecoder(mgr.GetScheme()), APIReader: mgr.GetAPIReader()},
 	})
 
-	csrAvailable, err := kserveutils.IsCrdAvailable(mgr.GetConfig(), v1alpha1.SchemeGroupVersion.String(), "ClusterServingRuntime")
+	csrAvailable, err := kubeutil.IsCrdAvailable(mgr.GetConfig(), v1alpha1.SchemeGroupVersion.String(), "ClusterServingRuntime")
 	if err != nil {
 		setupLog.Error(err, "failed to check ClusterServingRuntime CRD availability")
 		os.Exit(1)

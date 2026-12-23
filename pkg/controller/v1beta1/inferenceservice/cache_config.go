@@ -34,7 +34,7 @@ import (
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
 	"github.com/kserve/kserve/pkg/constants"
-	"github.com/kserve/kserve/pkg/utils"
+	"github.com/kserve/kserve/pkg/kubeutil"
 )
 
 func NewCacheOptions() (cache.Options, error) {
@@ -84,14 +84,14 @@ func NewClientOptions(cfg *rest.Config) (client.Options, error) {
 	// Optional CRDs installed after startup have no informer either. Reads
 	// must go direct until the process restarts, otherwise strict-cache reads
 	// fail with "not cached" for services that never opted into those APIs.
-	kedaFound, err := utils.IsCrdAvailable(cfg, kedav1alpha1.SchemeGroupVersion.String(), constants.KedaScaledObjectKind)
+	kedaFound, err := kubeutil.IsCrdAvailable(cfg, kedav1alpha1.SchemeGroupVersion.String(), constants.KedaScaledObjectKind)
 	if err != nil {
 		return client.Options{}, err
 	}
 	if !kedaFound {
 		disableFor = append(disableFor, &kedav1alpha1.ScaledObject{})
 	}
-	otelFound, err := utils.IsCrdAvailable(cfg, otelv1beta1.GroupVersion.String(), constants.OpenTelemetryCollector)
+	otelFound, err := kubeutil.IsCrdAvailable(cfg, otelv1beta1.GroupVersion.String(), constants.OpenTelemetryCollector)
 	if err != nil {
 		return client.Options{}, err
 	}
@@ -103,7 +103,7 @@ func NewClientOptions(cfg *rest.Config) (client.Options, error) {
 	// proceeds once Knative is installed. Without an informer those reads
 	// must go direct, so Knative-mode services keep starting after a late
 	// install instead of failing with "not cached" until a restart.
-	ksvcFound, err := utils.IsCrdAvailable(cfg, knservingv1.SchemeGroupVersion.String(), constants.KnativeServiceKind)
+	ksvcFound, err := kubeutil.IsCrdAvailable(cfg, knservingv1.SchemeGroupVersion.String(), constants.KnativeServiceKind)
 	if err != nil {
 		return client.Options{}, err
 	}

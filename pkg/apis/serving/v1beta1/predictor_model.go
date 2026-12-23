@@ -17,13 +17,10 @@ limitations under the License.
 package v1beta1
 
 import (
-	"context"
 	"sort"
 
 	corev1 "k8s.io/api/core/v1"
-	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
 	"github.com/kserve/kserve/pkg/constants"
@@ -82,43 +79,30 @@ func (ss stringSet) contains(s string) bool {
 }
 
 // GetSupportingRuntimes Get a list of ServingRuntimeSpecs that correspond to ServingRuntimes and ClusterServingRuntimes that
-// support the given model. If the `isMMS` argument is true, this function will only return ServingRuntimes that are
+// support the given model. Both slices are sorted in place. If the `isMMS` argument is true, this function will only return ServingRuntimes that are
 // ModelMesh compatible, otherwise only single-model serving compatible runtimes will be returned.
 // If `isMultinode` is true, this function will only return ServingRuntimes configured with workers.
-func (m *ModelSpec) GetSupportingRuntimes(ctx context.Context, cl client.Client, namespace string, isMMS bool, isMultinode bool) ([]v1alpha1.SupportedRuntime, error) {
+func (m *ModelSpec) GetSupportingRuntimes(runtimes []v1alpha1.ServingRuntime, clusterRuntimes []v1alpha1.ClusterServingRuntime, isMMS bool, isMultinode bool) []v1alpha1.SupportedRuntime {
 	modelProtocolVersion := m.GetProtocol()
 
-	// List all namespace-scoped runtimes.
-	runtimes := &v1alpha1.ServingRuntimeList{}
-	if err := cl.List(ctx, runtimes, client.InNamespace(namespace)); err != nil {
-		return nil, err
-	}
 	// Sort namespace-scoped runtimes by created timestamp desc and name asc.
-	sortServingRuntimeList(runtimes)
+	sortServingRuntimes(runtimes)
 
-	// List all cluster-scoped runtimes.
-	clusterRuntimes := &v1alpha1.ClusterServingRuntimeList{}
-	if err := cl.List(ctx, clusterRuntimes); err != nil {
-		if !apimeta.IsNoMatchError(err) {
-			return nil, err
-		}
-		// CSR CRD not installed - treat as empty.
-	}
 	// Sort cluster-scoped runtimes by created timestamp desc and name asc.
-	sortClusterServingRuntimeList(clusterRuntimes)
+	sortClusterServingRuntimes(clusterRuntimes)
 
 	srSpecs := []v1alpha1.SupportedRuntime{}
 	var clusterSrSpecs []v1alpha1.SupportedRuntime
-	for i := range runtimes.Items {
-		rt := &runtimes.Items[i]
+	for i := range runtimes {
+		rt := &runtimes[i]
 		if !rt.Spec.IsDisabled() && rt.Spec.IsMultiModelRuntime() == isMMS &&
 			m.RuntimeSupportsModel(&rt.Spec) && rt.Spec.IsProtocolVersionSupported(modelProtocolVersion) && rt.Spec.IsMultiNodeRuntime() == isMultinode {
 			srSpecs = append(srSpecs, v1alpha1.SupportedRuntime{Name: rt.GetName(), Spec: rt.Spec})
 		}
 	}
 	sortSupportedRuntimeByPriority(srSpecs, m.ModelFormat)
-	for i := range clusterRuntimes.Items {
-		crt := &clusterRuntimes.Items[i]
+	for i := range clusterRuntimes {
+		crt := &clusterRuntimes[i]
 		if !crt.Spec.IsDisabled() && crt.Spec.IsMultiModelRuntime() == isMMS &&
 			m.RuntimeSupportsModel(&crt.Spec) && crt.Spec.IsProtocolVersionSupported(modelProtocolVersion) && crt.Spec.IsMultiNodeRuntime() == isMultinode {
 			clusterSrSpecs = append(clusterSrSpecs, v1alpha1.SupportedRuntime{Name: crt.GetName(), Spec: crt.Spec})
@@ -126,7 +110,7 @@ func (m *ModelSpec) GetSupportingRuntimes(ctx context.Context, cl client.Client,
 	}
 	sortSupportedRuntimeByPriority(clusterSrSpecs, m.ModelFormat)
 	srSpecs = append(srSpecs, clusterSrSpecs...)
-	return srSpecs, nil
+	return srSpecs
 }
 
 // RuntimeSupportsModel Check if the given runtime supports the specified model.
@@ -162,43 +146,43 @@ func (m *ModelSpec) getServingRuntimeSupportedModelFormatLabelSet(supportedModel
 	return set
 }
 
-func sortServingRuntimeList(runtimes *v1alpha1.ServingRuntimeList) {
-	sort.Slice(runtimes.Items, func(i, j int) bool {
-		if GetProtocolVersionPriority(runtimes.Items[i].Spec.ProtocolVersions) <
-			GetProtocolVersionPriority(runtimes.Items[j].Spec.ProtocolVersions) {
+func sortServingRuntimes(runtimes []v1alpha1.ServingRuntime) {
+	sort.Slice(runtimes, func(i, j int) bool {
+		if GetProtocolVersionPriority(runtimes[i].Spec.ProtocolVersions) <
+			GetProtocolVersionPriority(runtimes[j].Spec.ProtocolVersions) {
 			return true
 		}
-		if GetProtocolVersionPriority(runtimes.Items[i].Spec.ProtocolVersions) >
-			GetProtocolVersionPriority(runtimes.Items[j].Spec.ProtocolVersions) {
+		if GetProtocolVersionPriority(runtimes[i].Spec.ProtocolVersions) >
+			GetProtocolVersionPriority(runtimes[j].Spec.ProtocolVersions) {
 			return false
 		}
-		if runtimes.Items[i].CreationTimestamp.Before(&runtimes.Items[j].CreationTimestamp) {
+		if runtimes[i].CreationTimestamp.Before(&runtimes[j].CreationTimestamp) {
 			return false
 		}
-		if runtimes.Items[j].CreationTimestamp.Before(&runtimes.Items[i].CreationTimestamp) {
+		if runtimes[j].CreationTimestamp.Before(&runtimes[i].CreationTimestamp) {
 			return true
 		}
-		return runtimes.Items[i].Name < runtimes.Items[j].Name
+		return runtimes[i].Name < runtimes[j].Name
 	})
 }
 
-func sortClusterServingRuntimeList(runtimes *v1alpha1.ClusterServingRuntimeList) {
-	sort.Slice(runtimes.Items, func(i, j int) bool {
-		if GetProtocolVersionPriority(runtimes.Items[i].Spec.ProtocolVersions) <
-			GetProtocolVersionPriority(runtimes.Items[j].Spec.ProtocolVersions) {
+func sortClusterServingRuntimes(runtimes []v1alpha1.ClusterServingRuntime) {
+	sort.Slice(runtimes, func(i, j int) bool {
+		if GetProtocolVersionPriority(runtimes[i].Spec.ProtocolVersions) <
+			GetProtocolVersionPriority(runtimes[j].Spec.ProtocolVersions) {
 			return true
 		}
-		if GetProtocolVersionPriority(runtimes.Items[i].Spec.ProtocolVersions) >
-			GetProtocolVersionPriority(runtimes.Items[j].Spec.ProtocolVersions) {
+		if GetProtocolVersionPriority(runtimes[i].Spec.ProtocolVersions) >
+			GetProtocolVersionPriority(runtimes[j].Spec.ProtocolVersions) {
 			return false
 		}
-		if runtimes.Items[i].CreationTimestamp.Before(&runtimes.Items[j].CreationTimestamp) {
+		if runtimes[i].CreationTimestamp.Before(&runtimes[j].CreationTimestamp) {
 			return false
 		}
-		if runtimes.Items[j].CreationTimestamp.Before(&runtimes.Items[i].CreationTimestamp) {
+		if runtimes[j].CreationTimestamp.Before(&runtimes[i].CreationTimestamp) {
 			return true
 		}
-		return runtimes.Items[i].Name < runtimes.Items[j].Name
+		return runtimes[i].Name < runtimes[j].Name
 	})
 }
 

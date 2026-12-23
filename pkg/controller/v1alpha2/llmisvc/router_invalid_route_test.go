@@ -43,8 +43,8 @@ import (
 
 	igwv1alpha2pool "github.com/kserve/kserve/pkg/apis/gie/v1alpha2pool"
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
+	"github.com/kserve/kserve/pkg/kubeutil"
 	kservescheme "github.com/kserve/kserve/pkg/scheme"
-	"github.com/kserve/kserve/pkg/utils"
 )
 
 // seedInferencePoolV1Alpha2Discovery stands in for the rest.Config the scheduler needs to
@@ -55,7 +55,7 @@ import (
 func seedInferencePoolV1Alpha2Discovery(t *testing.T) {
 	t.Helper()
 
-	utils.SetAvailableResourcesForApi(igwv1alpha2pool.GroupVersion.String(), &metav1.APIResourceList{
+	kubeutil.SetAvailableResourcesForApi(igwv1alpha2pool.GroupVersion.String(), &metav1.APIResourceList{
 		GroupVersion: igwv1alpha2pool.GroupVersion.String(),
 		APIResources: []metav1.APIResource{{Kind: "InferencePool"}},
 	})

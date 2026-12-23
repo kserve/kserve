@@ -29,6 +29,7 @@ import (
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
 	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
 	"github.com/kserve/kserve/pkg/constants"
+	"github.com/kserve/kserve/pkg/kubeutil"
 )
 
 // logger for the mutating webhook.
@@ -53,7 +54,7 @@ func (d *InferenceServiceDefaulter) Default(ctx context.Context, isvc *v1beta1.I
 		mutatorLogger.Error(err, "unable to create clientSet")
 		return err
 	}
-	configMap, err := v1beta1.GetInferenceServiceConfigMap(ctx, clientSet)
+	configMap, err := kubeutil.GetInferenceServiceConfigMap(ctx, clientSet)
 	if err != nil {
 		mutatorLogger.Error(err, "unable to get configmap", "name", constants.InferenceServiceConfigMapName, "namespace", constants.KServeNamespace)
 		return err

@@ -41,6 +41,7 @@ import (
 	"github.com/kserve/kserve/pkg/credentials/hf"
 	"github.com/kserve/kserve/pkg/credentials/s3"
 	"github.com/kserve/kserve/pkg/localmodelcache"
+	"github.com/kserve/kserve/pkg/localmodelcache/claim"
 	"github.com/kserve/kserve/pkg/types"
 	"github.com/kserve/kserve/pkg/utils"
 	"github.com/kserve/kserve/pkg/validation"
@@ -1291,7 +1292,7 @@ func (mi *StorageInitializerInjector) gateSharedPVCImportRecord(ctx context.Cont
 	// The claim is read directly (APIReader) rather than through the manager's
 	// cached client: the manager binary hosting this webhook has no PVC
 	// informer and no PVC RBAC, so a cached read cannot be served.
-	holdsImport, err := localmodelcache.ClaimHoldsImportedModel(ctx, mi.authoritativeReader(), nsCache)
+	holdsImport, err := claim.HoldsImportedModel(ctx, mi.authoritativeReader(), nsCache)
 	if err != nil {
 		return fmt.Errorf("check import record of LocalModelNamespaceCache %s/%s referenced by pod %s/%s: %w",
 			cacheNamespace, cacheName, pod.Namespace, pod.Name, err)

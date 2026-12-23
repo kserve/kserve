@@ -40,9 +40,9 @@ import (
 	lwsapi "sigs.k8s.io/lws/api/leaderworkerset/v1"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
+	"github.com/kserve/kserve/pkg/kubeutil"
 	kservescheme "github.com/kserve/kserve/pkg/scheme"
 	pkgtest "github.com/kserve/kserve/pkg/testing"
-	"github.com/kserve/kserve/pkg/utils"
 )
 
 func TestInfoMetricsManagerCache(t *testing.T) {
@@ -57,8 +57,8 @@ func TestInfoMetricsManagerCache(t *testing.T) {
 				filepath.Join(crdDir, "disaggregatedset.x-k8s.io_disaggregatedsets.yaml"))
 		}
 		t.Run(name, func(t *testing.T) {
-			utils.ResetAPIResourceDiscoveryCacheForTest()
-			t.Cleanup(utils.ResetAPIResourceDiscoveryCacheForTest)
+			kubeutil.ResetAPIResourceDiscoveryCacheForTest()
+			t.Cleanup(kubeutil.ResetAPIResourceDiscoveryCacheForTest)
 			env := pkgtest.Configure(pkgtest.WithCRDs(crds...),
 				pkgtest.WithScheme(clientgoscheme.AddToScheme, kservescheme.AddLLMISVCAPIs)).BuildEnvironment()
 			// This isolated API server does not need a routable advertised address.

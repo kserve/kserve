@@ -30,6 +30,7 @@ import (
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
 	"github.com/kserve/kserve/pkg/constants"
+	"github.com/kserve/kserve/pkg/kubeutil"
 )
 
 // +kubebuilder:webhook:path=/mutate-kernelcache-pods,mutating=true,failurePolicy=fail,groups="",resources=pods,verbs=create,versions=v1,name=kernelcache.kserve-webhook-server.pod-mutator,reinvocationPolicy=IfNeeded
@@ -106,7 +107,7 @@ func (m *PodMutator) Handle(ctx context.Context, req admission.Request) admissio
 }
 
 func (m *PodMutator) getKernelCacheConfig(ctx context.Context) (*v1beta1.KernelCacheConfig, error) {
-	configMap, err := v1beta1.GetInferenceServiceConfigMap(ctx, m.Clientset)
+	configMap, err := kubeutil.GetInferenceServiceConfigMap(ctx, m.Clientset)
 	if err != nil {
 		return nil, err
 	}

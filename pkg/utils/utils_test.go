@@ -27,7 +27,6 @@ import (
 	"github.com/onsi/gomega/types"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/kserve/kserve/pkg/constants"
 	"github.com/kserve/kserve/pkg/credentials/gcs"
@@ -895,47 +894,6 @@ func TestAppendPortIfNotExists(t *testing.T) {
 			if diff := cmp.Diff(scenario.expectedPorts, result); diff != "" {
 				t.Errorf("Test %q unexpected result (-want +got): %v", name, diff)
 			}
-		})
-	}
-}
-
-func TestSetAvailableResourcesForApi(t *testing.T) {
-	g := gomega.NewGomegaWithT(t)
-
-	scenarios := map[string]struct {
-		groupVersion string
-		resources    *metav1.APIResourceList
-	}{
-		"SetResourcesInEmptyCache": {
-			groupVersion: "v1",
-			resources: &metav1.APIResourceList{
-				GroupVersion: "v1",
-				APIResources: []metav1.APIResource{
-					{Name: "pods", Kind: "Pod"},
-				},
-			},
-		},
-		"SetResourcesInNonEmptyCache": {
-			groupVersion: "v1",
-			resources: &metav1.APIResourceList{
-				GroupVersion: "v1",
-				APIResources: []metav1.APIResource{
-					{Name: "services", Kind: "Service"},
-				},
-			},
-		},
-	}
-
-	for name, scenario := range scenarios {
-		t.Run(name, func(t *testing.T) {
-			// Reset the cache before each test
-			gvResourcesCache.Clear()
-
-			SetAvailableResourcesForApi(scenario.groupVersion, scenario.resources)
-
-			cached, ok := gvResourcesCache.Load(scenario.groupVersion)
-			g.Expect(ok).To(gomega.BeTrue())
-			g.Expect(cached.(*metav1.APIResourceList)).To(gomega.BeComparableTo(scenario.resources))
 		})
 	}
 }

@@ -21,8 +21,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/version"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 // ServerVersioner is the single-method discovery interface required by
@@ -73,7 +73,7 @@ type ImageVolumeCheckResult struct {
 // Discovery and parse errors are logged at V(1) and return ImageVolumeUnknown
 // so that callers never block reconciliation on a transient API-server hiccup.
 func CheckImageVolumeCompatibility(ctx context.Context, sv ServerVersioner) ImageVolumeCheckResult {
-	logger := log.FromContext(ctx)
+	logger := logr.FromContextOrDiscard(ctx)
 
 	v, err := sv.ServerVersion()
 	if err != nil {

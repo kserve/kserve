@@ -41,6 +41,7 @@ import (
 	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
 	"github.com/kserve/kserve/pkg/constants"
 	controllerutils "github.com/kserve/kserve/pkg/controller/v1alpha1/utils"
+	"github.com/kserve/kserve/pkg/kubeutil"
 	"github.com/kserve/kserve/pkg/utils"
 )
 
@@ -276,7 +277,7 @@ func DeleteModelFromNodes(
 
 			// Delete download PVC from jobNamespace (where download jobs run)
 			downloadPVCName := downloadPVName
-			isvcConfigMap, cfgErr := v1beta1.GetInferenceServiceConfigMap(ctx, clientset)
+			isvcConfigMap, cfgErr := kubeutil.GetInferenceServiceConfigMap(ctx, clientset)
 			if cfgErr == nil {
 				localModelConfig, cfgErr := v1beta1.NewLocalModelConfig(isvcConfigMap)
 				if cfgErr == nil {

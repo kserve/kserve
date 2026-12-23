@@ -51,6 +51,7 @@ import (
 	"github.com/kserve/kserve/pkg/constants"
 	knutils "github.com/kserve/kserve/pkg/controller/v1alpha1/utils"
 	isvcutils "github.com/kserve/kserve/pkg/controller/v1beta1/inferenceservice/utils"
+	"github.com/kserve/kserve/pkg/kubeutil"
 	"github.com/kserve/kserve/pkg/utils"
 )
 
@@ -146,7 +147,7 @@ func (r *InferenceGraphReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	forceStopRuntime := utils.GetForceStopRuntime(graph)
 
-	configMap, err := v1beta1.GetInferenceServiceConfigMap(ctx, r.Clientset)
+	configMap, err := kubeutil.GetInferenceServiceConfigMap(ctx, r.Clientset)
 	if err != nil {
 		return reconcile.Result{}, errors.Wrapf(err, "fails to get InferenceService config map")
 	}
@@ -228,7 +229,7 @@ func (r *InferenceGraphReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		PropagateRawStatus(&graph.Status, deployment, url)
 	} else {
 		// Abort if Knative Services are not available
-		ksvcAvailable, checkKsvcErr := utils.IsCrdAvailable(r.ClientConfig, knservingv1.SchemeGroupVersion.String(), constants.KnativeServiceKind)
+		ksvcAvailable, checkKsvcErr := kubeutil.IsCrdAvailable(r.ClientConfig, knservingv1.SchemeGroupVersion.String(), constants.KnativeServiceKind)
 		if checkKsvcErr != nil {
 			return reconcile.Result{}, checkKsvcErr
 		}
@@ -371,7 +372,7 @@ func inferenceGraphReadiness(status v1alpha1.InferenceGraphStatus) bool {
 func (r *InferenceGraphReconciler) SetupWithManager(mgr ctrl.Manager, deployConfig *v1beta1.DeployConfig) error {
 	r.ClientConfig = mgr.GetConfig()
 
-	ksvcFound, err := utils.IsCrdAvailable(r.ClientConfig, knservingv1.SchemeGroupVersion.String(), constants.KnativeServiceKind)
+	ksvcFound, err := kubeutil.IsCrdAvailable(r.ClientConfig, knservingv1.SchemeGroupVersion.String(), constants.KnativeServiceKind)
 	if err != nil {
 		return err
 	}

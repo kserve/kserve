@@ -30,6 +30,7 @@ import (
 	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
 	"github.com/kserve/kserve/pkg/constants"
 	"github.com/kserve/kserve/pkg/credentials"
+	"github.com/kserve/kserve/pkg/kubeutil"
 	kservetypes "github.com/kserve/kserve/pkg/types"
 )
 
@@ -84,7 +85,7 @@ func (mutator *Mutator) Handle(ctx context.Context, req admission.Request) admis
 		return admission.ValidationResponse(true, "")
 	}
 
-	configMap, err := v1beta1.GetInferenceServiceConfigMap(ctx, mutator.Clientset)
+	configMap, err := kubeutil.GetInferenceServiceConfigMap(ctx, mutator.Clientset)
 	if err != nil {
 		log.Error(err, "Failed to find config map", "name", constants.InferenceServiceConfigMapName)
 		return admission.Errored(http.StatusInternalServerError, err)
