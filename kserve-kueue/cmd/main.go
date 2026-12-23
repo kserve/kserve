@@ -63,10 +63,11 @@ type Options struct {
 // DefaultOptions returns the default values for the program options.
 func DefaultOptions() Options {
 	return Options{
-		metricsAddr:          ":8080",
+		metricsAddr:          ":8443",
 		webhookPort:          9443,
 		enableLeaderElection: false,
 		probeAddr:            ":8081",
+		metricsSecure:        true,
 		zapOpts:              zap.Options{},
 		logFormat:            oteljson.FormatZap,
 	}

@@ -13,16 +13,15 @@ module's dependency versions are the minimum versions here.
 | Path | Contents |
 |------|----------|
 | `cmd/` | The manager binary. |
-| `importgate_test.go` | Limits the root-module packages this module may import. |
 
-This module may import from the root module only `pkg/apis/...` and the packages listed in
-`importgate_test.go`.
+This module may import from the root module only `pkg/apis/...`, `pkg/metrics`, `pkg/oteljson`
+and `pkg/tls`. The `kserve-kueue` depguard rule in the root `.golangci.yml` enforces this.
 
 ## Development
 
 Run from the repository root:
 
 ```
-make test-kueue   # unit tests and the import gate
+make test-kueue   # unit tests
 docker build -f kserve-kueue-controller.Dockerfile -t kserve-kueue-controller .
 ```
