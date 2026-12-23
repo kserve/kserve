@@ -106,7 +106,13 @@ class TestInferenceRESTClient:
 
     @pytest.mark.parametrize(
         "rest_client, protocol",
-        [("v1", "v1"), ("v2", "v2"), ("v3", "v3")],
+        [
+            ("v1", "v1"),
+            ("V1", "v1"),
+            ("v2", "v2"),
+            ("V2", "v2"),
+            ("v3", "v3"),
+        ],
         indirect=["rest_client"],
     )
     async def test_is_model_ready(self, rest_client, protocol):
@@ -143,7 +149,13 @@ class TestInferenceRESTClient:
 
     @pytest.mark.parametrize(
         "rest_client, protocol",
-        [("v1", "v1"), ("v2", "v2"), ("v3", "v3")],
+        [
+            ("v1", "v1"),
+            ("V1", "v1"),
+            ("v2", "v2"),
+            ("V2", "v2"),
+            ("v3", "v3"),
+        ],
         indirect=["rest_client"],
     )
     async def test_infer(self, rest_client, protocol):

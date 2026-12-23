@@ -431,6 +431,8 @@ class RESTConfig:
         self.protocol = (
             protocol.value if isinstance(protocol, PredictorProtocol) else protocol
         )
+        if is_v1(self.protocol) or is_v2(self.protocol):
+            self.protocol = self.protocol.lower()
         self.retries = retries
         self.http2 = http2
         self.timeout = timeout
