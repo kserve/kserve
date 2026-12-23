@@ -45,30 +45,35 @@ class KServeClient(object):
         :param config_file: kubeconfig file, defaults to ~/.kube/config
         :param config_dict: Takes the config file as a dict.
         :param context: kubernetes context
-        :param client_configuration: kubernetes configuration object
+        :param client_configuration: kubernetes configuration object the client connects with.
+               config_file or config_dict, when given, is loaded into it. On its own it is used as is.
         :param persist_config:
         """
-        if config_file or config_dict or not utils.is_running_in_k8s():
-            if config_dict:
-                config.load_kube_config_from_dict(
-                    config_dict=config_dict,
-                    context=context,
-                    client_configuration=None,
-                    persist_config=persist_config,
-                )
+        if config_dict:
+            config.load_kube_config_from_dict(
+                config_dict=config_dict,
+                context=context,
+                client_configuration=client_configuration,
+                persist_config=persist_config,
+            )
+        elif config_file:
+            config.load_kube_config(
+                config_file=config_file,
+                context=context,
+                client_configuration=client_configuration,
+                persist_config=persist_config,
+            )
+        elif client_configuration is None:
+            if utils.is_running_in_k8s():
+                config.load_incluster_config()
             else:
-                config.load_kube_config(
-                    config_file=config_file,
-                    context=context,
-                    client_configuration=client_configuration,
-                    persist_config=persist_config,
-                )
-        else:
-            config.load_incluster_config()
-        self.core_api = client.CoreV1Api()
-        self.app_api = client.AppsV1Api()
-        self.api_instance = client.CustomObjectsApi()
-        self.hpa_v2_api = client.AutoscalingV2Api()
+                config.load_kube_config(context=context, persist_config=persist_config)
+        # With no client_configuration this is the default configuration set above.
+        api_client = client.ApiClient(configuration=client_configuration)
+        self.core_api = client.CoreV1Api(api_client)
+        self.app_api = client.AppsV1Api(api_client)
+        self.api_instance = client.CustomObjectsApi(api_client)
+        self.hpa_v2_api = client.AutoscalingV2Api(api_client)
 
     def set_credentials(
         self,
@@ -158,6 +163,7 @@ class KServeClient(object):
 
         if watch:
             isvc_watch(
+                api_instance=self.api_instance,
                 name=outputs["metadata"]["name"],
                 namespace=namespace,
                 timeout_seconds=timeout_seconds,
@@ -189,7 +195,10 @@ class KServeClient(object):
         if name:
             if watch:
                 isvc_watch(
-                    name=name, namespace=namespace, timeout_seconds=timeout_seconds
+                    api_instance=self.api_instance,
+                    name=name,
+                    namespace=namespace,
+                    timeout_seconds=timeout_seconds,
                 )
             else:
                 try:
@@ -208,7 +217,11 @@ class KServeClient(object):
                     )
         else:
             if watch:
-                isvc_watch(namespace=namespace, timeout_seconds=timeout_seconds)
+                isvc_watch(
+                    namespace=namespace,
+                    timeout_seconds=timeout_seconds,
+                    api_instance=self.api_instance,
+                )
             else:
                 try:
                     return self.api_instance.list_namespaced_custom_object(
@@ -261,6 +274,7 @@ class KServeClient(object):
             # Sleep 3 to avoid status still be True within a very short time.
             time.sleep(3)
             isvc_watch(
+                api_instance=self.api_instance,
                 name=outputs["metadata"]["name"],
                 namespace=namespace,
                 timeout_seconds=timeout_seconds,
@@ -309,6 +323,7 @@ class KServeClient(object):
 
         if watch:
             isvc_watch(
+                api_instance=self.api_instance,
                 name=outputs["metadata"]["name"],
                 namespace=namespace,
                 timeout_seconds=timeout_seconds,
@@ -397,6 +412,7 @@ class KServeClient(object):
         """
         if watch:
             isvc_watch(
+                api_instance=self.api_instance,
                 name=name,
                 namespace=namespace,
                 timeout_seconds=timeout_seconds,
