@@ -17,26 +17,33 @@ limitations under the License.
 package llmisvc
 
 import (
+	"context"
 	"strings"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/constants"
 	"github.com/kserve/kserve/pkg/utils"
 )
 
-// AnnotationLLMInferenceServiceTLS turns TLS to the model pods off for one service
+// AnnotationDisableModelServerTLS turns TLS to the model pods off for one service
 // where the cluster-wide toggle is on. Read from spec.annotations, so a preset can
 // carry it. The scheduler's own endpoint and the tokenizer keep following the toggle.
-const AnnotationLLMInferenceServiceTLS = constants.LLMInferenceServiceTLSAnnotationKey
+const AnnotationDisableModelServerTLS = constants.DisableModelServerTLSAnnotationKey
 
 // modelServerTLSEnabled reports whether the model pods of a service serve TLS:
-// the cluster-wide toggle is on and the service has not turned it off. The
-// annotation never turns TLS on where the toggle is off.
+// the cluster-wide toggle is on and the service has not turned it off.
 func modelServerTLSEnabled(annotations map[string]string, cfg *Config) bool {
 	if cfg == nil || !cfg.EnableTLS {
 		return false
 	}
-	return !strings.EqualFold(strings.TrimSpace(annotations[AnnotationLLMInferenceServiceTLS]), constants.LLMInferenceServiceTLSDisabled)
+	return !modelServerTLSTurnedOff(annotations)
+}
+
+// modelServerTLSTurnedOff reports whether the service asks for no TLS to its model pods.
+func modelServerTLSTurnedOff(annotations map[string]string) bool {
+	return strings.EqualFold(strings.TrimSpace(annotations[AnnotationDisableModelServerTLS]), constants.DisableModelServerTLSTrue)
 }
 
 // renderConfig renders the merged config. The presets read one TLS value for both
@@ -82,4 +89,25 @@ func dropSchedulerMetricsScheme(scheduler *v1alpha2.SchedulerSpec) {
 	if filtered, extracted := filterArgs(c.Args, names); len(extracted) > 0 {
 		c.Args = filtered
 	}
+}
+
+// withoutMetricsDataSourceHTTPS removes an https scheme from every metrics-data-source
+// plugin, so the scheduler scrapes the model pods with its default scheme, http.
+func withoutMetricsDataSourceHTTPS(_ context.Context, u *unstructured.Unstructured) error {
+	val, _, err := unstructured.NestedFieldNoCopy(u.Object, "plugins")
+	if err != nil {
+		return err
+	}
+	plugins, _ := val.([]interface{})
+	for _, plugin := range plugins {
+		pluginMap, ok := plugin.(map[string]interface{})
+		if !ok || pluginMap["type"] != metricsDataSourcePlugin {
+			continue
+		}
+		params, _ := pluginMap["parameters"].(map[string]interface{})
+		if scheme, _ := params["scheme"].(string); strings.EqualFold(scheme, "https") {
+			delete(params, "scheme")
+		}
+	}
+	return nil
 }

@@ -115,11 +115,11 @@ func TestValidateLoRAAdaptersFromConfig(t *testing.T) {
 
 // A config's annotations are merged into the service spec, so the config
 // validator is the only place a value carried by a preset can be caught.
-func TestValidateLLMInferenceServiceTLSAnnotationFromConfig(t *testing.T) {
+func TestValidateDisableModelServerTLSAnnotationFromConfig(t *testing.T) {
 	t.Parallel()
 
 	validator := &LLMInferenceServiceConfigValidator{}
-	key := constants.LLMInferenceServiceTLSAnnotationKey
+	key := constants.DisableModelServerTLSAnnotationKey
 
 	for _, tt := range []struct {
 		name    string
@@ -136,12 +136,12 @@ func TestValidateLLMInferenceServiceTLSAnnotationFromConfig(t *testing.T) {
 		},
 		{
 			name:    "on the prefill annotations",
-			spec:    LLMInferenceServiceSpec{Prefill: &WorkloadSpec{Annotations: map[string]string{key: "false"}}},
+			spec:    LLMInferenceServiceSpec{Prefill: &WorkloadSpec{Annotations: map[string]string{key: "true"}}},
 			wantErr: "spec.prefill.annotations[" + key + "]",
 		},
 		{
 			name:    "on the scheduler annotations",
-			spec:    LLMInferenceServiceSpec{Router: &RouterSpec{Scheduler: &SchedulerSpec{Annotations: map[string]string{key: "false"}}}},
+			spec:    LLMInferenceServiceSpec{Router: &RouterSpec{Scheduler: &SchedulerSpec{Annotations: map[string]string{key: "true"}}}},
 			wantErr: "spec.router.scheduler.annotations[" + key + "]",
 		},
 	} {

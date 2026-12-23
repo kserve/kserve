@@ -176,8 +176,8 @@ var _ = Describe("LLMInferenceService TLS Toggle", func() {
 				WithManagedScheduler(),
 			}, opts...)...)
 		}
-		withTLS := func(value string) LLMInferenceServiceOption {
-			return WithSpecAnnotations(map[string]string{llmisvc.AnnotationLLMInferenceServiceTLS: value})
+		disableTLS := func(value string) LLMInferenceServiceOption {
+			return WithSpecAnnotations(map[string]string{llmisvc.AnnotationDisableModelServerTLS: value})
 		}
 
 		// Pins the scheduler of a namespace to a version. The command renders the
@@ -230,11 +230,12 @@ var _ = Describe("LLMInferenceService TLS Toggle", func() {
 		scrapesHTTP := func() OmegaMatcher {
 			return And(Not(ContainSubstring("model-server-metrics-scheme")), Not(ContainSubstring("scheme: https")))
 		}
+		const tlsDisabledEvent = "ModelServerTLSDisabled"
 
 		It("should keep its scheduler on TLS and leave other services alone", func(ctx SpecContext) {
 			testNs := NewTestNamespace(ctx, envTest)
 
-			plain := newSvc(testNs.Name, "test-llm-pod-tls-off", withTLS("false"))
+			plain := newSvc(testNs.Name, "test-llm-pod-tls-off", disableTLS("true"))
 			secure := newSvc(testNs.Name, "test-llm-pod-tls-on")
 			for _, svc := range []*v1alpha2.LLMInferenceService{plain, secure} {
 				Expect(envTest.Create(ctx, svc)).To(Succeed())
@@ -250,7 +251,7 @@ var _ = Describe("LLMInferenceService TLS Toggle", func() {
 				model, podAnnotations := mainContainer(g, ctx, testNs.Name, kmeta.ChildName(plain.Name, "-kserve"))
 				g.Expect(argv(model)).NotTo(ContainSubstring("--ssl-certfile"))
 				g.Expect(model.ReadinessProbe.HTTPGet.Scheme).To(Equal(corev1.URISchemeHTTP))
-				g.Expect(podAnnotations).NotTo(HaveKey(llmisvc.AnnotationLLMInferenceServiceTLS))
+				g.Expect(podAnnotations).NotTo(HaveKey(llmisvc.AnnotationDisableModelServerTLS))
 
 				// ... while its scheduler still serves TLS and scrapes over http.
 				scheduler := schedulerArgv(g, ctx, testNs.Name, plain.Name)
@@ -272,6 +273,9 @@ var _ = Describe("LLMInferenceService TLS Toggle", func() {
 				g.Expect(scheduler).To(ContainSubstring("--secure-serving=true"))
 				g.Expect(scheduler).To(ContainSubstring("scheme: https"))
 			}).WithContext(ctx).Should(Succeed())
+
+			expectEvent(ctx, plain, tlsDisabledEvent)
+			Expect(findEvent(ctx, envTest.Client, secure, tlsDisabledEvent)).To(BeNil())
 		})
 
 		It("should read the annotation from a config the service refers to", func(ctx SpecContext) {
@@ -279,13 +283,13 @@ var _ = Describe("LLMInferenceService TLS Toggle", func() {
 
 			preset := LLMInferenceServiceConfig("pod-tls-off",
 				InNamespace[*v1alpha2.LLMInferenceServiceConfig](testNs.Name),
-				WithConfigSpecAnnotations(map[string]string{llmisvc.AnnotationLLMInferenceServiceTLS: "false"}),
+				WithConfigSpecAnnotations(map[string]string{llmisvc.AnnotationDisableModelServerTLS: "true"}),
 			)
 			Expect(envTest.Client.Create(ctx, preset)).To(Succeed())
 			baseRef := WithBaseRefs(corev1.LocalObjectReference{Name: preset.Name})
 
 			inherits := newSvc(testNs.Name, "test-llm-pod-tls-preset", baseRef)
-			overrides := newSvc(testNs.Name, "test-llm-pod-tls-own", baseRef, withTLS("true"))
+			overrides := newSvc(testNs.Name, "test-llm-pod-tls-own", baseRef, disableTLS("false"))
 			for _, svc := range []*v1alpha2.LLMInferenceService{inherits, overrides} {
 				Expect(envTest.Create(ctx, svc)).To(Succeed())
 				defer testNs.DeleteAndWait(ctx, svc)
@@ -298,15 +302,72 @@ var _ = Describe("LLMInferenceService TLS Toggle", func() {
 				// The service's own value wins.
 				g.Expect(workloadPort(g, ctx, testNs.Name, overrides.Name).Name).To(Equal("https"))
 				g.Expect(schedulerArgv(g, ctx, testNs.Name, overrides.Name)).To(scrapesHTTPS())
+
+				event := findEvent(ctx, envTest.Client, inherits, tlsDisabledEvent)
+				g.Expect(event).NotTo(BeNil())
+				g.Expect(event.Message).To(ContainSubstring("a config the service is merged with"))
 			}).WithContext(ctx).Should(Succeed())
+			Expect(findEvent(ctx, envTest.Client, overrides, tlsDisabledEvent)).To(BeNil())
 		})
+
+		DescribeTable("should scrape its model pods over http when a scheduler config sets the scheme",
+			func(ctx SpecContext, scheme string, declare func(ctx context.Context, namespace, eppConfig string) LLMInferenceServiceOption) {
+				testNs := NewTestNamespace(ctx, envTest)
+				withConfig := declare(ctx, testNs.Name, `apiVersion: llm-d.ai/v1alpha1
+kind: EndpointPickerConfig
+plugins:
+- type: single-profile-handler
+- type: queue-scorer
+- type: max-score-picker
+- type: metrics-data-source
+  parameters:
+    scheme: '`+scheme+`'
+schedulingProfiles:
+- name: default
+  plugins:
+  - pluginRef: queue-scorer
+  - pluginRef: max-score-picker
+`)
+
+				plain := newSvc(testNs.Name, "test-llm-pod-tls-off", withConfig, disableTLS("true"))
+				secure := newSvc(testNs.Name, "test-llm-pod-tls-on", withConfig)
+				for _, svc := range []*v1alpha2.LLMInferenceService{plain, secure} {
+					Expect(envTest.Create(ctx, svc)).To(Succeed())
+					defer testNs.DeleteAndWait(ctx, svc)
+				}
+
+				Eventually(func(g Gomega, ctx context.Context) {
+					g.Expect(schedulerArgv(g, ctx, testNs.Name, secure.Name)).To(ContainSubstring("scheme: https"))
+
+					scheduler := schedulerArgv(g, ctx, testNs.Name, plain.Name)
+					g.Expect(scheduler).To(ContainSubstring("--secure-serving=true"))
+					g.Expect(scheduler).To(ContainSubstring("metrics-data-source"))
+					g.Expect(scheduler).To(scrapesHTTP())
+				}).WithContext(ctx).Should(Succeed())
+			},
+			Entry("from the cluster TLS value, in a config the service refers to",
+				"{{ if .GlobalConfig.EnableTLS }}https{{ else }}http{{ end }}",
+				func(ctx context.Context, namespace, eppConfig string) LLMInferenceServiceOption {
+					GinkgoHelper()
+					preset := LLMInferenceServiceConfig("scheduler-config",
+						InNamespace[*v1alpha2.LLMInferenceServiceConfig](namespace),
+						WithConfigSchedulerConfigInline(eppConfig),
+					)
+					Expect(envTest.Client.Create(ctx, preset)).To(Succeed())
+					return WithBaseRefs(corev1.LocalObjectReference{Name: preset.Name})
+				}),
+			Entry("to https, in the service's own config", "https",
+				func(_ context.Context, _, eppConfig string) LLMInferenceServiceOption {
+					return WithSchedulerConfigInline(eppConfig)
+				}),
+		)
 
 		DescribeTable("should scrape its model pods over http on an older scheduler",
 			func(ctx SpecContext, version string, scrapesHTTPSWith string) {
 				testNs := NewTestNamespace(ctx, envTest)
 				pinScheduler(ctx, testNs.Name, version)
 
-				plain := newSvc(testNs.Name, "test-llm-pod-tls-off", withTLS("false"))
+				plain := newSvc(testNs.Name, "test-llm-pod-tls-off", disableTLS("true"))
 				secure := newSvc(testNs.Name, "test-llm-pod-tls-on")
 				for _, svc := range []*v1alpha2.LLMInferenceService{plain, secure} {
 					Expect(envTest.Create(ctx, svc)).To(Succeed())
@@ -340,14 +401,14 @@ var _ = Describe("LLMInferenceService TLS Toggle", func() {
 				Expect(envTest.Create(ctx, svc)).To(Succeed())
 				defer testNs.DeleteAndWait(ctx, svc)
 
-				setTLS := func(value string) {
+				setDisableTLS := func(value string) {
 					GinkgoHelper()
 					Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
 						current := &v1alpha2.LLMInferenceService{}
 						if err := envTest.Get(ctx, types.NamespacedName{Name: svc.Name, Namespace: testNs.Name}, current); err != nil {
 							return err
 						}
-						withTLS(value)(current)
+						disableTLS(value)(current)
 						return envTest.Update(ctx, current)
 					})).To(Succeed())
 				}
@@ -364,10 +425,41 @@ var _ = Describe("LLMInferenceService TLS Toggle", func() {
 					}).WithContext(ctx).Should(Succeed())
 				}
 
+				expectReconciled := func() {
+					GinkgoHelper()
+					Eventually(func(g Gomega, ctx context.Context) {
+						current := &v1alpha2.LLMInferenceService{}
+						g.Expect(envTest.Get(ctx, types.NamespacedName{Name: svc.Name, Namespace: testNs.Name}, current)).To(Succeed())
+						g.Expect(current.Status.ObservedGeneration).To(Equal(current.Generation))
+					}).WithContext(ctx).Should(Succeed())
+				}
+				deploymentGenerations := func() []int64 {
+					GinkgoHelper()
+					suffixes := []string{"-kserve", "-kserve-router-scheduler"}
+					generations := make([]int64, 0, len(suffixes))
+					for _, suffix := range suffixes {
+						d := &appsv1.Deployment{}
+						Expect(envTest.Get(ctx, types.NamespacedName{Name: kmeta.ChildName(svc.Name, suffix), Namespace: testNs.Name}, d)).To(Succeed())
+						generations = append(generations, d.Generation)
+					}
+					return generations
+				}
+
 				expectModelPodHop("https", scrapesHTTPS())
-				setTLS("false")
+
+				// Asking for what the service already has rolls neither Deployment.
+				expectReconciled()
+				settled := deploymentGenerations()
+				setDisableTLS("false")
+				expectReconciled()
+				Expect(deploymentGenerations()).To(Equal(settled))
+
+				setDisableTLS("true")
 				expectModelPodHop("http", scrapesHTTP())
-				setTLS("true")
+				for i, generation := range deploymentGenerations() {
+					Expect(generation).To(BeNumerically(">", settled[i]))
+				}
+				setDisableTLS("false")
 				expectModelPodHop("https", scrapesHTTPS())
 			},
 			Entry("on the shipped scheduler preset", ""),

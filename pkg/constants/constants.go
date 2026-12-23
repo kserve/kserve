@@ -1115,16 +1115,16 @@ func KernelCacheTargetImage(registry, namespace, inferenceServiceName, captureID
 // Set on spec.annotations, so a preset can carry it.
 const LoRAModelRoutingStrategyAnnotationKey = KServeAPIGroupName + "/lora-model-routing-strategy"
 
-// LLMInferenceServiceTLSAnnotationKey turns TLS to the model pods off for one
-// LLMInferenceService where enableLLMInferenceServiceTLS is on, never the other
-// way round. Set on spec.annotations, so a preset can carry it.
-const LLMInferenceServiceTLSAnnotationKey = KServeAPIGroupName + "/llm-inference-service-tls"
+// DisableModelServerTLSAnnotationKey turns TLS to the model pods off for one
+// LLMInferenceService where enableLLMInferenceServiceTLS is on. Set on
+// spec.annotations, so a preset can carry it.
+const DisableModelServerTLSAnnotationKey = KServeAPIGroupName + "/disable-model-server-tls"
 
-// Values accepted by the LLMInferenceServiceTLSAnnotationKey annotation; compared
+// Values accepted by the DisableModelServerTLSAnnotationKey annotation; compared
 // case-insensitively.
 const (
-	LLMInferenceServiceTLSEnabled  = "true"
-	LLMInferenceServiceTLSDisabled = "false"
+	DisableModelServerTLSTrue  = "true"
+	DisableModelServerTLSFalse = "false"
 )
 
 // Values accepted by the loraModelRoutingStrategy ConfigMap key and the

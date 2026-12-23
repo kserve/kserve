@@ -116,7 +116,7 @@ func (l *LLMInferenceServiceConfigValidator) validate(ctx context.Context, confi
 
 	// A value carried by a config reaches the controller through the merged spec,
 	// which LLMInferenceServiceValidator never sees.
-	allErrs = append(allErrs, validateLLMInferenceServiceTLSAnnotation(&config.Spec)...)
+	allErrs = append(allErrs, validateDisableModelServerTLSAnnotation(&config.Spec)...)
 
 	// A config's adapters are merged into the LLMInferenceService spec and reach the
 	// controller unchanged, but LLMInferenceServiceValidator only sees the unmerged

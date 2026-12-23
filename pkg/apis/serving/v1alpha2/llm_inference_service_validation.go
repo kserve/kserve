@@ -97,7 +97,7 @@ func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMIn
 		l.validateManagedDRAAnnotations(llmSvc),
 		l.validateModelExpress(llmSvc),
 		l.validateLoRAModelRoutingStrategyAnnotation(llmSvc),
-		l.validateLLMInferenceServiceTLSAnnotation(llmSvc),
+		l.validateDisableModelServerTLSAnnotation(llmSvc),
 		l.validateRouteRuleNamingAnnotation(llmSvc),
 		kservevalidation.ValidateLocalModelCachePolicyAnnotation(llmSvc.Annotations, field.NewPath("metadata", "annotations")),
 		l.validateDisaggregatedSetAnnotation(llmSvc),
@@ -990,16 +990,16 @@ func (l *LLMInferenceServiceValidator) validateLoRAModelRoutingStrategyAnnotatio
 	return ValidateLoRAModelRoutingStrategyAnnotation(llmSvc.Spec.Annotations, field.NewPath("spec", "annotations"))
 }
 
-// validateLLMInferenceServiceTLSAnnotation rejects an unusable value, and the key
+// validateDisableModelServerTLSAnnotation rejects an unusable value, and the key
 // on the prefill and scheduler annotations, where the controller does not read
 // it. It sees only the service's own annotations.
-func (l *LLMInferenceServiceValidator) validateLLMInferenceServiceTLSAnnotation(llmSvc *LLMInferenceService) field.ErrorList {
-	return validateLLMInferenceServiceTLSAnnotation(&llmSvc.Spec)
+func (l *LLMInferenceServiceValidator) validateDisableModelServerTLSAnnotation(llmSvc *LLMInferenceService) field.ErrorList {
+	return validateDisableModelServerTLSAnnotation(&llmSvc.Spec)
 }
 
-// validateLLMInferenceServiceTLSAnnotation covers the spec of a service and of a
+// validateDisableModelServerTLSAnnotation covers the spec of a service and of a
 // config alike: both carry the key in the same three places.
-func validateLLMInferenceServiceTLSAnnotation(spec *LLMInferenceServiceSpec) field.ErrorList {
+func validateDisableModelServerTLSAnnotation(spec *LLMInferenceServiceSpec) field.ErrorList {
 	var prefill, scheduler map[string]string
 	if spec.Prefill != nil {
 		prefill = spec.Prefill.Annotations
@@ -1007,7 +1007,7 @@ func validateLLMInferenceServiceTLSAnnotation(spec *LLMInferenceServiceSpec) fie
 	if spec.Router != nil && spec.Router.Scheduler != nil {
 		scheduler = spec.Router.Scheduler.Annotations
 	}
-	return ValidateLLMInferenceServiceTLSAnnotation(spec.Annotations, prefill, scheduler, field.NewPath("spec"))
+	return ValidateDisableModelServerTLSAnnotation(spec.Annotations, prefill, scheduler, field.NewPath("spec"))
 }
 
 // validateRouteRuleNamingAnnotation sees only the service's own annotations. A
@@ -1046,19 +1046,19 @@ func ValidateLoRAModelRoutingStrategyAnnotation(annotations map[string]string, p
 	)}
 }
 
-// ValidateLLMInferenceServiceTLSAnnotation is shared with the v1alpha1 validator, so
+// ValidateDisableModelServerTLSAnnotation is shared with the v1alpha1 validator, so
 // both API versions reject the same values. The setting covers the whole
 // service, so the key is only read from spec.annotations.
-func ValidateLLMInferenceServiceTLSAnnotation(annotations, prefillAnnotations, schedulerAnnotations map[string]string, specPath *field.Path) field.ErrorList {
+func ValidateDisableModelServerTLSAnnotation(annotations, prefillAnnotations, schedulerAnnotations map[string]string, specPath *field.Path) field.ErrorList {
 	var allErrs field.ErrorList
-	if raw, ok := annotations[constants.LLMInferenceServiceTLSAnnotationKey]; ok {
+	if raw, ok := annotations[constants.DisableModelServerTLSAnnotationKey]; ok {
 		switch strings.ToLower(strings.TrimSpace(raw)) {
-		case "", constants.LLMInferenceServiceTLSEnabled, constants.LLMInferenceServiceTLSDisabled:
+		case "", constants.DisableModelServerTLSTrue, constants.DisableModelServerTLSFalse:
 		default:
 			allErrs = append(allErrs, field.NotSupported(
-				specPath.Child("annotations").Key(constants.LLMInferenceServiceTLSAnnotationKey),
+				specPath.Child("annotations").Key(constants.DisableModelServerTLSAnnotationKey),
 				raw,
-				[]string{constants.LLMInferenceServiceTLSEnabled, constants.LLMInferenceServiceTLSDisabled},
+				[]string{constants.DisableModelServerTLSTrue, constants.DisableModelServerTLSFalse},
 			))
 		}
 	}
@@ -1069,9 +1069,9 @@ func ValidateLLMInferenceServiceTLSAnnotation(annotations, prefillAnnotations, s
 		{prefillAnnotations, specPath.Child("prefill", "annotations")},
 		{schedulerAnnotations, specPath.Child("router", "scheduler", "annotations")},
 	} {
-		if _, ok := other.annotations[constants.LLMInferenceServiceTLSAnnotationKey]; ok {
+		if _, ok := other.annotations[constants.DisableModelServerTLSAnnotationKey]; ok {
 			allErrs = append(allErrs, field.Forbidden(
-				other.path.Key(constants.LLMInferenceServiceTLSAnnotationKey),
+				other.path.Key(constants.DisableModelServerTLSAnnotationKey),
 				"the setting covers the whole service; set it on spec.annotations",
 			))
 		}

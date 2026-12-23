@@ -87,26 +87,26 @@ func TestValidateCreateRejectsUnsupportedRouteRuleNamingAnnotation(t *testing.T)
 }
 
 // Both v1alpha1 validators keep their own checklists, so the shared check for
-// serving.kserve.io/llm-inference-service-tls must be wired into each of them.
-func TestValidateRejectsUnusableLLMInferenceServiceTLSAnnotation(t *testing.T) {
-	key := constants.LLMInferenceServiceTLSAnnotationKey
+// serving.kserve.io/disable-model-server-tls must be wired into each of them.
+func TestValidateRejectsUnusableDisableModelServerTLSAnnotation(t *testing.T) {
+	key := constants.DisableModelServerTLSAnnotationKey
 
 	for _, tt := range []struct {
 		name    string
 		mutate  func(spec *LLMInferenceServiceSpec)
 		wantErr string
 	}{
-		{name: "false is accepted", mutate: func(spec *LLMInferenceServiceSpec) {
-			spec.Annotations = map[string]string{key: "false"}
+		{name: "true is accepted", mutate: func(spec *LLMInferenceServiceSpec) {
+			spec.Annotations = map[string]string{key: "true"}
 		}},
 		{name: "unsupported value", wantErr: "spec.annotations[" + key + "]", mutate: func(spec *LLMInferenceServiceSpec) {
 			spec.Annotations = map[string]string{key: "off"}
 		}},
 		{name: "on the prefill annotations", wantErr: "spec.prefill.annotations[" + key + "]", mutate: func(spec *LLMInferenceServiceSpec) {
-			spec.Prefill = &WorkloadSpec{Annotations: map[string]string{key: "false"}}
+			spec.Prefill = &WorkloadSpec{Annotations: map[string]string{key: "true"}}
 		}},
 		{name: "on the scheduler annotations", wantErr: "spec.router.scheduler.annotations[" + key + "]", mutate: func(spec *LLMInferenceServiceSpec) {
-			spec.Router = &RouterSpec{Scheduler: &SchedulerSpec{Annotations: map[string]string{key: "false"}}}
+			spec.Router = &RouterSpec{Scheduler: &SchedulerSpec{Annotations: map[string]string{key: "true"}}}
 		}},
 	} {
 		t.Run("service: "+tt.name, func(t *testing.T) {

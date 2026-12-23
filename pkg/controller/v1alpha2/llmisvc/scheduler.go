@@ -1869,6 +1869,11 @@ func schedulerTransform(ctx context.Context, d *appsv1.Deployment, llmSvc *v1alp
 		}
 	}
 
+	// A config that sets the scheme itself is not reached by dropSchedulerMetricsScheme.
+	if enableTLS && modelServerTLSTurnedOff(llmSvc.Spec.Annotations) {
+		opts = append(opts, withoutMetricsDataSourceHTTPS)
+	}
+
 	// llm-d-router v0.11.0 removes the disagg-headers-handler plugin entirely:
 	// - prefill-header-handler  (pre-v0.7.0 name, renamed to disagg-headers-handler) to support upgrade from pre-v0.7 to 0.11
 	// - pd-profile-handler      (pre-v0.7.0 name, renamed to disagg-headers-handler) to support upgrade from pre-v0.7 to 0.11

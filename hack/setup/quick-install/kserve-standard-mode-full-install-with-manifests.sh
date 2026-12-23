@@ -59674,7 +59674,7 @@ data:
 
            # enableLLMInferenceServiceTLS makes the model pods, the scheduler and the tokenizer of every
            # LLMInferenceService serve TLS. A service turns it off for its own model pods with the spec
-           # annotation serving.kserve.io/llm-inference-service-tls: "false", which a preset may carry.
+           # annotation serving.kserve.io/disable-model-server-tls: "true", which a preset may carry.
            # Its scheduler then reaches the model pods over http, while the scheduler's own endpoint and
            # the tokenizer keep following this key. The annotation has no effect where this key is false,
            # and a value other than "true" or "false" is rejected at admission.

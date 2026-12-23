@@ -357,7 +357,16 @@ func (r *LLMISVCReconciler) reconcile(ctx context.Context, llmSvc *v1alpha2.LLMI
 	logger.V(2).Info("Reconciling with combined base configurations", "combined.spec", baseCfg.Spec, "original.spec", llmSvc.Spec)
 	// Replace the spec with the merged configuration for reconciliation
 	// We are only writing to status, so we can safely use the original object.
+	tlsOffSource := "a config the service is merged with sets"
+	if modelServerTLSTurnedOff(llmSvc.Spec.Annotations) {
+		tlsOffSource = "spec.annotations sets"
+	}
 	llmSvc.Spec = baseCfg.Spec
+
+	if config.EnableTLS && modelServerTLSTurnedOff(llmSvc.Spec.Annotations) {
+		r.Eventf(llmSvc, corev1.EventTypeWarning, "ModelServerTLSDisabled",
+			"TLS to the model pods is off: %s %s to %q", tlsOffSource, AnnotationDisableModelServerTLS, constants.DisableModelServerTLSTrue)
+	}
 
 	if migrated := migrateLegacyPoolGroup(&llmSvc.Spec); len(migrated) > 0 {
 		logger.Info("Rewrote deprecated InferencePool API group in --pool-group",
