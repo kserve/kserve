@@ -40,6 +40,7 @@ import (
 	"github.com/kserve/kserve/pkg/localmodelcache/claim"
 	kserveTypes "github.com/kserve/kserve/pkg/types"
 	"github.com/kserve/kserve/pkg/utils"
+	"github.com/kserve/kserve/pkg/utils/containermerge"
 	"github.com/kserve/kserve/pkg/validation"
 )
 
@@ -732,7 +733,7 @@ func (r *LLMISVCReconciler) attachStorageInitializer(llmSvc *v1alpha2.LLMInferen
 			r.Eventf(llmSvc, corev1.EventTypeWarning, "StorageInitializerOverride",
 				"User-specified Args/Command on storage-initializer were overridden by controller")
 		}
-		merged, err := utils.MergeContainerWithPatch(*initContainer, *userOverride)
+		merged, err := containermerge.MergeContainerWithPatch(*initContainer, *userOverride)
 		if err != nil {
 			return fmt.Errorf("failed to merge user storage-initializer customizations: %w", err)
 		}
@@ -801,7 +802,7 @@ func (r *LLMISVCReconciler) attachMultiStorageDownloads(
 	initC := utils.CreateInitContainerWithConfig(&copied, args)
 
 	if userOverride != nil {
-		merged, err := utils.MergeContainerWithPatch(*initC, *userOverride)
+		merged, err := containermerge.MergeContainerWithPatch(*initC, *userOverride)
 		if err != nil {
 			return fmt.Errorf("failed to merge user storage-initializer customizations: %w", err)
 		}

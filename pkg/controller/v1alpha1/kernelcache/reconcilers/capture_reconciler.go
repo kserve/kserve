@@ -590,9 +590,9 @@ func (r *KernelCacheCaptureReconciler) reconcileArtifactSigning(
 			})
 		}
 		request.RegistrySettings = kernelcachetypes.RegistrySettings{
-			RegistryTransport:     registryAccess.Transport,
-			RegistryAuthenticator: registryAccess.Authenticator,
-			RegistryInsecure:      registryAccess.Insecure,
+			RegistryTransport:   registryAccess.Transport,
+			RegistryCredentials: registryAccess.Credentials,
+			RegistryInsecure:    registryAccess.Insecure,
 		}
 	}
 	result, err := signer.Sign(ctx, request)

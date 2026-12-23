@@ -42,13 +42,14 @@ import (
 	"github.com/kserve/kserve/pkg/credentials"
 	kserveTypes "github.com/kserve/kserve/pkg/types"
 	"github.com/kserve/kserve/pkg/utils"
+	"github.com/kserve/kserve/pkg/utils/containermerge"
 	"github.com/kserve/kserve/pkg/validation"
 )
 
-// mergeStorageInitForTest wraps utils.MergeContainerWithPatch with the same
+// mergeStorageInitForTest wraps containermerge.MergeContainerWithPatch with the same
 // Name/Args/Command restoration that the production code applies.
 func mergeStorageInitForTest(ctrl *corev1.Container, user corev1.Container) (*corev1.Container, error) {
-	merged, err := utils.MergeContainerWithPatch(*ctrl, user)
+	merged, err := containermerge.MergeContainerWithPatch(*ctrl, user)
 	if err != nil {
 		return nil, err
 	}

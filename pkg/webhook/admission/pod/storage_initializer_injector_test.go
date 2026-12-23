@@ -42,6 +42,7 @@ import (
 	"github.com/kserve/kserve/pkg/credentials/s3"
 	kserveTypes "github.com/kserve/kserve/pkg/types"
 	"github.com/kserve/kserve/pkg/utils"
+	"github.com/kserve/kserve/pkg/utils/containermerge"
 )
 
 const (
@@ -6864,7 +6865,7 @@ func TestMergeContainerSpecs_EnvHandling(t *testing.T) {
 				Env:  scenario.crdEnv,
 			}
 
-			merged, err := utils.MergeContainerWithPatch(*target, *crd)
+			merged, err := containermerge.MergeContainerWithPatch(*target, *crd)
 			require.NoError(t, err)
 			*target = merged
 

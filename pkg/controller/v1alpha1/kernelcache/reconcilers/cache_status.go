@@ -86,9 +86,9 @@ func (r *KernelCacheReconciler) reconcileArtifactVerification(
 			return false, registryAccessErr
 		}
 		request.RegistrySettings = kernelcachetypes.RegistrySettings{
-			RegistryTransport:     registryAccess.Transport,
-			RegistryAuthenticator: registryAccess.Authenticator,
-			RegistryInsecure:      registryAccess.Insecure,
+			RegistryTransport:   registryAccess.Transport,
+			RegistryCredentials: registryAccess.Credentials,
+			RegistryInsecure:    registryAccess.Insecure,
 		}
 	}
 	result, err := verifier.Verify(ctx, request)

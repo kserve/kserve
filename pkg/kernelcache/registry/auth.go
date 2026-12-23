@@ -25,11 +25,11 @@ import (
 	"path"
 	"strings"
 
-	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
+	"github.com/kserve/kserve/pkg/kernelcache/types"
 )
 
 const serviceAccountMountPath = "/var/run/secrets/kubernetes.io/serviceaccount"
@@ -41,9 +41,9 @@ var readServiceAccountToken = os.ReadFile
 // RegistryAccess contains the registry connection settings used by the
 // localmodel controller for artifact signing and verification.
 type RegistryAccess struct {
-	Transport     http.RoundTripper
-	Authenticator authn.Authenticator
-	Insecure      bool
+	Transport   http.RoundTripper
+	Credentials *types.RegistryCredentials
+	Insecure    bool
 }
 
 // NewControllerRegistryAccess builds registry connection settings for an image
@@ -54,17 +54,17 @@ func NewControllerRegistryAccess(ctx context.Context, reader client.Reader, name
 	if err != nil {
 		return RegistryAccess{}, err
 	}
-	authenticator, err := NewControllerServiceAccountAuthenticator(config, imageRef)
+	credentials, err := NewControllerServiceAccountCredentials(config, imageRef)
 	if err != nil {
 		return RegistryAccess{}, err
 	}
-	return RegistryAccess{Transport: transport, Authenticator: authenticator, Insecure: config.Insecure}, nil
+	return RegistryAccess{Transport: transport, Credentials: credentials, Insecure: config.Insecure}, nil
 }
 
-// NewControllerServiceAccountAuthenticator returns the controller Pod ServiceAccount token
+// NewControllerServiceAccountCredentials returns the controller Pod ServiceAccount token
 // for the configured registry. The token is read for each reconcile so a
 // rotated projected token is picked up without restarting the controller.
-func NewControllerServiceAccountAuthenticator(config v1beta1.KernelCacheRegistryConfig, imageRef string) (authn.Authenticator, error) {
+func NewControllerServiceAccountCredentials(config v1beta1.KernelCacheRegistryConfig, imageRef string) (*types.RegistryCredentials, error) {
 	if config.Auth.Type == "" || config.Auth.Type == v1beta1.KernelCacheRegistryAuthTypeNone {
 		return nil, nil
 	}
@@ -95,5 +95,5 @@ func NewControllerServiceAccountAuthenticator(config v1beta1.KernelCacheRegistry
 	if token = []byte(strings.TrimSpace(string(token))); len(token) == 0 {
 		return nil, errors.New("controller ServiceAccount token is empty")
 	}
-	return authn.FromConfig(authn.AuthConfig{Username: "unused", Password: string(token)}), nil
+	return &types.RegistryCredentials{Username: "unused", Password: string(token)}, nil
 }

@@ -24,7 +24,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/sigstore/cosign/v3/pkg/cosign"
@@ -147,11 +146,7 @@ func (v *certVerifier) Verify(ctx context.Context, req types.VerifyRequest) (typ
 	// (operational, retryable), not a verification failure.
 	remoteClientOpts := []remote.Option{
 		remote.WithContext(ctx),
-	}
-	if req.RegistryAuthenticator != nil {
-		remoteClientOpts = append(remoteClientOpts, remote.WithAuth(req.RegistryAuthenticator))
-	} else {
-		remoteClientOpts = append(remoteClientOpts, remote.WithAuthFromKeychain(authn.DefaultKeychain))
+		withRegistryAuth(req.RegistryCredentials),
 	}
 	if req.RegistryTransport != nil {
 		remoteClientOpts = append(remoteClientOpts, remote.WithTransport(req.RegistryTransport))

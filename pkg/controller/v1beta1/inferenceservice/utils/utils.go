@@ -42,6 +42,7 @@ import (
 	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
 	"github.com/kserve/kserve/pkg/constants"
 	kserveutils "github.com/kserve/kserve/pkg/utils"
+	"github.com/kserve/kserve/pkg/utils/containermerge"
 	"github.com/kserve/kserve/pkg/webhook/admission/pod"
 )
 
@@ -254,7 +255,7 @@ func GetDeploymentMode(statusDeploymentMode string, annotations map[string]strin
 // Args from the ISVC take precedence: any runtime flag that the ISVC also sets is
 // removed before concatenation so the final list contains no duplicate flags.
 func MergeRuntimeContainers(runtimeContainer *corev1.Container, isvcContainer *corev1.Container) (*corev1.Container, error) {
-	merged, err := kserveutils.MergeContainerWithPatch(*runtimeContainer, *isvcContainer)
+	merged, err := containermerge.MergeContainerWithPatch(*runtimeContainer, *isvcContainer)
 	if err != nil {
 		return nil, err
 	}

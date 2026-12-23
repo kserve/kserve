@@ -189,6 +189,42 @@ linters:
               desc: "pulls cloud storage SDKs into the API types; use pkg/types for shared definitions"
             - pkg: "github.com/kserve/kserve/pkg/credentials"
               desc: "pulls cloud storage SDKs into the API types"
+        # Importing the API types must not compile controller code. This covers
+        # pkg/apis and the kserve packages it imports.
+        apis-without-controller-code:
+          list-mode: lax
+          files:
+            - "!$test"
+            - "**/pkg/apis/**"
+            - "**/pkg/constants/**"
+            - "**/pkg/kernelcache/types/**"
+            - "**/pkg/localmodelcache/*.go"
+            - "**/pkg/types/**"
+            - "**/pkg/utils/*.go"
+            - "**/pkg/validation/**"
+          allow:
+            - "sigs.k8s.io/controller-runtime/pkg/conversion"
+          deny:
+            - pkg: "github.com/google/go-containerregistry"
+              desc: "pulls Docker credential helpers into the API types"
+            - pkg: "github.com/kedacore/keda"
+              desc: "KEDA types bring in its webhooks; use the copies in pkg/apis/keda"
+            - pkg: "github.com/kserve/kserve/pkg/controller"
+              desc: "pulls controller code into the API types"
+            - pkg: "github.com/kserve/kserve/pkg/kubeutil"
+              desc: "pulls client code into the API types"
+            - pkg: "github.com/kserve/kserve/pkg/localmodelcache/claim"
+              desc: "pulls client code into the API types"
+            - pkg: "github.com/kserve/kserve/pkg/utils/containermerge"
+              desc: "pulls OpenAPI and protobuf into the API types"
+            - pkg: "github.com/kserve/kserve/pkg/webhook"
+              desc: "pulls controller code into the API types"
+            - pkg: "k8s.io/apimachinery/pkg/util/strategicpatch"
+              desc: "pulls OpenAPI and protobuf into the API types; see pkg/utils/containermerge"
+            - pkg: "k8s.io/client-go"
+              desc: "pulls client code into the API types; see pkg/kubeutil"
+            - pkg: "sigs.k8s.io/controller-runtime"
+              desc: "pulls controller code into the API types; webhooks belong in pkg/webhook/admission"
     forbidigo:
       forbid:
         - pattern: '\.SetLogger\('

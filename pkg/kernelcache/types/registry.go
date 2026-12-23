@@ -16,11 +16,7 @@ limitations under the License.
 
 package types
 
-import (
-	"net/http"
-
-	"github.com/google/go-containerregistry/pkg/authn"
-)
+import "net/http"
 
 // RegistrySettings contains the registry client settings shared by signing
 // and verification requests.
@@ -29,11 +25,22 @@ type RegistrySettings struct {
 	// the default transport.
 	RegistryTransport http.RoundTripper
 
-	// RegistryAuthenticator supplies registry credentials for the image reference. Nil
+	// RegistryCredentials authenticates to the registry of the image reference. Nil
 	// uses the ambient keychain.
-	RegistryAuthenticator authn.Authenticator
+	RegistryCredentials *RegistryCredentials
 
 	// RegistryInsecure allows plain HTTP registry references for an explicit
 	// registry.insecure configuration.
 	RegistryInsecure bool
+}
+
+// RegistryCredentials is the basic auth pair for one registry.
+type RegistryCredentials struct {
+	Username string
+	Password string `json:"-"`
+}
+
+// String leaves out the password, which is a ServiceAccount token.
+func (c RegistryCredentials) String() string {
+	return c.Username + ":<redacted>"
 }

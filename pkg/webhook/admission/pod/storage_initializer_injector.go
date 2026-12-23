@@ -44,6 +44,7 @@ import (
 	"github.com/kserve/kserve/pkg/localmodelcache/claim"
 	"github.com/kserve/kserve/pkg/types"
 	"github.com/kserve/kserve/pkg/utils"
+	"github.com/kserve/kserve/pkg/utils/containermerge"
 	"github.com/kserve/kserve/pkg/validation"
 )
 
@@ -651,7 +652,7 @@ func CommonStorageInitialization(ctx context.Context, params *StorageInitializer
 
 		// Merge any customizations from the storage container spec into the init container
 		if params.StorageContainerSpec != nil {
-			merged, err := utils.MergeContainerWithPatch(*initContainer, params.StorageContainerSpec.Container)
+			merged, err := containermerge.MergeContainerWithPatch(*initContainer, params.StorageContainerSpec.Container)
 			if err != nil {
 				return err
 			}

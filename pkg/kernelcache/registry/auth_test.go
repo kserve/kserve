@@ -27,45 +27,43 @@ import (
 	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
 )
 
-func TestNewControllerServiceAccountAuthenticatorUsesProjectedToken(t *testing.T) {
+func TestNewControllerServiceAccountCredentialsUsesProjectedToken(t *testing.T) {
 	originalReadServiceAccountToken := readServiceAccountToken
 	t.Cleanup(func() { readServiceAccountToken = originalReadServiceAccountToken })
 	readServiceAccountToken = func(string) ([]byte, error) { return []byte("projected-token"), nil }
 
-	authenticator, err := NewControllerServiceAccountAuthenticator(serviceAccountTokenRegistryConfig(), "registry.example:5000/team/cache@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	credentials, err := NewControllerServiceAccountCredentials(serviceAccountTokenRegistryConfig(), "registry.example:5000/team/cache@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 	require.NoError(t, err)
-	require.NotNil(t, authenticator)
-	config, err := authenticator.Authorization()
-	require.NoError(t, err)
-	require.Equal(t, "unused", config.Username)
-	require.Equal(t, "projected-token", config.Password)
+	require.NotNil(t, credentials)
+	require.Equal(t, "unused", credentials.Username)
+	require.Equal(t, "projected-token", credentials.Password)
 }
 
-func TestNewControllerServiceAccountAuthenticatorRejectsRegistryOutsideConfiguredEndpoint(t *testing.T) {
-	authenticator, err := NewControllerServiceAccountAuthenticator(serviceAccountTokenRegistryConfig(), "other.example:5000/team/cache:latest")
-	require.Nil(t, authenticator)
+func TestNewControllerServiceAccountCredentialsRejectsRegistryOutsideConfiguredEndpoint(t *testing.T) {
+	credentials, err := NewControllerServiceAccountCredentials(serviceAccountTokenRegistryConfig(), "other.example:5000/team/cache:latest")
+	require.Nil(t, credentials)
 	require.ErrorContains(t, err, "outside configured endpoint")
 }
 
-func TestNewControllerServiceAccountAuthenticatorReturnsNoAuthForNone(t *testing.T) {
+func TestNewControllerServiceAccountCredentialsReturnsNoAuthForNone(t *testing.T) {
 	config := serviceAccountTokenRegistryConfig()
 	config.Auth.Type = v1beta1.KernelCacheRegistryAuthTypeNone
-	authenticator, err := NewControllerServiceAccountAuthenticator(config, "registry.example:5000/team/cache:latest")
+	credentials, err := NewControllerServiceAccountCredentials(config, "registry.example:5000/team/cache:latest")
 	require.NoError(t, err)
-	require.Nil(t, authenticator)
+	require.Nil(t, credentials)
 }
 
-func TestNewControllerServiceAccountAuthenticatorReportsTokenReadFailure(t *testing.T) {
+func TestNewControllerServiceAccountCredentialsReportsTokenReadFailure(t *testing.T) {
 	originalReadServiceAccountToken := readServiceAccountToken
 	t.Cleanup(func() { readServiceAccountToken = originalReadServiceAccountToken })
 	readServiceAccountToken = func(string) ([]byte, error) { return nil, errors.New("not mounted") }
 
-	authenticator, err := NewControllerServiceAccountAuthenticator(serviceAccountTokenRegistryConfig(), "registry.example:5000/team/cache:latest")
-	require.Nil(t, authenticator)
+	credentials, err := NewControllerServiceAccountCredentials(serviceAccountTokenRegistryConfig(), "registry.example:5000/team/cache:latest")
+	require.Nil(t, credentials)
 	require.ErrorContains(t, err, "read controller ServiceAccount token")
 }
 
-func TestNewControllerRegistryAccessBuildsScopedAuthenticator(t *testing.T) {
+func TestNewControllerRegistryAccessBuildsScopedCredentials(t *testing.T) {
 	originalReadServiceAccountToken := readServiceAccountToken
 	t.Cleanup(func() { readServiceAccountToken = originalReadServiceAccountToken })
 	readServiceAccountToken = func(string) ([]byte, error) { return []byte("projected-token"), nil }
@@ -80,9 +78,8 @@ func TestNewControllerRegistryAccessBuildsScopedAuthenticator(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, registryAccess.Transport)
 	require.False(t, registryAccess.Insecure)
-	auth, err := registryAccess.Authenticator.Authorization()
-	require.NoError(t, err)
-	require.Equal(t, "projected-token", auth.Password)
+	require.NotNil(t, registryAccess.Credentials)
+	require.Equal(t, "projected-token", registryAccess.Credentials.Password)
 }
 
 func serviceAccountTokenRegistryConfig() v1beta1.KernelCacheRegistryConfig {
