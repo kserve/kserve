@@ -31,6 +31,7 @@ import (
 	disaggregatedsetv1 "sigs.k8s.io/lws/api/disaggregatedset/v1"
 	lwsapi "sigs.k8s.io/lws/api/leaderworkerset/v1"
 
+	kedatypes "github.com/kserve/kserve/pkg/apis/keda/v1alpha1"
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/constants"
 	"github.com/kserve/kserve/pkg/utils"
@@ -135,7 +136,7 @@ func (r *LLMISVCReconciler) reconcileKEDAScaledObject(ctx context.Context, s *v1
 
 func expectedDirectScaledObject(s *v1alpha2.LLMInferenceService, sc *v1alpha2.ScalingSpec, target autoscalingv2.CrossVersionObjectReference, name string) *kedav1alpha1.ScaledObject {
 	k := sc.KEDA
-	return &kedav1alpha1.ScaledObject{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: s.GetNamespace(), Labels: scalingLabels(s), OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(s, v1alpha2.LLMInferenceServiceGVK)}}, Spec: kedav1alpha1.ScaledObjectSpec{ScaleTargetRef: &kedav1alpha1.ScaleTarget{APIVersion: target.APIVersion, Kind: target.Kind, Name: target.Name}, MinReplicaCount: ptr.To(ptr.Deref(sc.MinReplicas, 1)), MaxReplicaCount: &sc.MaxReplicas, PollingInterval: k.PollingInterval, CooldownPeriod: k.CooldownPeriod, IdleReplicaCount: k.IdleReplicaCount, Fallback: k.Fallback, Advanced: k.Advanced, InitialCooldownPeriod: k.InitialCooldownPeriod, Triggers: k.Triggers}}
+	return &kedav1alpha1.ScaledObject{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: s.GetNamespace(), Labels: scalingLabels(s), OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(s, v1alpha2.LLMInferenceServiceGVK)}}, Spec: kedav1alpha1.ScaledObjectSpec{ScaleTargetRef: &kedav1alpha1.ScaleTarget{APIVersion: target.APIVersion, Kind: target.Kind, Name: target.Name}, MinReplicaCount: ptr.To(ptr.Deref(sc.MinReplicas, 1)), MaxReplicaCount: &sc.MaxReplicas, PollingInterval: k.PollingInterval, CooldownPeriod: k.CooldownPeriod, IdleReplicaCount: k.IdleReplicaCount, Fallback: (*kedav1alpha1.Fallback)(k.Fallback), Advanced: toKEDAAdvanced(k.Advanced), InitialCooldownPeriod: k.InitialCooldownPeriod, Triggers: toKEDATriggers(k.Triggers)}}
 }
 
 func (r *LLMISVCReconciler) deleteScaledObjectIfExists(ctx context.Context, s *v1alpha2.LLMInferenceService, name string) error {
@@ -204,4 +205,33 @@ func mainScaledObjectName(s *v1alpha2.LLMInferenceService) string {
 
 func prefillScaledObjectName(s *v1alpha2.LLMInferenceService) string {
 	return kmeta.ChildName(s.GetName(), "-kserve-prefill-keda")
+}
+
+func toKEDAAdvanced(a *kedatypes.AdvancedConfig) *kedav1alpha1.AdvancedConfig {
+	if a == nil {
+		return nil
+	}
+	return &kedav1alpha1.AdvancedConfig{
+		HorizontalPodAutoscalerConfig: (*kedav1alpha1.HorizontalPodAutoscalerConfig)(a.HorizontalPodAutoscalerConfig),
+		RestoreToOriginalReplicaCount: a.RestoreToOriginalReplicaCount,
+		ScalingModifiers:              kedav1alpha1.ScalingModifiers(a.ScalingModifiers),
+	}
+}
+
+func toKEDATriggers(triggers []kedatypes.ScaleTriggers) []kedav1alpha1.ScaleTriggers {
+	if triggers == nil {
+		return nil
+	}
+	out := make([]kedav1alpha1.ScaleTriggers, len(triggers))
+	for i, t := range triggers {
+		out[i] = kedav1alpha1.ScaleTriggers{
+			Type:              t.Type,
+			Name:              t.Name,
+			UseCachedMetrics:  t.UseCachedMetrics,
+			Metadata:          t.Metadata,
+			AuthenticationRef: (*kedav1alpha1.AuthenticationRef)(t.AuthenticationRef),
+			MetricType:        t.MetricType,
+		}
+	}
+	return out
 }

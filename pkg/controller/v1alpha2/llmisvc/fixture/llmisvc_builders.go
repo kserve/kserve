@@ -19,7 +19,6 @@ package fixture
 import (
 	"maps"
 
-	kedav1alpha1 "github.com/kedacore/keda/v2/apis/keda/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -28,6 +27,7 @@ import (
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 	"sigs.k8s.io/yaml"
 
+	kedatypes "github.com/kserve/kserve/pkg/apis/keda/v1alpha1"
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/constants"
 )
@@ -265,9 +265,9 @@ func WithPrefillScaling(scaling *v1alpha2.ScalingSpec) LLMInferenceServiceOption
 }
 
 // DirectKEDAScaling builds scaling.keda with user-defined triggers.
-func DirectKEDAScaling(minReplicas int32, maxReplicas int32, triggers ...kedav1alpha1.ScaleTriggers) *v1alpha2.ScalingSpec {
+func DirectKEDAScaling(minReplicas int32, maxReplicas int32, triggers ...kedatypes.ScaleTriggers) *v1alpha2.ScalingSpec {
 	if len(triggers) == 0 {
-		triggers = []kedav1alpha1.ScaleTriggers{
+		triggers = []kedatypes.ScaleTriggers{
 			{Type: "cpu", Metadata: map[string]string{"value": "80"}},
 		}
 	}
@@ -282,9 +282,9 @@ func DirectKEDAScaling(minReplicas int32, maxReplicas int32, triggers ...kedav1a
 
 // DirectKEDAScalingWithIdleReplicaCount builds scaling.keda with user-defined triggers and an
 // idleReplicaCount, e.g. idleReplicaCount=0 for true scale-to-zero.
-func DirectKEDAScalingWithIdleReplicaCount(minReplicas int32, maxReplicas int32, idleReplicaCount int32, triggers ...kedav1alpha1.ScaleTriggers) *v1alpha2.ScalingSpec {
+func DirectKEDAScalingWithIdleReplicaCount(minReplicas int32, maxReplicas int32, idleReplicaCount int32, triggers ...kedatypes.ScaleTriggers) *v1alpha2.ScalingSpec {
 	if len(triggers) == 0 {
-		triggers = []kedav1alpha1.ScaleTriggers{
+		triggers = []kedatypes.ScaleTriggers{
 			{Type: "cpu", Metadata: map[string]string{"value": "80"}},
 		}
 	}

@@ -39,6 +39,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	lwsapi "sigs.k8s.io/lws/api/leaderworkerset/v1"
 
+	kedatypes "github.com/kserve/kserve/pkg/apis/keda/v1alpha1"
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/constants"
 	"github.com/kserve/kserve/pkg/controller/v1alpha2/llmisvc"
@@ -200,13 +201,13 @@ var _ = Describe("LLMInferenceService Controller - Scaling", func() {
 				WithModelURI("hf://meta-llama/Llama-3.1-8B"),
 				WithModelName("meta-llama/Llama-3.1-8B"),
 				WithScaling(DirectKEDAScaling(1, 8,
-					kedav1alpha1.ScaleTriggers{
+					kedatypes.ScaleTriggers{
 						Type: "cpu",
 						Metadata: map[string]string{
 							"value": "80",
 						},
 					},
-					kedav1alpha1.ScaleTriggers{
+					kedatypes.ScaleTriggers{
 						Type: "memory",
 						Metadata: map[string]string{
 							"value": "70",
@@ -262,13 +263,13 @@ var _ = Describe("LLMInferenceService Controller - Scaling", func() {
 					Containers: []corev1.Container{{Name: "worker", Image: "vllm:latest"}},
 				}),
 				WithScaling(DirectKEDAScaling(1, 8,
-					kedav1alpha1.ScaleTriggers{
+					kedatypes.ScaleTriggers{
 						Type: "cpu",
 						Metadata: map[string]string{
 							"value": "80",
 						},
 					},
-					kedav1alpha1.ScaleTriggers{
+					kedatypes.ScaleTriggers{
 						Type: "memory",
 						Metadata: map[string]string{
 							"value": "70",
@@ -318,7 +319,7 @@ var _ = Describe("LLMInferenceService Controller - Scaling", func() {
 				WithModelURI("hf://meta-llama/Llama-3.1-8B"),
 				WithModelName("meta-llama/Llama-3.1-8B"),
 				WithScaling(DirectKEDAScalingWithIdleReplicaCount(1, 8, 0,
-					kedav1alpha1.ScaleTriggers{
+					kedatypes.ScaleTriggers{
 						Type:     "cpu",
 						Metadata: map[string]string{"value": "80"},
 					},
@@ -352,7 +353,7 @@ var _ = Describe("LLMInferenceService Controller - Scaling", func() {
 				WithScaling(&v1alpha2.ScalingSpec{
 					MaxReplicas: 5,
 					KEDA: &v1alpha2.DirectKEDAScalingSpec{
-						Triggers: []kedav1alpha1.ScaleTriggers{},
+						Triggers: []kedatypes.ScaleTriggers{},
 					},
 				}),
 			)
@@ -372,7 +373,7 @@ var _ = Describe("LLMInferenceService Controller - Scaling", func() {
 				WithModelURI("hf://meta-llama/Llama-3.1-8B"),
 				WithModelName("meta-llama/Llama-3.1-8B"),
 				WithScaling(DirectKEDAScaling(1, 5,
-					kedav1alpha1.ScaleTriggers{
+					kedatypes.ScaleTriggers{
 						Type: "cpu",
 						Metadata: map[string]string{
 							"value": "80",
@@ -403,13 +404,13 @@ var _ = Describe("LLMInferenceService Controller - Scaling", func() {
 			errRetry := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 				_, errUpdate := ctrl.CreateOrUpdate(ctx, envTest.Client, llmSvc, func() error {
 					llmSvc.Spec.Scaling = DirectKEDAScaling(2, 10,
-						kedav1alpha1.ScaleTriggers{
+						kedatypes.ScaleTriggers{
 							Type: "cpu",
 							Metadata: map[string]string{
 								"value": "60",
 							},
 						},
-						kedav1alpha1.ScaleTriggers{
+						kedatypes.ScaleTriggers{
 							Type: "memory",
 							Metadata: map[string]string{
 								"value": "70",
@@ -487,7 +488,7 @@ var _ = Describe("LLMInferenceService Controller - Scaling", func() {
 				WithModelURI("hf://meta-llama/Llama-3.1-8B"),
 				WithModelName("meta-llama/Llama-3.1-8B"),
 				WithScaling(DirectKEDAScaling(1, 5,
-					kedav1alpha1.ScaleTriggers{
+					kedatypes.ScaleTriggers{
 						Type: "cpu",
 						Metadata: map[string]string{
 							"value": "80",
@@ -495,7 +496,7 @@ var _ = Describe("LLMInferenceService Controller - Scaling", func() {
 					},
 				)),
 				WithPrefillScaling(DirectKEDAScaling(2, 8,
-					kedav1alpha1.ScaleTriggers{
+					kedatypes.ScaleTriggers{
 						Type: "memory",
 						Metadata: map[string]string{
 							"value": "70",

@@ -20,7 +20,6 @@ import (
 	"cmp"
 	"testing"
 
-	kedav1alpha1 "github.com/kedacore/keda/v2/apis/keda/v1alpha1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -36,6 +35,7 @@ import (
 	"sigs.k8s.io/randfill"
 
 	igwapiv1alpha2 "github.com/kserve/kserve/pkg/apis/gie/v1alpha2pool"
+	kedav1alpha1 "github.com/kserve/kserve/pkg/apis/keda/v1alpha1"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 )

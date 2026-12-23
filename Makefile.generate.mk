@@ -32,7 +32,18 @@ generate-chart-manifests: helm-docs ## After config/ or charts/_common edits: re
 LLMISVC_CRD_WEBHOOK_NS := {{ .Values.webhookNamespace | default .Release.Namespace }}
 LLMISVC_CRD_CHART_NS := | .metadata.annotations[\"cert-manager.io/inject-ca-from\"] = \"$(LLMISVC_CRD_WEBHOOK_NS)/llmisvc-serving-cert\" | .spec.conversion.webhook.clientConfig.service.namespace = \"$(LLMISVC_CRD_WEBHOOK_NS)\"
 
-manifests: controller-gen kustomize yq ## After API type or RBAC marker changes: CRDs, RBAC, deepcopy. Needs network.
+# An existing deepcopy file keeps its copyright year, a new one gets CURRENT_YEAR.
+define generate-deepcopy
+	@year=$$(awk '/^Copyright [0-9]+ The KServe Authors/ { print $$2; exit }' "$(1)/zz_generated.deepcopy.go" 2>/dev/null); \
+	$(CONTROLLER_GEN) object:headerFile=hack/boilerplate.go.txt,year="$${year:-$(CURRENT_YEAR)}" paths="./$(1)"
+endef
+
+.PHONY: keda-types
+keda-types: controller-gen ## After a KEDA bump: copy the KEDA structs of the kserve API. Part of generate and manifests.
+	go run ./hack/kedagen -out pkg/apis/keda/v1alpha1/types.go
+	$(call generate-deepcopy,pkg/apis/keda/v1alpha1)
+
+manifests: controller-gen kustomize yq keda-types ## After API type or RBAC marker changes: CRDs, RBAC, deepcopy. Needs network.
 	@$(CONTROLLER_GEN) $(CRD_OPTIONS) paths=./pkg/apis/serving/... output:crd:dir=config/crd/full	
 	@$(CONTROLLER_GEN) rbac:roleName=kserve-manager-role paths={./pkg/controller/v1alpha1/inferencegraph,./pkg/controller/v1alpha1/trainedmodel,./pkg/controller/v1beta1/inferenceservice,./pkg/webhook/admission/pod} output:rbac:artifacts:config=config/rbac
 	@$(CONTROLLER_GEN) rbac:roleName=kserve-llmisvc-manager-role paths=./pkg/controller/v1alpha2/llmisvc output:rbac:artifacts:config=config/rbac/llmisvc
@@ -80,12 +91,9 @@ manifests: controller-gen kustomize yq ## After API type or RBAC marker changes:
 	mv config/crd/full/serving.kserve.io_kernelcachecaptures.yaml config/crd/full/kernelcache/serving.kserve.io_kernelcachecaptures.yaml
 	mv config/crd/full/serving.kserve.io_kernelcachenodegroups.yaml config/crd/full/kernelcache/serving.kserve.io_kernelcachenodegroups.yaml
 		
-	@# An existing deepcopy file keeps its copyright year, a new one gets CURRENT_YEAR.
-	@for api in v1alpha1 v1alpha2 v1beta1; do \
-		dir=pkg/apis/serving/$$api; \
-		year=$$(awk '/^Copyright [0-9]+ The KServe Authors/ { print $$2; exit }' "$$dir/zz_generated.deepcopy.go" 2>/dev/null); \
-		$(CONTROLLER_GEN) object:headerFile=hack/boilerplate.go.txt,year="$${year:-$(CURRENT_YEAR)}" paths="./$$dir" || exit 1; \
-	done
+	$(call generate-deepcopy,pkg/apis/serving/v1alpha1)
+	$(call generate-deepcopy,pkg/apis/serving/v1alpha2)
+	$(call generate-deepcopy,pkg/apis/serving/v1beta1)
 
 	# Strip schema validation from embedded external types in LLMInferenceServiceConfig.
 	# These subtrees contain Go template expressions (e.g. {{ .GlobalConfig.ModelBasedRoutingHeaderName }})
@@ -189,7 +197,7 @@ manifests: controller-gen kustomize yq ## After API type or RBAC marker changes:
     # Copy Test inferenceconfig configmap to test overlay
 	cp config/configmap/inferenceservice.yaml config/overlays/test/configmap/inferenceservice.yaml
 
-generate: controller-gen ## After API type changes: clientsets, OpenAPI, Python SDK, chart READMEs. Needs Java.
+generate: controller-gen keda-types ## After API type changes: clientsets, OpenAPI, Python SDK, chart READMEs. Needs Java.
 	@# Preserve existing copyright years across regeneration.
 	@grep -rn 'Copyright [0-9]\{4\} The KServe Authors' --include='*.go' --include='*.py' \
 		pkg/ cmd/ python/ 2>/dev/null | \

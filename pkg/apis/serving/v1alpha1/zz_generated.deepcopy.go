@@ -21,8 +21,8 @@ limitations under the License.
 package v1alpha1
 
 import (
-	kedav1alpha1 "github.com/kedacore/keda/v2/apis/keda/v1alpha1"
 	"github.com/kserve/kserve/pkg/apis/gie/v1alpha2pool"
+	kedav1alpha1 "github.com/kserve/kserve/pkg/apis/keda/v1alpha1"
 	"github.com/kserve/kserve/pkg/constants"
 	"k8s.io/api/autoscaling/v2"
 	"k8s.io/api/core/v1"

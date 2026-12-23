@@ -35,6 +35,7 @@ import (
 	disaggregatedsetv1 "sigs.k8s.io/lws/api/disaggregatedset/v1"
 	lwsapi "sigs.k8s.io/lws/api/leaderworkerset/v1"
 
+	kedatypes "github.com/kserve/kserve/pkg/apis/keda/v1alpha1"
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/constants"
 	"github.com/kserve/kserve/pkg/controller/v1alpha2/llmisvc"
@@ -262,7 +263,7 @@ var _ = Describe("LLMInferenceService DisaggregatedSet", func() {
 			enableDisaggregatedSetGate(ctx)
 			testNs := NewTestNamespace(ctx, envTest)
 			llmSvc := singleNodePD("ds-keda", testNs.Name, optIn, WithScaling(DirectKEDAScaling(1, 4,
-				kedav1alpha1.ScaleTriggers{Type: "cpu", Metadata: map[string]string{"value": "80"}},
+				kedatypes.ScaleTriggers{Type: "cpu", Metadata: map[string]string{"value": "80"}},
 			)))
 
 			// when
@@ -346,7 +347,7 @@ var _ = Describe("LLMInferenceService DisaggregatedSet", func() {
 			enableDisaggregatedSetGate(ctx)
 			testNs := NewTestNamespace(ctx, envTest)
 			llmSvc := singleNodePD("ds-keda-off", testNs.Name, optIn, WithScaling(DirectKEDAScaling(1, 4,
-				kedav1alpha1.ScaleTriggers{Type: "cpu", Metadata: map[string]string{"value": "80"}},
+				kedatypes.ScaleTriggers{Type: "cpu", Metadata: map[string]string{"value": "80"}},
 			)))
 			Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
 			defer testNs.DeleteAndWait(ctx, llmSvc)

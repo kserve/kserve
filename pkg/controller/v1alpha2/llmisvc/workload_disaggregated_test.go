@@ -23,7 +23,6 @@ import (
 	"testing"
 
 	"github.com/go-logr/logr"
-	kedav1alpha1 "github.com/kedacore/keda/v2/apis/keda/v1alpha1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
@@ -47,6 +46,7 @@ import (
 	disaggregatedsetv1 "sigs.k8s.io/lws/api/disaggregatedset/v1"
 	lwsapi "sigs.k8s.io/lws/api/leaderworkerset/v1"
 
+	kedatypes "github.com/kserve/kserve/pkg/apis/keda/v1alpha1"
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/constants"
 	"github.com/kserve/kserve/pkg/credentials"
@@ -106,7 +106,7 @@ func disaggTestKEDAScaling(minReplicas, maxReplicas int32) *v1alpha2.ScalingSpec
 		MinReplicas: ptr.To(minReplicas),
 		MaxReplicas: maxReplicas,
 		KEDA: &v1alpha2.DirectKEDAScalingSpec{
-			Triggers: []kedav1alpha1.ScaleTriggers{{Type: "cpu", Metadata: map[string]string{"value": "80"}}},
+			Triggers: []kedatypes.ScaleTriggers{{Type: "cpu", Metadata: map[string]string{"value": "80"}}},
 		},
 	}
 }

@@ -1,0 +1,253 @@
+/*
+Copyright 2026 The KServe Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Command kedagen copies the KEDA structs that are part of the kserve API.
+//
+// KEDA keeps its webhooks in the same package as its types, so a kserve type that
+// refers to one of them makes every importer compile client-go and controller-runtime.
+package main
+
+import (
+	"bytes"
+	"errors"
+	"flag"
+	"fmt"
+	"go/ast"
+	"go/format"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"io/fs"
+	"log"
+	"maps"
+	"os"
+	"os/exec"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+const (
+	kedaModule  = "github.com/kedacore/keda/v2"
+	kedaPackage = kedaModule + "/apis/keda/v1alpha1"
+)
+
+var (
+	// rootTypes are the KEDA types that kserve API fields use directly.
+	rootTypes = []string{"Fallback", "AdvancedConfig", "ScaleTriggers"}
+
+	// golangci-lint skips generated files, so the import limits of pkg/apis are checked here.
+	allowedImports = []string{"k8s.io/api/", "k8s.io/apimachinery/"}
+
+	copyrightLine = regexp.MustCompile(`(?m)^Copyright \d{4} The KEDA Authors`)
+)
+
+const license = `
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+`
+
+func main() {
+	out := flag.String("out", "", "file to write")
+	flag.Parse()
+	if *out == "" {
+		log.Fatal("-out is required")
+	}
+	if err := run(*out); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run(out string) error {
+	version, err := goList("-m", "-f", "{{if .Replace}}{{.Replace.Version}}{{else}}{{.Version}}{{end}}", kedaModule)
+	if err != nil {
+		return err
+	}
+	dir, err := goList("-f", "{{.Dir}}", kedaPackage)
+	if err != nil {
+		return err
+	}
+	generated, err := generate(os.DirFS(dir), version, rootTypes)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(out, generated, 0o644) //nolint:gosec // a source file has the mode of the rest of the tree
+}
+
+func goList(args ...string) (string, error) {
+	cmd := exec.Command("go", append([]string{"list"}, args...)...) //nolint:gosec // the arguments are constants
+	cmd.Stderr = os.Stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("go list %s: %w", strings.Join(args, " "), err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+type typeDecl struct {
+	source    string
+	copyright string
+	refs      []string          // types of the same package
+	imports   map[string]string // import name to path
+}
+
+// generate returns a Go file with the roots and every KEDA type they refer to.
+func generate(keda fs.FS, version string, roots []string) ([]byte, error) {
+	files, err := fs.Glob(keda, "*.go")
+	if err != nil {
+		return nil, err
+	}
+	decls := map[string]typeDecl{}
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		src, err := fs.ReadFile(keda, name)
+		if err != nil {
+			return nil, err
+		}
+		if err := collectTypes(name, src, decls); err != nil {
+			return nil, err
+		}
+	}
+
+	copied, imports, copyrights := map[string]string{}, map[string]string{}, map[string]bool{}
+	for queue := slices.Clone(roots); len(queue) > 0; queue = queue[1:] {
+		name := queue[0]
+		if _, done := copied[name]; done {
+			continue
+		}
+		decl, ok := decls[name]
+		if !ok {
+			return nil, fmt.Errorf("KEDA %s has no type %s", version, name)
+		}
+		for alias, importPath := range decl.imports {
+			if !slices.ContainsFunc(allowedImports, func(p string) bool { return strings.HasPrefix(importPath, p) }) {
+				return nil, fmt.Errorf("KEDA type %s needs %q, which must not become a dependency of the kserve API", name, importPath)
+			}
+			if other, ok := imports[alias]; ok && other != importPath {
+				return nil, fmt.Errorf("import name %s stands for both %q and %q", alias, other, importPath)
+			}
+			imports[alias] = importPath
+		}
+		copied[name] = decl.source
+		copyrights[decl.copyright] = true
+		queue = append(queue, decl.refs...)
+	}
+
+	var b bytes.Buffer
+	fmt.Fprintf(&b, "/*\n%s\n%s*/\n\n", strings.Join(slices.Sorted(maps.Keys(copyrights)), "\n"), license)
+	fmt.Fprintf(&b, "// Code generated by hack/kedagen from %s %s. DO NOT EDIT.\n\n", kedaModule, version)
+	b.WriteString("// Package v1alpha1 has copies of the KEDA structs that are part of the kserve API.\n")
+	b.WriteString("// +kubebuilder:object:generate=true\npackage v1alpha1\n\nimport (\n")
+	for _, alias := range slices.Sorted(maps.Keys(imports)) {
+		fmt.Fprintf(&b, "%s %q\n", alias, imports[alias])
+	}
+	b.WriteString(")\n")
+	for _, name := range slices.Sorted(maps.Keys(copied)) {
+		fmt.Fprintf(&b, "\n%s\n", copied[name])
+	}
+	return format.Source(b.Bytes())
+}
+
+// collectTypes adds the type declarations of one KEDA source file to decls.
+func collectTypes(name string, src []byte, decls map[string]typeDecl) error {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, name, src, parser.ParseComments)
+	if err != nil {
+		return err
+	}
+	text := func(from, to token.Pos) string {
+		return string(src[fset.Position(from).Offset:fset.Position(to).Offset])
+	}
+	fileImports := map[string]string{}
+	for _, i := range file.Imports {
+		importPath := strings.Trim(i.Path.Value, `"`)
+		alias := path.Base(importPath)
+		if i.Name != nil {
+			alias = i.Name.Name
+		}
+		fileImports[alias] = importPath
+	}
+
+	previousEnd := file.Name.End()
+	for _, d := range file.Decls {
+		group, ok := d.(*ast.GenDecl)
+		if !ok || group.Tok != token.TYPE {
+			previousEnd = d.End()
+			continue
+		}
+		for _, s := range group.Specs {
+			spec, ok := s.(*ast.TypeSpec)
+			if !ok {
+				return errors.New("type declaration without a type")
+			}
+			doc, start := spec.Doc, spec.Pos()
+			if !group.Lparen.IsValid() {
+				doc, start = group.Doc, group.Pos()
+			}
+			decl := typeDecl{
+				source:    "type " + text(spec.Pos(), spec.End()),
+				copyright: copyrightLine.FindString(string(src)),
+				imports:   map[string]string{},
+			}
+			if doc != nil {
+				start = doc.Pos()
+				decl.source = text(doc.Pos(), doc.End()) + "\n" + decl.source
+			}
+			// controller-gen also reads markers that a blank line separates from the doc comment.
+			for _, c := range slices.Backward(file.Comments) {
+				if c.Pos() > previousEnd && c.End() < start && strings.Contains(text(c.Pos(), c.End()), "// +") {
+					decl.source = text(c.Pos(), c.End()) + "\n\n" + decl.source
+				}
+			}
+			previousEnd = spec.End()
+			decl.addReferences(spec.Type, fileImports)
+			decls[spec.Name.Name] = decl
+		}
+	}
+	return nil
+}
+
+func (d *typeDecl) addReferences(expr ast.Expr, fileImports map[string]string) {
+	ast.Inspect(expr, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.Field:
+			d.addReferences(x.Type, fileImports) // without the field names
+			return false
+		case *ast.SelectorExpr:
+			if pkg, ok := x.X.(*ast.Ident); ok {
+				d.imports[pkg.Name] = fileImports[pkg.Name]
+			}
+			return false
+		case *ast.Ident:
+			if types.Universe.Lookup(x.Name) == nil {
+				d.refs = append(d.refs, x.Name)
+			}
+		}
+		return true
+	})
+}

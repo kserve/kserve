@@ -18,6 +18,7 @@ package llmisvc
 
 import (
 	"context"
+	"strconv"
 	"testing"
 
 	kedav1alpha1 "github.com/kedacore/keda/v2/apis/keda/v1alpha1"
@@ -25,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/record"
@@ -33,7 +35,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	disaggregatedsetv1 "sigs.k8s.io/lws/api/disaggregatedset/v1"
 	lwsapi "sigs.k8s.io/lws/api/leaderworkerset/v1"
+	"sigs.k8s.io/randfill"
 
+	kedatypes "github.com/kserve/kserve/pkg/apis/keda/v1alpha1"
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 )
 
@@ -118,7 +122,7 @@ func TestExpectedDirectScaledObject(t *testing.T) {
 					KEDAScalingSpec: v1alpha2.KEDAScalingSpec{
 						PollingInterval: ptr.To(int32(30)),
 					},
-					Triggers: []kedav1alpha1.ScaleTriggers{
+					Triggers: []kedatypes.ScaleTriggers{
 						{
 							Type: "cpu",
 							Metadata: map[string]string{
@@ -147,7 +151,7 @@ func TestExpectedDirectScaledObject(t *testing.T) {
 			scaling: &v1alpha2.ScalingSpec{
 				MaxReplicas: 3,
 				KEDA: &v1alpha2.DirectKEDAScalingSpec{
-					Triggers: []kedav1alpha1.ScaleTriggers{
+					Triggers: []kedatypes.ScaleTriggers{
 						{Type: "prometheus", Metadata: map[string]string{"serverAddress": "http://prom:9090", "query": "up", "threshold": "1"}},
 					},
 				},
@@ -166,7 +170,7 @@ func TestExpectedDirectScaledObject(t *testing.T) {
 			scaling: &v1alpha2.ScalingSpec{
 				MaxReplicas: 3,
 				KEDA: &v1alpha2.DirectKEDAScalingSpec{
-					Triggers: []kedav1alpha1.ScaleTriggers{
+					Triggers: []kedatypes.ScaleTriggers{
 						{Type: "cpu", Metadata: map[string]string{"value": "80"}},
 					},
 				},
@@ -189,6 +193,29 @@ func TestExpectedDirectScaledObject(t *testing.T) {
 			assert.Equal(t, tt.llmSvc.Namespace, so.Namespace)
 			tt.validate(t, so)
 		})
+	}
+}
+
+// Fails when a KEDA bump adds a field to the copied types that the conversion does not carry over.
+func TestExpectedDirectScaledObjectKeepsEveryKEDAField(t *testing.T) {
+	keda := &v1alpha2.DirectKEDAScalingSpec{}
+	randfill.NewWithSeed(1).NilChance(0).NumElements(1, 2).Funcs(
+		func(b *bool, _ randfill.Continue) { *b = true },
+		func(i *int32, c randfill.Continue) { *i = 1 + c.Int31n(100) },
+		func(s *string, c randfill.Continue) { *s = "s" + strconv.Itoa(c.Intn(1000)) },
+		func(q *resource.Quantity, _ randfill.Continue) { *q = resource.MustParse("100m") },
+	).Fill(keda)
+
+	so := expectedDirectScaledObject(newTestLLMISVC("svc", "ns"), &v1alpha2.ScalingSpec{MaxReplicas: 3, KEDA: keda},
+		deploymentScaleTargetRef("svc-kserve"), "svc-kserve-keda")
+
+	want, err := runtime.DefaultUnstructuredConverter.ToUnstructured(keda)
+	require.NoError(t, err)
+	got, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&so.Spec)
+	require.NoError(t, err)
+	require.Len(t, want, 7, "fields of DirectKEDAScalingSpec")
+	for field := range want {
+		assert.Equal(t, want[field], got[field], field)
 	}
 }
 

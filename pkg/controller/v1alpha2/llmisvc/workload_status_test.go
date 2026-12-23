@@ -20,7 +20,6 @@ import (
 	"context"
 	"testing"
 
-	kedav1alpha1 "github.com/kedacore/keda/v2/apis/keda/v1alpha1"
 	"github.com/stretchr/testify/assert"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -29,6 +28,7 @@ import (
 	"knative.dev/pkg/apis"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	kedatypes "github.com/kserve/kserve/pkg/apis/keda/v1alpha1"
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/constants"
 )
@@ -346,7 +346,7 @@ func TestObserveWorkloadStatus(t *testing.T) {
 
 func TestExpectedDirectScaledObjectDoesNotAddLegacyConfiguration(t *testing.T) {
 	svc := &v1alpha2.LLMInferenceService{ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: "ns"}}
-	scaling := &v1alpha2.ScalingSpec{MaxReplicas: 3, KEDA: &v1alpha2.DirectKEDAScalingSpec{Triggers: []kedav1alpha1.ScaleTriggers{{Type: "cpu"}}}}
+	scaling := &v1alpha2.ScalingSpec{MaxReplicas: 3, KEDA: &v1alpha2.DirectKEDAScalingSpec{Triggers: []kedatypes.ScaleTriggers{{Type: "cpu"}}}}
 	obj := expectedDirectScaledObject(svc, scaling, mainScaleTargetRef(svc, false), "svc-kserve-keda")
 	if len(obj.Annotations) != 0 {
 		t.Fatalf("unexpected annotations: %v", obj.Annotations)

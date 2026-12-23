@@ -17,7 +17,6 @@ limitations under the License.
 package v1alpha1
 
 import (
-	kedav1alpha1 "github.com/kedacore/keda/v2/apis/keda/v1alpha1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -29,6 +28,7 @@ import (
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	igwapi "github.com/kserve/kserve/pkg/apis/gie/v1alpha2pool"
+	kedav1alpha1 "github.com/kserve/kserve/pkg/apis/keda/v1alpha1"
 )
 
 // Criticality defines how important it is to serve the model compared to other models.

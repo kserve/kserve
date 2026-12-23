@@ -19,8 +19,8 @@ fmt: ## go fmt the three Go modules (root, qpext, kernelcache/mcv). Rewrites fil
 py-fmt: $(RUFF) ## ruff format python/, docs/, test/ and hack/. Rewrites files.
 	$(RUFF) format --config ruff.toml ./python ./docs ./test ./hack
 
-vet: ## Compile and vet Go code, tests included: pkg/, cmd/, qpext. kernelcache/mcv needs gpgme.
-	go vet ./pkg/... ./cmd/... && cd qpext && go vet ./...
+vet: ## Compile and vet Go code, tests included: pkg/, cmd/, hack/kedagen, qpext. kernelcache/mcv needs gpgme.
+	go vet ./pkg/... ./cmd/... ./hack/kedagen && cd qpext && go vet ./...
 	@if pkg-config --exists gpgme 2>/dev/null; then \
 		echo "Vetting kernelcache/mcv..."; \
 		(cd kernelcache/mcv && CGO_ENABLED=1 go vet ./...) || exit 1; \
@@ -127,7 +127,7 @@ sync-helm-common-helpers:
 spell-check: $(CODESPELL) ## codespell the repo. Read-only.
 	$(CODESPELL)
 
-precommit: ensure-go-version-upgrade sync-deps sync-img-env vet go-lint py-fmt py-lint sh-lint e2e-collect generate tidy manifests uv-lock generate-quick-install-scripts generate-chart-manifests sync-helm-common-helpers sync-helm-common-resource-helpers sync-helm-multi-resource-helpers verify-pinned-actions verify-minimal-crd-sync verify-module-size boilerplate spell-check ## Before each commit: lint --fix, every generator, lock files. Rewrites files, needs network.
+precommit: ensure-go-version-upgrade sync-deps sync-img-env keda-types vet go-lint py-fmt py-lint sh-lint e2e-collect generate tidy manifests uv-lock generate-quick-install-scripts generate-chart-manifests sync-helm-common-helpers sync-helm-common-resource-helpers sync-helm-multi-resource-helpers verify-pinned-actions verify-minimal-crd-sync verify-module-size boilerplate spell-check ## Before each commit: lint --fix, every generator, lock files. Rewrites files, needs network.
 
 check: precommit ## What CI runs: precommit, then fail if it left the tree dirty.
 	@if [ ! -z "`git status -s`" ]; then \
@@ -139,7 +139,7 @@ check: precommit ## What CI runs: precommit, then fail if it left the tree dirty
 
 # Override TEST_PKGS to focus on specific packages, e.g.:
 #   make test TEST_PKGS="./pkg/controller/v1alpha2/llmisvc/..."
-TEST_PKGS ?= $$(go list ./pkg/...) ./cmd/...
+TEST_PKGS ?= $$(go list ./pkg/...) ./cmd/... ./hack/kedagen
 TEST_TIMEOUT ?= 30m
 # -vet=off: go test's built-in vet runs a subset of the analyzers `make vet` runs,
 # and `make vet` already ran - as a prerequisite of test, or in precommit-check on CI.

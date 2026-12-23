@@ -9,10 +9,11 @@ install/**/*.sh linguist-generated=true
 # Helm chart generated files
 charts/**/files/** linguist-generated=true
 
-# Generated Go code (openapi, client, deepcopy)
+# Generated Go code (openapi, client, deepcopy, KEDA types)
 pkg/openapi/** linguist-generated=true
 pkg/client/** linguist-generated=true
 pkg/apis/**/zz_generated* linguist-generated=true
+pkg/apis/keda/** linguist-generated=true
 
 # Protobuf generated files
 tools/tf2openapi/generated/** linguist-generated=true
