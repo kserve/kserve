@@ -18,6 +18,7 @@ import contextvars
 import functools
 import inspect
 import os
+import ssl
 import time
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -349,16 +350,24 @@ class Model(InferenceModel):
             )
         if self._http_client_instance is None and self.predictor_config.predictor_host:
             # When REQUESTS_CA_BUNDLE is set (e.g. by the controller for
-            # transformer→predictor TLS), use it as the CA bundle for httpx.
-            # httpx/certifi do not honour this env var automatically.
+            # transformer→predictor TLS), use it as the CA bundle for httpx2.
+            # httpx2/httpcore2 only honour SSL_CERT_FILE/SSL_CERT_DIR automatically.
             ca_bundle = os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get(
                 "CURL_CA_BUNDLE"
             )
+            if ca_bundle:
+                verify: Union[bool, ssl.SSLContext] = (
+                    ssl.create_default_context(capath=ca_bundle)
+                    if os.path.isdir(ca_bundle)
+                    else ssl.create_default_context(cafile=ca_bundle)
+                )
+            else:
+                verify = True
             config = RESTConfig(
                 protocol=self.predictor_config.protocol,
                 timeout=self.predictor_config.timeout,
                 retries=self.predictor_config.retries,
-                verify=ca_bundle if ca_bundle else True,
+                verify=verify,
             )
             self._http_client_instance = InferenceClientFactory().get_rest_client(
                 config=config

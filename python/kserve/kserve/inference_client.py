@@ -20,7 +20,7 @@ from urllib.request import getproxies
 from typing import Union, List, Tuple, Any, Optional, Sequence, Mapping, Dict
 
 import grpc
-import httpx
+import httpx2
 import meteorjson
 from opentelemetry import propagate, trace
 
@@ -372,17 +372,17 @@ def _environment_proxy_mounts() -> dict[str, str | None]:
     return mounts
 
 
-class _ProxyRetryTransport(httpx.AsyncBaseTransport):
-    def __init__(self, transport: httpx.AsyncBaseTransport, retries: int):
+class _ProxyRetryTransport(httpx2.AsyncBaseTransport):
+    def __init__(self, transport: httpx2.AsyncBaseTransport, retries: int):
         self._transport = transport
         self._retries = retries
 
-    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
         attempt = 0
         while True:
             try:
                 return await self._transport.handle_async_request(request)
-            except (httpx.ConnectError, httpx.ConnectTimeout):
+            except (httpx2.ConnectError, httpx2.ConnectTimeout):
                 if attempt >= self._retries:
                     raise
                 if attempt:
@@ -410,17 +410,17 @@ class RESTConfig:
     :param verify (optional) SSL certificates (a.k.a CA bundle) used to verify the identity of requested hosts.
                   Either True (default CA bundle), a path to an SSL certificate file, a ssl.SSLContext, or False
                   (which will disable verification).
-    :param auth (optional) An authentication class to use when sending inference requests. Refer httpx
+    :param auth (optional) An authentication class to use when sending inference requests. Refer httpx2
     :param verbose (optional) A boolean to enable verbose logging. Defaults to False.
     """
 
     def __init__(
         self,
-        transport: httpx.AsyncBaseTransport = None,
+        transport: httpx2.AsyncBaseTransport = None,
         protocol: Union[str, PredictorProtocol] = "v1",
         retries: int = 3,
         http2: bool = False,
-        timeout: Union[float, None, tuple, httpx.Timeout] = 60,
+        timeout: Union[float, None, tuple, httpx2.Timeout] = 60,
         cert=None,
         verify: Union[str, bool, ssl.SSLContext] = True,
         auth=None,
@@ -444,7 +444,7 @@ class RESTConfig:
             self.transport = self._create_transport()
 
     def _create_transport(self, proxy=None):
-        transport = httpx.AsyncHTTPTransport(
+        transport = httpx2.AsyncHTTPTransport(
             retries=self.retries if proxy is None else 0,
             http2=self.http2,
             cert=self.cert,
@@ -474,7 +474,7 @@ class InferenceRESTClient:
                 pattern: self._config._create_transport(proxy=proxy) if proxy else None
                 for pattern, proxy in _environment_proxy_mounts().items()
             }
-        self._client = httpx.AsyncClient(
+        self._client = httpx2.AsyncClient(
             transport=self._config.transport,
             mounts=mounts,
             http2=self._config.http2,
@@ -484,30 +484,30 @@ class InferenceRESTClient:
         )
 
     def _construct_url(
-        self, base_url: Union[str, httpx.URL], relative_url: str
-    ) -> httpx.URL:
+        self, base_url: Union[str, httpx2.URL], relative_url: str
+    ) -> httpx2.URL:
         """
         Merge a relative url argument together with any 'base_url' to create the URL used for the outgoing request.
-        :param base_url: The base url as str or httpx.URL object to use when constructing request url.
+        :param base_url: The base url as str or httpx2.URL object to use when constructing request url.
         :param relative_url: The relative url to use for merging with base url as string.
-        :return: a httpx.URL object
+        :return: a httpx2.URL object
         :raises InvalidURL if the base url is not valid.
         """
         if isinstance(base_url, str):
-            base_url = httpx.URL(base_url)
+            base_url = httpx2.URL(base_url)
         if base_url.scheme not in ("http", "https"):
-            raise httpx.InvalidURL(
+            raise httpx2.InvalidURL(
                 "Base url should have 'http://' or 'https://' protocol"
             )
         if base_url.is_relative_url:
-            raise httpx.InvalidURL("Base url should not be a relative url")
+            raise httpx2.InvalidURL("Base url should not be a relative url")
         if not base_url.raw_path.endswith(b"/") and not relative_url.startswith("/"):
             relative_url = "/" + relative_url
         return base_url.join(base_url.path + relative_url)
 
     def _construct_http_status_error(
-        self, response: httpx.Response
-    ) -> httpx.HTTPStatusError:
+        self, response: httpx2.Response
+    ) -> httpx2.HTTPStatusError:
         message = (
             "{error_message}, '{0.status_code} {0.reason_phrase}' for url '{0.url}'"
         )
@@ -520,19 +520,19 @@ class InferenceRESTClient:
             if "error" in error_message:
                 error_message = error_message["error"]
         message = message.format(response, error_message=error_message)
-        return httpx.HTTPStatusError(
+        return httpx2.HTTPStatusError(
             message, request=response.request, response=response
         )
 
     async def infer(
         self,
-        base_url: Union[httpx.URL, str],
+        base_url: Union[httpx2.URL, str],
         data: Union[InferRequest, dict],
         model_name: Optional[str] = None,
         headers: Optional[Mapping[str, str]] = None,
         response_headers: Dict[str, str] = None,
         is_graph_endpoint: bool = False,
-        timeout: Union[float, None, tuple, httpx.Timeout] = httpx.USE_CLIENT_DEFAULT,
+        timeout: Union[float, None, tuple, httpx2.Timeout] = httpx2.USE_CLIENT_DEFAULT,
     ) -> Union[InferResponse, Dict]:
         """
         Run asynchronous inference using the supplied data.
@@ -581,7 +581,7 @@ class InferenceRESTClient:
                 headers["content-type"] = "application/json"
         if trace.get_current_span().get_span_context().is_valid:
             # HTTP header names are case-insensitive. Remove stale incoming
-            # context before injecting the active span so httpx cannot send
+            # context before injecting the active span so httpx2 cannot send
             # both TraceParent and traceparent to the predictor.
             headers = {
                 key: value
@@ -615,11 +615,11 @@ class InferenceRESTClient:
 
     async def explain(
         self,
-        base_url: Union[httpx.URL, str],
+        base_url: Union[httpx2.URL, str],
         model_name: str,
         data: Dict,
         headers: Optional[Mapping[str, str]] = None,
-        timeout: Union[float, None, tuple, httpx.Timeout] = httpx.USE_CLIENT_DEFAULT,
+        timeout: Union[float, None, tuple, httpx2.Timeout] = httpx2.USE_CLIENT_DEFAULT,
     ) -> Dict:
         """
         Run asynchronous explanation using the supplied data.
@@ -660,9 +660,9 @@ class InferenceRESTClient:
 
     async def is_server_ready(
         self,
-        base_url: Union[httpx.URL, str],
+        base_url: Union[httpx2.URL, str],
         headers: Optional[Mapping[str, str]] = None,
-        timeout: Union[float, None, tuple, httpx.Timeout] = httpx.USE_CLIENT_DEFAULT,
+        timeout: Union[float, None, tuple, httpx2.Timeout] = httpx2.USE_CLIENT_DEFAULT,
     ) -> bool:
         """
         Get readiness of the inference server.
@@ -692,9 +692,9 @@ class InferenceRESTClient:
 
     async def is_server_live(
         self,
-        base_url: Union[str, httpx.URL],
+        base_url: Union[str, httpx2.URL],
         headers: Optional[Mapping[str, str]] = None,
-        timeout: Union[float, None, tuple, httpx.Timeout] = httpx.USE_CLIENT_DEFAULT,
+        timeout: Union[float, None, tuple, httpx2.Timeout] = httpx2.USE_CLIENT_DEFAULT,
     ) -> bool:
         """
         Get liveness of the inference server.
@@ -732,10 +732,10 @@ class InferenceRESTClient:
 
     async def is_model_ready(
         self,
-        base_url: Union[httpx.URL, str],
+        base_url: Union[httpx2.URL, str],
         model_name: str,
         headers: Optional[Mapping[str, str]] = None,
-        timeout: Union[float, None, tuple, httpx.Timeout] = httpx.USE_CLIENT_DEFAULT,
+        timeout: Union[float, None, tuple, httpx2.Timeout] = httpx2.USE_CLIENT_DEFAULT,
     ) -> bool:
         """
         Get readiness of the specified model.
@@ -770,7 +770,7 @@ class InferenceRESTClient:
         if is_v1(self._config.protocol):
             # According to V1 protocol, the response should be a json object with ready: true/false
             # but KServe returns ready: true when ready, and 503 when not ready
-            if response.status_code == httpx.codes.SERVICE_UNAVAILABLE:
+            if response.status_code == httpx2.codes.SERVICE_UNAVAILABLE:
                 return False
             # Raise for other status codes
             if not response.is_success:

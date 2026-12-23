@@ -22,7 +22,7 @@ import meteorjson
 from cloudevents.http import CloudEvent, from_http
 from cloudevents.sdk.converters.util import has_binary_headers
 from grpc import RpcError
-from httpx import HTTPError
+from httpx2 import HTTPError
 
 from ..constants import constants
 from ..constants.constants import INFERENCE_CONTENT_LENGTH_HEADER, PredictorProtocol

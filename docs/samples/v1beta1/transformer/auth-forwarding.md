@@ -46,7 +46,7 @@ If your transformer **overrides the `predict()` method** or makes its own HTTP c
 ### Example
 
 ```python
-import httpx
+import httpx2
 from kserve import Model
 
 class MyCustomTransformer(Model):
@@ -63,7 +63,7 @@ class MyCustomTransformer(Model):
             predict_headers["authorization"] = headers["authorization"]
 
         # Make the call to the predictor
-        async with httpx.AsyncClient() as client:
+        async with httpx2.AsyncClient() as client:
             response = await client.post(
                 f"http://{self.predictor_host}/v1/models/{self.name}:predict",
                 json=payload,

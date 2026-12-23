@@ -1742,7 +1742,6 @@ test = [
     { name = "pytest", marker = "platform_machine != 's390x'" },
     { name = "pytest-asyncio", marker = "platform_machine != 's390x'" },
     { name = "pytest-cov", marker = "platform_machine != 's390x'" },
-    { name = "pytest-httpx", marker = "platform_machine != 's390x'" },
 ]
 
 [package.metadata]
@@ -1764,7 +1763,6 @@ test = [
     { name = "pytest", specifier = ">=7.4.4,<8.0.0" },
     { name = "pytest-asyncio", specifier = ">=0.23.4,<1.0.0" },
     { name = "pytest-cov", specifier = ">=5.0.0,<6.0.0" },
-    { name = "pytest-httpx", specifier = ">=0.30.0,<1.0.0" },
 ]
 
 [[package]]
@@ -2023,7 +2021,7 @@ dependencies = [
     { name = "grpcio", marker = "platform_machine != 's390x'" },
     { name = "grpcio-tools", marker = "platform_machine != 's390x'" },
     { name = "h11", marker = "platform_machine != 's390x'" },
-    { name = "httpx", marker = "platform_machine != 's390x'" },
+    { name = "httpx2", marker = "platform_machine != 's390x'" },
     { name = "kubernetes", marker = "platform_machine != 's390x'" },
     { name = "meteorjson", marker = "platform_machine != 's390x'" },
     { name = "numpy", version = "2.3.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.13' and platform_machine != 's390x'" },
@@ -2070,7 +2068,7 @@ requires-dist = [
     { name = "grpcio", specifier = ">=1.73.0,<2.0.0" },
     { name = "grpcio-tools", specifier = ">=1.73.0,<2.0.0" },
     { name = "h11", specifier = ">=0.16.0" },
-    { name = "httpx", specifier = ">=0.27.2,<1.0.0" },
+    { name = "httpx2", specifier = ">=2.18.0,<3.0.0" },
     { name = "kserve-storage", marker = "extra == 'storage'", editable = "../storage" },
     { name = "kubernetes", specifier = ">=23.3.0" },
     { name = "meteorjson", specifier = ">=3.13.0,<4.0.0" },
@@ -2110,7 +2108,7 @@ test = [
     { name = "avro", specifier = ">=1.11.0,<2.0.0" },
     { name = "boto3", specifier = ">=1.35.0,<2.0.0" },
     { name = "grpcio-testing", specifier = ">=1.73.0,<2.0.0" },
-    { name = "httpx-retries", specifier = ">=0.4.5,<1.0.0" },
+    { name = "httpx2-pytest", specifier = ">=2.0.0,<3.0.0" },
     { name = "jinja2", specifier = ">=3.1.4,<4.0.0" },
     { name = "mypy", specifier = ">=0.991,<1.0" },
     { name = "portforward", specifier = ">=0.7.4,<1.0.0" },
@@ -2118,7 +2116,6 @@ test = [
     { name = "pytest", specifier = ">=9.0.3,<10.0.0" },
     { name = "pytest-asyncio", specifier = ">=0.23.4,<2.0.0" },
     { name = "pytest-cov", specifier = ">=5.0.0,<6.0.0" },
-    { name = "pytest-httpx", specifier = ">=0.30.0,<1.0.0" },
     { name = "pytest-json-report", specifier = ">=1.5.0,<2.0.0" },
     { name = "pytest-xdist", specifier = ">=3.0.2,<4.0.0" },
     { name = "tomlkit", specifier = ">=0.12.0,<1.0.0" },
@@ -4336,19 +4333,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/74/67/00efc8d11b630c56f15f4ad9c7f9223f1e5ec275aaae3fa9118c6a223ad2/pytest-cov-5.0.0.tar.gz", hash = "sha256:5837b58e9f6ebd335b0f8060eecce69b662415b16dc503883a02f45dfeb14857", size = 63042, upload-time = "2024-03-24T20:16:34.856Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/78/3a/af5b4fa5961d9a1e6237b530eb87dd04aea6eb83da09d2a4073d81b54ccf/pytest_cov-5.0.0-py3-none-any.whl", hash = "sha256:4f0764a1219df53214206bf1feea4633c3b558a2925c8b59f144f682861ce652", size = 21990, upload-time = "2024-03-24T20:16:32.444Z" },
-]
-
-[[package]]
-name = "pytest-httpx"
-version = "0.30.0"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "httpx", marker = "platform_machine != 's390x'" },
-    { name = "pytest", marker = "platform_machine != 's390x'" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/84/82/28ae814b16ac7c756d4a53797fbec98965b7d84dad3e50c3b4d56d3c0c77/pytest-httpx-0.30.0.tar.gz", hash = "sha256:755b8edca87c974dd4f3605c374fda11db84631de3d163b99c0df5807023a19a", size = 36959, upload-time = "2024-02-21T17:59:56.587Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/14/60/ba9895a260e16c1115e40f8ae6f615c7e8ccdfa5d55418078391dd30b476/pytest_httpx-0.30.0-py3-none-any.whl", hash = "sha256:6d47849691faf11d2532565d0c8e0e02b9f4ee730da31687feae315581d7520c", size = 15373, upload-time = "2024-02-21T17:59:54.488Z" },
 ]
 
 [[package]]

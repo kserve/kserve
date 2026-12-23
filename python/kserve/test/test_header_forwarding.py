@@ -12,9 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import httpx
+import httpx2
 import pytest
-from pytest_httpx import HTTPXMock
 
 from kserve import Model
 from kserve import context as kserve_context
@@ -105,7 +104,7 @@ class TestModelExplainHeaders:
         self,
         predictor_use_ssl: bool,
         scheme: str,
-        httpx_mock: HTTPXMock,
+        httpx2_mock,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         monkeypatch.setattr(InferenceClientFactory, "_instance", None)
@@ -119,7 +118,7 @@ class TestModelExplainHeaders:
         model.explainer_host = "explainer.test"
         response: dict[str, list[int]] = {"explanations": [1]}
         url = f"{scheme}://explainer.test/v1/models/example:explain"
-        httpx_mock.add_response(method="POST", url=url, json=response)
+        httpx2_mock.add_response(method="POST", url=url, json=response)
         headers: dict[str, str] = {
             "authorization": "auth-value",
             "x-request-id": "request-id",
@@ -133,7 +132,7 @@ class TestModelExplainHeaders:
                 await model.explain(payload={"instances": [1]}, headers=headers)
                 == response
             )
-            request: httpx.Request | None = httpx_mock.get_request()
+            request: httpx2.Request | None = httpx2_mock.get_request()
             assert request is not None
             assert str(request.url) == url
             for name in _FORWARDABLE_HEADERS:
