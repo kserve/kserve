@@ -524,6 +524,20 @@ class InferenceRESTClient:
             message, request=response.request, response=response
         )
 
+    @staticmethod
+    def _inject_trace_context(headers: Dict[str, str]) -> Dict[str, str]:
+        if trace.get_current_span().get_span_context().is_valid:
+            # HTTP header names are case-insensitive. Remove stale incoming
+            # context before injecting the active span so httpx cannot send
+            # both TraceParent and traceparent.
+            headers = {
+                key: value
+                for key, value in headers.items()
+                if key.lower() not in {"traceparent", "tracestate"}
+            }
+            propagate.inject(headers)
+        return headers
+
     async def infer(
         self,
         base_url: Union[httpx.URL, str],
@@ -579,16 +593,7 @@ class InferenceRESTClient:
             data = meteorjson.dumps(data)
             if not any(k.lower() == "content-type" for k in headers):
                 headers["content-type"] = "application/json"
-        if trace.get_current_span().get_span_context().is_valid:
-            # HTTP header names are case-insensitive. Remove stale incoming
-            # context before injecting the active span so httpx cannot send
-            # both TraceParent and traceparent to the predictor.
-            headers = {
-                key: value
-                for key, value in headers.items()
-                if key.lower() not in {"traceparent", "tracestate"}
-            }
-            propagate.inject(headers)
+        headers = self._inject_trace_context(headers)
         response = await self._client.post(
             url, content=data, headers=headers, timeout=timeout
         )
@@ -647,6 +652,7 @@ class InferenceRESTClient:
         headers = dict(headers) if headers else {}
         if not any(k.lower() == "content-type" for k in headers):
             headers["content-type"] = "application/json"
+        headers = self._inject_trace_context(headers)
         response = await self._client.post(
             url, content=data, headers=headers, timeout=timeout
         )
