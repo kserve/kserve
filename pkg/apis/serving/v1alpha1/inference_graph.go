@@ -137,6 +137,7 @@ type InfereceGraphRouterTimeouts struct {
 // InferenceRouter defines the router for each InferenceGraph node with one or multiple steps
 //
 // ```yaml
+// apiVersion: serving.kserve.io/v1alpha1
 // kind: InferenceGraph
 // metadata:
 //
@@ -147,15 +148,16 @@ type InfereceGraphRouterTimeouts struct {
 //	nodes:
 //	  root:
 //	    routerType: Splitter
-//	    routes:
-//	    - service: mymodel1
+//	    steps:
+//	    - serviceName: mymodel1
 //	      weight: 20
-//	    - service: mymodel2
+//	    - serviceName: mymodel2
 //	      weight: 80
 //
 // ```
 //
 // ```yaml
+// apiVersion: serving.kserve.io/v1alpha1
 // kind: InferenceGraph
 // metadata:
 //
@@ -164,24 +166,21 @@ type InfereceGraphRouterTimeouts struct {
 // spec:
 //
 //	nodes:
-//	  mymodel:
+//	  root:
 //	    routerType: Switch
-//	    routes:
-//	    - service: mymodel1
-//	      condition: "{ .input.userId == 1 }"
-//	    - service: mymodel2
-//	      condition: "{ .input.userId == 2 }"
+//	    steps:
+//	    - serviceName: mymodel1
+//	      condition: '[@this].#(input.userId==1)'
+//	    - serviceName: mymodel2
+//	      condition: '[@this].#(input.userId==2)'
 //
 // ```
 //
-// Scoring a case using a model ensemble consists of scoring it using each model separately,
-// then combining the results into a single scoring result using one of the pre-defined combination methods.
+// Both models receive the features returned by feast. The ensemble combines
+// their responses into a single JSON object.
 //
-// Tree Ensemble constitutes a case where simple algorithms for combining results of either classification or regression trees are well known.
-// Multiple classification trees, for example, are commonly combined using a "majority-vote" method.
-// Multiple regression trees are often combined using various averaging techniques.
-// e.g tagging models with segment identifiers and weights to be used for their combination in these ways.
 // ```yaml
+// apiVersion: serving.kserve.io/v1alpha1
 // kind: InferenceGraph
 // metadata:
 //
@@ -192,20 +191,22 @@ type InfereceGraphRouterTimeouts struct {
 //	nodes:
 //	  root:
 //	    routerType: Sequence
-//	    routes:
-//	    - service: feast
+//	    steps:
+//	    - serviceName: feast
 //	    - nodeName: ensembleModel
 //	      data: $response
 //	  ensembleModel:
 //	    routerType: Ensemble
-//	    routes:
-//	    - service: sklearn-model
-//	    - service: xgboost-model
+//	    steps:
+//	    - serviceName: sklearn-model
+//	    - serviceName: xgboost-model
 //
 // ```
 //
-// Scoring a case using a sequence, or chain of models allows the output of one model to be passed in as input to the subsequent models.
+// Pass each service's response to the next service in the sequence.
+//
 // ```yaml
+// apiVersion: serving.kserve.io/v1alpha1
 // kind: InferenceGraph
 // metadata:
 //
@@ -216,20 +217,20 @@ type InfereceGraphRouterTimeouts struct {
 //	nodes:
 //	  root:
 //	    routerType: Sequence
-//	    routes:
-//	    - service: mymodel-s1
-//	    - service: mymodel-s2
+//	    steps:
+//	    - serviceName: mymodel-s1
+//	    - serviceName: mymodel-s2
 //	      data: $response
-//	    - service: mymodel-s3
+//	    - serviceName: mymodel-s3
 //	      data: $response
 //
 // ```
 //
-// In the flow described below, the pre_processing node base64 encodes the image and passes it to two model nodes in the flow.
-// The encoded data is available to both these nodes for classification. The second node i.e. dog-breed-classification takes the
-// original input from the pre_processing node along-with the response from the cat-dog-classification node to do further classification
-// of the dog breed if required.
+// Forward the original image to the breed classifier only when the first
+// prediction is "dog". Otherwise, return the first classifier's response.
+//
 // ```yaml
+// apiVersion: serving.kserve.io/v1alpha1
 // kind: InferenceGraph
 // metadata:
 //
@@ -240,17 +241,11 @@ type InfereceGraphRouterTimeouts struct {
 //	nodes:
 //	  root:
 //	    routerType: Sequence
-//	    routes:
-//	    - service: cat-dog-classifier
-//	    - nodeName: breed-classifier
+//	    steps:
+//	    - serviceName: cat-dog-classifier
+//	    - serviceName: dog-breed-classifier
 //	      data: $request
-//	  breed-classifier:
-//	    routerType: Switch
-//	    routes:
-//	    - service: dog-breed-classifier
-//	      condition: { .predictions.class == "dog" }
-//	    - service: cat-breed-classifier
-//	      condition: { .predictions.class == "cat" }
+//	      condition: '[@this].#(predictions.0=="dog")'
 //
 // ```
 type InferenceRouter struct {
