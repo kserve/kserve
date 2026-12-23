@@ -7,6 +7,7 @@ resources:
   - config-llm-decode-template.yaml
   - config-llm-decode-worker-data-parallel.yaml
   - config-llm-decode-worker-data-parallel-multi-port.yaml
+  - config-llm-embedding.yaml
   - config-llm-prefill-template.yaml
   - config-llm-prefill-worker-data-parallel.yaml
   - config-llm-prefill-worker-data-parallel-multi-port.yaml
@@ -14,6 +15,7 @@ resources:
   - config-llm-scheduler.yaml
   - config-llm-scheduler-eppconfig-default.yaml
   - config-llm-scheduler-eppconfig-default-pd.yaml
+  - config-llm-scheduler-eppconfig-embedding.yaml
   - config-llm-scheduler-eppconfig-modality.yaml
   - config-llm-template.yaml
   - config-llm-omni-template.yaml

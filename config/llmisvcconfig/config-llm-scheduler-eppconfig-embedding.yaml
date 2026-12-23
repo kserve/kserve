@@ -1,0 +1,27 @@
+apiVersion: serving.kserve.io/v1alpha2
+kind: LLMInferenceServiceConfig
+metadata:
+  name: kserve-config-llm-scheduler-eppconfig-embedding
+  namespace: kserve
+spec:
+  router:
+    scheduler:
+      config:
+        # Queue/load-only EndpointPickerConfig for embedding models, selected
+        # by the controller for services using kserve-config-llm-embedding.
+        # Embedding models produce no KV-cache signal, so prefix-cache scoring
+        # adds nothing and no standalone tokenizer is auto-deployed. A user
+        # supplying their own scheduler config wins over this preset through
+        # the merge, and services pinning an llm-d-router older than 1.0.0
+        # fall back to the built-in scheduler config.
+        inline:
+          apiVersion: llm-d.ai/v1
+          kind: EndpointPickerConfig
+          plugins:
+            - type: active-request-scorer
+            - type: max-score-picker
+          schedulingProfiles:
+            - name: default
+              plugins:
+                - pluginRef: active-request-scorer
+                - pluginRef: max-score-picker
