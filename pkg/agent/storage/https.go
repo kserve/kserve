@@ -275,6 +275,10 @@ func extractTarFiles(reader io.Reader, dest string) error {
 			continue
 		}
 
+		if header.Size > DEFAULT_MAX_DECOMPRESSION_SIZE {
+			return fmt.Errorf("file %s exceeds the maximum decompression size %d", header.Name, DEFAULT_MAX_DECOMPRESSION_SIZE)
+		}
+
 		newFile, err := createNewFile(fileFullPath)
 		if err != nil {
 			return err
