@@ -105,6 +105,39 @@ model_dir = Storage.download("hf://org-name/model-name:revision")
 
 These are all handled by the `huggingface_hub` package, you can see all the available environment variables [here](https://huggingface.co/docs/huggingface_hub/en/package_reference/environment_variables).
 
+#### P2P downloads with Dragonfly
+
+- `DRAGONFLY_PROXY`: `http://` address of a [Dragonfly](https://d7y.io/) dfdaemon proxy. When set, Hugging Face file
+  downloads (the CDN redirect targets) go through dfdaemon, so each file is fetched from the Hub once and shared between
+  nodes. Hub API calls still go directly to `HF_ENDPOINT`. `hf_xet` and `hf_transfer` are disabled, because they bypass
+  the proxy.
+
+dfdaemon must fetch proxied requests over TLS (`proxy.rules: [{regex: ".*", useTLS: true}]`). Hub tokens and cookies
+are stripped, but signed download URLs still reach the proxy over plain HTTP. Trust the connection to dfdaemon and
+protect its request logs: these URLs grant temporary access to the files.
+
+Signed URLs of one file differ between requests, so the storage initializer tells dfdaemon which query parameters to
+ignore (`X-Dragonfly-Filtered-Query-Params`, which replaces the rule's `filteredQueryParams`). Cached files are
+therefore shared whatever the signature is: only let clients that may read your models, including gated ones, reach
+dfdaemon.
+
+There is no fallback to direct downloads: they fail while dfdaemon is unavailable. This option needs
+`huggingface_hub<1.0`, which the storage initializer image ships.
+
+With dfdaemon running as a host-network DaemonSet, point the storage initializer at its node by adding these variables
+to `spec.container.env` of the `default` `ClusterStorageContainer`. A second `ClusterStorageContainer` for `hf://`
+would compete with `default`, and KServe uses the first one that matches.
+
+```yaml
+env:
+  - name: HOST_IP
+    valueFrom:
+      fieldRef:
+        fieldPath: status.hostIP
+  - name: DRAGONFLY_PROXY
+    value: http://$(HOST_IP):4001
+```
+
 ### AWS/S3 Configuration / Environments variables
 
 - `AWS_ENDPOINT_URL`: Custom endpoint URL for S3-compatible storage
