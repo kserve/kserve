@@ -61,7 +61,10 @@ def _cgroup_v1_cpu_limit():
             quota = int(f.read())
         with open("/sys/fs/cgroup/cpu,cpuacct/cpu.cfs_period_us") as f:
             period = int(f.read())
-        return int(quota / period)
+        if quota <= 0:
+            return None
+        # A limit below one cpu (e.g. 500m) still counts as one cpu.
+        return max(1, int(quota / period))
     except Exception:
         return None
 
@@ -89,7 +92,8 @@ def _cgroup_v2_cpu_limit():
                 quota, period = f.read().split()[:2]
             if quota == "max":
                 return None
-            return int(int(quota) / int(period))
+            # A limit below one cpu (e.g. 500m) still counts as one cpu.
+            return max(1, int(int(quota) / int(period)))
         except Exception:
             continue
     return None
