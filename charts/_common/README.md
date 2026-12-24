@@ -137,6 +137,26 @@ Then run: `./hack/setup/scripts/generate_chart_manifests.sh`
 
 ## Troubleshooting
 
+### Removing controller resource defaults
+
+Set a resource entry to `null` in your Helm values to remove it. For example,
+to keep the LLMInferenceService controller's requests and memory limit while
+removing its CPU limit:
+
+```yaml
+kserve:
+  llmisvc:
+    controller:
+      resources:
+        limits:
+          cpu: null
+```
+
+The same applies to `kserve.controller.resources`,
+`kserve.localmodel.controller.resources`, and the localmodel chart's node
+controller resources. Set `limits: null` to remove all limits, or
+`resources: null` to remove both requests and limits.
+
 ### Generated values.yaml is missing sections
 
 - Ensure source files in `charts/_common/` are valid YAML
