@@ -283,6 +283,179 @@ func TestCombineBaseRefsConfig_SchedulerVersionPrecedence(t *testing.T) {
 	}
 }
 
+// TestCombineBaseRefsConfig_LoRAScorerVersionGate asserts which LoRA scorer
+// the controller injects into the default scheduler config: router images at
+// or above the lora-residency-scorer gate switch the default from the coarse
+// lora-affinity-scorer (with the baseModels parameter the residency scorer
+// requires), images below the gate keep the lora-affinity-scorer, services
+// without LoRA adapters get neither, services without a base model name fall
+// back to lora-affinity-scorer, and a user-owned scheduler config is never
+// touched.
+func TestCombineBaseRefsConfig_LoRAScorerVersionGate(t *testing.T) {
+	const namespace = "test-ns"
+	modelURI, err := apis.ParseURL("hf://facebook/opt-125m")
+	require.NoError(t, err)
+	adapterURI, err := apis.ParseURL("hf://facebook/opt-125m-lora-a")
+	require.NoError(t, err)
+
+	const userOwnedEPP = `apiVersion: llm-d.ai/v1
+kind: EndpointPickerConfig
+plugins:
+- type: token-load-scorer
+schedulingProfiles:
+- name: default
+  plugins:
+  - pluginRef: token-load-scorer
+`
+
+	for _, tc := range []struct {
+		name              string
+		version           string
+		withAdapters      bool
+		withBaseModelName bool
+		userOwnedEPP      string
+		wantAffinity      bool
+		wantAdapter       bool
+	}{
+		{
+			name:              "router 1.1.0 with adapters keeps lora-affinity-scorer",
+			version:           "1.1.0",
+			withAdapters:      true,
+			withBaseModelName: true,
+			wantAffinity:      true,
+		},
+		{
+			name:              "router 1.2.0 with adapters switches to lora-residency-scorer",
+			version:           "1.2.0",
+			withAdapters:      true,
+			withBaseModelName: true,
+			wantAdapter:       true,
+		},
+		{
+			name:              "router 2.0.0 with adapters switches to lora-residency-scorer",
+			version:           "2.0.0",
+			withAdapters:      true,
+			withBaseModelName: true,
+			wantAdapter:       true,
+		},
+		{
+			name:         "router 1.2.0 without adapters injects neither scorer",
+			version:      "1.2.0",
+			wantAffinity: false,
+			wantAdapter:  false,
+		},
+		{
+			name:              "router 1.2.0 with adapters but no base model name keeps lora-affinity-scorer",
+			version:           "1.2.0",
+			withAdapters:      true,
+			withBaseModelName: false,
+			wantAffinity:      true,
+		},
+		{
+			name:              "user-owned scheduler config with adapters injects nothing",
+			version:           "1.2.0",
+			withAdapters:      true,
+			withBaseModelName: true,
+			userOwnedEPP:      userOwnedEPP,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			scheme := runtime.NewScheme()
+			require.NoError(t, v1alpha2.AddToScheme(scheme))
+
+			objects := make([]client.Object, 0, 4)
+			for _, name := range []string{
+				"config-llm-scheduler.yaml",
+				"config-llm-scheduler-eppconfig-default.yaml",
+				"config-llm-template.yaml",
+			} {
+				preset := loadPresetConfig(t, name)
+				preset.Namespace = namespace
+				objects = append(objects, preset)
+			}
+
+			serviceScheduler := &v1alpha2.SchedulerSpec{
+				Annotations: map[string]string{"app.kubernetes.io/version": tc.version},
+				Template: &corev1.PodSpec{
+					Containers: []corev1.Container{{
+						Name:  "main",
+						Image: "ghcr.io/llm-d/llm-d-router-endpoint-picker:v" + tc.version,
+					}},
+				},
+			}
+			if tc.userOwnedEPP != "" {
+				serviceScheduler.Template.Containers[0].Args = []string{"--config-text", tc.userOwnedEPP}
+			}
+
+			model := v1alpha2.LLMModelSpec{URI: *modelURI}
+			if tc.withBaseModelName {
+				model.Name = ptr.To("test-base-model")
+			}
+			if tc.withAdapters {
+				model.LoRA = &v1alpha2.LoRASpec{
+					Adapters: []v1alpha2.LLMModelSpec{{Name: ptr.To("adapter-a"), URI: *adapterURI}},
+				}
+			}
+
+			llmSvc := &v1alpha2.LLMInferenceService{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-llm", Namespace: namespace},
+				Spec: v1alpha2.LLMInferenceServiceSpec{
+					Model:  model,
+					Router: &v1alpha2.RouterSpec{Scheduler: serviceScheduler},
+				},
+			}
+			r := &LLMISVCReconciler{
+				Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build(),
+			}
+
+			combined, err := r.combineBaseRefsConfig(t.Context(), llmSvc, &Config{})
+			require.NoError(t, err)
+			require.NotNil(t, combined.Config.Spec.Router.Scheduler)
+			assert.Equal(t, tc.version,
+				combined.Config.Spec.Router.Scheduler.Annotations["app.kubernetes.io/version"])
+
+			if tc.userOwnedEPP != "" {
+				assert.Nil(t, combined.Config.Spec.Router.Scheduler.Config,
+					"a user-owned scheduler config must keep the controller out")
+				args := strings.Join(
+					combined.Config.Spec.Router.Scheduler.Template.Containers[0].Args, " ")
+				assert.Contains(t, args, "--config-text",
+					"the user's config flag must be preserved")
+				assert.NotContains(t, args, "lora-residency-scorer")
+				assert.NotContains(t, args, "lora-affinity-scorer")
+				return
+			}
+
+			require.NotNil(t, combined.Config.Spec.Router.Scheduler.Config,
+				"the preset must be selected for llm-d-router %s", tc.version)
+			require.NotNil(t, combined.Config.Spec.Router.Scheduler.Config.Inline)
+
+			epp := map[string]interface{}{}
+			require.NoError(t, yaml.Unmarshal(combined.Config.Spec.Router.Scheduler.Config.Inline.Raw, &epp))
+			types := pluginTypeSet(epp)
+			_, hasAdapter := types[loraResidencyScorerPlugin]
+			_, hasAffinity := types[loraAffinityScorerPlugin]
+			assert.Equal(t, tc.wantAdapter, hasAdapter, "lora-residency-scorer presence")
+			assert.Equal(t, tc.wantAffinity, hasAffinity, "lora-affinity-scorer presence")
+
+			// The residency scorer must carry the baseModels parameter built
+			// from the service's model name; the affinity scorer takes none.
+			var residencyBaseModels []interface{}
+			for _, p := range epp["plugins"].([]interface{}) {
+				if pm, ok := p.(map[string]interface{}); ok && pm["type"] == loraResidencyScorerPlugin {
+					params, _ := pm["parameters"].(map[string]interface{})
+					residencyBaseModels, _ = params["baseModels"].([]interface{})
+				}
+			}
+			if tc.wantAdapter {
+				assert.Equal(t, []interface{}{"test-base-model"}, residencyBaseModels)
+			} else {
+				assert.Nil(t, residencyBaseModels)
+			}
+		})
+	}
+}
+
 func TestReconcileBaseRefs_DryRunUpdateRetainsWVA(t *testing.T) {
 	for _, role := range []string{"main", "prefill"} {
 		t.Run(role, func(t *testing.T) {
