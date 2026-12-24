@@ -22,9 +22,10 @@ limitations under the License.
 // +kubebuilder:rbac:groups=serving.kserve.io,resources=kernelcachecaptures/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=core,resources=nodes,verbs=get;list;watch
 // +kubebuilder:rbac:groups=core,resources=pods,verbs=get;list;watch
+// +kubebuilder:rbac:groups=serving.knative.dev,resources=revisions;configurations;services,verbs=get
 // +kubebuilder:rbac:groups=core,resources=namespaces,verbs=get
 // +kubebuilder:rbac:groups=core,resources=serviceaccounts,verbs=get;list;watch;create;patch;delete
-// +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;create;update;delete
+// +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;create;update;delete
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create
 // +kubebuilder:rbac:groups=apps,resources=daemonsets,resourceNames=kserve-kernelcachenode-agent,verbs=get;patch
 // +kubebuilder:rbac:groups=apps,resources=deployments;replicasets,verbs=get
@@ -42,4 +43,5 @@ type (
 	KernelCacheCaptureReconciler           = reconcilers.KernelCacheCaptureReconciler
 	KernelCacheNodeReconciler              = reconcilers.KernelCacheNodeReconciler
 	KernelCacheReconciler                  = reconcilers.KernelCacheReconciler
+	KernelCacheExtractPullAccessReconciler = reconcilers.KernelCacheExtractPullAccessReconciler
 )

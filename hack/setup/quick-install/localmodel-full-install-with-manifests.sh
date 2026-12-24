@@ -9240,6 +9240,7 @@ rules:
   - create
   - delete
   - get
+  - list
   - update
 - apiGroups:
   - ""
@@ -9306,6 +9307,14 @@ rules:
   - get
   - patch
   - update
+- apiGroups:
+  - serving.knative.dev
+  resources:
+  - configurations
+  - revisions
+  - services
+  verbs:
+  - get
 - apiGroups:
   - serving.kserve.io
   resources:
