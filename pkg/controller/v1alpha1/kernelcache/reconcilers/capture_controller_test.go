@@ -36,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
+	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
 	"github.com/kserve/kserve/pkg/constants"
 	"github.com/kserve/kserve/pkg/kernelcache/captureconfig"
@@ -304,10 +305,31 @@ func TestTokenRequesterBindingRequestsEnqueueWorkloadsInNamespace(t *testing.T) 
 		&v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Name: "model", Namespace: "team"}},
 		&v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: "other"}},
 	).Build()
-	r := &KernelCacheCaptureControllerReconciler{Client: c, Reader: c}
+	r := &KernelCacheCaptureControllerReconciler{Client: c, Reader: c, hasISVC: true}
 
 	requests := r.tokenRequesterBindingRequests(ctx, &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{
 		Name: reporter.TokenRequesterRole, Namespace: "team",
 	}})
 	require.Equal(t, []ctrl.Request{{NamespacedName: client.ObjectKey{Namespace: "team", Name: "model"}}}, requests)
+}
+
+func TestCaptureControllerMapsLLMInferenceServicesWithoutInferenceServiceCRD(t *testing.T) {
+	ctx := context.Background()
+	// No v1beta1 in the scheme: listing InferenceServices fails, as without the CRD.
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1alpha2.AddToScheme(scheme))
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		&v1alpha2.LLMInferenceService{ObjectMeta: metav1.ObjectMeta{Name: "llm", Namespace: "team"}},
+	).Build()
+	r := &KernelCacheCaptureControllerReconciler{Client: c, Reader: c, hasLLM: true}
+
+	requests := r.tokenRequesterBindingRequests(ctx, &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{
+		Name: reporter.TokenRequesterRole, Namespace: "team",
+	}})
+	require.Equal(t, []ctrl.Request{{NamespacedName: client.ObjectKey{Namespace: "team", Name: "llm"}}}, requests)
+
+	requests = r.captureConfigRequests(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+		Name: constants.InferenceServiceConfigMapName, Namespace: constants.KServeNamespace,
+	}})
+	require.Equal(t, []ctrl.Request{{NamespacedName: client.ObjectKey{Namespace: "team", Name: "capture-config"}}}, requests)
 }
