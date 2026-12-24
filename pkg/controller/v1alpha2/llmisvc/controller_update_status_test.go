@@ -241,7 +241,11 @@ func TestUnfinishedFinalizationIsPublished(t *testing.T) {
 	}}
 	peer := &v1alpha2.LLMInferenceService{Spec: spec, ObjectMeta: metav1.ObjectMeta{Name: "peer", Namespace: "ns"}}
 	peerRoute := &gwapiv1.HTTPRoute{
-		ObjectMeta: metav1.ObjectMeta{Name: kmeta.ChildName(peer.Name, "-kserve-route"), Namespace: peer.Namespace},
+		ObjectMeta: metav1.ObjectMeta{
+			Name: kmeta.ChildName(peer.Name, "-kserve-route"), Namespace: peer.Namespace,
+			// Managed routes carry the service as controller; shard lookup only reads owned routes.
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(peer, v1alpha2.LLMInferenceServiceGVK)},
+		},
 		Spec: gwapiv1.HTTPRouteSpec{Rules: []gwapiv1.HTTPRouteRule{{BackendRefs: []gwapiv1.HTTPBackendRef{{
 			BackendRef: gwapiv1.BackendRef{BackendObjectReference: gwapiv1.BackendObjectReference{
 				Name: gwapiv1.ObjectName(workloadServiceName(leaving)),
