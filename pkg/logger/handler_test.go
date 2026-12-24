@@ -166,6 +166,40 @@ func TestLoggerWithMetadata(t *testing.T) {
 	<-responseChan
 }
 
+// Tests that metadataHeaders match request headers whatever their case, like any HTTP header name
+func TestLoggerMetadataHeadersIgnoreCase(t *testing.T) {
+	logger, _ := pkglogging.NewLogger("", "INFO")
+	pkgtest.SetupTestLogger()
+	StartDispatcher(1, LoggerWorkerQueueSize, &MockStore{}, &ImmediateBatch{}, logger)
+
+	for _, configured := range []string{"X-Request-Id", "X-Request-ID", "x-request-id"} {
+		t.Run(configured, func(t *testing.T) {
+			g := gomega.NewGomegaWithT(t)
+
+			metadataChan := make(chan string, 1)
+			logSvc := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
+				metadataChan <- req.Header.Get("Ce-Metadata")
+			}))
+			defer logSvc.Close()
+			logSvcUrl, err := url.Parse(logSvc.URL)
+			g.Expect(err).ToNot(gomega.HaveOccurred())
+
+			predictor := http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+				_, _ = rw.Write([]byte(`{"predictions":[1]}`))
+			})
+			oh := New(logSvcUrl, logSvcUrl, v1beta1.LogRequest, "mymodel", "default", "default",
+				"default", predictor, []string{configured}, "", nil, true, false)
+
+			r := httptest.NewRequest(http.MethodPost, "http://a", bytes.NewReader([]byte(`{"instances":[[0]]}`)))
+			r.Header.Set("X-Request-ID", "abc")
+			r.Header.Set("X-Other", "not configured")
+			oh.ServeHTTP(httptest.NewRecorder(), r)
+
+			g.Eventually(metadataChan, 5*time.Second).Should(gomega.Receive(gomega.MatchJSON(`{"X-Request-Id":["abc"]}`)))
+		})
+	}
+}
+
 func TestLoggerWithAnnotation(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
 
