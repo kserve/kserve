@@ -432,3 +432,113 @@ func kernelCacheNodeInfo(cache v1alpha1.KernelCache, state v1alpha1.KernelCacheN
 		State:          state,
 	}
 }
+
+func TestSelectKernelCacheExtractUsesReadySpecWithoutNode(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
+	pod := selectionPod("registry.example/vllm@sha256:" + strings.Repeat("b", 64))
+	pod.Annotations = map[string]string{
+		constants.StorageInitializerSourceUriInternalAnnotationKey: "hf://Qwen/Qwen3-0.6B",
+	}
+	requested, err := identityForPod(pod, pod.Annotations[constants.StorageInitializerSourceUriInternalAnnotationKey])
+	require.NoError(t, err)
+	cache := readyCache("extract-cache", requested)
+	cache.Spec.MountType = v1alpha1.KernelCacheMountTypeExtract
+	mutator := &PodMutator{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(&cache).Build()}
+
+	selection, found, err := mutator.findKernelCacheSelectionWithConfig(context.Background(), pod, &v1beta1.KernelCacheConfig{ArtifactSecurity: v1beta1.KernelCacheArtifactSecurityConfig{Mode: "none"}})
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, cache.Name, selection.cache.Name)
+}
+
+func TestSelectKernelCacheExtractSkipsCachesThatAreNotReady(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
+	pod := selectionPod("registry.example/vllm@sha256:" + strings.Repeat("b", 64))
+	pod.Annotations = map[string]string{
+		constants.StorageInitializerSourceUriInternalAnnotationKey: "hf://Qwen/Qwen3-0.6B",
+	}
+	requested, err := identityForPod(pod, pod.Annotations[constants.StorageInitializerSourceUriInternalAnnotationKey])
+	require.NoError(t, err)
+	cache := readyCache("extract-cache", requested)
+	cache.Spec.MountType = v1alpha1.KernelCacheMountTypeExtract
+	cache.Status.State = v1alpha1.KernelCacheStatePending
+	mutator := &PodMutator{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(&cache).Build()}
+
+	selection, found, err := mutator.findKernelCacheSelectionWithConfig(context.Background(), pod, &v1beta1.KernelCacheConfig{ArtifactSecurity: v1beta1.KernelCacheArtifactSecurityConfig{Mode: "none"}})
+	require.NoError(t, err)
+	require.False(t, found)
+	require.Nil(t, selection)
+}
+
+func TestCacheCanMountToPodAllowsExtract(t *testing.T) {
+	pod := selectionPod("registry.example/vllm@sha256:" + strings.Repeat("b", 64))
+	cache := readyCache("extract-cache", requireIdentity(t, pod.Namespace, "first", pod.Spec.Containers[0].Image, "sha256:"+strings.Repeat("a", 64)))
+	cache.Spec.MountType = v1alpha1.KernelCacheMountTypeExtract
+	require.True(t, cacheCanMountToPod(&cache, pod))
+}
+
+func TestSelectKernelCacheExtractSkipsMultipleOCIPaths(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
+	pod := selectionPod("registry.example/vllm@sha256:" + strings.Repeat("b", 64))
+	pod.Annotations = map[string]string{
+		constants.StorageInitializerSourceUriInternalAnnotationKey: "hf://Qwen/Qwen3-0.6B",
+	}
+	requested, err := identityForPod(pod, pod.Annotations[constants.StorageInitializerSourceUriInternalAnnotationKey])
+	require.NoError(t, err)
+	cache := readyCache("extract-cache", requested)
+	cache.Spec.MountType = ""
+	cache.Spec.Artifact.CachePaths = []v1alpha1.KernelCachePath{
+		{ContainerName: constants.InferenceServiceContainerName, ContainerPath: "/cache/vllm", OCIPath: "io.vllm.cache"},
+		{ContainerName: constants.InferenceServiceContainerName, ContainerPath: "/cache/triton", OCIPath: "io.triton.cache"},
+	}
+	mutator := &PodMutator{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(&cache).Build()}
+	extractConfig := &v1beta1.KernelCacheConfig{
+		DefaultMountType: string(v1alpha1.KernelCacheMountTypeExtract),
+		ArtifactSecurity: v1beta1.KernelCacheArtifactSecurityConfig{Mode: "none"},
+	}
+
+	selection, found, err := mutator.findKernelCacheSelectionWithConfig(context.Background(), pod, extractConfig)
+	require.NoError(t, err)
+	require.False(t, found)
+	require.Nil(t, selection)
+
+	require.True(t, cacheMountTypeAllowsUse(&cache, &v1beta1.KernelCacheConfig{DefaultMountType: string(v1alpha1.KernelCacheMountTypeOCI)}))
+}
+
+func TestSelectKernelCacheExtractSkipsServiceAccountTokenRegistry(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
+	pod := selectionPod("registry.example/vllm@sha256:" + strings.Repeat("b", 64))
+	pod.Annotations = map[string]string{
+		constants.StorageInitializerSourceUriInternalAnnotationKey: "hf://Qwen/Qwen3-0.6B",
+	}
+	requested, err := identityForPod(pod, pod.Annotations[constants.StorageInitializerSourceUriInternalAnnotationKey])
+	require.NoError(t, err)
+	// Ready before the registry switched to serviceAccountToken auth.
+	cache := readyCache("extract-cache", requested)
+	cache.Spec.MountType = v1alpha1.KernelCacheMountTypeExtract
+	mutator := &PodMutator{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(&cache).Build()}
+	tokenConfig := &v1beta1.KernelCacheConfig{
+		ArtifactSecurity: v1beta1.KernelCacheArtifactSecurityConfig{Mode: "none"},
+		Registry: v1beta1.KernelCacheRegistryConfig{
+			Endpoint: "registry.example",
+			Auth: v1beta1.KernelCacheRegistryAuth{
+				Type:        v1beta1.KernelCacheRegistryAuthTypeServiceAccountToken,
+				PushRoleRef: &v1beta1.KernelCacheRegistryRoleRef{Kind: "ClusterRole", Name: "registry-pusher"},
+				PullRoleRef: &v1beta1.KernelCacheRegistryRoleRef{Kind: "ClusterRole", Name: "registry-puller"},
+			},
+		},
+	}
+
+	selection, found, err := mutator.findKernelCacheSelectionWithConfig(context.Background(), pod, tokenConfig)
+	require.NoError(t, err)
+	require.False(t, found)
+	require.Nil(t, selection)
+
+	ociCache := cache.DeepCopy()
+	ociCache.Spec.MountType = v1alpha1.KernelCacheMountTypeOCI
+	require.True(t, cacheMountTypeAllowsUse(ociCache, tokenConfig))
+}

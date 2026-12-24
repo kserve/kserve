@@ -38,6 +38,15 @@ from kserve.models.v1beta1_predictor_spec import V1beta1PredictorSpec
 
 _logger = logging.getLogger(__name__)
 
+# defaultMountType applied to the cluster (setup-kernelcache.sh in CI, the
+# kc_config fixture locally): "oci" mounts the artifact as an ImageVolume,
+# "extract" unpacks it into an emptyDir from an init container.
+KC_MOUNT_TYPE = os.environ.get("KERNELCACHE_MOUNT_TYPE", "oci")
+if KC_MOUNT_TYPE not in ("oci", "extract"):
+    raise ValueError(
+        f"KERNELCACHE_MOUNT_TYPE must be 'oci' or 'extract', got {KC_MOUNT_TYPE!r}"
+    )
+
 
 class TerminalFailure(Exception):
     """Raised when a wait condition encounters a terminal failure state.
@@ -396,6 +405,7 @@ def wait_for_kernelcache_verified(
 
 _KERNEL_CACHE_SOURCE_VOLUME = "kernel-cache-source"
 _KERNEL_CACHE_LINKER_CONTAINER = "kernel-cache-linker"
+_KERNEL_CACHE_EXTRACTOR_CONTAINER = "kernel-cache-extractor"
 _KERNEL_CACHE_USAGE_ANNOTATION = "internal.serving.kserve.io/kernelcache-usage"
 
 
@@ -431,6 +441,39 @@ def wait_for_kernelcachenode_cache_ready(
     wait_for(check_ready, timeout=timeout, interval=10.0)
 
 
+def wait_for_kernelcache_ready(
+    kc_namespace: str, kc_name: str, mount_type: str, timeout: int = 300
+) -> dict:
+    """Poll until the KernelCache reports state Ready with the given mount type.
+
+    extract caches are unpacked in the consumer pod, so they become Ready
+    without any KernelCacheNode preparation and the webhook selects them from
+    the KernelCache status rather than KernelCacheNode.status.cacheStatus.
+    """
+    api = _custom_api()
+
+    def check_ready():
+        kc = api.get_namespaced_custom_object(
+            KSERVE_GROUP,
+            KSERVE_V1ALPHA1_VERSION,
+            kc_namespace,
+            KSERVE_PLURAL_KERNELCACHE,
+            kc_name,
+        )
+        status = kc.get("status", {})
+        assert status.get("state") == "Ready", (
+            f"KernelCache {kc_namespace}/{kc_name} state={status.get('state')!r} "
+            f"conditions={status.get('conditions')}"
+        )
+        assert status.get("mountType") == mount_type, (
+            f"KernelCache {kc_namespace}/{kc_name} status.mountType="
+            f"{status.get('mountType')!r}, expected {mount_type!r}"
+        )
+        return kc
+
+    return wait_for(check_ready, timeout=timeout, interval=5.0)
+
+
 def pod_has_cache_injected(namespace: str, isvc_name: str) -> client.V1Pod | None:
     """Return the ISVC pod if it has the kernel-cache volume and linker init
     container injected, or None if not yet present or not injected."""
@@ -440,8 +483,15 @@ def pod_has_cache_injected(namespace: str, isvc_name: str) -> client.V1Pod | Non
         label_selector=f"serving.kserve.io/inferenceservice={isvc_name}",
     ).items
     for pod in pods:
+        # oci: the source is an ImageVolume; extract: an emptyDir the
+        # extractor init container fills.
         has_source_volume = any(
-            v.name == _KERNEL_CACHE_SOURCE_VOLUME and v.image is not None
+            v.name == _KERNEL_CACHE_SOURCE_VOLUME
+            and (
+                v.image is not None
+                if KC_MOUNT_TYPE == "oci"
+                else v.empty_dir is not None
+            )
             for v in (pod.spec.volumes or [])
         )
         has_linker = any(
@@ -456,7 +506,7 @@ def pod_has_cache_injected(namespace: str, isvc_name: str) -> client.V1Pod | Non
 def wait_for_cache_injected(
     namespace: str, isvc_name: str, timeout: int = 120
 ) -> client.V1Pod:
-    """Poll until the ISVC pod has the kernel-cache OCI volume and linker
+    """Poll until the ISVC pod has the kernel-cache source volume and linker
     init container injected by the pod mutator webhook."""
 
     def check_injected():
