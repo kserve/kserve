@@ -49,6 +49,7 @@ type LocalModelReconciler struct {
 	Clientset                *kubernetes.Clientset
 	Log                      logr.Logger
 	Scheme                   *runtime.Scheme
+	inferenceServiceCRDUp    bool
 	llmInferenceServiceCRDUp bool
 }
 
@@ -108,11 +109,13 @@ func (c *LocalModelReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	// Re-bind CacheRequired InferenceServices that are still waiting for a
 	// usable cache (bound as a wait intent or unbound): a cluster-scoped cache
 	// may serve services in any namespace, so the search is cluster-wide.
-	if err := bindWaitingInferenceServices(ctx, c.Client, ""); err != nil {
-		return ctrl.Result{}, err
+	if c.inferenceServiceCRDUp {
+		if err := bindWaitingInferenceServices(ctx, c.Client, ""); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 
-	consumers, err := collectCacheConsumers(ctx, c.Client, c.Log, localModel, nil, c.llmInferenceServiceCRDUp)
+	consumers, err := collectCacheConsumers(ctx, c.Client, c.Log, localModel, nil, c.inferenceServiceCRDUp, c.llmInferenceServiceCRDUp)
 	if err != nil {
 		return reconcile.Result{}, err
 	}
@@ -261,17 +264,26 @@ func (c *LocalModelReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		c.Log.Error(err, "Failed to get local model config during controller manager setup")
 		return err
 	}
-	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &v1beta1.InferenceService{}, LocalModelKey, func(rawObj client.Object) []string {
-		isvc := rawObj.(*v1beta1.InferenceService)
-		if model, ok := isvc.GetLabels()[constants.LocalModelLabel]; ok {
-			return []string{model}
-		}
-		return nil
-	}); err != nil {
+	hasISvcCRD, err := hasCRD(mgr, inferenceServiceGVK)
+	if err != nil {
 		return err
 	}
+	c.inferenceServiceCRDUp = hasISvcCRD
+	if hasISvcCRD {
+		if err := mgr.GetFieldIndexer().IndexField(context.Background(), &v1beta1.InferenceService{}, LocalModelKey, func(rawObj client.Object) []string {
+			isvc := rawObj.(*v1beta1.InferenceService)
+			if model, ok := isvc.GetLabels()[constants.LocalModelLabel]; ok {
+				return []string{model}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	} else {
+		c.Log.Info("InferenceService CRD not installed; skipping LocalModelCache InferenceService index and watch setup")
+	}
 
-	hasLLMISvcCRD, err := hasLLMInferenceServiceCRD(mgr)
+	hasLLMISvcCRD, err := hasCRD(mgr, llmInferenceServiceGVK)
 	if err != nil {
 		return err
 	}
@@ -349,7 +361,9 @@ func (c *LocalModelReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 
 	if !localModelConfig.DisableVolumeManagement {
-		controllerBuilder.Watches(&v1beta1.InferenceService{}, handler.EnqueueRequestsFromMapFunc(c.isvcFunc), builder.WithPredicates(isvcPredicates))
+		if hasISvcCRD {
+			controllerBuilder.Watches(&v1beta1.InferenceService{}, handler.EnqueueRequestsFromMapFunc(c.isvcFunc), builder.WithPredicates(isvcPredicates))
+		}
 		if hasLLMISvcCRD {
 			controllerBuilder.Watches(&v1alpha2.LLMInferenceService{}, handler.EnqueueRequestsFromMapFunc(c.llmIsvcFunc), builder.WithPredicates(llmIsvcPredicates))
 		}
