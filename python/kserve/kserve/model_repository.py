@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import asyncio
 import os
 from typing import Dict, Optional
 
@@ -46,7 +47,10 @@ class ModelRepository:
         return self.models.get(name, None)
 
     def get_models(self) -> Dict[str, BaseKServeModel]:
-        return self.models
+        # Return a snapshot: a load finishing in a worker thread can register a
+        # model while the caller is iterating, which would raise
+        # "dictionary changed size during iteration".
+        return dict(self.models)
 
     async def is_model_ready(self, name: str):
         model = self.get_model(name)
@@ -71,8 +75,14 @@ class ModelRepository:
         else:
             self.models[model.name] = model
 
-    def load(self, name: str) -> bool:
-        pass
+    async def load(self, name: str) -> bool:
+        """Load a model by name through the model repository extension.
+
+        ``load_model`` usually blocks while it reads the model from disk, so it
+        runs in a worker thread. The event loop keeps answering health probes
+        and inference requests for the other models in the meantime.
+        """
+        return await asyncio.to_thread(self.load_model, name)
 
     def load_model(self, name: str) -> bool:
         pass
