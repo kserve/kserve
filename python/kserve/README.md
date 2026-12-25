@@ -25,7 +25,7 @@ make dev_install
 ```
 To install Kserve with storage support
 ```sh
-uv install --extra storage
+uv sync --extra storage
 ```
 
 ## KServe Python Server
@@ -77,7 +77,7 @@ Additionally, the latencies of each step are logged per request.
 | request_preprocess_seconds        | pre-processing request latency | Histogram | 
 | request_explain_seconds | explain request latency        | Histogram | 
 | request_predict_seconds | prediction request latency     | Histogram |
-| request_postprocess_seconds    | pre-processing request latency | Histogram | 
+| request_postprocess_seconds    | post-processing request latency | Histogram |
 
 
 ## KServe Client
