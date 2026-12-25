@@ -109,7 +109,7 @@ def kc_config(kernelcache_registry_url):
         "defaultNodeGroup": _KC_NODE_GROUP_NAME,
         "jobNamespace": _KC_JOBS_NS,
         "mcvImage": mcv_image,
-        "prefetchImage": "registry.access.redhat.com/ubi9/ubi-minimal:9.9",
+        "prefetchImage": "registry.access.redhat.com/ubi10/ubi-minimal:10.2",
         "runtimeImagePrefetch": {
             "enabled": True,
             "jobTTLSecondsAfterFinished": 86400,
