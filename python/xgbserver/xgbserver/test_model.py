@@ -13,7 +13,11 @@
 # limitations under the License.
 
 from unittest.mock import Mock, patch
+
+import pytest
+from kserve.errors import InferenceError
 from kserve.protocol.infer_type import InferInput, InferRequest
+import pandas as pd
 import xgboost as xgb
 import os
 from sklearn.datasets import load_iris
@@ -149,3 +153,30 @@ def test_model_load_bytearray():
     mock_booster.assert_called_once()
     call_args = mock_booster.call_args
     assert isinstance(call_args[1]["model_file"], bytearray)
+
+
+def test_named_inputs_in_any_order(tmp_path):
+    iris = load_iris()
+    X = pd.DataFrame(iris["data"], columns=iris["feature_names"])
+    dtrain = xgb.DMatrix(X, label=iris["target"])
+    param = {"max_depth": 6, "nthread": 1, "num_class": 3, "objective": "multi:softmax"}
+    xgb.train(params=param, dtrain=dtrain).save_model(str(tmp_path / JSON_FILE))
+    model = XGBoostModel("model", str(tmp_path), NTHREAD)
+    model.load()
+    row = dict(reversed(list(X.iloc[0].to_dict().items())))
+
+    for instances in ([{k: [v] for k, v in row.items()}], [[row]]):
+        assert model.predict({"instances": instances})["predictions"] == [0]
+
+    infer_inputs = [
+        InferInput(name=k, shape=[1], datatype="FP64", data=[v]) for k, v in row.items()
+    ]
+    infer_request = InferRequest(
+        model_name="model", infer_inputs=infer_inputs, parameters={"content_type": "pd"}
+    )
+    infer_dict, _ = model.predict(infer_request).to_rest()
+    assert infer_dict["outputs"][0]["data"] == [0]
+
+    del row["petal width (cm)"]
+    with pytest.raises(InferenceError, match="expected petal width"):
+        model.predict({"instances": [[row]]})

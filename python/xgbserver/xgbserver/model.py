@@ -16,6 +16,7 @@
 import os
 from typing import Dict, Union
 
+import pandas as pd
 import xgboost as xgb
 from kserve.errors import InferenceError, ModelMissingError
 from kserve.protocol.infer_type import InferRequest, InferResponse
@@ -69,6 +70,15 @@ class XGBoostModel(Model):
         try:
             # Use of list as input is deprecated see https://github.com/dmlc/xgboost/pull/3970
             instances = get_predict_input(payload)
+            feature_names = self._booster.feature_names
+            if (
+                feature_names
+                and isinstance(instances, pd.DataFrame)
+                and set(feature_names) <= set(instances.columns)
+            ):
+                # The booster matches feature names by position; JSON keys have no order.
+                # A missing feature is left for XGBoost to report.
+                instances = instances[feature_names]
             dmatrix = xgb.DMatrix(instances, nthread=self.nthread)
             result = self._booster.predict(dmatrix)
             return get_predict_response(payload, result, self.name)
