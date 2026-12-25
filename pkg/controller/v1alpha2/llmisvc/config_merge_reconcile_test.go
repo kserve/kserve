@@ -41,6 +41,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 	"sigs.k8s.io/yaml"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
@@ -1738,4 +1739,159 @@ func TestConditionMessageDropsTerminalPrefix(t *testing.T) {
 	// context with it - "outer:" is what tells the user which step failed.
 	assert.Equal(t, "outer: "+cause.Error(),
 		conditionMessage(fmt.Errorf("outer: %w", reconcile.TerminalError(cause))))
+}
+
+// TestCombineBaseRefsConfig_AppliedConfigProvenance pins the configs a service is
+// merged from, in merge order, with the namespace each came from and who asked for
+// it: a baseRef keeps its position after the presets and its UserRef provenance
+// wherever it is found, except a shipped config that replaces a data-parallel
+// preset, which stays a preset.
+func TestCombineBaseRefsConfig_AppliedConfigProvenance(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, v1alpha2.AddToScheme(scheme))
+
+	const namespace = "test-ns"
+
+	shipped := func(file string) *v1alpha2.LLMInferenceServiceConfig {
+		cfg := loadPresetConfig(t, file)
+		cfg.Namespace = constants.KServeNamespace
+		return cfg
+	}
+	config := func(name, ns string) *v1alpha2.LLMInferenceServiceConfig {
+		return &v1alpha2.LLMInferenceServiceConfig{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}}
+	}
+	singleNode := func(refs ...string) *v1alpha2.LLMInferenceService {
+		svc := &v1alpha2.LLMInferenceService{
+			ObjectMeta: metav1.ObjectMeta{Name: "test-llm", Namespace: namespace},
+			Spec:       v1alpha2.LLMInferenceServiceSpec{Model: v1alpha2.LLMModelSpec{Name: ptr.To("test-model")}},
+		}
+		for _, ref := range refs {
+			svc.Spec.BaseRefs = append(svc.Spec.BaseRefs, corev1.LocalObjectReference{Name: ref})
+		}
+		return svc
+	}
+	applied := func(name, ns string, source v1alpha2.AppliedConfigSource) v1alpha2.AppliedConfigRef {
+		return v1alpha2.AppliedConfigRef{Name: gwapiv1.ObjectName(name), Namespace: gwapiv1.Namespace(ns), Source: source}
+	}
+	preset := v1alpha2.AppliedConfigSourcePreset
+	user := v1alpha2.AppliedConfigSourceUserRef
+
+	topology := config("multi-node-data-parallel", namespace)
+	topology.Spec.Worker = &corev1.PodSpec{}
+	topology.Spec.Parallelism = &v1alpha2.ParallelismSpec{Data: ptr.To[int32](2), Expert: true}
+
+	dataParallel, _ := dataParallelRoutingFixture(t, 2, 4)
+	prefillReplacement := configPrefix + configPrefillWorkerDataParallelMultiPortNameSuffix
+	decodeReplacement := configPrefix + configDecodeWorkerDataParallelMultiPortNameSuffix
+
+	for _, tc := range []struct {
+		name    string
+		svc     *v1alpha2.LLMInferenceService
+		objects []client.Object
+		want    []v1alpha2.AppliedConfigRef
+	}{
+		{
+			name:    "presets only",
+			svc:     singleNode(),
+			objects: []client.Object{shipped("config-llm-template.yaml")},
+			want:    []v1alpha2.AppliedConfigRef{applied(configTemplateName, constants.KServeNamespace, preset)},
+		},
+		{
+			name:    "baseRefs follow the presets in the order the service lists them",
+			svc:     singleNode("second", "first"),
+			objects: []client.Object{shipped("config-llm-template.yaml"), config("first", namespace), config("second", namespace)},
+			want: []v1alpha2.AppliedConfigRef{
+				applied(configTemplateName, constants.KServeNamespace, preset),
+				applied("second", namespace, user),
+				applied("first", namespace, user),
+			},
+		},
+		{
+			name:    "a baseRef found only in KServe's namespace is still the user's",
+			svc:     singleNode("shared"),
+			objects: []client.Object{shipped("config-llm-template.yaml"), config("shared", constants.KServeNamespace)},
+			want: []v1alpha2.AppliedConfigRef{
+				applied(configTemplateName, constants.KServeNamespace, preset),
+				applied("shared", constants.KServeNamespace, user),
+			},
+		},
+		{
+			name: "a baseRef in the service's namespace shadows the one in KServe's",
+			svc:  singleNode("shared"),
+			objects: []client.Object{
+				shipped("config-llm-template.yaml"),
+				config("shared", constants.KServeNamespace),
+				config("shared", namespace),
+			},
+			want: []v1alpha2.AppliedConfigRef{
+				applied(configTemplateName, constants.KServeNamespace, preset),
+				applied("shared", namespace, user),
+			},
+		},
+		{
+			name:    "a baseRef that adds a worker selects the multi-node preset",
+			svc:     singleNode(topology.Name),
+			objects: []client.Object{shipped("config-llm-worker-data-parallel.yaml"), topology},
+			want: []v1alpha2.AppliedConfigRef{
+				applied(configWorkerDataParallelName, constants.KServeNamespace, preset),
+				applied(topology.Name, namespace, user),
+			},
+		},
+		{
+			name: "shipped baseRefs that replace the data-parallel presets stay presets",
+			svc:  dataParallel,
+			objects: []client.Object{
+				shipped("config-llm-scheduler.yaml"),
+				shipped("config-llm-scheduler-eppconfig-default-pd.yaml"),
+				shipped("config-llm-prefill-worker-data-parallel-multi-port.yaml"),
+				shipped("config-llm-decode-worker-data-parallel-multi-port.yaml"),
+			},
+			want: []v1alpha2.AppliedConfigRef{
+				applied(configRouterSchedulerName, constants.KServeNamespace, preset),
+				applied(configRouterSchedulerDefaultPDEPPConfigName, constants.KServeNamespace, preset),
+				applied(prefillReplacement, constants.KServeNamespace, preset),
+				applied(decodeReplacement, constants.KServeNamespace, preset),
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads := map[string]int{}
+			reconciler := &LLMISVCReconciler{
+				Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(tc.objects...).
+					WithInterceptorFuncs(interceptor.Funcs{
+						Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+							err := c.Get(ctx, key, obj, opts...)
+							if err == nil {
+								reads[key.Name]++
+							}
+							return err
+						},
+					}).Build(),
+			}
+
+			combined, err := reconciler.combineBaseRefsConfig(t.Context(), tc.svc.DeepCopy(), &Config{})
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, combined.AppliedConfigRefs)
+			for _, ref := range tc.svc.Spec.BaseRefs {
+				assert.Equal(t, 1, reads[ref.Name], "presets must be chosen from the same read of %q that is merged", ref.Name)
+			}
+		})
+	}
+}
+
+func TestResolvedBaseRefsSpecsDoNotShareConfigs(t *testing.T) {
+	cfg := &v1alpha2.LLMInferenceServiceConfig{
+		Spec: v1alpha2.LLMInferenceServiceSpec{
+			WorkloadSpec: v1alpha2.WorkloadSpec{Template: &corev1.PodSpec{}, Worker: &corev1.PodSpec{}},
+		},
+	}
+	baseRefs := resolvedBaseRefs{refs: []configRef{{config: cfg}}}
+
+	_, err := MergeSpecs(t.Context(), append([]v1alpha2.LLMInferenceServiceSpec{{}}, baseRefs.specs()...)...)
+
+	require.NoError(t, err)
+	assert.Nil(t, cfg.Spec.Template.Containers, "the first merge must not default the configs the final merge reuses")
+	assert.Nil(t, cfg.Spec.Worker.Containers, "the first merge must not default the configs the final merge reuses")
 }
