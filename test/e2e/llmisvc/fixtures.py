@@ -43,6 +43,7 @@ OPT_125M_OCI_MODEL_URI = os.environ.get(
     f"oci://kserve/opt-125m-modelcar:{os.environ.get('TAG', 'latest')}",
 )
 VLLM_CPU_IMAGE = os.environ.get("VLLM_CPU_IMAGE", "vllm/vllm-openai-cpu:v0.31.0")
+VLLM_NIXL_CPU_IMAGE = os.environ.get("VLLM_NIXL_CPU_IMAGE", "vllm/vllm-openai-cpu-nixl:0.10.1")
 
 # Prometheus server address used by direct-KEDA `prometheus` triggers.
 PROMETHEUS_SERVER_ADDRESS = os.environ.get(
@@ -517,6 +518,50 @@ LLMINFERENCESERVICE_CONFIGS = {
                             "periodSeconds": 10,
                             "timeoutSeconds": 5,
                             "failureThreshold": 3,
+                        },
+                        "securityContext": UPSTREAM_K8S_NON_ROOT_SECURITY_CONTEXT.copy(),
+                    }
+                ],
+            }
+        },
+    },
+    "workload-pd-cpu-nixl": {
+        "template": {
+            "initContainers": [STORAGE_INITIALIZER_INIT_CONTAINER],
+            "containers": [
+                {
+                    "name": "main",
+                    "image": VLLM_NIXL_CPU_IMAGE,
+                    "env": [
+                        {"name": "VLLM_LOGGING_LEVEL", "value": "DEBUG"},
+                        {"name": "VLLM_CPU_KVCACHE_SPACE", "value": "1"},
+                        {"name": "VLLM_ENABLE_V1_MULTIPROCESSING", "value": "0"},
+                        *UPSTREAM_K8S_VLLM_ENV_OVERRIDES,
+                    ],
+                    "resources": {
+                        "limits": {"cpu": "2", "memory": "7Gi"},
+                        "requests": {"cpu": "200m", "memory": "2Gi"},
+                    },
+                    "securityContext": UPSTREAM_K8S_NON_ROOT_SECURITY_CONTEXT.copy(),
+                }
+            ],
+        },
+        "prefill": {
+            "template": {
+                "initContainers": [STORAGE_INITIALIZER_INIT_CONTAINER],
+                "containers": [
+                    {
+                        "name": "main",
+                        "image": VLLM_NIXL_CPU_IMAGE,
+                        "env": [
+                            {"name": "VLLM_LOGGING_LEVEL", "value": "DEBUG"},
+                            {"name": "VLLM_CPU_KVCACHE_SPACE", "value": "1"},
+                            {"name": "VLLM_ENABLE_V1_MULTIPROCESSING", "value": "0"},
+                            *UPSTREAM_K8S_VLLM_ENV_OVERRIDES,
+                        ],
+                        "resources": {
+                            "limits": {"cpu": "2", "memory": "7Gi"},
+                            "requests": {"cpu": "200m", "memory": "2Gi"},
                         },
                         "securityContext": UPSTREAM_K8S_NON_ROOT_SECURITY_CONTEXT.copy(),
                     }
