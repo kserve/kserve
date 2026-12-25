@@ -60,6 +60,18 @@ grep -qF "local_vars_configuration=None${INGRESS_KWONLY}" "${INGRESS_CONFIG_MODE
     exit 1
 }
 
+# Keep the existing storage configuration argument in its positional slot.
+MODEL_STORAGE_SPEC="${SDK_OUTPUT_PATH}/kserve/models/v1beta1_model_storage_spec.py"
+sed -i'.bak' -e '/def __init__(.*, local_vars_configuration=None):/{
+s/, version=None,/,/
+s/, local_vars_configuration=None):/, local_vars_configuration=None, *, version=None):/
+}' "${MODEL_STORAGE_SPEC}"
+rm -f "${MODEL_STORAGE_SPEC}.bak"
+grep -qF 'def __init__(self, key=None, parameters=None, path=None, schema_path=None, local_vars_configuration=None, *, version=None):' "${MODEL_STORAGE_SPEC}" || {
+    echo "client-gen: keyword-only patch did not apply to ${MODEL_STORAGE_SPEC}" >&2
+    exit 1
+}
+
 # Fix openapi-generator 4.3.1 bug: model references with dots in swagger definition
 # names (e.g. "v1alpha2.LLMInferenceService") are emitted as broken Python expressions
 # like "kserve.models.v1alpha2/llm_inference_service.v1alpha2.LLMInferenceService("
