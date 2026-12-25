@@ -125,7 +125,7 @@ kubectl wait --for=condition=complete job/gpt-oss-20b-init-job -n kserve-lab --t
 kubectl get pods -n kserve-lab -l job-name=gpt-oss-20b-init-job -w
 ```
 
-The Job uses [kserve-storage-initializer](https://github.com/kserve/kserve/tree/master/python/kserve_storage_initializer) and writes to the PVC at `/mnt/models`. Do not delete the PVC before inference is no longer needed.
+The Job uses [kserve-storage-initializer](https://github.com/kserve/kserve/tree/master/python/storage-initializer) and writes to the PVC at `/mnt/models`. Do not delete the PVC before inference is no longer needed.
 
 ---
 
