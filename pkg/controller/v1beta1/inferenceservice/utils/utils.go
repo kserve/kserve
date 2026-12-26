@@ -21,12 +21,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"html/template"
 	"regexp"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"text/template"
 
 	"github.com/pkg/errors"
 	goerrors "github.com/pkg/errors"
@@ -422,19 +422,59 @@ func GetServingRuntime(ctx context.Context, cl client.Client, name string, names
 	return nil, nil, goerrors.New("No ServingRuntimes or ClusterServingRuntimes with the name: " + name), false
 }
 
-// ReplacePlaceholders Replace placeholders in runtime container by values from inferenceservice metadata
+// ReplacePlaceholders replaces placeholders in the runtime container's string fields with
+// values from the inferenceservice metadata. Values are inserted unchanged.
 func ReplacePlaceholders(container *corev1.Container, meta metav1.ObjectMeta) error {
-	data, _ := json.Marshal(container)
-	tmpl, err := template.New("container-tmpl").Parse(string(data))
+	data, err := json.Marshal(container)
 	if err != nil {
 		return err
 	}
-	buf := &bytes.Buffer{}
-	err = tmpl.Execute(buf, meta)
-	if err != nil {
+	var node any
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err := decoder.Decode(&node); err != nil {
 		return err
 	}
-	return json.Unmarshal(buf.Bytes(), container)
+	if node, err = renderPlaceholders(node, meta); err != nil {
+		return err
+	}
+	if data, err = json.Marshal(node); err != nil {
+		return err
+	}
+	return json.Unmarshal(data, container)
+}
+
+// renderPlaceholders renders each string on its own, so a template never sees JSON escapes.
+func renderPlaceholders(node any, meta metav1.ObjectMeta) (any, error) {
+	var err error
+	switch value := node.(type) {
+	case map[string]any:
+		for key := range value {
+			if value[key], err = renderPlaceholders(value[key], meta); err != nil {
+				return nil, err
+			}
+		}
+	case []any:
+		for i := range value {
+			if value[i], err = renderPlaceholders(value[i], meta); err != nil {
+				return nil, err
+			}
+		}
+	case string:
+		if !strings.Contains(value, "{{") {
+			return value, nil
+		}
+		tmpl, err := template.New("container-tmpl").Option("missingkey=zero").Parse(value)
+		if err != nil {
+			return nil, err
+		}
+		var rendered strings.Builder
+		if err := tmpl.Execute(&rendered, meta); err != nil {
+			return nil, err
+		}
+		return rendered.String(), nil
+	}
+	return node, nil
 }
 
 // UpdateImageTag Update image tag if GPU is enabled or runtime version is provided
