@@ -441,40 +441,56 @@ func ReplacePlaceholders(container *corev1.Container, meta metav1.ObjectMeta) er
 	if data, err = json.Marshal(node); err != nil {
 		return err
 	}
-	return json.Unmarshal(data, container)
+	rendered := corev1.Container{}
+	if err := json.Unmarshal(data, &rendered); err != nil {
+		return err
+	}
+	*container = rendered
+	return nil
 }
 
 // renderPlaceholders renders each string on its own, so a template never sees JSON escapes.
+// Map keys are rendered too, because resource names may hold placeholders.
 func renderPlaceholders(node any, meta metav1.ObjectMeta) (any, error) {
-	var err error
 	switch value := node.(type) {
 	case map[string]any:
-		for key := range value {
-			if value[key], err = renderPlaceholders(value[key], meta); err != nil {
+		rendered := make(map[string]any, len(value))
+		for key, item := range value {
+			newKey, err := renderPlaceholder(key, meta)
+			if err != nil {
+				return nil, err
+			}
+			if rendered[newKey], err = renderPlaceholders(item, meta); err != nil {
 				return nil, err
 			}
 		}
+		return rendered, nil
 	case []any:
 		for i := range value {
+			var err error
 			if value[i], err = renderPlaceholders(value[i], meta); err != nil {
 				return nil, err
 			}
 		}
 	case string:
-		if !strings.Contains(value, "{{") {
-			return value, nil
-		}
-		tmpl, err := template.New("container-tmpl").Option("missingkey=zero").Parse(value)
-		if err != nil {
-			return nil, err
-		}
-		var rendered strings.Builder
-		if err := tmpl.Execute(&rendered, meta); err != nil {
-			return nil, err
-		}
-		return rendered.String(), nil
+		return renderPlaceholder(value, meta)
 	}
 	return node, nil
+}
+
+func renderPlaceholder(text string, meta metav1.ObjectMeta) (string, error) {
+	if !strings.Contains(text, "{{") {
+		return text, nil
+	}
+	tmpl, err := template.New("container-tmpl").Option("missingkey=zero").Parse(text)
+	if err != nil {
+		return "", err
+	}
+	var rendered strings.Builder
+	if err := tmpl.Execute(&rendered, meta); err != nil {
+		return "", err
+	}
+	return rendered.String(), nil
 }
 
 // UpdateImageTag Update image tag if GPU is enabled or runtime version is provided
