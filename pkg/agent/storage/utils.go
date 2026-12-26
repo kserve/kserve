@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -56,6 +57,15 @@ func FileExists(filename string) bool {
 	} else {
 		return false
 	}
+}
+
+// relativeObjectPath returns where an object belongs in the model directory. When the
+// storage uri names the object itself, that is its base name.
+func relativeObjectPath(key string, prefix string) string {
+	if key == prefix {
+		return path.Base(key)
+	}
+	return strings.TrimPrefix(key, prefix)
 }
 
 func AsSha256(o interface{}) string {
