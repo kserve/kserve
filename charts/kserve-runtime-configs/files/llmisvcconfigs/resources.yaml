@@ -728,10 +728,6 @@ spec:
       securityContext:
         allowPrivilegeEscalation: false
         capabilities:
-          add:
-          - IPC_LOCK
-          - SYS_RAWIO
-          - NET_RAW
           drop:
           - ALL
         readOnlyRootFilesystem: false
@@ -1122,10 +1118,6 @@ spec:
       securityContext:
         allowPrivilegeEscalation: false
         capabilities:
-          add:
-          - IPC_LOCK
-          - SYS_RAWIO
-          - NET_RAW
           drop:
           - ALL
         readOnlyRootFilesystem: false
@@ -1525,10 +1517,6 @@ spec:
       securityContext:
         allowPrivilegeEscalation: false
         capabilities:
-          add:
-          - IPC_LOCK
-          - SYS_RAWIO
-          - NET_RAW
           drop:
           - ALL
         readOnlyRootFilesystem: false
@@ -1998,10 +1986,6 @@ spec:
       securityContext:
         allowPrivilegeEscalation: false
         capabilities:
-          add:
-          - IPC_LOCK
-          - SYS_RAWIO
-          - NET_RAW
           drop:
           - ALL
         readOnlyRootFilesystem: false
@@ -2801,10 +2785,6 @@ spec:
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
-            add:
-            - IPC_LOCK
-            - SYS_RAWIO
-            - NET_RAW
             drop:
             - ALL
           readOnlyRootFilesystem: false
@@ -3126,10 +3106,6 @@ spec:
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
-            add:
-            - IPC_LOCK
-            - SYS_RAWIO
-            - NET_RAW
             drop:
             - ALL
           readOnlyRootFilesystem: false
@@ -3516,10 +3492,6 @@ spec:
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
-            add:
-            - IPC_LOCK
-            - SYS_RAWIO
-            - NET_RAW
             drop:
             - ALL
           readOnlyRootFilesystem: false
@@ -3900,10 +3872,6 @@ spec:
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
-            add:
-            - IPC_LOCK
-            - SYS_RAWIO
-            - NET_RAW
             drop:
             - ALL
           readOnlyRootFilesystem: false
@@ -5355,10 +5323,6 @@ spec:
       securityContext:
         allowPrivilegeEscalation: false
         capabilities:
-          add:
-          - IPC_LOCK
-          - SYS_RAWIO
-          - NET_RAW
           drop:
           - ALL
         readOnlyRootFilesystem: false
@@ -5653,10 +5617,6 @@ spec:
       securityContext:
         allowPrivilegeEscalation: false
         capabilities:
-          add:
-          - IPC_LOCK
-          - SYS_RAWIO
-          - NET_RAW
           drop:
           - ALL
         readOnlyRootFilesystem: false

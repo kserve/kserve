@@ -308,10 +308,6 @@ spec:
           runAsNonRoot: true
           runAsUser: 2000
           capabilities:
-            add:
-              - "IPC_LOCK"
-              - "SYS_RAWIO"
-              - "NET_RAW"
             drop:
               - ALL
           seccompProfile:
@@ -626,10 +622,6 @@ spec:
           runAsNonRoot: true
           runAsUser: 2000
           capabilities:
-            add:
-              - "IPC_LOCK"
-              - "SYS_RAWIO"
-              - "NET_RAW"
             drop:
               - ALL
           seccompProfile:
