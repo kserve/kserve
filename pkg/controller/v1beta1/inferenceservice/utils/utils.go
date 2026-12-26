@@ -21,12 +21,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"html/template"
+	"maps"
 	"regexp"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"text/template"
 
 	"github.com/pkg/errors"
 	goerrors "github.com/pkg/errors"
@@ -422,19 +423,79 @@ func GetServingRuntime(ctx context.Context, cl client.Client, name string, names
 	return nil, nil, goerrors.New("No ServingRuntimes or ClusterServingRuntimes with the name: " + name), false
 }
 
-// ReplacePlaceholders Replace placeholders in runtime container by values from inferenceservice metadata
+// ReplacePlaceholders replaces placeholders in the runtime container's string fields with
+// values from the inferenceservice metadata. Values are inserted unchanged.
 func ReplacePlaceholders(container *corev1.Container, meta metav1.ObjectMeta) error {
-	data, _ := json.Marshal(container)
-	tmpl, err := template.New("container-tmpl").Parse(string(data))
+	data, err := json.Marshal(container)
 	if err != nil {
 		return err
 	}
-	buf := &bytes.Buffer{}
-	err = tmpl.Execute(buf, meta)
-	if err != nil {
+	var node any
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err := decoder.Decode(&node); err != nil {
 		return err
 	}
-	return json.Unmarshal(buf.Bytes(), container)
+	if node, err = renderPlaceholders(node, meta); err != nil {
+		return err
+	}
+	if data, err = json.Marshal(node); err != nil {
+		return err
+	}
+	rendered := corev1.Container{}
+	if err := json.Unmarshal(data, &rendered); err != nil {
+		return err
+	}
+	*container = rendered
+	return nil
+}
+
+// renderPlaceholders renders each string on its own, so a template never sees JSON escapes.
+// Map keys are rendered too, because resource names may hold placeholders.
+func renderPlaceholders(node any, meta metav1.ObjectMeta) (any, error) {
+	switch value := node.(type) {
+	case map[string]any:
+		rendered := make(map[string]any, len(value))
+		for _, key := range slices.Sorted(maps.Keys(value)) {
+			newKey, err := renderPlaceholder(key, meta)
+			if err != nil {
+				return nil, err
+			}
+			// A name written out, such as an override from the service, wins over a rendered one.
+			if _, literal := value[newKey]; literal && newKey != key {
+				continue
+			}
+			if rendered[newKey], err = renderPlaceholders(value[key], meta); err != nil {
+				return nil, err
+			}
+		}
+		return rendered, nil
+	case []any:
+		for i := range value {
+			var err error
+			if value[i], err = renderPlaceholders(value[i], meta); err != nil {
+				return nil, err
+			}
+		}
+	case string:
+		return renderPlaceholder(value, meta)
+	}
+	return node, nil
+}
+
+func renderPlaceholder(text string, meta metav1.ObjectMeta) (string, error) {
+	if !strings.Contains(text, "{{") {
+		return text, nil
+	}
+	tmpl, err := template.New("container-tmpl").Option("missingkey=zero").Parse(text)
+	if err != nil {
+		return "", err
+	}
+	var rendered strings.Builder
+	if err := tmpl.Execute(&rendered, meta); err != nil {
+		return "", err
+	}
+	return rendered.String(), nil
 }
 
 // UpdateImageTag Update image tag if GPU is enabled or runtime version is provided

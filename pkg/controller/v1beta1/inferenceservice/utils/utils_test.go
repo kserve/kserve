@@ -1341,6 +1341,77 @@ func TestReplacePlaceholders(t *testing.T) {
 	}
 }
 
+func TestReplacePlaceholdersKeepsValues(t *testing.T) {
+	scenarios := map[string]struct {
+		template string
+		value    string
+	}{
+		"plus":                        {template: "{{.Annotations.v}}", value: "a+b"},
+		"ampersand":                   {template: "{{.Annotations.v}}", value: "a=1&b=2"},
+		"angle brackets":              {template: "{{.Annotations.v}}", value: "<think>"},
+		"single quote":                {template: "{{.Annotations.v}}", value: "it's"},
+		"json":                        {template: "{{.Annotations.v}}", value: `{"k": "v"}`},
+		"backslash":                   {template: "{{.Annotations.v}}", value: `\d+`},
+		"newline":                     {template: "{{.Annotations.v}}", value: "a\nb"},
+		"quoted key with a hyphen":    {template: `{{index .Annotations "model-name"}}`, value: "bloom"},
+		"missing key is empty":        {template: "{{.Labels.missing}}", value: ""},
+		"braces in the value are raw": {template: "{{.Annotations.v}}", value: "{{.Name}}"},
+	}
+	for name, scenario := range scenarios {
+		t.Run(name, func(t *testing.T) {
+			g := gomega.NewGomegaWithT(t)
+			runAsUser := int64(9007199254740993)
+			newContainer := func(value string) *corev1.Container {
+				return &corev1.Container{
+					Args:            []string{"--opt=" + value, "a<b&c"},
+					Env:             []corev1.EnvVar{{Name: "OPT", Value: value}},
+					SecurityContext: &corev1.SecurityContext{RunAsUser: &runAsUser},
+				}
+			}
+			container := newContainer(scenario.template)
+			meta := metav1.ObjectMeta{Name: "bar", Annotations: map[string]string{
+				"v": scenario.value, "model-name": scenario.value,
+			}}
+
+			g.Expect(ReplacePlaceholders(container, meta)).To(gomega.Succeed())
+			g.Expect(container).To(gomega.Equal(newContainer(scenario.value)))
+		})
+	}
+}
+
+func TestReplacePlaceholdersResourceName(t *testing.T) {
+	g := gomega.NewGomegaWithT(t)
+	container := &corev1.Container{Resources: corev1.ResourceRequirements{
+		Limits: corev1.ResourceList{"{{.Annotations.accelerator}}": resource.MustParse("1")},
+	}}
+	meta := metav1.ObjectMeta{Annotations: map[string]string{"accelerator": "nvidia.com/gpu"}}
+
+	g.Expect(ReplacePlaceholders(container, meta)).To(gomega.Succeed())
+	g.Expect(container.Resources.Limits).To(gomega.Equal(corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")}))
+}
+
+func TestReplacePlaceholdersSameResourceName(t *testing.T) {
+	g := gomega.NewGomegaWithT(t)
+	meta := metav1.ObjectMeta{Annotations: map[string]string{"accelerator": "nvidia.com/gpu"}}
+	for range 50 {
+		container := &corev1.Container{Resources: corev1.ResourceRequirements{
+			Limits: corev1.ResourceList{
+				"nvidia.com/gpu":               resource.MustParse("2"),
+				"{{.Annotations.accelerator}}": resource.MustParse("1"),
+			},
+		}}
+		g.Expect(ReplacePlaceholders(container, meta)).To(gomega.Succeed())
+		g.Expect(container.Resources.Limits).To(gomega.Equal(corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("2")}))
+	}
+}
+
+func TestReplacePlaceholdersInvalidTemplate(t *testing.T) {
+	g := gomega.NewGomegaWithT(t)
+	for _, arg := range []string{"{{.Name", "{{.NoSuchField}}"} {
+		g.Expect(ReplacePlaceholders(&corev1.Container{Args: []string{arg}}, metav1.ObjectMeta{})).NotTo(gomega.Succeed())
+	}
+}
+
 func TestUpdateImageTag(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
 
