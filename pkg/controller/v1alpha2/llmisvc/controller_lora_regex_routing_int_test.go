@@ -209,9 +209,25 @@ var _ = Describe("LoRA model routing strategy", func() {
 						matchType = gwapiv1.HeaderMatchRegularExpression
 					}
 					g.Expect(route).To(HaveHeaderMatch(headerName, want))
-					for _, header := range modelRoutingHeaderMatches(route) {
-						g.Expect(ptr.Deref(header.Type, gwapiv1.HeaderMatchExact)).To(Equal(matchType))
+					sawAudioRule := false
+					for _, rule := range route.Spec.Rules {
+						if ptr.Deref(rule.Name, "") == "v1-audio-model-routing" {
+							sawAudioRule = true
+						}
+						for _, match := range rule.Matches {
+							for _, header := range match.Headers {
+								if string(header.Name) != headerName {
+									continue
+								}
+								// Mainline vLLM resolves Whisper adapters on the
+								// audio endpoints, so every match of this
+								// non-omni service follows the strategy.
+								g.Expect(ptr.Deref(header.Type, gwapiv1.HeaderMatchExact)).To(Equal(matchType))
+							}
+						}
 					}
+					g.Expect(sawAudioRule).To(BeTrue(),
+						"adapter-bearing services render the audio matches in their own rule")
 				})
 			}
 		}

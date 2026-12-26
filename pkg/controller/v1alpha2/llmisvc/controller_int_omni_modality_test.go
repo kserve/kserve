@@ -276,8 +276,11 @@ var _ = Describe("Omni Modality (TTS/TTI)", func() {
 				testNs.DeleteAndWait(ctx, llmSvc)
 			}()
 
-			// then - no modality rule or match survives, so the text endpoints
-			// keep the Gateway API rule and match budget LoRA expansion needs
+			// then - no images rule or match survives, so the text endpoints
+			// keep the Gateway API rule and match budget LoRA expansion needs.
+			// The audio rules stay: mainline vLLM serves transcriptions and
+			// translations (Whisper-family ASR) and those requests must stay
+			// EPP-scheduled.
 			Eventually(func(g Gomega, ctx context.Context) {
 				routes, err := managedRoutes(ctx, llmSvc)
 				g.Expect(err).NotTo(HaveOccurred())
@@ -290,16 +293,16 @@ var _ = Describe("Omni Modality (TTS/TTI)", func() {
 								continue
 							}
 							v := ptr.Deref(m.Path.Value, "")
-							g.Expect(v).NotTo(SatisfyAny(
-								ContainSubstring("v1/audio"),
-								ContainSubstring("v1/images"),
-							), "modality path %q must be stripped for non-omni runtimes", v)
+							g.Expect(v).NotTo(ContainSubstring("v1/images"),
+								"images path %q must be stripped for non-omni runtimes", v)
 						}
 					}
 
-					// The preset's 16 rules drop to 12: the four modality
-					// prefix rules (namespaced + publisher) are removed and
-					// the model-routing rule keeps only its text matches.
+					// The preset's 16 rules drop to 14: the two images prefix
+					// rules (namespaced + publisher) are removed and the
+					// model-routing rule keeps its text and audio matches. The
+					// audio rule split only runs for adapter-bearing services,
+					// and this one has none.
 					ruleNames := make([]string, 0, len(r.Spec.Rules))
 					var modelRoutingMatches int
 					for _, rule := range r.Spec.Rules {
@@ -313,17 +316,19 @@ var _ = Describe("Omni Modality (TTS/TTI)", func() {
 						"v1-chat-completions-path",
 						"v1-responses-path",
 						"v1-messages-path",
+						"v1-audio-path",
 						"v1-model-routing",
 						"v1-completions-publisher-path",
 						"v1-chat-completions-publisher-path",
 						"v1-responses-publisher-path",
 						"v1-messages-publisher-path",
+						"v1-audio-publisher-path",
 						"v1-publisher-path-catch-all",
 						"v1-catch-all-path",
 						"v1-catch-all-model-routing",
 					))
-					g.Expect(modelRoutingMatches).To(Equal(8),
-						"text model-routing matches: completions, chat/completions, responses, messages, with and without trailing slash")
+					g.Expect(modelRoutingMatches).To(Equal(14),
+						"text and audio model-routing matches: 4 text endpoints plus speech, transcriptions and translations, with and without trailing slash")
 				}
 			}).WithContext(ctx).Should(Succeed())
 		})
