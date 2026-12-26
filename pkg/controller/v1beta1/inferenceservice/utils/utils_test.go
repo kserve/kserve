@@ -1390,6 +1390,21 @@ func TestReplacePlaceholdersResourceName(t *testing.T) {
 	g.Expect(container.Resources.Limits).To(gomega.Equal(corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")}))
 }
 
+func TestReplacePlaceholdersSameResourceName(t *testing.T) {
+	g := gomega.NewGomegaWithT(t)
+	meta := metav1.ObjectMeta{Annotations: map[string]string{"accelerator": "nvidia.com/gpu"}}
+	for range 50 {
+		container := &corev1.Container{Resources: corev1.ResourceRequirements{
+			Limits: corev1.ResourceList{
+				"nvidia.com/gpu":               resource.MustParse("2"),
+				"{{.Annotations.accelerator}}": resource.MustParse("1"),
+			},
+		}}
+		g.Expect(ReplacePlaceholders(container, meta)).To(gomega.Succeed())
+		g.Expect(container.Resources.Limits).To(gomega.Equal(corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("2")}))
+	}
+}
+
 func TestReplacePlaceholdersInvalidTemplate(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
 	for _, arg := range []string{"{{.Name", "{{.NoSuchField}}"} {

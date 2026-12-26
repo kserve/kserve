@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -455,12 +456,16 @@ func renderPlaceholders(node any, meta metav1.ObjectMeta) (any, error) {
 	switch value := node.(type) {
 	case map[string]any:
 		rendered := make(map[string]any, len(value))
-		for key, item := range value {
+		for _, key := range slices.Sorted(maps.Keys(value)) {
 			newKey, err := renderPlaceholder(key, meta)
 			if err != nil {
 				return nil, err
 			}
-			if rendered[newKey], err = renderPlaceholders(item, meta); err != nil {
+			// A name written out, such as an override from the service, wins over a rendered one.
+			if _, literal := value[newKey]; literal && newKey != key {
+				continue
+			}
+			if rendered[newKey], err = renderPlaceholders(value[key], meta); err != nil {
 				return nil, err
 			}
 		}
