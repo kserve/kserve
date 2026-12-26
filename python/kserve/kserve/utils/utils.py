@@ -199,9 +199,12 @@ def get_predict_response(
     if isinstance(payload, Dict):
         infer_outputs = result
         if isinstance(result, pd.DataFrame):
-            infer_outputs = []
-            for _label, row in result.iterrows():
-                infer_outputs.append(row.to_dict())
+            # to_dict(orient="records") keeps each column's dtype; iterrows()
+            # downcasts every row to one common dtype and rounds large ints.
+            if result.shape[1] == 0:
+                infer_outputs = [{} for _ in range(len(result))]
+            else:
+                infer_outputs = result.to_dict(orient="records")
         elif isinstance(result, np.ndarray):
             infer_outputs = result.tolist()
         return {"predictions": infer_outputs}
