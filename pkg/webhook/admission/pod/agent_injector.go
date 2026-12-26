@@ -18,6 +18,7 @@ package pod
 
 import (
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -304,7 +305,11 @@ func (ag *AgentInjector) InjectAgent(pod *corev1.Pod) error {
 					klog.Warningf("failed to find matching annotation %s on inference service", metadataAnnotation)
 				}
 			}
-			loggerArgs = append(loggerArgs, LoggerArgumentMetadataAnnotations, strings.Join(kvPairs, ","))
+			metadataAnnotations, err := joinStringSliceFlag(kvPairs)
+			if err != nil {
+				return err
+			}
+			loggerArgs = append(loggerArgs, LoggerArgumentMetadataAnnotations, metadataAnnotations)
 		}
 		// The InferenceService value, carried by the annotation, takes precedence over the
 		// ConfigMap default so that a component can opt out when the ConfigMap enables it.
@@ -521,6 +526,17 @@ func (ag *AgentInjector) InjectAgent(pod *corev1.Pod) error {
 	}
 
 	return nil
+}
+
+// joinStringSliceFlag encodes values the way pflag's StringSlice parses them, which is as a CSV record.
+func joinStringSliceFlag(values []string) (string, error) {
+	var record strings.Builder
+	writer := csv.NewWriter(&record)
+	if err := writer.Write(values); err != nil {
+		return "", err
+	}
+	writer.Flush()
+	return strings.TrimSuffix(record.String(), "\n"), writer.Error()
 }
 
 func mountModelDir(pod *corev1.Pod) error {
