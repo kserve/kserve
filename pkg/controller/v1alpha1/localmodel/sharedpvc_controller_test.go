@@ -122,6 +122,13 @@ var _ = Describe("LocalModelNamespaceCache shared-PVC controller", func() {
 			Expect(*job.Spec.BackoffLimit).To(Equal(int32(2)))
 			Expect(job.Spec.TTLSecondsAfterFinished).To(BeNil())
 			Expect(job.Spec.Template.Spec.NodeSelector).To(BeEmpty())
+			// localModel.fsGroup is set to 1000 in the suite ConfigMap; it must not leak into the
+			// import Job. The API server defaults an empty PodSecurityContext, so check the field.
+			var fsGroup *int64
+			if securityContext := job.Spec.Template.Spec.SecurityContext; securityContext != nil {
+				fsGroup = securityContext.FSGroup
+			}
+			Expect(fsGroup).To(BeNil(), "namespace import Job must not inherit localModel.fsGroup")
 			Expect(job.OwnerReferences).To(HaveLen(1))
 			Expect(job.OwnerReferences[0].Name).To(Equal("shared-iris"))
 
@@ -212,7 +219,247 @@ var _ = Describe("LocalModelNamespaceCache shared-PVC controller", func() {
 			}, timeout, interval).Should(BeTrue(), "shared cache status should clear removed ISVC consumer")
 		})
 
-		It("Should track an LLMInferenceService referenced only through LoRA", func() {
+		It("Should bind a CacheRequired InferenceService created before its shared cache, then release the wait intent once Ready", func() {
+			ctx, cancel := context.WithCancel(context.Background())
+			DeferCleanup(cancel)
+
+			ns := fmt.Sprintf("test-shared-bind-waiting-%d", time.Now().UnixNano())
+			defer k8sClient.Delete(ctx, createTestNamespace(ctx, ns))
+
+			pvc := makeRWXPVC("bind-waiting-pvc", ns)
+			Expect(k8sClient.Create(ctx, pvc)).Should(Succeed())
+			defer k8sClient.Delete(ctx, pvc)
+
+			// The CacheRequired InferenceService is admitted before any cache
+			// exists: defaulting found no match, preserved the opt-in through
+			// the internal policy mirror, and the pod mutator holds its pods.
+			// No defaulting webhook runs in this suite, so the state defaulting
+			// persists is created directly.
+			isvc := &v1beta1.InferenceService{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "bind-waiting",
+					Namespace: ns,
+					Annotations: map[string]string{
+						constants.LocalModelCachePolicyAnnotationKey:         constants.LocalModelCachePolicyCacheRequired,
+						constants.LocalModelCachePolicyInternalAnnotationKey: constants.LocalModelCachePolicyCacheRequired,
+					},
+				},
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{StorageURI: ptr.To(sourceModelUri)},
+							ModelFormat:            v1beta1.ModelFormat{Name: "sklearn"},
+						},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, isvc)).Should(Succeed())
+			defer k8sClient.Delete(ctx, isvc)
+
+			// When the matching cache appears, the cache reconciler re-runs the
+			// selection and binds the waiting service without any edit to it.
+			cache := makeSharedCache("bind-waiting-cache", ns, pvc.Name)
+			Expect(k8sClient.Create(ctx, cache)).Should(Succeed())
+			defer k8sClient.Delete(ctx, cache)
+
+			isvcKey := types.NamespacedName{Name: isvc.Name, Namespace: ns}
+			Eventually(func(g Gomega) {
+				current := &v1beta1.InferenceService{}
+				g.Expect(k8sClient.Get(ctx, isvcKey, current)).Should(Succeed())
+				g.Expect(current.Labels).To(HaveKeyWithValue(constants.LocalModelLabel, cache.Name))
+				g.Expect(current.Labels).To(HaveKeyWithValue(constants.LocalModelNamespaceLabel, ns))
+				g.Expect(current.Annotations).To(HaveKeyWithValue(constants.LocalModelPVCNameAnnotationKey, pvc.Name))
+				// The cache is not Ready yet: the binding is a wait intent.
+				g.Expect(current.Annotations).To(HaveKeyWithValue(
+					constants.LocalModelCacheWaitIntentInternalAnnotationKey, constants.LocalModelCacheWaitIntentValue))
+			}, timeout, interval).Should(Succeed(), "cache reconciler should bind the waiting CacheRequired InferenceService")
+
+			// When the import completes and the cache turns Ready, the wait
+			// intent is cleared so the held pods are released.
+			jobKey := types.NamespacedName{Name: cache.Name + "-import", Namespace: ns}
+			markJobCondition(ctx, jobKey, batchv1.JobComplete)
+
+			Eventually(func(g Gomega) {
+				current := &v1beta1.InferenceService{}
+				g.Expect(k8sClient.Get(ctx, isvcKey, current)).Should(Succeed())
+				g.Expect(current.Labels).To(HaveKeyWithValue(constants.LocalModelLabel, cache.Name))
+				g.Expect(current.Annotations).ToNot(HaveKey(constants.LocalModelCacheWaitIntentInternalAnnotationKey))
+			}, timeout, interval).Should(Succeed(), "wait intent should be cleared once the cache is Ready")
+		})
+
+		It("Should keep a CacheRequired InferenceService's wait intent while its ReimportBlocked cache holds the import record, then release it once Ready", func() {
+			ctx, cancel := context.WithCancel(context.Background())
+			DeferCleanup(cancel)
+
+			ns := fmt.Sprintf("test-shared-reimport-waiting-%d", time.Now().UnixNano())
+			defer k8sClient.Delete(ctx, createTestNamespace(ctx, ns))
+
+			pvc := makeRWXPVC("reimport-waiting-pvc", ns)
+			Expect(k8sClient.Create(ctx, pvc)).Should(Succeed())
+			defer k8sClient.Delete(ctx, pvc)
+
+			cache := makeSharedCache("reimport-waiting-cache", ns, pvc.Name)
+			Expect(k8sClient.Create(ctx, cache)).Should(Succeed())
+			defer k8sClient.Delete(ctx, cache)
+
+			// The import completes, so the cache turns Ready and records the
+			// import onto the live claim.
+			jobKey := types.NamespacedName{Name: cache.Name + "-import", Namespace: ns}
+			markJobCondition(ctx, jobKey, batchv1.JobComplete)
+			cacheKey := types.NamespacedName{Name: cache.Name, Namespace: ns}
+			Eventually(func() bool {
+				current := &v1alpha1.LocalModelNamespaceCache{}
+				if err := k8sClient.Get(ctx, cacheKey, current); err != nil {
+					return false
+				}
+				return current.IsReady()
+			}, timeout, interval).Should(BeTrue(), "cache should turn Ready after the import completes")
+
+			// A consumer bound to the Ready cache (no wait intent: it serves
+			// from the recorded claim) is created directly, mirroring the
+			// metadata defaulting persists.
+			consumer := &v1beta1.InferenceService{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "reimport-servicing",
+					Namespace: ns,
+					Labels: map[string]string{
+						constants.LocalModelLabel:          cache.Name,
+						constants.LocalModelNamespaceLabel: ns,
+					},
+					Annotations: map[string]string{constants.LocalModelPVCNameAnnotationKey: pvc.Name},
+				},
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{StorageURI: ptr.To(sourceModelUri)},
+							ModelFormat:            v1beta1.ModelFormat{Name: "sklearn"},
+						},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, consumer)).Should(Succeed())
+			defer k8sClient.Delete(ctx, consumer)
+
+			// Wait for the reconciler's informer cache to reflect the consumer
+			// before dropping the Job: otherwise the re-import gate can run
+			// before the InferenceService is indexed and start the replacement
+			// import the test means to block.
+			Eventually(func(g Gomega) {
+				current := &v1alpha1.LocalModelNamespaceCache{}
+				g.Expect(k8sClient.Get(ctx, cacheKey, current)).Should(Succeed())
+				g.Expect(current.Status.InferenceServices).To(ContainElement(
+					v1alpha1.NamespacedName{Name: consumer.Name, Namespace: ns}))
+			}, timeout, interval).Should(Succeed(), "cache status should list the servicing consumer")
+
+			// The import Job disappears (evicted, namespace drained) while the
+			// record still attests the claim: with a consumer still reading
+			// the destination the cache goes ReimportBlocked instead of
+			// starting a replacement import. Jobs default to foreground
+			// cascading deletion and envtest runs no garbage collector, so the
+			// delete uses background policy to make the Job vanish outright.
+			goneJob := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: jobKey.Name, Namespace: jobKey.Namespace}}
+			Expect(k8sClient.Delete(ctx, goneJob, client.PropagationPolicy(metav1.DeletePropagationBackground))).Should(Succeed())
+			Eventually(func() bool {
+				return errors.IsNotFound(k8sClient.Get(ctx, jobKey, goneJob))
+			}, timeout, interval).Should(BeTrue(), "import Job should be gone")
+			Eventually(func(g Gomega) {
+				current := &v1alpha1.LocalModelNamespaceCache{}
+				g.Expect(k8sClient.Get(ctx, cacheKey, current)).Should(Succeed())
+				cond := current.Status.GetCondition(v1alpha1.LocalModelCacheReady)
+				g.Expect(cond).NotTo(BeNil(), "ready condition should exist")
+				g.Expect(fmt.Sprintf("%s: %s", cond.Reason, cond.Message)).
+					To(ContainSubstring(string(v1alpha1.ReasonReimportBlocked)))
+			}, timeout, interval).Should(Succeed(), "cache should report ReimportBlocked")
+
+			// A CacheRequired InferenceService created during the degraded
+			// window is bound with a wait intent: it has never served from
+			// the claim, so it must not count as a consumer.
+			waiting := &v1beta1.InferenceService{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "reimport-waiting",
+					Namespace: ns,
+					Annotations: map[string]string{
+						constants.LocalModelCachePolicyAnnotationKey:         constants.LocalModelCachePolicyCacheRequired,
+						constants.LocalModelCachePolicyInternalAnnotationKey: constants.LocalModelCachePolicyCacheRequired,
+					},
+				},
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{StorageURI: ptr.To(sourceModelUri)},
+							ModelFormat:            v1beta1.ModelFormat{Name: "sklearn"},
+						},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, waiting)).Should(Succeed())
+			defer k8sClient.Delete(ctx, waiting)
+			waitingKey := types.NamespacedName{Name: waiting.Name, Namespace: ns}
+
+			// No defaulting webhook runs in this suite (in a cluster the wait
+			// intent is written at admission), and an unbound InferenceService
+			// does not enqueue the cache, so wake the reconciler: any cache
+			// update re-runs bindWaitingInferenceServices for the namespace.
+			wakeCache := &v1alpha1.LocalModelNamespaceCache{}
+			Expect(k8sClient.Get(ctx, cacheKey, wakeCache)).Should(Succeed())
+			wakePatch := client.MergeFrom(wakeCache.DeepCopy())
+			if wakeCache.Annotations == nil {
+				wakeCache.Annotations = map[string]string{}
+			}
+			wakeCache.Annotations["test.kserve.io/bind-wakeup"] = "1"
+			Expect(k8sClient.Patch(ctx, wakeCache, wakePatch)).Should(Succeed())
+
+			Eventually(func(g Gomega) {
+				current := &v1beta1.InferenceService{}
+				g.Expect(k8sClient.Get(ctx, waitingKey, current)).Should(Succeed())
+				g.Expect(current.Labels).To(HaveKeyWithValue(constants.LocalModelLabel, cache.Name))
+				g.Expect(current.Labels).To(HaveKeyWithValue(constants.LocalModelNamespaceLabel, ns))
+				g.Expect(current.Annotations).To(HaveKeyWithValue(
+					constants.LocalModelCacheWaitIntentInternalAnnotationKey, constants.LocalModelCacheWaitIntentValue))
+			}, timeout, interval).Should(Succeed(), "cache reconciler should bind the waiting CacheRequired InferenceService")
+
+			// The wait intent must survive the cache reconciler's re-runs: the
+			// import record still exists, so without the sticky intent the
+			// waiting service would become a consumer and permanently block
+			// the replacement import it is waiting for.
+			Consistently(func(g Gomega) {
+				current := &v1beta1.InferenceService{}
+				g.Expect(k8sClient.Get(ctx, waitingKey, current)).Should(Succeed())
+				g.Expect(current.Annotations).To(HaveKeyWithValue(
+					constants.LocalModelCacheWaitIntentInternalAnnotationKey, constants.LocalModelCacheWaitIntentValue))
+				cond := func() metav1.ConditionStatus {
+					cache := &v1alpha1.LocalModelNamespaceCache{}
+					if err := k8sClient.Get(ctx, cacheKey, cache); err != nil {
+						return ""
+					}
+					c := cache.Status.GetCondition(v1alpha1.LocalModelCacheReady)
+					if c == nil {
+						return ""
+					}
+					return c.Status
+				}
+				g.Expect(cond()).To(Equal(metav1.ConditionFalse), "cache should stay ReimportBlocked while the wait intent holds")
+			}, duration, interval).Should(Succeed(), "wait intent should persist while the re-import is blocked")
+
+			// Once the last true consumer is gone the replacement import
+			// starts; when it completes and the cache turns Ready the wait
+			// intent is released.
+			Expect(k8sClient.Delete(ctx, consumer)).Should(Succeed())
+			Eventually(func() error {
+				job := &batchv1.Job{}
+				return k8sClient.Get(ctx, jobKey, job)
+			}, timeout, interval).Should(Succeed(), "replacement import Job should be created")
+			markJobCondition(ctx, jobKey, batchv1.JobComplete)
+
+			Eventually(func(g Gomega) {
+				current := &v1beta1.InferenceService{}
+				g.Expect(k8sClient.Get(ctx, waitingKey, current)).Should(Succeed())
+				g.Expect(current.Labels).To(HaveKeyWithValue(constants.LocalModelLabel, cache.Name))
+				g.Expect(current.Annotations).ToNot(HaveKey(constants.LocalModelCacheWaitIntentInternalAnnotationKey))
+			}, timeout, interval).Should(Succeed(), "wait intent should be cleared once the cache is Ready again")
+		})
+
+		It("Should track a LLMInferenceService referenced only through LoRA", func() {
 			ctx, cancel := context.WithCancel(context.Background())
 			DeferCleanup(cancel)
 
@@ -416,19 +663,71 @@ var _ = Describe("LocalModelNamespaceCache shared-PVC controller", func() {
 			markJobCondition(ctx, jobKey, batchv1.JobComplete)
 			Eventually(func() bool {
 				current := &v1alpha1.LocalModelNamespaceCache{}
-				return k8sClient.Get(ctx, cacheKey, current) == nil && current.IsReady()
+				return k8sClient.Get(ctx, cacheKey, current) == nil && current.IsReady() && current.Status.SharedPVCImport != nil
 			}, timeout, interval).Should(BeTrue())
 
-			// envtest has no PVC-protection controller to clear the admission-added finalizer.
-			currentPVC := &corev1.PersistentVolumeClaim{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: pvc.Name, Namespace: ns}, currentPVC)).Should(Succeed())
-			currentPVC.Finalizers = nil
-			Expect(k8sClient.Update(ctx, currentPVC)).Should(Succeed())
-			Expect(k8sClient.Delete(ctx, currentPVC)).Should(Succeed())
+			// An LLMInferenceService bound while the cache was Ready.
+			baseModelURI, err := apis.ParseURL(sourceModelUri)
+			Expect(err).NotTo(HaveOccurred())
+			llmSvc := &v1alpha2.LLMInferenceService{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "replace-llm-consumer",
+					Namespace: ns,
+					Labels: map[string]string{
+						constants.LocalModelLabel:          cache.Name,
+						constants.LocalModelNamespaceLabel: ns,
+					},
+				},
+				Spec: v1alpha2.LLMInferenceServiceSpec{Model: v1alpha2.LLMModelSpec{URI: *baseModelURI}},
+			}
+			Expect(k8sClient.Create(ctx, llmSvc)).Should(Succeed())
+			defer k8sClient.Delete(ctx, llmSvc)
+
+			// Delete the claim. envtest has no pvc-protection controller, so the admission-added
+			// finalizer holds it Terminating the way draining Pods would in a real cluster. The
+			// cache must stop binding new consumers while keeping the record for the bound one.
+			Expect(k8sClient.Delete(ctx, pvc)).Should(Succeed())
+			Eventually(func() bool {
+				current := &v1alpha1.LocalModelNamespaceCache{}
+				if err := k8sClient.Get(ctx, cacheKey, current); err != nil {
+					return false
+				}
+				condition := current.Status.GetCondition(v1alpha1.LocalModelCacheReady)
+				return condition != nil && condition.Reason == v1alpha1.ReasonPVCTerminating && current.Status.SharedPVCImport != nil
+			}, timeout, interval).Should(BeTrue(), "a terminating claim reports PVCTerminating and keeps the import record")
+
+			// Release the finalizer: the last reader is gone and so is the claim.
+			Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				currentPVC := &corev1.PersistentVolumeClaim{}
+				if err := k8sClient.Get(ctx, types.NamespacedName{Name: pvc.Name, Namespace: ns}, currentPVC); err != nil {
+					return err
+				}
+				currentPVC.Finalizers = nil
+				return k8sClient.Update(ctx, currentPVC)
+			})).Should(Succeed())
 			Eventually(func() bool {
 				err := k8sClient.Get(ctx, types.NamespacedName{Name: pvc.Name, Namespace: ns}, &corev1.PersistentVolumeClaim{})
 				return errors.IsNotFound(err)
 			}, timeout, interval).Should(BeTrue())
+
+			// The claim is gone and the data with it: PVCNotFound, record cleared, so the bound
+			// LLMInferenceService is released on its next admission. The completed Job is
+			// retained as before; nothing is created without a claim.
+			Eventually(func() bool {
+				current := &v1alpha1.LocalModelNamespaceCache{}
+				if err := k8sClient.Get(ctx, cacheKey, current); err != nil {
+					return false
+				}
+				condition := current.Status.GetCondition(v1alpha1.LocalModelCacheReady)
+				return condition != nil && condition.Reason == v1alpha1.ReasonPVCNotFound && current.Status.SharedPVCImport == nil
+			}, timeout, interval).Should(BeTrue(), "a deleted claim must report PVCNotFound and clear the import record")
+			Consistently(func() string {
+				current := &batchv1.Job{}
+				if err := k8sClient.Get(ctx, jobKey, current); err != nil {
+					return ""
+				}
+				return string(current.UID)
+			}, duration, interval).Should(Equal(string(originalJob.UID)), "no replacement Job without a claim")
 
 			replacementPVC := makeRWXPVC(pvc.Name, ns)
 			Expect(k8sClient.Create(ctx, replacementPVC)).Should(Succeed())
@@ -711,6 +1010,303 @@ var _ = Describe("LocalModelNamespaceCache shared-PVC controller", func() {
 				_ = k8sClient.List(ctx, jobs, client.InNamespace(ns))
 				return len(jobs.Items)
 			}, duration, interval).Should(Equal(1), "never concurrent import Jobs")
+		})
+
+		It("Should not re-import after success while consumers remain, then create one replacement once they are gone", func() {
+			ctx, cancel := context.WithCancel(context.Background())
+			DeferCleanup(cancel)
+
+			ns := fmt.Sprintf("test-shared-reimport-%d", time.Now().UnixNano())
+			defer k8sClient.Delete(ctx, createTestNamespace(ctx, ns))
+
+			pvc := makeRWXPVC("reimport-pvc", ns)
+			Expect(k8sClient.Create(ctx, pvc)).Should(Succeed())
+			defer k8sClient.Delete(ctx, pvc)
+
+			cache := makeSharedCache("shared-reimport", ns, "reimport-pvc")
+			Expect(k8sClient.Create(ctx, cache)).Should(Succeed())
+			defer k8sClient.Delete(ctx, cache)
+
+			cacheKey := types.NamespacedName{Name: "shared-reimport", Namespace: ns}
+			jobKey := types.NamespacedName{Name: "shared-reimport-import", Namespace: ns}
+
+			originalJob := &batchv1.Job{}
+			Eventually(func() error { return k8sClient.Get(ctx, jobKey, originalJob) }, timeout, interval).Should(Succeed())
+			markJobCondition(ctx, jobKey, batchv1.JobComplete)
+
+			Eventually(func() bool {
+				current := &v1alpha1.LocalModelNamespaceCache{}
+				if err := k8sClient.Get(ctx, cacheKey, current); err != nil {
+					return false
+				}
+				return current.IsReady() &&
+					current.Status.SharedPVCImport != nil &&
+					current.Status.SharedPVCImport.PVCUID == pvc.UID &&
+					current.Status.SharedPVCImport.CompletionTime != nil
+			}, timeout, interval).Should(BeTrue(), "a completed import must be recorded against the claim UID")
+
+			isvc := &v1beta1.InferenceService{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "reimport-consumer",
+					Namespace: ns,
+					Labels: map[string]string{
+						constants.LocalModelLabel:          cache.Name,
+						constants.LocalModelNamespaceLabel: ns,
+					},
+				},
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{StorageURI: ptr.To(sourceModelUri)},
+							ModelFormat:            v1beta1.ModelFormat{Name: "sklearn"},
+						},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, isvc)).Should(Succeed())
+			defer k8sClient.Delete(ctx, isvc)
+			baseModelURI, err := apis.ParseURL(sourceModelUri)
+			Expect(err).NotTo(HaveOccurred())
+			llmSvc := &v1alpha2.LLMInferenceService{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "reimport-llm-consumer",
+					Namespace: ns,
+					Labels: map[string]string{
+						constants.LocalModelLabel:          cache.Name,
+						constants.LocalModelNamespaceLabel: ns,
+					},
+				},
+				Spec: v1alpha2.LLMInferenceServiceSpec{
+					Model: v1alpha2.LLMModelSpec{URI: *baseModelURI},
+				},
+			}
+			Expect(k8sClient.Create(ctx, llmSvc)).Should(Succeed())
+			defer k8sClient.Delete(ctx, llmSvc)
+			Eventually(func() [2]int {
+				current := &v1alpha1.LocalModelNamespaceCache{}
+				if err := k8sClient.Get(ctx, cacheKey, current); err != nil {
+					return [2]int{-1, -1}
+				}
+				return [2]int{len(current.Status.InferenceServices), len(current.Status.LLMInferenceServices)}
+			}, timeout, interval).Should(Equal([2]int{1, 1}), "both consumer kinds are tracked")
+
+			// The retained Job disappears while the consumers still read the destination.
+			Expect(k8sClient.Delete(ctx, originalJob, client.PropagationPolicy(metav1.DeletePropagationBackground))).Should(Succeed())
+
+			blockedReason := func() string {
+				current := &v1alpha1.LocalModelNamespaceCache{}
+				if err := k8sClient.Get(ctx, cacheKey, current); err != nil {
+					return ""
+				}
+				if condition := current.Status.GetCondition(v1alpha1.LocalModelCacheReady); condition != nil {
+					return condition.Reason
+				}
+				return ""
+			}
+			importJobCount := func() int {
+				jobs := &batchv1.JobList{}
+				_ = k8sClient.List(ctx, jobs, client.InNamespace(ns))
+				return len(jobs.Items)
+			}
+			Eventually(blockedReason, timeout, interval).Should(Equal(v1alpha1.ReasonReimportBlocked))
+			Consistently(importJobCount, duration, interval).Should(Equal(0), "no replacement Job while consumers reference the cache")
+			current := &v1alpha1.LocalModelNamespaceCache{}
+			Expect(k8sClient.Get(ctx, cacheKey, current)).Should(Succeed())
+			Expect(current.Status.SharedPVCImport).NotTo(BeNil(), "the import record must survive the blocked state")
+			Expect(current.Status.GetCondition(v1alpha1.LocalModelCacheReady).Message).To(ContainSubstring("1 InferenceService and 1 LLMInferenceService"))
+
+			// An LLMInferenceService alone keeps the re-import blocked.
+			Expect(k8sClient.Delete(ctx, isvc)).Should(Succeed())
+			Eventually(func() string {
+				current := &v1alpha1.LocalModelNamespaceCache{}
+				if err := k8sClient.Get(ctx, cacheKey, current); err != nil {
+					return ""
+				}
+				if condition := current.Status.GetCondition(v1alpha1.LocalModelCacheReady); condition != nil {
+					return condition.Message
+				}
+				return ""
+			}, timeout, interval).Should(ContainSubstring("0 InferenceService and 1 LLMInferenceService"))
+			Consistently(importJobCount, duration, interval).Should(Equal(0), "no replacement Job while an LLMInferenceService references the cache")
+			Expect(blockedReason()).To(Equal(v1alpha1.ReasonReimportBlocked))
+
+			// A consumer's Pod outlives the consumer object while it terminates. The gate
+			// waits for it: envtest runs no kubelet, so the Pod stays Pending until deleted.
+			readerPod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "reimport-reader", Namespace: ns},
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{{Name: "server", Image: "server"}},
+					Volumes: []corev1.Volume{{
+						Name:         "model",
+						VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: pvc.Name}},
+					}},
+				},
+			}
+			Expect(k8sClient.Create(ctx, readerPod)).Should(Succeed())
+			defer k8sClient.Delete(ctx, readerPod, client.GracePeriodSeconds(0))
+
+			// Removing the last consumer object is not enough while its Pod mounts the claim.
+			Expect(k8sClient.Delete(ctx, llmSvc)).Should(Succeed())
+			Eventually(func() string {
+				current := &v1alpha1.LocalModelNamespaceCache{}
+				if err := k8sClient.Get(ctx, cacheKey, current); err != nil {
+					return ""
+				}
+				if condition := current.Status.GetCondition(v1alpha1.LocalModelCacheReady); condition != nil {
+					return condition.Message
+				}
+				return ""
+			}, timeout, interval).Should(ContainSubstring("1 Pod(s) still mount the claim"))
+			Consistently(importJobCount, duration, interval).Should(Equal(0), "no replacement Job while a Pod mounts the claim")
+			Expect(blockedReason()).To(Equal(v1alpha1.ReasonReimportBlocked))
+
+			// Once the Pod is gone, exactly one replacement import is created. No watch fires
+			// for the Pod's exit; the blocked state's timed requeue (one minute) covers it in
+			// production, and the unit tests pin that. Here the cache is nudged instead of
+			// waiting out the timer.
+			Expect(k8sClient.Delete(ctx, readerPod, client.GracePeriodSeconds(0))).Should(Succeed())
+			Eventually(func() bool {
+				return errors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(readerPod), &corev1.Pod{}))
+			}, timeout, interval).Should(BeTrue())
+			Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				current := &v1alpha1.LocalModelNamespaceCache{}
+				if err := k8sClient.Get(ctx, cacheKey, current); err != nil {
+					return err
+				}
+				if current.Annotations == nil {
+					current.Annotations = map[string]string{}
+				}
+				current.Annotations["test.kserve.io/nudge"] = "pods-gone"
+				return k8sClient.Update(ctx, current)
+			})).Should(Succeed())
+			Eventually(func() bool {
+				replacement := &batchv1.Job{}
+				if err := k8sClient.Get(ctx, jobKey, replacement); err != nil {
+					return false
+				}
+				return replacement.UID != originalJob.UID
+			}, timeout, interval).Should(BeTrue(), "one replacement Job once consumers and their Pods are gone")
+			Consistently(func() int {
+				jobs := &batchv1.JobList{}
+				_ = k8sClient.List(ctx, jobs, client.InNamespace(ns))
+				return len(jobs.Items)
+			}, duration, interval).Should(Equal(1), "never concurrent import Jobs")
+			Eventually(func() bool {
+				current := &v1alpha1.LocalModelNamespaceCache{}
+				if err := k8sClient.Get(ctx, cacheKey, current); err != nil {
+					return false
+				}
+				return current.Status.SharedPVCImport == nil
+			}, timeout, interval).Should(BeTrue(), "a fresh import clears the previous record")
+		})
+
+		It("Should re-import onto a recreated PVC even while consumers reference the cache", func() {
+			ctx, cancel := context.WithCancel(context.Background())
+			DeferCleanup(cancel)
+
+			ns := fmt.Sprintf("test-shared-reimport-pvc-%d", time.Now().UnixNano())
+			defer k8sClient.Delete(ctx, createTestNamespace(ctx, ns))
+
+			pvc := makeRWXPVC("recreated-pvc", ns)
+			Expect(k8sClient.Create(ctx, pvc)).Should(Succeed())
+
+			cache := makeSharedCache("shared-recreated", ns, "recreated-pvc")
+			Expect(k8sClient.Create(ctx, cache)).Should(Succeed())
+			defer k8sClient.Delete(ctx, cache)
+
+			cacheKey := types.NamespacedName{Name: "shared-recreated", Namespace: ns}
+			jobKey := types.NamespacedName{Name: "shared-recreated-import", Namespace: ns}
+
+			originalJob := &batchv1.Job{}
+			Eventually(func() error { return k8sClient.Get(ctx, jobKey, originalJob) }, timeout, interval).Should(Succeed())
+			markJobCondition(ctx, jobKey, batchv1.JobComplete)
+			Eventually(func() bool {
+				current := &v1alpha1.LocalModelNamespaceCache{}
+				if err := k8sClient.Get(ctx, cacheKey, current); err != nil {
+					return false
+				}
+				return current.Status.SharedPVCImport != nil && current.Status.SharedPVCImport.PVCUID == pvc.UID
+			}, timeout, interval).Should(BeTrue())
+
+			isvc := &v1beta1.InferenceService{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "recreated-consumer",
+					Namespace: ns,
+					Labels: map[string]string{
+						constants.LocalModelLabel:          cache.Name,
+						constants.LocalModelNamespaceLabel: ns,
+					},
+				},
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						Model: &v1beta1.ModelSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{StorageURI: ptr.To(sourceModelUri)},
+							ModelFormat:            v1beta1.ModelFormat{Name: "sklearn"},
+						},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, isvc)).Should(Succeed())
+			defer k8sClient.Delete(ctx, isvc)
+			Eventually(func() int {
+				current := &v1alpha1.LocalModelNamespaceCache{}
+				if err := k8sClient.Get(ctx, cacheKey, current); err != nil {
+					return -1
+				}
+				return len(current.Status.InferenceServices)
+			}, timeout, interval).Should(Equal(1))
+
+			// Recreate the claim under the same name: a new UID and no data. envtest has no
+			// PVC-protection controller to clear the admission-added finalizer.
+			currentPVC := &corev1.PersistentVolumeClaim{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pvc), currentPVC)).Should(Succeed())
+			currentPVC.Finalizers = nil
+			Expect(k8sClient.Update(ctx, currentPVC)).Should(Succeed())
+			Expect(k8sClient.Delete(ctx, currentPVC)).Should(Succeed())
+			Eventually(func() bool {
+				return errors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(pvc), &corev1.PersistentVolumeClaim{}))
+			}, timeout, interval).Should(BeTrue())
+			recreated := makeRWXPVC("recreated-pvc", ns)
+			Expect(k8sClient.Create(ctx, recreated)).Should(Succeed())
+			defer k8sClient.Delete(ctx, recreated)
+			Expect(recreated.UID).NotTo(Equal(pvc.UID))
+
+			// The stale Job is replaced despite the consumer: the old record names the old claim.
+			Eventually(func() bool {
+				current := &batchv1.Job{}
+				if err := k8sClient.Get(ctx, jobKey, current); err != nil {
+					return false
+				}
+				return !current.DeletionTimestamp.IsZero() || current.UID != originalJob.UID
+			}, timeout, interval).Should(BeTrue())
+			Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				current := &batchv1.Job{}
+				if err := k8sClient.Get(ctx, jobKey, current); err != nil {
+					return client.IgnoreNotFound(err)
+				}
+				if current.UID != originalJob.UID {
+					return nil
+				}
+				current.Finalizers = nil
+				return k8sClient.Update(ctx, current)
+			})).Should(Succeed())
+			Eventually(func() bool {
+				replacement := &batchv1.Job{}
+				if err := k8sClient.Get(ctx, jobKey, replacement); err != nil {
+					return false
+				}
+				return replacement.UID != originalJob.UID && replacement.Annotations["serving.kserve.io/import-pvc-uid"] == string(recreated.UID)
+			}, timeout, interval).Should(BeTrue(), "a recreated claim must be imported again even with consumers")
+			// The record is what holds a bound consumer's binding through NotReady. Clearing it
+			// as soon as the fresh import starts is what releases the consumer, on its next
+			// admission, from a claim that holds no data yet.
+			Eventually(func() bool {
+				current := &v1alpha1.LocalModelNamespaceCache{}
+				if err := k8sClient.Get(ctx, cacheKey, current); err != nil {
+					return false
+				}
+				return current.Status.SharedPVCImport == nil && !current.IsReady()
+			}, timeout, interval).Should(BeTrue(), "the stale record for the old claim must be cleared while the fresh import runs")
 		})
 
 		It("Should delete the cache cleanly and preserve the referenced PVC", func() {

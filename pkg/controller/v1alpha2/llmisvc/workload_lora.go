@@ -19,6 +19,7 @@ package llmisvc
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"regexp"
@@ -26,6 +27,7 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"knative.dev/pkg/kmeta"
@@ -155,86 +157,137 @@ func enumerateLoRAAdapters(spec v1alpha2.LLMInferenceServiceSpec) ([]resolvedLoR
 
 // rewriteLoRAAdaptersFromLocalModelCache rewrites cached adapter URIs to pvc:// paths
 // using the slim localmodel-lora annotation (cache + optional namespace). Source URI and PVC
-// name are resolved at reconcile time via Get on the referenced cache.
+// name are resolved at reconcile time via Get on the referenced cache. The second
+// return value is non-empty when an adapter is served from a not-Ready shared-PVC
+// cache whose import record attests the current claim (degraded serving). curr is
+// the role's currently-deployed PodSpec; only a role whose pods already mount an
+// adapter's claim keeps serving it through a degraded cache (see
+// resolveLoRACachePVC), a newly-bound role waits for the import to complete.
+// With the CacheRequired policy, an hf:// or s3:// adapter that has no matching
+// cache entry fails closed with errLocalModelCacheNotReady naming the adapter:
+// the workload waits for the adapter's cache (created and bound later) instead
+// of the storage initializer downloading it from its original source URI.
 func rewriteLoRAAdaptersFromLocalModelCache(
 	ctx context.Context,
 	c client.Client,
 	llmSvc *v1alpha2.LLMInferenceService,
 	adapters []resolvedLoRAAdapter,
-) ([]resolvedLoRAAdapter, error) {
+	cacheRequired bool,
+	curr corev1.PodSpec,
+) ([]resolvedLoRAAdapter, string, error) {
 	if len(adapters) == 0 {
-		return adapters, nil
+		return adapters, "", nil
 	}
 	raw := llmSvc.Annotations[constants.LocalModelLoRAAnnotationKey]
-	if raw == "" {
-		return adapters, nil
-	}
 	entries, err := localmodelcache.ParseLoRACacheAnnotation(raw)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	if len(entries) == 0 {
-		return adapters, nil
+	if len(entries) == 0 && !cacheRequired {
+		return adapters, "", nil
 	}
 
 	nodeGroup, nodeGroupExists := llmSvc.Annotations[constants.NodeGroupAnnotationKey]
 
+	degradedMsg := ""
 	out := make([]resolvedLoRAAdapter, len(adapters))
 	copy(out, adapters)
 	for i := range out {
 		entry, ok := entries[out[i].name]
 		if !ok || entry.Cache == "" {
+			// With the CacheRequired policy an hf:// or s3:// adapter without a
+			// matching cache holds the workload instead of falling back to
+			// downloading the adapter from its original source URI (the
+			// base-model path above mirrors this in workload_storage.go).
+			// pvc:// adapters mount their own claim and never need a cache.
+			if cacheRequired && (out[i].scheme == constants.HfURIPrefix || out[i].scheme == constants.S3URIPrefix) {
+				return nil, "", fmt.Errorf("%w: LoRA adapter %q (%s) of LLMInferenceService %s/%s requires a local model cache but is not bound to one; waiting for a matching cache",
+					errLocalModelCacheNotReady, out[i].name, out[i].uri, llmSvc.Namespace, llmSvc.Name)
+			}
 			continue
 		}
-		sourceURI, pvcName, err := resolveLoRACachePVC(ctx, c, entry, nodeGroup, nodeGroupExists)
+		var sourceURI, pvcName, adapterDegraded string
+		var err error
+		sourceURI, pvcName, adapterDegraded, err = resolveLoRACachePVC(ctx, c, entry, nodeGroup, nodeGroupExists, cacheRequired, curr)
 		if err != nil {
-			return nil, fmt.Errorf("LoRA adapter %q: %w", out[i].name, err)
+			if errors.Is(err, errLocalModelCacheStaleBinding) {
+				// The adapter's cache no longer exists: under the default
+				// FallbackToSource policy keep the adapter's source URI (the
+				// storage initializer downloads it) instead of failing the
+				// reconcile; a CacheRequired workload keeps waiting above
+				// through errLocalModelCacheNotReady.
+				continue
+			}
+			return nil, "", fmt.Errorf("LoRA adapter %q: %w", out[i].name, err)
+		}
+		if adapterDegraded != "" {
+			degradedMsg = fmt.Sprintf("LoRA adapter %q: %s", out[i].name, adapterDegraded)
 		}
 		out[i].uri = localmodelcache.BuildCachedPVCURI(sourceURI, pvcName, out[i].uri)
 		out[i].scheme = constants.PvcURIPrefix
 	}
-	return out, nil
+	return out, degradedMsg, nil
 }
 
 // resolveLoRACachePVC Gets the referenced LocalModelCache / LocalModelNamespaceCache and
 // derives source URI + serving PVC name for the LLMInferenceService node group.
+// Like resolveBaseModelCachePVC, it only gates under the local-model-cache-policy:
+// CacheRequired policy, keyed on the cache's import record for the current claim:
+// a role whose currently-deployed PodSpec already mounts the claim the record
+// attests keeps mounting the adapter (non-empty degradedMsg), while a binding
+// whose claim carries no attested copy - or a role that has never mounted it -
+// waits for the import to complete. Defaulting binds adapters to not-Ready
+// caches as a wait intent, and an import still in progress may not have written
+// a complete copy of the adapter onto the claim yet.
 func resolveLoRACachePVC(
 	ctx context.Context,
 	c client.Client,
 	entry localmodelcache.CacheEntry,
 	nodeGroup string,
 	nodeGroupExists bool,
-) (sourceURI, pvcName string, err error) {
+	cacheRequired bool,
+	curr corev1.PodSpec,
+) (sourceURI, pvcName, degradedMsg string, err error) {
 	if entry.Namespace != "" {
 		nsCache := &v1alpha1.LocalModelNamespaceCache{}
 		if err := c.Get(ctx, types.NamespacedName{Name: entry.Cache, Namespace: entry.Namespace}, nsCache); err != nil {
-			return "", "", fmt.Errorf("get LocalModelNamespaceCache %s/%s: %w", entry.Namespace, entry.Cache, err)
-		}
-		// Shared-PVC mode: the serving PVC is the referenced claim, gated on Ready=True.
-		if nsCache.Spec.SharedPVCMode() {
-			if !nsCache.IsReady() {
-				return "", "", fmt.Errorf("LocalModelNamespaceCache %s/%s is not ready", entry.Namespace, entry.Cache)
+			if apierrors.IsNotFound(err) {
+				return "", "", "", staleLocalModelBinding(cacheRequired, fmt.Sprintf("LocalModelNamespaceCache %s/%s", entry.Namespace, entry.Cache))
 			}
-			return nsCache.Spec.SourceModelUri, *nsCache.Spec.PVCRef, nil
+			return "", "", "", fmt.Errorf("get LocalModelNamespaceCache %s/%s: %w", entry.Namespace, entry.Cache, err)
+		}
+		// Shared-PVC mode: the serving PVC is the referenced claim, gated on the
+		// import record for CacheRequired workloads.
+		if nsCache.Spec.SharedPVCMode() {
+			alreadyBound := podSpecMountsClaim(curr, *nsCache.Spec.PVCRef)
+			binding, err := resolveSharedPVCCacheBinding(ctx, c, nsCache, cacheRequired, alreadyBound,
+				"waiting for the cache instead of mounting an incomplete LoRA adapter")
+			if err != nil {
+				return "", "", "", err
+			}
+			return binding.sourceURI, binding.pvcName, binding.degradedMsg, nil
 		}
 		pvc, ok := localmodelcache.PVCNameForNodeGroup(nsCache.Spec.NodeGroups, nodeGroup, nodeGroupExists, nsCache.Name)
 		if !ok {
-			return "", "", fmt.Errorf("LocalModelNamespaceCache %s/%s has no matching node group for annotation %q=%q",
+			return "", "", "", fmt.Errorf("LocalModelNamespaceCache %s/%s has no matching node group for annotation %q=%q",
 				entry.Namespace, entry.Cache, constants.NodeGroupAnnotationKey, nodeGroup)
 		}
-		return nsCache.Spec.SourceModelUri, pvc, nil
+		return nsCache.Spec.SourceModelUri, pvc, "", nil
 	}
 
 	cache := &v1alpha1.LocalModelCache{}
 	if err := c.Get(ctx, types.NamespacedName{Name: entry.Cache}, cache); err != nil {
-		return "", "", fmt.Errorf("get LocalModelCache %s: %w", entry.Cache, err)
+		if apierrors.IsNotFound(err) {
+			return "", "", "", staleLocalModelBinding(cacheRequired, "LocalModelCache "+entry.Cache)
+		}
+		return "", "", "", fmt.Errorf("get LocalModelCache %s: %w", entry.Cache, err)
 	}
 	pvc, ok := localmodelcache.PVCNameForNodeGroup(cache.Spec.NodeGroups, nodeGroup, nodeGroupExists, cache.Name)
 	if !ok {
-		return "", "", fmt.Errorf("LocalModelCache %s has no matching node group for annotation %q=%q",
+		return "", "", "", fmt.Errorf("LocalModelCache %s has no matching node group for annotation %q=%q",
 			entry.Cache, constants.NodeGroupAnnotationKey, nodeGroup)
 	}
-	return cache.Spec.SourceModelUri, pvc, nil
+	return cache.Spec.SourceModelUri, pvc, "", nil
 }
 
 // loraMountSegments returns the mount path segment for each adapter, positionally.
@@ -530,10 +583,23 @@ func hasValueFromLoRAConfig(c *corev1.Container) bool {
 	return false
 }
 
+// argsConfigVersionEnvVar is set to "1" by a preset that passes container args to the
+// engine as written. A preset without it re-splits args in its shell entrypoint, and a
+// pinned preset keeps doing so after a controller upgrade.
+const argsConfigVersionEnvVar = "KSERVE_ARGS_CONFIG_VERSION"
+
+// passesArgsAsWritten reports whether the container's preset hands container args to
+// the engine without re-splitting them in the shell.
+func passesArgsAsWritten(container *corev1.Container) bool {
+	version, _ := utils.GetEnvVarValue(container.Env, argsConfigVersionEnvVar)
+	return version == "1"
+}
+
 // addLoRAVLLMArgs appends vLLM LoRA flags to main.Args so the LLMInferenceServiceConfig
-// entrypoint can pass them to `vllm serve` (eval "... $@") after the trailing `--` argv separator.
-// Each loraModules entry is a JSON object (e.g. {"name":"...","path":"..."}); entries are
-// single-quoted so they survive bash eval without brace expansion or quote stripping.
+// entrypoint can pass them to `vllm serve` after the trailing `--` argv separator.
+// Each loraModules entry is a JSON object (e.g. {"name":"...","path":"..."}). A preset
+// that re-splits args in the shell (eval "... $@") needs each entry single-quoted, or bash
+// strips its quotes and expands its braces; one that passes args as written gets it bare.
 // loraMaxRank, loraMaxAdapters, and loraMaxCpuAdapters are only injected when non-nil (explicitly set in the spec);
 // vLLM applies its own defaults otherwise.
 // See: https://github.com/vllm-project/vllm/blob/main/vllm/config/lora.py
@@ -550,10 +616,14 @@ func addLoRAVLLMArgs(main *corev1.Container, loraModules []string, loraMaxRank, 
 		argv = append(argv, fmt.Sprintf("--max-cpu-loras=%d", *loraMaxCpuAdapters))
 	}
 	argv = append(argv, "--lora-modules")
-	// Single-quote each JSON object so it survives bash eval in the config template
-	// entrypoint (eval "vllm serve ... $@" would otherwise strip quotes and expand braces).
+	// Quoting an entry for a preset that passes args as written would hand the quotes
+	// to vLLM, which then rejects the value as JSON.
+	asWritten := passesArgsAsWritten(main)
 	for _, m := range loraModules {
-		argv = append(argv, "'"+m+"'")
+		if !asWritten {
+			m = "'" + m + "'"
+		}
+		argv = append(argv, m)
 	}
 
 	// Place injected args before so that user-provided arguments could override the injected arguments

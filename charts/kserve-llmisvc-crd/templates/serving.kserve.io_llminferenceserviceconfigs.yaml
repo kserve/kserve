@@ -2,7 +2,7 @@ apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   annotations:
-    cert-manager.io/inject-ca-from: kserve/llmisvc-serving-cert
+    cert-manager.io/inject-ca-from: '{{ .Values.webhookNamespace | default .Release.Namespace }}/llmisvc-serving-cert'
     controller-gen.kubebuilder.io/version: v0.21.0
   name: llminferenceserviceconfigs.serving.kserve.io
 spec:
@@ -12,7 +12,7 @@ spec:
       clientConfig:
         service:
           name: llmisvc-webhook-server-service
-          namespace: kserve
+          namespace: '{{ .Values.webhookNamespace | default .Release.Namespace }}'
           path: /convert
           port: 443
       conversionReviewVersions:
@@ -203,6 +203,15 @@ spec:
                   type: object
                 model:
                   properties:
+                    confidential:
+                      properties:
+                        enabled:
+                          type: boolean
+                        resourceId:
+                          type: string
+                      required:
+                        - enabled
+                      type: object
                     criticality:
                       enum:
                         - Critical
@@ -9592,6 +9601,7 @@ spec:
                                       retry:
                                         properties:
                                           attempts:
+                                            minimum: 1
                                             type: integer
                                           backoff:
                                             type: string
@@ -9601,7 +9611,7 @@ spec:
                                               minimum: 400
                                               type: integer
                                             type: array
-                                            x-kubernetes-list-type: atomic
+                                            x-kubernetes-list-type: set
                                         type: object
                                       sessionPersistence:
                                         properties:
@@ -9616,8 +9626,6 @@ spec:
                                                   - Session
                                                 type: string
                                             type: object
-                                          idleTimeout:
-                                            type: string
                                           sessionName:
                                             maxLength: 128
                                             type: string
@@ -35315,6 +35323,7 @@ spec:
                                       retry:
                                         properties:
                                           attempts:
+                                            minimum: 1
                                             type: integer
                                           backoff:
                                             type: string
@@ -35324,7 +35333,7 @@ spec:
                                               minimum: 400
                                               type: integer
                                             type: array
-                                            x-kubernetes-list-type: atomic
+                                            x-kubernetes-list-type: set
                                         type: object
                                       sessionPersistence:
                                         properties:
@@ -35339,8 +35348,6 @@ spec:
                                                   - Session
                                                 type: string
                                             type: object
-                                          idleTimeout:
-                                            type: string
                                           sessionName:
                                             maxLength: 128
                                             type: string

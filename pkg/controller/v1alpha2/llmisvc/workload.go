@@ -21,12 +21,14 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
+	"github.com/coreos/go-semver/semver"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
-	"k8s.io/apimachinery/pkg/api/meta"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -49,7 +51,7 @@ import (
 // where changing them would roll the pods. A key can only join before it ships:
 // dropping one that pod templates already carry changes their hash and rolls
 // every workload that has it on upgrade.
-var nonPropagatedSpecAnnotations = []string{AnnotationModelBasedRoutingEnabled, AnnotationModelBasedRoutingOnly, AnnotationLoRAModelRoutingStrategy, constants.LLMDisaggregatedSetAnnotationKey}
+var nonPropagatedSpecAnnotations = []string{AnnotationModelBasedRoutingEnabled, AnnotationModelBasedRoutingOnly, AnnotationLoRAModelRoutingStrategy, AnnotationRouteRuleNaming, constants.LLMDisaggregatedSetAnnotationKey}
 
 // sidecarSSRFProtectionRules defines RBAC rules for the routing sidecar
 // These permissions are needed to discover and monitor inference pools and pods.
@@ -71,6 +73,11 @@ func (r *LLMISVCReconciler) reconcileWorkload(ctx context.Context, llmSvc *v1alp
 
 	if utils.GetForceStopRuntime(llmSvc) {
 		llmSvc.MarkMainWorkloadNotReady("Stopped", "Service is stopped")
+	}
+
+	if err := r.reconcileModelExpress(ctx, llmSvc, config); err != nil {
+		llmSvc.MarkMainWorkloadNotReady("ModelExpressNotReady", err.Error())
+		return fmt.Errorf("failed to reconcile ModelExpress: %w", err)
 	}
 
 	disaggregatedSetDecision := r.decideDisaggregatedSet(llmSvc, config)
@@ -125,7 +132,12 @@ func (r *LLMISVCReconciler) reconcileWorkload(ctx context.Context, llmSvc *v1alp
 
 	if useDisaggregatedSet {
 		// After the other workloads, which clear the conditions of the workloads they delete.
-		propagateDisaggregatedSetStatus(llmSvc, disaggregatedSet)
+		targets, err := r.disaggregatedRoleTargets(ctx, disaggregatedSet)
+		if err != nil {
+			llmSvc.MarkMainWorkloadNotReady("ReconcileDisaggregatedSetError", err.Error())
+			return fmt.Errorf("failed to get disaggregated set replica targets: %w", err)
+		}
+		propagateDisaggregatedSetStatus(llmSvc, disaggregatedSet, targets)
 	}
 
 	// Create Service to expose workload pods
@@ -136,8 +148,8 @@ func (r *LLMISVCReconciler) reconcileWorkload(ctx context.Context, llmSvc *v1alp
 
 	// Reconcile the KEDA ScaledObject when scaling is configured.
 	// A missing CRD is a hard error: the LLMISVC is misconfigured and deployment is blocked.
-	if err := r.reconcileScaling(ctx, llmSvc, config); err != nil {
-		if meta.IsNoMatchError(err) {
+	if err := r.reconcileScaling(ctx, llmSvc, config, useDisaggregatedSet); err != nil {
+		if ignoreMissing(r.Client, err) {
 			r.Eventf(llmSvc, corev1.EventTypeWarning, "ScalingCRDNotFound",
 				"Required scaling CRD not installed: %v", err)
 			llmSvc.MarkMainWorkloadNotReady("ScalingCRDNotFound", err.Error())
@@ -149,6 +161,9 @@ func (r *LLMISVCReconciler) reconcileWorkload(ctx context.Context, llmSvc *v1alp
 
 	return nil
 }
+
+// workloadServicePort is the port exposed by the workload Service (see reconcileWorkloadService).
+const workloadServicePort int32 = 8000
 
 func (r *LLMISVCReconciler) reconcileWorkloadService(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, config *Config) error {
 	workloadServiceProtocol := "http"
@@ -182,10 +197,10 @@ func (r *LLMISVCReconciler) reconcileWorkloadService(ctx context.Context, llmSvc
 					Name:        workloadServiceProtocol,
 					Protocol:    corev1.ProtocolTCP,
 					AppProtocol: ptr.To(workloadServiceProtocol),
-					Port:        8000,
+					Port:        workloadServicePort,
 					TargetPort: intstr.IntOrString{
 						Type:   intstr.Int,
-						IntVal: 8000,
+						IntVal: workloadServicePort,
 					},
 				},
 			},
@@ -228,6 +243,78 @@ func deploymentSelectorLabels(identity, workloadLabels map[string]string) map[st
 		}
 	}
 	return selector
+}
+
+// prefillDecodeRoleMinVersion is the first llm-d-router version that expects
+// llm-d.ai/role=prefill-decode instead of "both".
+var prefillDecodeRoleMinVersion = semver.New("0.11.0")
+
+// nonDisaggregatedRole returns the llm-d.ai/role label for the pods of a
+// service without prefill. currentRole is the label on the existing workload,
+// or "" if the workload is not created yet.
+//
+// An existing workload labelled "both" or "prefill-decode" keeps its label.
+// The label is part of a Deployment's selector, which cannot be changed, and
+// changing it on an LWS restarts the pods. Without this, a KServe upgrade that
+// moves the preset to router v0.11.0 would break every running Deployment.
+//
+// Otherwise the role depends on the llm-d-router version in the scheduler's
+// app.kubernetes.io/version annotation:
+//   - "prefill-decode" for v0.11.0 or later,
+//   - "both" for older versions, or when the annotation is missing, the same
+//     way schedulerTransform treats a missing version as an old router.
+//
+// It returns an error if the annotation is not a valid version.
+func nonDisaggregatedRole(llmSvc *v1alpha2.LLMInferenceService, currentRole string) (string, error) {
+	if currentRole == constants.LLMDRoleBoth || currentRole == constants.LLMDRolePrefillDecode {
+		return currentRole, nil
+	}
+	if llmSvc.Spec.Router == nil || llmSvc.Spec.Router.Scheduler == nil {
+		return constants.LLMDRoleBoth, nil
+	}
+	version := llmSvc.Spec.Router.Scheduler.Annotations["app.kubernetes.io/version"]
+	if version == "" {
+		return constants.LLMDRoleBoth, nil
+	}
+	v, err := semver.NewVersion(version)
+	if err != nil {
+		return "", fmt.Errorf("failed to parse llm-d-router version %q: %w", version, err)
+	}
+	if v.LessThan(*prefillDecodeRoleMinVersion) {
+		return constants.LLMDRoleBoth, nil
+	}
+	return constants.LLMDRolePrefillDecode, nil
+}
+
+// currentMainWorkloadRole returns the llm-d.ai/role label of the existing main
+// workload. For a multi-node service it reads the label of the LWS leader pods,
+// for a single-node service the label of the Deployment pods. It returns "" if
+// the workload does not exist.
+func (r *LLMISVCReconciler) currentMainWorkloadRole(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService) (string, error) {
+	if llmSvc.Spec.Worker != nil {
+		lws := &lwsapi.LeaderWorkerSet{}
+		key := types.NamespacedName{Namespace: llmSvc.GetNamespace(), Name: mainLWSName(llmSvc)}
+		if err := r.Get(ctx, key, lws); err != nil {
+			if ignoreMissing(r.Client, err) {
+				return "", nil
+			}
+			return "", fmt.Errorf("failed to get current leader worker set %s: %w", key, err)
+		}
+		if lws.Spec.LeaderWorkerTemplate.LeaderTemplate == nil {
+			return "", nil
+		}
+		return lws.Spec.LeaderWorkerTemplate.LeaderTemplate.Labels[constants.LLMDRoleLabelKey], nil
+	}
+
+	d := &appsv1.Deployment{}
+	key := types.NamespacedName{Namespace: llmSvc.GetNamespace(), Name: mainDeploymentName(llmSvc)}
+	if err := r.Get(ctx, key, d); err != nil {
+		if apierrors.IsNotFound(err) {
+			return "", nil
+		}
+		return "", fmt.Errorf("failed to get current deployment %s: %w", key, err)
+	}
+	return d.Spec.Template.Labels[constants.LLMDRoleLabelKey], nil
 }
 
 func (r *LLMISVCReconciler) propagateInferencePoolRefLabelSelector(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, labels map[string]string) error {
@@ -284,6 +371,47 @@ func routingSidecar(pod *corev1.PodSpec) *corev1.Container {
 		}
 	}
 	return nil
+}
+
+// vllmRustFrontendEnv is the environment variable that force-selects the vLLM
+// Rust frontend at startup.
+const vllmRustFrontendEnv = "VLLM_USE_RUST_FRONTEND"
+
+// rustFrontendSelected reports whether a container force-selects the vLLM Rust
+// frontend, mirroring vLLM's own parsing of VLLM_USE_RUST_FRONTEND
+// (vllm/envs.py): the value is whitespace-stripped and lowercased, "auto"
+// leaves the choice to vLLM, and anything else is read as bool(int(value)), so
+// any non-zero integer selects it. Values that vLLM's int() parse rejects make
+// vLLM fail at its own startup and are reported as not selected rather than
+// guessed at.
+//
+// The Rust frontend exits at startup on arguments it does not implement
+// (rust/src/cmd/src/cli/unsupported.rs), so callers that inject container args
+// must skip the ones on that list for a container that selects it.
+//
+// Only directly-set env entries are visible here; a value coming from envFrom
+// or a secret/configmap reference is not statically resolvable, and the launch
+// script in the presets re-runs the same check at runtime for the arguments it
+// injects itself.
+func rustFrontendSelected(container *corev1.Container) bool {
+	if container == nil {
+		return false
+	}
+	for _, env := range container.Env {
+		if env.Name != vllmRustFrontendEnv || env.ValueFrom != nil {
+			continue
+		}
+		value := strings.ToLower(strings.TrimSpace(env.Value))
+		if value == "" || value == "auto" {
+			return false
+		}
+		n, err := strconv.Atoi(value)
+		if err != nil {
+			return false
+		}
+		return n != 0
+	}
+	return false
 }
 
 // PreserveDeploymentReplicas returns an UpdateOption that preserves the current

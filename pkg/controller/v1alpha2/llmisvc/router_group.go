@@ -23,10 +23,9 @@ import (
 	"slices"
 	"strings"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
+	"knative.dev/pkg/apis"
 	kmeta "knative.dev/pkg/kmeta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -90,6 +89,9 @@ func (r *LLMISVCReconciler) injectGroupBackendRefs(
 	selfSpecName := ptr.Deref(llmSvc.Spec.Model.Name, llmSvc.Name)
 
 	for _, m := range resolved {
+		if m.name == llmSvc.Name {
+			m.backendRef = groupOwnerBackendRef(llmSvc, route, m.backendRef)
+		}
 		switch {
 		case m.stopped:
 			// Stopped members have no status.Addresses so their modelNames are
@@ -110,6 +112,38 @@ func (r *LLMISVCReconciler) injectGroupBackendRefs(
 	rewriteRulesForGroup(route, llmSvc, matching)
 
 	return matching, divergent, nil
+}
+
+// The route is rendered from the merged spec before scheduler status is refreshed.
+// Only a matching pool's status tells us which API group the gateway accepted.
+func groupOwnerBackendRef(owner *v1alpha2.LLMInferenceService, route *gwapiv1.HTTPRoute, ref gwapiv1.BackendObjectReference) gwapiv1.BackendObjectReference {
+	scheduler := owner.Spec.Router.Scheduler
+	if scheduler == nil {
+		ref.Group = nil
+		ref.Kind = ptr.To(gwapiv1.Kind("Service"))
+		ref.Name = gwapiv1.ObjectName(workloadServiceName(owner))
+		return ref
+	}
+
+	name := gwapiv1.ObjectName(scheduler.InferencePoolName(owner))
+	if ref.Name == name && ptr.Deref(ref.Kind, "") == "InferencePool" {
+		return ref
+	}
+	ref.Kind = ptr.To(gwapiv1.Kind("InferencePool"))
+	ref.Name = name
+	ref.Group = ptr.To(gwapiv1.Group(constants.InferencePoolV1APIGroupName))
+	if scheduler.Pool.HasRef() {
+		return ref
+	}
+	for _, rule := range route.Spec.Rules {
+		for _, backend := range rule.BackendRefs {
+			if isDefaultBackendRef(owner, backend.BackendRef) && backend.Group != nil {
+				ref.Group = backend.Group
+				return ref
+			}
+		}
+	}
+	return ref
 }
 
 // resolveGroupMembers reads each member's backendRef from their status.
@@ -218,7 +252,7 @@ func resolveMemberBackendRef(
 		member.Spec.Router.Scheduler != nil &&
 		member.Spec.Router.Scheduler.Pool.HasRef() {
 		return gwapiv1.BackendObjectReference{
-			Group: ptr.To(gwapiv1.Group(constants.InferencePoolV1Alpha2APIGroupName)),
+			Group: ptr.To(gwapiv1.Group(constants.InferencePoolV1APIGroupName)),
 			Kind:  ptr.To(gwapiv1.Kind("InferencePool")),
 			Name:  gwapiv1.ObjectName(member.Spec.Router.Scheduler.Pool.Ref.Name),
 			Port:  ptr.To(gwapiv1.PortNumber(8000)),
@@ -278,7 +312,7 @@ func (r *LLMISVCReconciler) finalizeGroupMembership(ctx context.Context, llmSvc 
 		if err := r.Get(ctx, routeKey, route); err != nil {
 			// An uninstalled Gateway API holds no reference to release; erroring
 			// here would block deletion forever.
-			if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+			if ignoreMissing(r.Client, err) {
 				continue
 			}
 			return false, fmt.Errorf("checking member route %s for stale backendRefs: %w", routeKey.Name, err)
@@ -363,12 +397,28 @@ func filterEligibleMembers(members []v1alpha2.LLMInferenceService, selfName stri
 	return eligible
 }
 
-// isMemberRoutable reports whether a member has routing infrastructure ready
-// and at least one available replica on every configured workload.
+// isMemberRoutable reports whether a member's backend can take traffic from a
+// peer's route: its scheduler path (InferencePool, EPP, tokenizer) is ready
+// when configured, and every configured workload has at least one ready
+// replica.
+//
+// It deliberately ignores the member's own HTTPRoutesReady and GatewaysReady
+// (and so RouterReady, which rolls them up). Peers never send traffic through
+// a member's route, only to its backend. Every route write bumps the route's
+// generation and leaves HTTPRoutesReady False until the gateway re-accepts it,
+// so gating on RouterReady let one member's route write drop it from its peers'
+// routes, which rewrote and un-accepted their routes, which dropped them in
+// turn. With concurrent reconciles that feedback loop never settles.
 func isMemberRoutable(member *v1alpha2.LLMInferenceService) bool {
-	cond := member.Status.GetCondition(v1alpha2.RouterReady)
-	if cond == nil || !cond.IsTrue() {
-		return false
+	for _, t := range memberBackendConditions {
+		if cond := member.Status.GetCondition(t); cond != nil && !cond.IsTrue() {
+			return false
+		}
+	}
+	if member.Spec.Router != nil && member.Spec.Router.Scheduler != nil {
+		if cond := member.Status.GetCondition(v1alpha2.InferencePoolReady); cond == nil || !cond.IsTrue() {
+			return false
+		}
 	}
 	ws := member.Status.Workloads
 	if ws == nil || ws.Primary == nil {
@@ -380,4 +430,13 @@ func isMemberRoutable(member *v1alpha2.LLMInferenceService) bool {
 		}
 	}
 	return true
+}
+
+// memberBackendConditions are the router sub-conditions that describe a
+// member's backend rather than its own route. When present and not True the
+// member is not routable from peers.
+var memberBackendConditions = []apis.ConditionType{
+	v1alpha2.InferencePoolReady,
+	v1alpha2.SchedulerWorkloadReady,
+	v1alpha2.TokenizerReady,
 }

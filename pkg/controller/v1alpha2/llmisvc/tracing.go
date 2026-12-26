@@ -26,9 +26,19 @@ import (
 )
 
 const (
-	defaultSchedulerServiceName = "inference-scheduler"
-	defaultServerServiceName    = "inference-server"
+	defaultSchedulerServiceName      = "inference-scheduler"
+	defaultServerServiceName         = "inference-server"
+	defaultRoutingSidecarServiceName = "routing-sidecar"
+	defaultTokenizerServiceName      = "tokenizer"
+	tracingConfigVersionEnvVar       = "KSERVE_TRACING_CONFIG_VERSION"
 )
+
+// New presets opt in to component tracing so controller upgrades leave old
+// pinned Pod templates unchanged. A different injection contract needs a new version.
+func supportsComponentTracing(container *corev1.Container) bool {
+	version, _ := utils.GetEnvVarValue(container.Env, tracingConfigVersionEnvVar)
+	return version == "1"
+}
 
 // otelResourceAttributeEnvVars returns the standard k8s resource attribute env
 // vars that are always injected when tracing is enabled. These use the downward
@@ -70,19 +80,26 @@ func otelResourceAttributeEnvVars(namespace, llmisvcName string) []corev1.EnvVar
 // TracingSpec field values are expected to be populated by the well-known config
 // merge (kserve-config-llm-tracing) before this function is called.
 func injectSchedulerTracing(t *v1alpha2.TracingSpec, namespace, llmisvcName string, container *corev1.Container) bool {
+	return injectGoTracing(t, namespace, llmisvcName, defaultSchedulerServiceName, container)
+}
+
+func injectGoTracing(t *v1alpha2.TracingSpec, namespace, llmisvcName, serviceName string, container *corev1.Container) bool {
 	if t == nil {
 		return false
 	}
 
+	// Checking Command is opt-in too, so old presets keep their existing Args.
+	commandOverride := supportsComponentTracing(container) &&
+		(tracing.HasArg(container.Command, "--tracing") || tracing.HasArg(container.Command, "-tracing"))
 	if !tracing.HasArg(container.Args, "--tracing") &&
-		!tracing.HasArg(container.Args, "-tracing") {
+		!tracing.HasArg(container.Args, "-tracing") && !commandOverride {
 		container.Args = append(container.Args, "--tracing=true")
 	}
 
 	resourceAttrs := otelResourceAttributeEnvVars(namespace, llmisvcName)
 	tracingEnvVars := make([]corev1.EnvVar, 0, 5+len(resourceAttrs))
 	tracingEnvVars = append(tracingEnvVars,
-		corev1.EnvVar{Name: tracing.EnvOtelServiceName, Value: defaultSchedulerServiceName},
+		corev1.EnvVar{Name: tracing.EnvOtelServiceName, Value: serviceName},
 		corev1.EnvVar{Name: tracing.EnvOtelExporterEndpoint, Value: ptr.Deref(t.ExporterEndpoint, "")},
 		corev1.EnvVar{Name: tracing.EnvOtelTracesExporter, Value: ptr.Deref(t.Exporter, "")},
 		corev1.EnvVar{Name: tracing.EnvOtelTracesSampler, Value: ptr.Deref(t.Sampler, "")},
@@ -102,6 +119,50 @@ func injectSchedulerTracing(t *v1alpha2.TracingSpec, namespace, llmisvcName stri
 // TracingSpec field values are expected to be populated by the well-known config
 // merge (kserve-config-llm-tracing) before this function is called.
 func injectServerTracing(t *v1alpha2.TracingSpec, namespace, llmisvcName, roleSuffix string, container *corev1.Container) bool {
+	if !injectVLLMTracingEnv(t, namespace, llmisvcName, defaultServerServiceName+roleSuffix, container) {
+		return false
+	}
+
+	// The Rust frontend exits at startup on both tracing args
+	// (rust/src/cmd/src/cli/unsupported.rs), so a container that selects it
+	// gets the OTEL_* env vars only; the engine behind it still reads them.
+	if rustFrontendSelected(container) {
+		return true
+	}
+
+	appendOtlpEndpointArg(t, container)
+	// Engine-only: --collect-detailed-traces traces model and worker execution.
+	if !tracing.HasArg(container.Args, "--collect-detailed-traces") {
+		container.Args = append(container.Args, "--collect-detailed-traces", "all")
+	}
+	return true
+}
+
+// injectTokenizerTracing injects tracing into the tokenizer's container. The
+// tokenizer runs `vllm launch render`, an engine-free rendering server that
+// never selects the Rust frontend: it takes --otlp-traces-endpoint but not the
+// engine-only --collect-detailed-traces, and no frontend gating applies.
+func injectTokenizerTracing(t *v1alpha2.TracingSpec, namespace, llmisvcName string, container *corev1.Container) bool {
+	if !injectVLLMTracingEnv(t, namespace, llmisvcName, defaultTokenizerServiceName, container) {
+		return false
+	}
+	appendOtlpEndpointArg(t, container)
+	return true
+}
+
+// appendOtlpEndpointArg appends --otlp-traces-endpoint unless the container
+// already sets it in Args, or sets it in Command on a preset that opts in to
+// component tracing.
+func appendOtlpEndpointArg(t *v1alpha2.TracingSpec, container *corev1.Container) {
+	commandOverride := supportsComponentTracing(container) && tracing.HasArg(container.Command, "--otlp-traces-endpoint")
+	if !tracing.HasArg(container.Args, "--otlp-traces-endpoint") && !commandOverride {
+		container.Args = append(container.Args, "--otlp-traces-endpoint", ptr.Deref(t.ExporterEndpoint, ""))
+	}
+}
+
+// injectVLLMTracingEnv injects the OTEL_* env vars every vLLM component reads.
+// Returns false when tracing is not configured, leaving the container untouched.
+func injectVLLMTracingEnv(t *v1alpha2.TracingSpec, namespace, llmisvcName, serviceName string, container *corev1.Container) bool {
 	if t == nil {
 		return false
 	}
@@ -111,15 +172,6 @@ func injectServerTracing(t *v1alpha2.TracingSpec, namespace, llmisvcName, roleSu
 		return false
 	}
 
-	if !tracing.HasArg(container.Args, "--otlp-traces-endpoint") {
-		container.Args = append(container.Args, "--otlp-traces-endpoint", endpoint)
-	}
-
-	if !tracing.HasArg(container.Args, "--collect-detailed-traces") {
-		container.Args = append(container.Args, "--collect-detailed-traces", "all")
-	}
-
-	serviceName := defaultServerServiceName + roleSuffix
 	resourceAttrs := otelResourceAttributeEnvVars(namespace, llmisvcName)
 
 	tracingEnvVars := make([]corev1.EnvVar, 0, 5+len(resourceAttrs))
@@ -136,13 +188,16 @@ func injectServerTracing(t *v1alpha2.TracingSpec, namespace, llmisvcName, roleSu
 	return true
 }
 
-// injectServerTracingIntoPodSpec finds the "main" container in a PodSpec and
-// injects server tracing into it. Returns true if the container was mutated.
+// injectServerTracingIntoPodSpec configures the inference server and routing sidecar.
 func injectServerTracingIntoPodSpec(t *v1alpha2.TracingSpec, namespace, llmisvcName, roleSuffix string, podSpec *corev1.PodSpec) bool {
+	mutated := false
+	if sidecar := routingSidecar(podSpec); sidecar != nil && supportsComponentTracing(sidecar) {
+		mutated = injectGoTracing(t, namespace, llmisvcName, defaultRoutingSidecarServiceName, sidecar)
+	}
 	for i := range podSpec.Containers {
 		if podSpec.Containers[i].Name == "main" {
-			return injectServerTracing(t, namespace, llmisvcName, roleSuffix, &podSpec.Containers[i])
+			return injectServerTracing(t, namespace, llmisvcName, roleSuffix, &podSpec.Containers[i]) || mutated
 		}
 	}
-	return false
+	return mutated
 }

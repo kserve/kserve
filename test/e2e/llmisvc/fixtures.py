@@ -18,6 +18,7 @@ import json
 import os
 import re
 import time
+from collections import Counter
 
 import pytest
 from ..common.utils import project_root
@@ -27,7 +28,7 @@ from ..common.gw_api import (
 )
 from kserve import KServeClient, constants, V1alpha1LLMInferenceService
 from kubernetes import client, config
-from typing import List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from .logging import logger
 
@@ -41,7 +42,7 @@ OPT_125M_OCI_MODEL_URI = os.environ.get(
     "OPT_125M_OCI_MODEL_URI",
     f"oci://kserve/opt-125m-modelcar:{os.environ.get('TAG', 'latest')}",
 )
-VLLM_CPU_IMAGE = os.environ.get("VLLM_CPU_IMAGE", "vllm/vllm-openai-cpu:v0.19.0")
+VLLM_CPU_IMAGE = os.environ.get("VLLM_CPU_IMAGE", "vllm/vllm-openai-cpu:v0.31.0")
 
 # Prometheus server address used by direct-KEDA `prometheus` triggers.
 PROMETHEUS_SERVER_ADDRESS = os.environ.get(
@@ -54,10 +55,10 @@ PROMETHEUS_SERVER_ADDRESS = os.environ.get(
 # scaled-to-zero deployment (no ready endpoints) only increment the error
 # counter, and `or vector(0)` keeps each side from going empty when idle.
 EPP_REQUEST_RATE_QUERY = (
-    "(sum(rate(inference_objective_request_total"
+    "(sum(rate(llm_d_epp_request_total"
     '{namespace="{{ .ObjectMeta.Namespace }}"}[1m])) or vector(0))'
     " + "
-    "(sum(rate(inference_objective_request_error_total"
+    "(sum(rate(llm_d_epp_request_error_total"
     '{namespace="{{ .ObjectMeta.Namespace }}"}[1m])) or vector(0))'
 )
 
@@ -103,6 +104,30 @@ def _vllm_running_requests_trigger(pod_prefix_template, threshold):
     }
 
 
+def _ds_vllm_running_requests_trigger(role, threshold="1"):
+    """Build a KEDA `prometheus` trigger for one DisaggregatedSet role.
+
+    The regex matches the role's pods, named
+    <svc>-kserve-pd-<slice>-<revision>-<role>-<group index>.
+    """
+    query = (
+        "avg(vllm:num_requests_running{"
+        'namespace="{{ .ObjectMeta.Namespace }}",'
+        'pod=~"^{{ .ObjectMeta.Name }}-kserve-pd-[0-9]+-[a-z0-9]+-' + role + '-[0-9]+$"'
+        "})"
+    )
+    return {
+        "type": "prometheus",
+        "name": "vllm-running-requests",
+        "metadata": {
+            "serverAddress": PROMETHEUS_SERVER_ADDRESS,
+            "query": query,
+            "threshold": threshold,
+            "unsafeSsl": "true",
+        },
+    }
+
+
 # PVC storage test constants
 PVC_STORAGE_NAME = "e2e-pvc-model-storage"
 STORAGE_INITIALIZER_IMAGE = os.environ.get(
@@ -123,8 +148,8 @@ LORA_PVC_DOWNLOAD_JOB_NAME = "e2e-pvc-lora-download"
 LORA_PVC_BASE_SUBPATH = "base"
 LORA_PVC_ADAPTER_SUBPATH = "adapter"
 
-# Vanilla Kubernetes rejects runAsNonRoot-only containers when the image does not declare a USER.
-# Keep the templates OpenShift-safe and use an explicit non-root UID only in upstream CI test overrides.
+# Vanilla Kubernetes rejects runAsNonRoot-only containers when the image does not declare a USER, as upstream
+# vLLM images do. The vLLM presets set runAsUser: 2000 for that; CPU test workloads override it with this context.
 UPSTREAM_K8S_NON_ROOT_SECURITY_CONTEXT = {
     "runAsNonRoot": True,
     "runAsUser": 1000,
@@ -361,6 +386,49 @@ if not 1 <= LORA_ADAPTER_COUNT <= LORA_REALISTIC_FIXTURE_SIZE:
     )
 LORA_REALISTIC_ADAPTER_NAMES = _LORA_REALISTIC_FIXTURE_NAMES[:LORA_ADAPTER_COUNT]
 
+# ModelExpress: the server installed by test/scripts/gh-actions/setup-modelexpress.sh,
+# and a vLLM image with the modelexpress client for GPU tests.
+MODELEXPRESS_ADDRESS = os.environ.get(
+    "MODELEXPRESS_ADDRESS", "modelexpress.modelexpress.svc:8001"
+)
+MODELEXPRESS_VLLM_CUDA_IMAGE = os.environ.get("MODELEXPRESS_VLLM_CUDA_IMAGE", "")
+# A safetensors model seeded by test/scripts/gh-actions/seed-s3-model.sh.
+MODELEXPRESS_MODEL_URI = os.environ.get(
+    "MODELEXPRESS_MODEL_URI", "s3://example-models/Qwen/Qwen2.5-0.5B-Instruct"
+)
+MODELEXPRESS_MODEL_NAME = os.environ.get(
+    "MODELEXPRESS_MODEL_NAME", "Qwen/Qwen2.5-0.5B-Instruct"
+)
+# Extended resource that attaches an RDMA NIC to the pod, e.g. "rdma/ib".
+MODELEXPRESS_RDMA_RESOURCE = os.environ.get("MODELEXPRESS_RDMA_RESOURCE", "")
+
+
+def _modelexpress_gpu_workload():
+    limits = {"nvidia.com/gpu": "1"}
+    if MODELEXPRESS_RDMA_RESOURCE:
+        limits[MODELEXPRESS_RDMA_RESOURCE] = "1"
+    return {
+        "template": {
+            "containers": [
+                {
+                    "name": "main",
+                    "image": MODELEXPRESS_VLLM_CUDA_IMAGE,
+                    "resources": {
+                        "limits": dict(limits),
+                        "requests": {**limits, "cpu": "4", "memory": "32Gi"},
+                    },
+                    "securityContext": {
+                        "allowPrivilegeEscalation": False,
+                        "runAsNonRoot": True,
+                        "capabilities": {"add": ["IPC_LOCK"], "drop": ["ALL"]},
+                        "seccompProfile": {"type": "RuntimeDefault"},
+                    },
+                }
+            ],
+        },
+    }
+
+
 LLMINFERENCESERVICE_CONFIGS = {
     "workload-single-cpu": {
         "template": {
@@ -458,6 +526,18 @@ LLMINFERENCESERVICE_CONFIGS = {
     },
     "model-fb-opt-125m": {
         "model": {"uri": OPT_125M_MODEL_URI, "name": "facebook/opt-125m"},
+    },
+    "model-fb-opt-125m-modelscope": {
+        # Keep this independent of OPT_125M_MODEL_URI: CI overrides that URI
+        # with S3, but this test must download from ModelScope.
+        "model": {
+            "uri": "modelscope://facebook/opt-125m:master",
+            "name": "facebook/opt-125m",
+        },
+    },
+    "workload-single-gpu-modelexpress": _modelexpress_gpu_workload(),
+    "model-modelexpress": {
+        "model": {"uri": MODELEXPRESS_MODEL_URI, "name": MODELEXPRESS_MODEL_NAME},
     },
     "model-fb-opt-125m-oci": {
         "model": {"uri": OPT_125M_OCI_MODEL_URI, "name": "facebook/opt-125m"},
@@ -894,7 +974,7 @@ LLMINFERENCESERVICE_CONFIGS = {
             "scheduler": {
                 "config": {
                     "inline": {
-                        "apiVersion": "llm-d.ai/v1alpha1",
+                        "apiVersion": "llm-d.ai/v1",
                         "kind": "EndpointPickerConfig",
                         "plugins": [
                             {"type": "single-profile-handler"},
@@ -922,7 +1002,7 @@ LLMINFERENCESERVICE_CONFIGS = {
             "scheduler": {
                 "config": {
                     "inline": {
-                        "apiVersion": "llm-d.ai/v1alpha1",
+                        "apiVersion": "llm-d.ai/v1",
                         "kind": "EndpointPickerConfig",
                         "plugins": [
                             {"type": "single-profile-handler"},
@@ -934,7 +1014,8 @@ LLMINFERENCESERVICE_CONFIGS = {
                                         "hashSeed": "42",
                                     },
                                     "kvEventsConfig": {
-                                        "zmqEndpoint": "tcp://*:5557",
+                                        "discoverPods": True,
+                                        "podDiscoveryConfig": {"socketPort": 5557},
                                     },
                                     "indexerConfig": {
                                         "tokenizersPoolConfig": {
@@ -987,7 +1068,7 @@ LLMINFERENCESERVICE_CONFIGS = {
                             "args": [
                                 "--config-text",
                                 (
-                                    "apiVersion: llm-d.ai/v1alpha1\n"
+                                    "apiVersion: llm-d.ai/v1\n"
                                     "kind: EndpointPickerConfig\n"
                                     "plugins:\n"
                                     "- type: single-profile-handler\n"
@@ -997,7 +1078,9 @@ LLMINFERENCESERVICE_CONFIGS = {
                                     "      blockSize: 16\n"
                                     '      hashSeed: "42"\n'
                                     "    kvEventsConfig:\n"
-                                    "      zmqEndpoint: tcp://*:5557\n"
+                                    "      discoverPods: true\n"
+                                    "      podDiscoveryConfig:\n"
+                                    "        socketPort: 5557\n"
                                     "    indexerConfig:\n"
                                     "      tokenizersPoolConfig:\n"
                                     "        modelName: facebook/opt-125m\n"
@@ -1018,6 +1101,13 @@ LLMINFERENCESERVICE_CONFIGS = {
                                     "    weight: 3\n"
                                     "  - pluginRef: max-score-picker\n"
                                 ),
+                                # These replace the args scheduler-prometheus-scrape
+                                # sets, so metrics auth goes off here for epp_metrics.
+                                # With LLMInferenceService TLS on, the EPP accepts
+                                # that only once the preset's --metrics-cert-dir is
+                                # emptied.
+                                "--metrics-endpoint-auth=false",
+                                "--metrics-cert-dir=",
                             ],
                         }
                     ],
@@ -1033,7 +1123,7 @@ LLMINFERENCESERVICE_CONFIGS = {
             "scheduler": {
                 "config": {
                     "inline": {
-                        "apiVersion": "llm-d.ai/v1alpha1",
+                        "apiVersion": "llm-d.ai/v1",
                         "kind": "EndpointPickerConfig",
                         "plugins": [
                             {"type": "single-profile-handler"},
@@ -1257,7 +1347,7 @@ LLMINFERENCESERVICE_CONFIGS = {
                                 "--cert-path",
                                 "/var/run/kserve/tls",
                                 "--pool-group",
-                                "inference.networking.x-k8s.io",
+                                "inference.networking.k8s.io",
                                 "--pool-name",
                                 "{{ ChildName .ObjectMeta.Name `-inference-pool` }}",
                                 "--pool-namespace",
@@ -1269,13 +1359,11 @@ LLMINFERENCESERVICE_CONFIGS = {
                                 "--grpc-health-port",
                                 "9003",
                                 "--secure-serving",
-                                "--model-server-metrics-scheme",
-                                "https",
                                 "--kv-cache-usage-percentage-metric",
                                 "vllm:kv_cache_usage_perc",
                                 "--config-text",
                                 (
-                                    "apiVersion: llm-d.ai/v1alpha1\n"
+                                    "apiVersion: llm-d.ai/v1\n"
                                     "kind: EndpointPickerConfig\n"
                                     "plugins:\n"
                                     "- type: single-profile-handler\n"
@@ -1524,6 +1612,13 @@ LLMINFERENCESERVICE_CONFIGS = {
             "prometheus.io/path": "/metrics",
         },
     },
+    # Suffixes the managed HTTPRoute rule names with the service's identity, so
+    # services on a shared gateway no longer share rule names.
+    "route-rule-naming-unique": {
+        "annotations": {
+            "serving.kserve.io/route-rule-naming": "unique",
+        },
+    },
     # Like "prometheus-scrape" but for the P/D simulator, which listens on
     # different ports per role: main/decode on 8001, prefill on 8000. The
     # prefill pod template is a separate WorkloadSpec, so it needs its own
@@ -1543,9 +1638,11 @@ LLMINFERENCESERVICE_CONFIGS = {
         },
     },
     # Annotates the EPP/scheduler pod so Prometheus scrapes its request-rate
-    # counters (port 9090). Disables EPP's default bearer-token auth since
-    # the annotation-based scrape job doesn't send one and would otherwise
-    # get 401s.
+    # counters (port 9090). Neither the annotation-based scrape job nor the API
+    # server pod proxy sends a bearer token, so metrics auth is off. The EPP
+    # refuses metrics TLS without auth: args follow the preset's command and
+    # the last --metrics-cert-dir wins, so the empty one turns off the metrics
+    # TLS the preset enables with enableLLMInferenceServiceTLS.
     "scheduler-prometheus-scrape": {
         "router": {
             "scheduler": {
@@ -1558,7 +1655,10 @@ LLMINFERENCESERVICE_CONFIGS = {
                     "containers": [
                         {
                             "name": "main",
-                            "args": ["--metrics-endpoint-auth=false"],
+                            "args": [
+                                "--metrics-endpoint-auth=false",
+                                "--metrics-cert-dir=",
+                            ],
                         }
                     ],
                 },
@@ -1650,6 +1750,34 @@ LLMINFERENCESERVICE_CONFIGS = {
             },
         }
     },
+    # Direct KEDA triggers for roles on the DisaggregatedSet backend. Role pods
+    # are named <svc>-kserve-pd-<slice>-<revision>-<role>-<group index>.
+    "scaling-prefill-ds-keda": {
+        "prefill": {
+            "scaling": {
+                "minReplicas": 1,
+                "maxReplicas": 3,
+                "keda": {
+                    "pollingInterval": 5,
+                    "cooldownPeriod": 10,
+                    "initialCooldownPeriod": 0,
+                    "triggers": [_ds_vllm_running_requests_trigger("prefill")],
+                },
+            }
+        }
+    },
+    "scaling-decode-ds-keda": {
+        "scaling": {
+            "minReplicas": 1,
+            "maxReplicas": 3,
+            "keda": {
+                "pollingInterval": 5,
+                "cooldownPeriod": 10,
+                "initialCooldownPeriod": 0,
+                "triggers": [_ds_vllm_running_requests_trigger("decode")],
+            },
+        }
+    },
     "workload-llmd-simulator-kvcache": {
         "replicas": 2,
         "model": {"uri": OPT_125M_MODEL_URI, "name": "facebook/opt-125m"},
@@ -1659,7 +1787,7 @@ LLMINFERENCESERVICE_CONFIGS = {
             "containers": [
                 {
                     "name": "main",
-                    "image": "ghcr.io/llm-d/llm-d-inference-sim-dev:1d5ad96",
+                    "image": "ghcr.io/llm-d/llm-d-inference-sim:v1.1.0",
                     "command": ["/app/llm-d-inference-sim"],
                     "args": [
                         "--port",
@@ -1668,12 +1796,11 @@ LLMINFERENCESERVICE_CONFIGS = {
                         "{{ .Spec.Model.Name }}",
                         "--mode",
                         "random",
-                        "--force-dummy-tokenizer",
                         "--enable-kvcache",
                         "--block-size",
                         "16",
                         "--zmq-endpoint",
-                        "tcp://{{ ChildName .ObjectMeta.Name `-epp-service` }}:5557",
+                        "tcp://*:5557",
                         "--hash-seed",
                         "42",
                         "--event-batch-size",
@@ -1709,7 +1836,7 @@ LLMINFERENCESERVICE_CONFIGS = {
             "scheduler": {
                 "config": {
                     "inline": {
-                        "apiVersion": "llm-d.ai/v1alpha1",
+                        "apiVersion": "llm-d.ai/v1",
                         "kind": "EndpointPickerConfig",
                         "featureGates": ["flowControl"],
                         "plugins": [
@@ -1763,7 +1890,9 @@ LLMINFERENCESERVICE_CONFIGS = {
             },
         },
     },
-    "scheduler-flow-control-concurrency-detector": {
+    # Top-level saturationDetector, removed in llm-d-router v0.11.0: the EPP boots
+    # only if the controller takes it off the top level.
+    "scheduler-flow-control-legacy-saturation-detector": {
         "router": {
             "scheduler": {
                 "config": {
@@ -1796,6 +1925,45 @@ LLMINFERENCESERVICE_CONFIGS = {
             },
         },
     },
+    # Saturated by one in-flight request per endpoint, so with one simulator
+    # replica every further request waits in the flow control queue.
+    "scheduler-flow-control-one-slot": {
+        "router": {
+            "scheduler": {
+                "config": {
+                    "inline": {
+                        "apiVersion": "llm-d.ai/v1",
+                        "kind": "EndpointPickerConfig",
+                        "featureGates": ["flowControl"],
+                        "plugins": [
+                            {"type": "queue-scorer"},
+                            {
+                                "type": "concurrency-detector",
+                                "parameters": {"maxConcurrency": 1},
+                            },
+                        ],
+                        "flowControl": {
+                            # Set the queue limits explicitly. When unset, newer
+                            # routers use the pool's capacity as the limit. Here
+                            # that is 1 request, so the requests a test queues
+                            # would be rejected with 429.
+                            "maxRequests": "100",
+                            "defaultPriorityBand": {"maxRequests": "100"},
+                            "saturationDetector": {
+                                "pluginRef": "concurrency-detector",
+                            },
+                        },
+                        "schedulingProfiles": [
+                            {
+                                "name": "default",
+                                "plugins": [{"pluginRef": "queue-scorer"}],
+                            },
+                        ],
+                    },
+                },
+            },
+        },
+    },
     "tracing-enabled": {
         "tracing": {
             "exporterEndpoint": "http://jaeger.observability.svc.cluster.local:4317",
@@ -1803,6 +1971,82 @@ LLMINFERENCESERVICE_CONFIGS = {
             "samplerArg": "1.0",
             "exporter": "otlp",
         }
+    },
+}
+
+# Fixed latency: 400 ms to the first token, then 100 ms per token, so a request's
+# duration follows from its max_tokens (with ignore_eos).
+LLMINFERENCESERVICE_CONFIGS["workload-llmd-simulator-latency"] = copy.deepcopy(
+    LLMINFERENCESERVICE_CONFIGS["workload-llmd-simulator"]
+)
+LLMINFERENCESERVICE_CONFIGS["workload-llmd-simulator-latency"]["template"][
+    "containers"
+][0]["args"] += ["--time-to-first-token", "400ms", "--inter-token-latency", "100ms"]
+
+# What a simulator reports once it is given fixed metrics. The queue stays below
+# the saturation thresholds, so requests are still served.
+SIMULATOR_FAKE_QUEUE_SIZE = 3
+SIMULATOR_FAKE_METRICS = json.dumps(
+    {
+        "running-requests": 1,
+        "waiting-requests": SIMULATOR_FAKE_QUEUE_SIZE,
+        "kv-cache-usage": 0.25,
+    }
+)
+
+# Reports the fixed metrics on the port that serves requests.
+LLMINFERENCESERVICE_CONFIGS["workload-llmd-simulator-fake-metrics"] = copy.deepcopy(
+    LLMINFERENCESERVICE_CONFIGS["workload-llmd-simulator"]
+)
+LLMINFERENCESERVICE_CONFIGS["workload-llmd-simulator-fake-metrics"]["template"][
+    "containers"
+][0]["args"] += ["--fake-metrics", SIMULATOR_FAKE_METRICS]
+
+# Serves requests on 8000 with its real metrics, an empty queue, and reports the
+# fixed metrics from a second simulator on another port. What the scheduler
+# reports then tells which port it scrapes.
+SIMULATOR_METRICS_PORT = 8002
+LLMINFERENCESERVICE_CONFIGS["workload-llmd-simulator-metrics-port"] = copy.deepcopy(
+    LLMINFERENCESERVICE_CONFIGS["workload-llmd-simulator"]
+)
+_metrics_simulator = copy.deepcopy(
+    LLMINFERENCESERVICE_CONFIGS["workload-llmd-simulator"]["template"]["containers"][0]
+)
+_metrics_simulator["name"] = "metrics"
+_metrics_simulator["args"] = [
+    str(SIMULATOR_METRICS_PORT) if arg == "8000" else arg
+    for arg in _metrics_simulator["args"]
+] + ["--fake-metrics", SIMULATOR_FAKE_METRICS]
+_metrics_simulator["resources"] = {
+    "limits": {"cpu": "500m", "memory": "512Mi"},
+    "requests": {"cpu": "50m", "memory": "256Mi"},
+}
+# The presets mount the serving certificate into the main container only.
+_metrics_simulator["volumeMounts"] = [
+    {"name": "tls-certs", "mountPath": "/var/run/kserve/tls", "readOnly": True}
+]
+LLMINFERENCESERVICE_CONFIGS["workload-llmd-simulator-metrics-port"]["template"][
+    "containers"
+].append(_metrics_simulator)
+
+LLMINFERENCESERVICE_CONFIGS["scheduler-model-server-metrics-port"] = {
+    "router": {
+        "scheduler": {
+            "template": {
+                "containers": [
+                    {
+                        "name": "main",
+                        "args": [
+                            # These replace the args scheduler-prometheus-scrape
+                            # sets, so they are repeated for epp_metrics.
+                            "--metrics-endpoint-auth=false",
+                            "--metrics-cert-dir=",
+                            f"--model-server-metrics-port={SIMULATOR_METRICS_PORT}",
+                        ],
+                    }
+                ],
+            },
+        },
     },
 }
 
@@ -2047,8 +2291,62 @@ def inject_k8s_proxy():
         logger.info("No HTTP proxy configured for k8s client")
 
 
+def has_istio():
+    try:
+        client.ApiextensionsV1Api().read_custom_resource_definition(
+            "destinationrules.networking.istio.io"
+        )
+        return True
+    except client.ApiException:
+        return False
+
+
+def apply_epp_tls_workaround(ns):
+    """Apply Istio DestinationRules for EPP TLS. Idempotent.
+
+    Istio's sidecar proxy enforces mTLS between services by default, but
+    the EPP scheduler generates its own self-signed TLS cert rather than
+    using Istio mesh certs. Without a DestinationRule, Istio initiates
+    mTLS to EPP, EPP presents its self-signed cert, and Istio rejects
+    the connection - leaving InferencePool stuck in WaitingForGateway.
+
+    The DestinationRule switches to SIMPLE TLS (accept any server cert)
+    for EPP services, bypassing the mTLS mismatch. Only needed on Istio;
+    Envoy Gateway handles EPP TLS natively.
+    """
+    core = client.CoreV1Api()
+    api = client.CustomObjectsApi()
+    svcs = core.list_namespaced_service(ns)
+    for svc in svcs.items:
+        if "epp" not in svc.metadata.name:
+            continue
+        name = f"{svc.metadata.name}-tls"
+        body = {
+            "apiVersion": "networking.istio.io/v1",
+            "kind": "DestinationRule",
+            "metadata": {"name": name, "namespace": ns},
+            "spec": {
+                "host": f"{svc.metadata.name}.{ns}.svc.cluster.local",
+                "trafficPolicy": {
+                    "tls": {"mode": "SIMPLE", "insecureSkipVerify": True}
+                },
+            },
+        }
+        try:
+            api.create_namespaced_custom_object(
+                "networking.istio.io", "v1", ns, "destinationrules", body
+            )
+        except client.ApiException as e:
+            if e.status == 409:
+                api.patch_namespaced_custom_object(
+                    "networking.istio.io", "v1", ns, "destinationrules", name, body
+                )
+            else:
+                raise
+
+
 # Scheduler config YAML used for ConfigMap ref tests
-SCHEDULER_CONFIG_YAML = """apiVersion: llm-d.ai/v1alpha1
+SCHEDULER_CONFIG_YAML = """apiVersion: llm-d.ai/v1
 kind: EndpointPickerConfig
 plugins:
 - type: single-profile-handler
@@ -2123,8 +2421,61 @@ def delete_scheduler_configmap(namespace):
             raise
 
 
+EPP_METRICS_PORT = 9090
+_METRIC_SAMPLE = re.compile(r"^(\w+)(?:\{(.*)\})?\s+(\S+)$")
+_METRIC_LABEL = re.compile(r'(\w+)="((?:[^"\\]|\\.)*)"')
+
+
+def epp_metrics(core_api: client.CoreV1Api, namespace: str, name: str) -> str:
+    """Prometheus text of every running scheduler pod of the service, read
+    through the API server pod proxy. The proxy speaks plain HTTP and sends no
+    token, so the service needs the scheduler-prometheus-scrape base ref.
+    A missing pod raises rather than reading as no metrics."""
+    pods = core_api.list_namespaced_pod(
+        namespace,
+        label_selector=(
+            "app.kubernetes.io/component=llminferenceservice-router-scheduler,"
+            f"app.kubernetes.io/name={name}"
+        ),
+    ).items
+    running = [p.metadata.name for p in pods if p.status.phase == "Running"]
+    if not running:
+        raise AssertionError(
+            f"no running scheduler pod for {namespace}/{name} "
+            f"(pods: {[p.metadata.name for p in pods]})"
+        )
+    return "\n".join(
+        core_api.connect_get_namespaced_pod_proxy_with_path(
+            f"{pod}:{EPP_METRICS_PORT}", namespace, "metrics", _preload_content=False
+        ).data.decode()
+        for pod in running
+    )
+
+
+def epp_metric_by_priority(
+    core_api: client.CoreV1Api, namespace: str, name: str, metric: str
+) -> Counter:
+    """Sum of an EPP metric per priority label, over all other labels and
+    scheduler pods. A series at zero stays in, as a zero count."""
+    totals = Counter()
+    for labels, value in metric_samples(epp_metrics(core_api, namespace, name), metric):
+        totals[labels.get("priority", "")] += value
+    return totals
+
+
+def metric_samples(text: str, metric: str) -> List[Tuple[Dict[str, str], float]]:
+    """(labels, value) of each sample of metric in Prometheus text."""
+    samples = []
+    for line in text.splitlines():
+        m = _METRIC_SAMPLE.match(line)
+        if m and m.group(1) == metric:
+            labels = dict(_METRIC_LABEL.findall(m.group(2) or ""))
+            samples.append((labels, float(m.group(3))))
+    return samples
+
+
 INFERENCE_OBJECTIVE_GROUP = "llm-d.ai"
-INFERENCE_OBJECTIVE_VERSION = "v1alpha2"
+INFERENCE_OBJECTIVE_VERSION = "v1"
 INFERENCE_OBJECTIVE_PLURAL = "inferenceobjectives"
 
 
@@ -2148,7 +2499,7 @@ def create_inference_objectives(pool_name, objectives, namespace):
                 "namespace": namespace,
             },
             "spec": {
-                "poolRef": {"name": pool_name},
+                "poolRefs": [{"name": pool_name}],
                 "priority": obj["priority"],
             },
         }

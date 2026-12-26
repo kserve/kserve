@@ -30,6 +30,26 @@ For this guide you also need:
 - Optional: Envoy-based [Gateway API](https://gateway-api.sigs.k8s.io/) and AIGatewayRoute for the AI gateway
 - Optional: Prometheus + Grafana for metrics
 
+### EPP memory and request body limits
+
+The default scheduler preset sets the EPP's `GOMEMLIMIT` environment variable to 90% of its own `limits.memory`, leaving 10% for memory the Go runtime does not track. The preset uses a `16Gi` limit, which renders `GOMEMLIMIT=15461882266` bytes. If you override the scheduler memory limit, `GOMEMLIMIT` follows 90% of the new limit. If you set `GOMEMLIMIT` yourself in `spec.router.scheduler.template`, your value wins. Use Go runtime syntax such as `8GiB` or a byte count.
+
+Omitting `GOMEMLIMIT` from a custom `spec.router.scheduler.template` does not disable it: the template is merged with the preset, so the inherited value remains. To disable the soft limit, explicitly set `GOMEMLIMIT` to Go's default, `9223372036854775807` bytes.
+
+KServe can also cap the EPP request body size cluster-wide. Edit the `ingress` object in the `inferenceservice-config` ConfigMap and add:
+
+```json
+"llmInferenceServiceEPPMaxRequestBodySize": "64MiB"
+```
+
+The value must be a non-negative whole-byte Kubernetes quantity, optionally with a trailing `B`. For example, `64Mi` and `64MiB` mean 67,108,864 bytes, while `64M` and `64MB` mean 64,000,000 bytes. Plain `16` means 16 bytes. `0` disables the per-request cap. Negative, fractional, and invalid-unit values are rejected when KServe loads the ConfigMap. When the key is absent, KServe renders `--max-request-body-size=0`, which preserves the previous no-limit behavior.
+
+This setting affects schedulers rendered from this release's default scheduler preset. Services pinned to an older preset, using a custom `spec.router.scheduler.template.command`, or using `pool.ref` do not inherit it.
+
+An invalid value fails ConfigMap loading, so KServe stops reconciling every `LLMInferenceService`.
+
+llm-d-router v1.1.0 rejects a body limit above `request-body-memory-limit`, which defaults to `GOMEMLIMIT/16`. With the default 16Gi scheduler memory limit, that bound is about 921MiB. Choose a body limit that is valid for the smallest scheduler memory limit in the cluster.
+
 ---
 
 ## 1. Create namespace
@@ -199,7 +219,7 @@ kubectl apply -f llmisvc_config_prefix_cache.yaml -n kserve-lab
 
 This creates `llmisvc-prefix-caching`. It adds:
 
-- vLLM args: `--prefix-caching-hash-algo sha256_cbor`, `--block-size 64`, `--kv-events-config` (ZMQ to EPP)
+- vLLM args: `--prefix-caching-hash-algo sha256_cbor`, `--block-size 64`, `--kv-events-config` (per-pod ZMQ discovery)
 - Router scheduler with `token-producer`, `precise-prefix-cache-producer`, `prefix-cache-scorer`, `queue-scorer`, `kv-cache-utilization-scorer`, and `active-request-scorer`
 - Standalone tokenizer deployment (auto-deployed from `token-producer` plugin presence)
 - Scheduler needs `hf-token` secret for tokenizer download (already created above)
@@ -257,7 +277,9 @@ The Gateway and Route from step 7 still apply; they reference the same `Inferenc
 ---
 
 
-## 10. ServiceMonitor for Prometheus
+## 10. Monitoring and tracing
+
+### 10.1 ServiceMonitor for Prometheus
 
 To scrape vLLM and EPP metrics, apply the ServiceMonitor in the same namespace (or adjust `namespaceSelector` to your Prometheus setup):
 
@@ -267,6 +289,65 @@ To scrape vLLM and EPP metrics, apply the ServiceMonitor in the same namespace (
 ```bash
 kubectl apply -f service_monitor.yaml -n kserve-lab
 ```
+
+For controller metrics and PromQL joins for CPU, memory, and GPU resources,
+see [LLMInferenceService resource attribution](../../metrics-and-monitoring/llmisvc-resource-attribution.md).
+
+### 10.2 Distributed tracing (optional)
+
+Add `tracing` to the `spec` of the selected `LLMInferenceService` or its
+`LLMInferenceServiceConfig`. Point it at an existing, reachable OTLP collector;
+KServe does not install a collector:
+
+```yaml
+spec:
+  tracing:
+    exporterEndpoint: "http://otel-collector.kserve-lab.svc.cluster.local:4317"
+    exporter: "otlp"
+    sampler: "parentbased_traceidratio"
+    samplerArg: "0.05"
+```
+
+KServe configures tracing for the EPP, inference server, routing sidecar (when
+present), and standalone HTTP tokenizer (when enabled). Traces use the service
+names `inference-scheduler`, `inference-server-decode`,
+`inference-server-prefill`, `routing-sidecar`, and `tokenizer`, with Kubernetes
+resource attributes to identify the namespace and pods.
+
+Routing-sidecar and tokenizer tracing also require the container environment
+marker `KSERVE_TRACING_CONFIG_VERSION=1`, supplied by the updated presets. Old
+pinned presets lack this marker and retain their existing Pod templates and
+EPP/inference-server tracing behavior when only the controller is upgraded.
+To adopt the additional tracing, move the service to updated tokenizer and
+sidecar-bearing presets; check `status.appliedConfigRefs` for the configs it uses.
+This can roll the affected workloads, so plan the change accordingly. Updating
+presets in place, rather than using release-versioned names, can also trigger
+rollouts for services referencing them.
+
+The default tokenizer preset pins vLLM v0.31.0, whose `vllm launch render` path
+does not initialize tracing or emit render-request spans. Tokenizer span export
+requires an image containing the
+[renderer tracing fix](https://github.com/vllm-project/vllm/pull/61683);
+setting `spec.tracing` alone does not enable it in the pinned image.
+
+Use runtime images that support the injected tracing options. Tool-calling spans
+also require images containing the corresponding llm-d-router and vLLM
+instrumentation; configuring tracing alone does not add those spans to older
+images. Custom launch scripts must forward container arguments, for example
+using `"$@"`, to receive the tracing flags. Custom tokenizer and sidecar templates
+must retain the marker to opt in. For these marked containers, explicit tracing
+flags in `command` or `args` and existing environment variables are preserved.
+
+Without a tracing configuration in the service or its configs, KServe does not
+inject tracing settings. Setting `spec.tracing` to `{}` uses the
+`kserve-config-llm-tracing` preset defaults, including the collector endpoint.
+The example samples 5% of root traces and respects parent sampling;
+use `samplerArg: "1.0"` for controlled validation and send a W3C `traceparent`
+header to correlate requests across components.
+
+Tracing does not enable metrics listeners or configure Prometheus scraping. The
+ServiceMonitor above covers vLLM and EPP, not the routing sidecar's separate
+metrics listener.
 
 ---
 
@@ -314,4 +395,4 @@ kubectl apply -k docs/samples/llmisvc/e2e-gpt-oss/ -n kserve-lab
 - **GPU resource**: Inference YAMLs use `nvidia.com/gpu`. Replace with your GPU resource name if different (e.g. MIG `nvidia.com/mig-3g.40gb`).
 - **Storage class**: If your cluster does not have `local-path`, change `storageClassName` in the PVC or create a matching PV.
 
-For more on llm-d and monitoring, see [llm-d Observability and Monitoring](https://github.com/llm-d/llm-d/blob/main/docs/monitoring/README.md).
+For more on llm-d and monitoring, see [llm-d Observability and Monitoring](https://github.com/llm-d/llm-d/blob/main/docs/operations/observability/README.md).

@@ -17,7 +17,12 @@ limitations under the License.
 package llmisvc
 
 import (
+	"encoding/json"
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -32,6 +37,7 @@ import (
 	"k8s.io/utils/ptr"
 	"knative.dev/pkg/apis"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/yaml"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
@@ -506,6 +512,87 @@ func TestAddLoRAVLLMArgs(t *testing.T) {
 	})
 }
 
+// TestLoRAAdaptersReachVLLMAsJSON renders a service with LoRA adapters against a preset
+// the way a reconcile does, then executes the rendered launch command with only the
+// vllm executable substituted. Whichever way the preset forwards container args, vLLM
+// must receive every --lora-modules value as a JSON object.
+func TestLoRAAdaptersReachVLLMAsJSON(t *testing.T) {
+	bashPath, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not available")
+	}
+
+	// A service pinned to an earlier release keeps that release's preset across a
+	// controller upgrade. This one still re-splits container args in the shell.
+	data, err := os.ReadFile(filepath.Join("testdata", "config-llm-template-v0.21.0.yaml"))
+	require.NoError(t, err)
+	pinned := &v1alpha2.LLMInferenceServiceConfig{}
+	require.NoError(t, yaml.Unmarshal(data, pinned))
+
+	for name, preset := range map[string]*v1alpha2.LLMInferenceServiceConfig{
+		"shipped preset":      loadPresetConfig(t, "config-llm-template.yaml"),
+		"preset from v0.21.0": pinned,
+	} {
+		t.Run(name, func(t *testing.T) {
+			base, err := apis.ParseURL("pvc://shared/base")
+			require.NoError(t, err)
+			spec := loRASpec(t, "billing", "pvc://shared/billing", "gaming", "pvc://shared/gaming")
+			spec.Model.URI = *base
+			// Admission defaults the name; the presets render it into the launch command.
+			spec.Model.Name = ptr.To("org/base")
+			svc := &v1alpha2.LLMInferenceService{
+				ObjectMeta: metav1.ObjectMeta{Name: "lora-launch", Namespace: "default"},
+				Spec:       spec,
+			}
+
+			r := &LLMISVCReconciler{Client: selectorTestClient(t), Clientset: k8sfake.NewSimpleClientset()}
+			preset.Namespace = svc.Namespace
+			require.NoError(t, r.Create(t.Context(), preset))
+
+			config := &Config{}
+			combined, err := r.combineBaseRefsConfig(t.Context(), svc, config)
+			require.NoError(t, err)
+			svc.Spec = combined.Config.Spec
+
+			deployment, err := r.expectedSingleNodeMainDeployment(t.Context(), svc, config)
+			require.NoError(t, err)
+			main := utils.GetContainerWithName(&deployment.Spec.Template.Spec, "main")
+			require.NotNil(t, main)
+
+			dir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "vllm"), []byte("#!/bin/sh\nprintf '%s\\n' \"$@\"\n"), 0o755)) //nolint:gosec // executable test stub
+			// Skip the setup that precedes the launch command; it probes the real image.
+			start := strings.Index(main.Command[2], `eval "exec vllm serve`)
+			require.GreaterOrEqual(t, start, 0)
+			argv := append([]string{"-c", main.Command[2][start:]}, main.Command[3:]...)
+			argv = append(argv, main.Args...)
+			cmd := exec.CommandContext(t.Context(), bashPath, argv...) // #nosec G204 -- rendered test fixture
+			cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin"}
+			out, err := cmd.CombinedOutput()
+			require.NoError(t, err, "%s", out)
+
+			got := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+			flag := slices.Index(got, "--lora-modules")
+			require.GreaterOrEqual(t, flag, 0, "vllm was not given --lora-modules: %q", got)
+
+			var names []string
+			for _, value := range got[flag+1:] {
+				if strings.HasPrefix(value, "--") {
+					break
+				}
+				var module struct {
+					Name string `json:"name"`
+					Path string `json:"path"`
+				}
+				require.NoError(t, json.Unmarshal([]byte(value), &module), "vllm would reject --lora-modules value %q", value)
+				assert.NotEmpty(t, module.Path)
+				names = append(names, module.Name)
+			}
+			assert.Subset(t, names, []string{"billing", "gaming"})
+		})
+	}
+}
+
 func TestUserSuppliedLoRAConfig(t *testing.T) {
 	t.Parallel()
 	if !userSuppliedLoRAConfig(&corev1.Container{
@@ -525,9 +612,21 @@ func TestUserSuppliedLoRAConfig(t *testing.T) {
 	}
 }
 
+// podSpecMountingPVC builds the currently-deployed PodSpec of a role whose
+// pods already mount claim: the "already bound" signal for degraded serving.
+func podSpecMountingPVC(claim string) corev1.PodSpec {
+	return corev1.PodSpec{Volumes: []corev1.Volume{{
+		Name: "models",
+		VolumeSource: corev1.VolumeSource{
+			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim},
+		},
+	}}}
+}
+
 func newLoRARewriteScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
 	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, v1alpha1.AddToScheme(scheme))
 	require.NoError(t, v1alpha2.AddToScheme(scheme))
 	return scheme
@@ -561,7 +660,7 @@ func TestRewriteLoRAAdaptersFromLocalModelCache(t *testing.T) {
 		},
 	}
 
-	rewritten, err := rewriteLoRAAdaptersFromLocalModelCache(t.Context(), c, llmSvc, adapters)
+	rewritten, _, err := rewriteLoRAAdaptersFromLocalModelCache(t.Context(), c, llmSvc, adapters, false, corev1.PodSpec{})
 	require.NoError(t, err)
 	require.Len(t, rewritten, 2)
 
@@ -584,7 +683,7 @@ func TestRewriteLoRAAdaptersFromLocalModelCache_NoAnnotation(t *testing.T) {
 	llmSvc := &v1alpha2.LLMInferenceService{ObjectMeta: metav1.ObjectMeta{Name: "test"}}
 	c := fake.NewClientBuilder().WithScheme(newLoRARewriteScheme(t)).Build()
 
-	rewritten, err := rewriteLoRAAdaptersFromLocalModelCache(t.Context(), c, llmSvc, adapters)
+	rewritten, _, err := rewriteLoRAAdaptersFromLocalModelCache(t.Context(), c, llmSvc, adapters, false, corev1.PodSpec{})
 	require.NoError(t, err)
 	assert.Equal(t, adapters, rewritten)
 }
@@ -613,7 +712,7 @@ func TestRewriteLoRAAdaptersFromLocalModelCache_Subpath(t *testing.T) {
 		},
 	}
 
-	rewritten, err := rewriteLoRAAdaptersFromLocalModelCache(t.Context(), c, llmSvc, adapters)
+	rewritten, _, err := rewriteLoRAAdaptersFromLocalModelCache(t.Context(), c, llmSvc, adapters, false, corev1.PodSpec{})
 	require.NoError(t, err)
 	assert.Contains(t, rewritten[0].uri, "/subdir")
 	assert.Equal(t, constants.PvcURIPrefix, rewritten[0].scheme)
@@ -644,7 +743,7 @@ func TestRewriteLoRAAdaptersFromLocalModelCache_NamespaceScoped(t *testing.T) {
 		},
 	}
 
-	rewritten, err := rewriteLoRAAdaptersFromLocalModelCache(t.Context(), c, llmSvc, adapters)
+	rewritten, _, err := rewriteLoRAAdaptersFromLocalModelCache(t.Context(), c, llmSvc, adapters, false, corev1.PodSpec{})
 	require.NoError(t, err)
 	assert.Equal(t, constants.PvcURIPrefix, rewritten[0].scheme)
 	assert.True(t, strings.HasPrefix(rewritten[0].uri, "pvc://ns-adapter-cache-gpu2/models/"))
@@ -677,13 +776,20 @@ func TestRewriteLoRAAdaptersFromLocalModelCache_SharedPVCReady(t *testing.T) {
 		},
 	}
 
-	rewritten, err := rewriteLoRAAdaptersFromLocalModelCache(t.Context(), c, llmSvc, adapters)
+	rewritten, _, err := rewriteLoRAAdaptersFromLocalModelCache(t.Context(), c, llmSvc, adapters, false, corev1.PodSpec{})
 	require.NoError(t, err)
 	assert.Equal(t, constants.PvcURIPrefix, rewritten[0].scheme)
 	assert.True(t, strings.HasPrefix(rewritten[0].uri, "pvc://shared-pvc/models/"))
 }
 
-func TestRewriteLoRAAdaptersFromLocalModelCache_SharedPVCNotReady(t *testing.T) {
+// Mirrors the base model path (resolveBaseModelCachePVC): while the shared-PVC cache
+// bound to an adapter cannot serve a workload that opted into
+// local-model-cache-policy: CacheRequired — the import record does not attest the
+// current claim — resolution fails closed. Defaulting binds unbound adapters to
+// not-Ready caches as a wait intent, and the import may still be writing the
+// adapter onto the claim, so the workload must wait for the import instead of
+// mounting an incomplete adapter directory.
+func TestRewriteLoRAAdaptersFromLocalModelCache_SharedPVCNotReadyFailsClosed(t *testing.T) {
 	t.Parallel()
 
 	adapters := []resolvedLoRAAdapter{
@@ -698,6 +804,46 @@ func TestRewriteLoRAAdaptersFromLocalModelCache_SharedPVCNotReady(t *testing.T) 
 			PVCRef:         &ref,
 		},
 	}
+	nsCache.Status.MarkNotReady(v1alpha1.ReasonImportRunning, "Import Job is running", 1)
+	c := fake.NewClientBuilder().WithScheme(newLoRARewriteScheme(t)).WithObjects(nsCache).Build()
+
+	llmSvc := &v1alpha2.LLMInferenceService{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "default",
+			Annotations: map[string]string{
+				constants.LocalModelLoRAAnnotationKey:        `{"my-adapter":{"cache":"ns-adapter-cache","namespace":"default"}}`,
+				constants.LocalModelCachePolicyAnnotationKey: constants.LocalModelCachePolicyCacheRequired,
+			},
+		},
+	}
+
+	_, _, err := rewriteLoRAAdaptersFromLocalModelCache(t.Context(), c, llmSvc, adapters, true, corev1.PodSpec{})
+	require.Error(t, err)
+	assert.ErrorIs(t, err, errLocalModelCacheNotReady)
+	assert.Contains(t, err.Error(), "LoRA adapter \"my-adapter\"")
+	assert.Contains(t, err.Error(), "LocalModelNamespaceCache default/ns-adapter-cache")
+	assert.Contains(t, err.Error(), v1alpha1.ReasonImportRunning)
+}
+
+// The default (FallbackToSource) policy is not gated: a not-Ready shared-PVC
+// cache still resolves, preserving the pre-gate behavior for workloads whose
+// owner did not opt into CacheRequired.
+func TestRewriteLoRAAdaptersFromLocalModelCache_SharedPVCNotReadyDefaultPolicyServes(t *testing.T) {
+	t.Parallel()
+
+	adapters := []resolvedLoRAAdapter{
+		{name: "my-adapter", uri: "hf://org/adapter", scheme: constants.HfURIPrefix},
+	}
+	ref := "shared-pvc"
+	nsCache := &v1alpha1.LocalModelNamespaceCache{
+		ObjectMeta: metav1.ObjectMeta{Name: "ns-adapter-cache", Namespace: "default", Generation: 1},
+		Spec: v1alpha1.LocalModelNamespaceCacheSpec{
+			SourceModelUri: "hf://org/adapter",
+			ModelSize:      resource.MustParse("1Gi"),
+			PVCRef:         &ref,
+		},
+	}
+	nsCache.Status.MarkNotReady(v1alpha1.ReasonImportRunning, "Import Job is running", 1)
 	c := fake.NewClientBuilder().WithScheme(newLoRARewriteScheme(t)).WithObjects(nsCache).Build()
 
 	llmSvc := &v1alpha2.LLMInferenceService{
@@ -709,9 +855,98 @@ func TestRewriteLoRAAdaptersFromLocalModelCache_SharedPVCNotReady(t *testing.T) 
 		},
 	}
 
-	_, err := rewriteLoRAAdaptersFromLocalModelCache(t.Context(), c, llmSvc, adapters)
+	rewritten, degraded, err := rewriteLoRAAdaptersFromLocalModelCache(t.Context(), c, llmSvc, adapters, false, corev1.PodSpec{})
+	require.NoError(t, err)
+	assert.Empty(t, degraded)
+	assert.Equal(t, constants.PvcURIPrefix, rewritten[0].scheme)
+	assert.True(t, strings.HasPrefix(rewritten[0].uri, "pvc://shared-pvc/models/"))
+}
+
+// A CacheRequired workload whose adapter cache is not Ready keeps serving when
+// the cache's import record attests the current claim; the degradation is
+// reported through the returned message instead of a reconcile error.
+func TestRewriteLoRAAdaptersFromLocalModelCache_SharedPVCImportRecordServesDegraded(t *testing.T) {
+	t.Parallel()
+
+	adapters := []resolvedLoRAAdapter{
+		{name: "my-adapter", uri: "hf://org/adapter", scheme: constants.HfURIPrefix},
+	}
+	ref := "shared-pvc"
+	nsCache := &v1alpha1.LocalModelNamespaceCache{
+		ObjectMeta: metav1.ObjectMeta{Name: "ns-adapter-cache", Namespace: "default", Generation: 1},
+		Spec: v1alpha1.LocalModelNamespaceCacheSpec{
+			SourceModelUri: "hf://org/adapter",
+			ModelSize:      resource.MustParse("1Gi"),
+			PVCRef:         &ref,
+		},
+	}
+	nsCache.Status.MarkNotReady(v1alpha1.ReasonReimportBlocked, "node agents behind", 1)
+	nsCache.Status.SharedPVCImport = &v1alpha1.SharedPVCImportStatus{PVCUID: "pvc-uid-1"}
+	claim := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: ref, Namespace: "default", UID: "pvc-uid-1"},
+	}
+	c := fake.NewClientBuilder().WithScheme(newLoRARewriteScheme(t)).WithObjects(nsCache, claim).Build()
+
+	llmSvc := &v1alpha2.LLMInferenceService{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "default",
+			Annotations: map[string]string{
+				constants.LocalModelLoRAAnnotationKey:        `{"my-adapter":{"cache":"ns-adapter-cache","namespace":"default"}}`,
+				constants.LocalModelCachePolicyAnnotationKey: constants.LocalModelCachePolicyCacheRequired,
+			},
+		},
+	}
+
+	rewritten, degraded, err := rewriteLoRAAdaptersFromLocalModelCache(t.Context(), c, llmSvc, adapters, true, podSpecMountingPVC(ref))
+	require.NoError(t, err)
+	assert.Equal(t, constants.PvcURIPrefix, rewritten[0].scheme)
+	assert.True(t, strings.HasPrefix(rewritten[0].uri, "pvc://shared-pvc/models/"))
+	assert.Contains(t, degraded, "LoRA adapter \"my-adapter\"")
+	assert.Contains(t, degraded, v1alpha1.ReasonReimportBlocked)
+}
+
+// The degraded-serving grace is for workloads that already serve from the
+// claim: a CacheRequired workload that binds while the cache is degraded (no
+// running pods on the claim yet) waits for a completed import instead of
+// serving from a cache it has never served from.
+func TestRewriteLoRAAdaptersFromLocalModelCache_SharedPVCImportRecordNewBindingWaits(t *testing.T) {
+	t.Parallel()
+
+	adapters := []resolvedLoRAAdapter{
+		{name: "my-adapter", uri: "hf://org/adapter", scheme: constants.HfURIPrefix},
+	}
+	ref := "shared-pvc"
+	nsCache := &v1alpha1.LocalModelNamespaceCache{
+		ObjectMeta: metav1.ObjectMeta{Name: "ns-adapter-cache", Namespace: "default", Generation: 1},
+		Spec: v1alpha1.LocalModelNamespaceCacheSpec{
+			SourceModelUri: "hf://org/adapter",
+			ModelSize:      resource.MustParse("1Gi"),
+			PVCRef:         &ref,
+		},
+	}
+	nsCache.Status.MarkNotReady(v1alpha1.ReasonReimportBlocked, "node agents behind", 1)
+	nsCache.Status.SharedPVCImport = &v1alpha1.SharedPVCImportStatus{PVCUID: "pvc-uid-1"}
+	claim := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: ref, Namespace: "default", UID: "pvc-uid-1"},
+	}
+	c := fake.NewClientBuilder().WithScheme(newLoRARewriteScheme(t)).WithObjects(nsCache, claim).Build()
+
+	llmSvc := &v1alpha2.LLMInferenceService{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "default",
+			Annotations: map[string]string{
+				constants.LocalModelLoRAAnnotationKey:        `{"my-adapter":{"cache":"ns-adapter-cache","namespace":"default"}}`,
+				constants.LocalModelCachePolicyAnnotationKey: constants.LocalModelCachePolicyCacheRequired,
+			},
+		},
+	}
+
+	// The role's currently-deployed PodSpec mounts nothing.
+	_, _, err := rewriteLoRAAdaptersFromLocalModelCache(t.Context(), c, llmSvc, adapters, true, corev1.PodSpec{})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "is not ready")
+	assert.ErrorIs(t, err, errLocalModelCacheNotReady)
+	assert.Contains(t, err.Error(), "LoRA adapter \"my-adapter\"")
+	assert.Contains(t, err.Error(), v1alpha1.ReasonReimportBlocked)
 }
 
 func TestRewriteLoRAAdaptersFromLocalModelCache_MissingCache(t *testing.T) {
@@ -729,9 +964,19 @@ func TestRewriteLoRAAdaptersFromLocalModelCache_MissingCache(t *testing.T) {
 		},
 	}
 
-	_, err := rewriteLoRAAdaptersFromLocalModelCache(t.Context(), c, llmSvc, adapters)
+	// The cache no longer exists: under the default FallbackToSource policy the
+	// adapter keeps its source URI so the storage initializer downloads it
+	// instead of the reconcile blocking on a bound-but-deleted cache.
+	rewritten, _, err := rewriteLoRAAdaptersFromLocalModelCache(t.Context(), c, llmSvc, adapters, false, corev1.PodSpec{})
+	require.NoError(t, err)
+	assert.Equal(t, constants.HfURIPrefix, rewritten[0].scheme)
+	assert.Equal(t, "hf://org/adapter", rewritten[0].uri)
+
+	// A CacheRequired workload must not serve from the source URI and instead
+	// waits for a matching cache to bind again.
+	_, _, err = rewriteLoRAAdaptersFromLocalModelCache(t.Context(), c, llmSvc, adapters, true, corev1.PodSpec{})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "get LocalModelCache")
+	assert.ErrorIs(t, err, errLocalModelCacheNotReady)
 }
 
 func TestBuildCachedPVCURI_MatchesLocalModelCacheHelper(t *testing.T) {
@@ -752,7 +997,7 @@ func loRASpec(t *testing.T, nameToURI ...string) v1alpha2.LLMInferenceServiceSpe
 	}
 	adapters := make([]v1alpha2.LLMModelSpec, 0, len(nameToURI)/2)
 	for i := 0; i < len(nameToURI); i += 2 {
-		uri, err := apis.ParseURL(nameToURI[i+1])
+		uri, err := apis.ParseURL(nameToURI[i+1]) //nolint:gosec // G602: nameToURI holds name/URI pairs
 		if err != nil {
 			t.Fatal(err)
 		}

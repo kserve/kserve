@@ -100,6 +100,11 @@ func WriteManifest(path string, manifest Manifest) error {
 
 // CopyDir performs a native recursive copy of srcDir into dstDir
 func CopyDir(srcDir, dstDir string) error {
+	root, err := os.OpenRoot(srcDir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	return filepath.Walk(srcDir, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
@@ -115,7 +120,7 @@ func CopyDir(srcDir, dstDir string) error {
 			return os.MkdirAll(target, info.Mode())
 		}
 
-		srcFile, err := os.Open(filepath.Clean(path))
+		srcFile, err := root.Open(relPath)
 		if err != nil {
 			return err
 		}

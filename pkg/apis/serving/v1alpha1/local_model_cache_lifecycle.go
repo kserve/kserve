@@ -19,6 +19,7 @@ package v1alpha1
 import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8stypes "k8s.io/apimachinery/pkg/types"
 )
 
 // LocalModelCacheConditionType is the type of a LocalModelCacheStatus condition.
@@ -35,6 +36,9 @@ const (
 const (
 	// ReasonPVCNotFound indicates the referenced PVC does not exist in the cache namespace.
 	ReasonPVCNotFound = "PVCNotFound"
+	// ReasonPVCTerminating indicates the referenced PVC is being deleted and is held only while
+	// Pods still mount it. No new consumer is bound to it and no import Job is created onto it.
+	ReasonPVCTerminating = "PVCTerminating"
 	// ReasonUnsupportedVolumeMode indicates the referenced PVC is not filesystem volume mode.
 	ReasonUnsupportedVolumeMode = "UnsupportedVolumeMode"
 	// ReasonUnsupportedAccessMode indicates the referenced PVC does not include ReadWriteMany.
@@ -54,6 +58,10 @@ const (
 	ReasonImportCredentialError = "ImportCredentialError" //nolint:gosec // condition reason, not a credential
 	// ReasonImportJobConflict indicates the deterministic import Job name is occupied by a foreign Job.
 	ReasonImportJobConflict = "ImportJobConflict"
+	// ReasonReimportBlocked indicates the retained import Job is gone after a successful import,
+	// but InferenceService or LLMInferenceService consumers still reference the cache, so no
+	// replacement import Job is created until they are removed.
+	ReasonReimportBlocked = "ReimportBlocked"
 	// ReasonImportSucceeded indicates the import Job completed successfully.
 	ReasonImportSucceeded = "ImportSucceeded"
 )
@@ -67,6 +75,31 @@ func (s *LocalModelCacheStatus) GetCondition(conditionType LocalModelCacheCondit
 func (in *LocalModelNamespaceCache) IsReady() bool {
 	condition := in.Status.GetCondition(LocalModelCacheReady)
 	return condition != nil && condition.Status == metav1.ConditionTrue && condition.ObservedGeneration == in.Generation
+}
+
+// ImportedOntoClaim reports whether the cache's import record attests that a
+// completed import landed on the claim (PVC) with the given UID. This is the
+// serving gate for workloads already bound to the cache under the
+// local-model-cache-policy: CacheRequired policy: such workloads keep serving
+// from the claim while the record holds, even when the cache is not Ready
+// (for example while a re-import onto a fresh claim is pending or blocked),
+// and it distinguishes "not Ready yet on the same claim" from "the claim was
+// recreated and holds no usable data".
+func (in *LocalModelNamespaceCache) ImportedOntoClaim(pvcUID k8stypes.UID) bool {
+	return in.Status.SharedPVCImport != nil && in.Status.SharedPVCImport.PVCUID == pvcUID
+}
+
+// NotReadySummary describes why a cache is not Ready, for use in user-facing
+// admission and reconciliation errors.
+func (in *LocalModelNamespaceCache) NotReadySummary() string {
+	condition := in.Status.GetCondition(LocalModelCacheReady)
+	if condition == nil {
+		return "no Ready condition reported yet"
+	}
+	if condition.Message != "" {
+		return "reason " + condition.Reason + ": " + condition.Message
+	}
+	return "reason " + condition.Reason
 }
 
 // setCondition sets a condition, preserving lastTransitionTime unless the status changed.

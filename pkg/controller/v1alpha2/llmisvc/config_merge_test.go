@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -34,6 +35,7 @@ import (
 	"github.com/kserve/kserve/pkg/credentials"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -46,6 +48,17 @@ import (
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	pkgtest "github.com/kserve/kserve/pkg/testing"
 )
+
+func findMainContainerForConfigMergeTest(t *testing.T, containers []corev1.Container) *corev1.Container {
+	t.Helper()
+	for i := range containers {
+		if containers[i].Name == "main" {
+			return &containers[i]
+		}
+	}
+	t.Fatalf("main container not found in %v", containers)
+	return nil
+}
 
 func TestMergeSpecs(t *testing.T) {
 	tests := []struct {
@@ -1416,6 +1429,48 @@ func TestMergeSpecs(t *testing.T) {
 				},
 			},
 		},
+		{
+			// SetDefaults runs on the override spec before the merge patch is built, so a
+			// suspend value that got defaulted rather than user-set would appear in every
+			// patch and clobber the base. It must stay absent when nobody set it.
+			name: "suspend stays unset when no spec sets it",
+			cfgs: []v1alpha2.LLMInferenceServiceSpec{
+				{Model: v1alpha2.LLMModelSpec{URI: apis.URL{Path: "model-a"}}},
+				{Model: v1alpha2.LLMModelSpec{URI: apis.URL{Path: "model-a"}}},
+			},
+			want: v1alpha2.LLMInferenceServiceSpec{
+				Model: v1alpha2.LLMModelSpec{URI: apis.URL{Path: "model-a"}},
+			},
+		},
+		{
+			name: "override sets suspend over a base that does not",
+			cfgs: []v1alpha2.LLMInferenceServiceSpec{
+				{Model: v1alpha2.LLMModelSpec{URI: apis.URL{Path: "model-a"}}},
+				{
+					Model:   v1alpha2.LLMModelSpec{URI: apis.URL{Path: "model-a"}},
+					Suspend: ptr.To(true),
+				},
+			},
+			want: v1alpha2.LLMInferenceServiceSpec{
+				Model:   v1alpha2.LLMModelSpec{URI: apis.URL{Path: "model-a"}},
+				Suspend: ptr.To(true),
+			},
+		},
+		{
+			// Service spec as the base with a baseRef config merged on top, as combineBaseRefsConfig does.
+			name: "service suspend survives a baseRef config merged on top",
+			cfgs: []v1alpha2.LLMInferenceServiceSpec{
+				{
+					Model:   v1alpha2.LLMModelSpec{URI: apis.URL{Path: "model-a"}},
+					Suspend: ptr.To(true),
+				},
+				{Model: v1alpha2.LLMModelSpec{URI: apis.URL{Path: "model-a"}}},
+			},
+			want: v1alpha2.LLMInferenceServiceSpec{
+				Model:   v1alpha2.LLMModelSpec{URI: apis.URL{Path: "model-a"}},
+				Suspend: ptr.To(true),
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1431,6 +1486,261 @@ func TestMergeSpecs(t *testing.T) {
 				t.Errorf("MergeSpecs() got = \n%#v\n, want \n%#v\nDiff (-want, +got):\n%s", got, tt.want, diff)
 			}
 		})
+	}
+}
+
+func TestMergeSpecsSchedulerEnvOverrideReplacesBaseEnvVar(t *testing.T) {
+	base := v1alpha2.LLMInferenceServiceSpec{
+		Router: &v1alpha2.RouterSpec{
+			Scheduler: &v1alpha2.SchedulerSpec{
+				Template: &corev1.PodSpec{
+					Containers: []corev1.Container{
+						{
+							Name: "main",
+							Args: []string{"--keep-me"},
+							Env: []corev1.EnvVar{{
+								Name: "GOMEMLIMIT",
+								ValueFrom: &corev1.EnvVarSource{
+									ResourceFieldRef: &corev1.ResourceFieldSelector{
+										Resource: "limits.memory",
+										Divisor:  resource.MustParse("1"),
+									},
+								},
+							}},
+						},
+						{
+							Name: "sidecar",
+							Env: []corev1.EnvVar{{
+								Name: "GOMEMLIMIT",
+								ValueFrom: &corev1.EnvVarSource{
+									ResourceFieldRef: &corev1.ResourceFieldSelector{
+										Resource: "limits.memory",
+										Divisor:  resource.MustParse("1"),
+									},
+								},
+							}},
+						},
+					},
+				},
+			},
+		},
+	}
+	override := v1alpha2.LLMInferenceServiceSpec{
+		Router: &v1alpha2.RouterSpec{
+			Scheduler: &v1alpha2.SchedulerSpec{
+				Template: &corev1.PodSpec{
+					Containers: []corev1.Container{{
+						Name: "main",
+						Env: []corev1.EnvVar{{
+							Name:  "GOMEMLIMIT",
+							Value: "8GiB",
+						}},
+					}},
+				},
+			},
+		},
+	}
+
+	got, err := llmisvc.MergeSpecs(t.Context(), base, override)
+	if err != nil {
+		t.Fatalf("MergeSpecs() error = %v", err)
+	}
+
+	container := got.Router.Scheduler.Template.Containers[0]
+	if !slices.Contains(container.Args, "--keep-me") {
+		t.Errorf("args = %q, want base args preserved", container.Args)
+	}
+	if !slices.Contains(container.Env, corev1.EnvVar{Name: "GOMEMLIMIT", Value: "8GiB"}) {
+		t.Errorf("env = %#v, want the user value to replace the base EnvVar", container.Env)
+	}
+	for _, env := range container.Env {
+		if env.Name == "GOMEMLIMIT" && env.ValueFrom != nil {
+			t.Errorf("GOMEMLIMIT = %#v, want valueFrom removed when the user sets value", env)
+		}
+	}
+
+	sidecar := got.Router.Scheduler.Template.Containers[1]
+	var sidecarGOMEMLIMIT *corev1.EnvVar
+	for i := range sidecar.Env {
+		if sidecar.Env[i].Name == "GOMEMLIMIT" {
+			sidecarGOMEMLIMIT = &sidecar.Env[i]
+			break
+		}
+	}
+	if sidecarGOMEMLIMIT == nil || sidecarGOMEMLIMIT.ValueFrom == nil ||
+		sidecarGOMEMLIMIT.ValueFrom.ResourceFieldRef == nil ||
+		sidecarGOMEMLIMIT.ValueFrom.ResourceFieldRef.Resource != "limits.memory" {
+		t.Errorf("sidecar GOMEMLIMIT = %#v, want its limits.memory valueFrom preserved", sidecarGOMEMLIMIT)
+	}
+}
+
+func TestMergeSpecsSchedulerEnvValueFromSourceOverride(t *testing.T) {
+	base := v1alpha2.LLMInferenceServiceSpec{
+		Router: &v1alpha2.RouterSpec{
+			Scheduler: &v1alpha2.SchedulerSpec{
+				Template: &corev1.PodSpec{
+					Containers: []corev1.Container{{
+						Name: "main",
+						Env: []corev1.EnvVar{{
+							Name: "HF_TOKEN",
+							ValueFrom: &corev1.EnvVarSource{
+								SecretKeyRef: &corev1.SecretKeySelector{
+									LocalObjectReference: corev1.LocalObjectReference{Name: "hf-token"},
+									Key:                  "token",
+								},
+							},
+						}},
+					}},
+				},
+			},
+		},
+	}
+	tests := []struct {
+		name     string
+		override corev1.EnvVar
+		want     corev1.EnvVar
+	}{
+		{
+			name: "same source preserves inherited fields",
+			override: corev1.EnvVar{
+				Name: "HF_TOKEN",
+				ValueFrom: &corev1.EnvVarSource{
+					SecretKeyRef: &corev1.SecretKeySelector{Key: "HF_TOKEN"},
+				},
+			},
+			want: corev1.EnvVar{
+				Name: "HF_TOKEN",
+				ValueFrom: &corev1.EnvVarSource{
+					SecretKeyRef: &corev1.SecretKeySelector{
+						LocalObjectReference: corev1.LocalObjectReference{Name: "hf-token"},
+						Key:                  "HF_TOKEN",
+					},
+				},
+			},
+		},
+		{
+			name: "different source replaces inherited source",
+			override: corev1.EnvVar{
+				Name: "HF_TOKEN",
+				ValueFrom: &corev1.EnvVarSource{
+					ConfigMapKeyRef: &corev1.ConfigMapKeySelector{
+						LocalObjectReference: corev1.LocalObjectReference{Name: "hf-config"},
+						Key:                  "HF_TOKEN",
+					},
+				},
+			},
+			want: corev1.EnvVar{
+				Name: "HF_TOKEN",
+				ValueFrom: &corev1.EnvVarSource{
+					ConfigMapKeyRef: &corev1.ConfigMapKeySelector{
+						LocalObjectReference: corev1.LocalObjectReference{Name: "hf-config"},
+						Key:                  "HF_TOKEN",
+					},
+				},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			override := v1alpha2.LLMInferenceServiceSpec{
+				Router: &v1alpha2.RouterSpec{
+					Scheduler: &v1alpha2.SchedulerSpec{
+						Template: &corev1.PodSpec{
+							Containers: []corev1.Container{{
+								Name: "main",
+								Env:  []corev1.EnvVar{tt.override},
+							}},
+						},
+					},
+				},
+			}
+
+			got, err := llmisvc.MergeSpecs(t.Context(), base, override)
+			if err != nil {
+				t.Fatalf("MergeSpecs() error = %v", err)
+			}
+
+			container := got.Router.Scheduler.Template.Containers[0]
+			if len(container.Env) != 1 {
+				t.Fatalf("env = %#v, want exactly one env var", container.Env)
+			}
+			if diff := cmp.Diff(tt.want, container.Env[0]); diff != "" {
+				t.Errorf("env diff (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestMergeSpecsEnvSourceOverrideKeepsSlot covers overrides that change an env
+// var's value source: the merged entry stays where the base declared it, so a
+// $(VAR) reference after it still resolves and env order does not change.
+func TestMergeSpecsEnvSourceOverrideKeepsSlot(t *testing.T) {
+	type spec = v1alpha2.LLMInferenceServiceSpec
+	secret := &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "s"}, Key: "k"}}
+	secretKeyOnly := &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{Key: "k2"}}
+	secretK2 := &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "s"}, Key: "k2"}}
+	configMap := &corev1.EnvVarSource{ConfigMapKeyRef: &corev1.ConfigMapKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "c"}, Key: "k"}}
+	b := func(value string, from *corev1.EnvVarSource) corev1.EnvVar {
+		return corev1.EnvVar{Name: "B", Value: value, ValueFrom: from}
+	}
+	a, c := corev1.EnvVar{Name: "A", Value: "a"}, corev1.EnvVar{Name: "C", Value: "$(B)"}
+
+	sources := []struct {
+		name                 string
+		base, override, want corev1.EnvVar
+	}{
+		{"empty to secret", b("", nil), b("", secret), b("", secret)},
+		{"value to secret", b("b", nil), b("", secret), b("", secret)},
+		{"secret to value", b("", secret), b("b", nil), b("b", nil)},
+		{"secret to configMap", b("", secret), b("", configMap), b("", configMap)},
+		{"same source keeps inherited fields", b("", secret), b("", secretKeyOnly), b("", secretK2)},
+		{"override without a source keeps the base", b("", secret), b("", nil), b("", secret)},
+		{"empty valueFrom keeps the base", b("", secret), b("", &corev1.EnvVarSource{}), b("", secret)},
+	}
+	templates := []struct {
+		name string
+		spec func(*corev1.PodSpec) spec
+	}{
+		{"template", func(p *corev1.PodSpec) spec { return spec{Template: p} }},
+		{"worker", func(p *corev1.PodSpec) spec { return spec{Worker: p} }},
+		{"prefill template", func(p *corev1.PodSpec) spec { return spec{Prefill: &v1alpha2.WorkloadSpec{Template: p}} }},
+		{"prefill worker", func(p *corev1.PodSpec) spec { return spec{Prefill: &v1alpha2.WorkloadSpec{Worker: p}} }},
+		{"scheduler", func(p *corev1.PodSpec) spec {
+			return spec{Router: &v1alpha2.RouterSpec{Scheduler: &v1alpha2.SchedulerSpec{Template: p}}}
+		}},
+		{"tokenizer", func(p *corev1.PodSpec) spec {
+			return spec{Router: &v1alpha2.RouterSpec{Scheduler: &v1alpha2.SchedulerSpec{Tokenizer: &v1alpha2.TokenizerSpec{Template: p}}}}
+		}},
+	}
+	pod := func(field string, env ...corev1.EnvVar) *corev1.PodSpec {
+		containers := []corev1.Container{{Name: "main", Env: env}}
+		if field == "initContainers" {
+			return &corev1.PodSpec{InitContainers: containers}
+		}
+		return &corev1.PodSpec{Containers: containers}
+	}
+
+	for _, tmpl := range templates {
+		for _, field := range []string{"containers", "initContainers"} {
+			for _, src := range sources {
+				t.Run(tmpl.name+"/"+field+"/"+src.name, func(t *testing.T) {
+					base := tmpl.spec(pod(field, a, src.base, c))
+					before := base.DeepCopy()
+
+					got, err := llmisvc.MergeSpecs(t.Context(), base, tmpl.spec(pod(field, src.override)))
+					if err != nil {
+						t.Fatalf("MergeSpecs() error = %v", err)
+					}
+
+					if diff := cmp.Diff(tmpl.spec(pod(field, a, src.want, c)), got, cmpopts.EquateEmpty()); diff != "" {
+						t.Errorf("merged spec (-want +got):\n%s", diff)
+					}
+					if diff := cmp.Diff(*before, base); diff != "" {
+						t.Errorf("MergeSpecs() changed its base argument (-before +after):\n%s", diff)
+					}
+				})
+			}
+		}
 	}
 }
 
@@ -2640,7 +2950,7 @@ func TestPresetsInlineNixlConnector(t *testing.T) {
 			}
 			g.Expect(containers).ToNot(BeEmpty())
 
-			g.Expect(strings.Join(containers[0].Command, " ")).To(ContainSubstring(tt.wantArg))
+			g.Expect(strings.Join(findMainContainerForConfigMergeTest(t, containers).Command, " ")).To(ContainSubstring(tt.wantArg))
 		})
 	}
 }
@@ -3242,8 +3552,71 @@ spec:
             args:
               - '{{ if .GlobalConfig.EnableTLS }}--enable-cert-reload=true{{- end }}'
               - '{{ if .GlobalConfig.EnableTLS }}--secure-serving=true{{- end }}'
-              - '{{ if .GlobalConfig.EnableTLS }}--model-server-metrics-scheme=https{{- end }}'
               - '{{ if .GlobalConfig.EnableTLS }}--cert-path=/var/run/kserve/tls{{- end }}'
+              - '{{ if .GlobalConfig.EnableTLS }}--metrics-cert-dir=/var/run/kserve/tls{{- end }}'
+`
+
+const tlsProfileSchedulerFixture = `apiVersion: serving.kserve.io/v1alpha1
+kind: LLMInferenceServiceConfig
+metadata:
+  name: test
+spec:
+  router:
+    scheduler:
+      template:
+        containers:
+          - name: main
+            args:
+              - '{{ if .GlobalConfig.EnableTLS }}--secure-serving=true{{- end }}'
+              - '{{ if .GlobalConfig.EnableTLS }}--cert-path=/var/run/kserve/tls{{- end }}'
+              - '{{ if .GlobalConfig.TLSMinVersion }}--tls-min-version={{ .GlobalConfig.TLSMinVersion }}{{ else }}__KSERVE_OMIT_ARG__{{ end }}'
+              - '{{ if .GlobalConfig.TLSCipherSuites }}--tls-cipher-suites={{ .GlobalConfig.TLSCipherSuites }}{{ else }}__KSERVE_OMIT_ARG__{{ end }}'
+`
+
+const eppMaxRequestBodySizeSchedulerFixture = `apiVersion: serving.kserve.io/v1alpha1
+kind: LLMInferenceServiceConfig
+metadata:
+  name: test
+spec:
+  router:
+    scheduler:
+      template:
+        containers:
+          - name: main
+            args:
+              - '{{ if .GlobalConfig.EPPMaxRequestBodySize }}--max-request-body-size={{ .GlobalConfig.EPPMaxRequestBodySize }}{{ else }}--max-request-body-size=0{{ end }}'
+`
+
+const tlsProfileVLLMFixture = `apiVersion: serving.kserve.io/v1alpha1
+kind: LLMInferenceServiceConfig
+metadata:
+  name: test
+spec:
+  template:
+    containers:
+      - name: main
+        command:
+          - /bin/bash
+          - "-c"
+          - |-
+            VLLM_VERSION=$(vllm --version 2>/dev/null | tail -1 | awk '{print $NF}')
+            {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}TLS_CIPHER_ARGS=""
+            # --ssl-ciphers was added in vLLM 0.15.0; keep the probe for product builds with differing flags.
+            if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.15.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.15.0" ]; then
+              TLS_CIPHER_HELP="$(vllm serve --help=all 2>&1 || true)"
+              case "${TLS_CIPHER_HELP}" in
+                *--ssl-ciphers*) TLS_CIPHER_ARGS="--ssl-ciphers {{ .GlobalConfig.TLSCipherSuitesOpenSSL }}" ;;
+                *) echo "[tls-profile] warning: this vLLM does not support --ssl-ciphers; continuing without the configured cipher policy" >&2 ;;
+              esac
+            else
+              echo "[tls-profile] warning: vLLM ${VLLM_VERSION} is older than 0.15.0 and does not support --ssl-ciphers; continuing without the configured cipher policy" >&2
+            fi
+            {{ end }}
+            exec vllm serve /mnt/models \
+              {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
+              {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}${TLS_CIPHER_ARGS}{{- end }} \
+              $@
+          - "--"
 `
 
 func TestReplaceVariables_TLSConditional(t *testing.T) {
@@ -3258,8 +3631,8 @@ func TestReplaceVariables_TLSConditional(t *testing.T) {
 			wantArgs: []string{
 				"--enable-cert-reload=true",
 				"--secure-serving=true",
-				"--model-server-metrics-scheme=https",
 				"--cert-path=/var/run/kserve/tls",
+				"--metrics-cert-dir=/var/run/kserve/tls",
 			},
 		},
 		{
@@ -3360,39 +3733,198 @@ spec:
 	}
 }
 
-func TestSelectSingleNodeTemplateName(t *testing.T) {
+func TestReplaceVariables_TLSProfileScheduler(t *testing.T) {
 	tests := []struct {
-		name    string
-		runtime *string
-		want    string
+		name            string
+		tlsMinVersion   string
+		tlsCipherSuites string
+		enableTLS       bool
+		wantArgs        []string
 	}{
 		{
-			name:    "nil runtime defaults to vllm template",
-			runtime: nil,
-			want:    "kserve-config-llm-template",
+			name:            "TLS profile fields populated",
+			enableTLS:       true,
+			tlsMinVersion:   "VersionTLS12",
+			tlsCipherSuites: "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384",
+			wantArgs: []string{
+				"--secure-serving=true",
+				"--cert-path=/var/run/kserve/tls",
+				"--tls-min-version=VersionTLS12",
+				"--tls-cipher-suites=TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384",
+			},
 		},
 		{
-			name:    "empty runtime defaults to vllm template",
-			runtime: ptr.To(""),
-			want:    "kserve-config-llm-template",
+			name:      "TLS profile fields empty - flags omitted",
+			enableTLS: true,
+			wantArgs: []string{
+				"--secure-serving=true",
+				"--cert-path=/var/run/kserve/tls",
+			},
 		},
 		{
-			name:    "unknown runtime name defaults to vllm template",
-			runtime: ptr.To("some-other-runtime"),
-			want:    "kserve-config-llm-template",
-		},
-		{
-			name:    "kserve-llm-sglang runtime selects sglang template",
-			runtime: ptr.To(llmisvc.SGLangServingRuntimeName),
-			want:    "kserve-config-sglang-template",
+			name:            "TLS disabled - profile flags still render independently",
+			enableTLS:       false,
+			tlsMinVersion:   "VersionTLS13",
+			tlsCipherSuites: "TLS_AES_128_GCM_SHA256",
+			wantArgs: []string{
+				"",
+				"",
+				"--tls-min-version=VersionTLS13",
+				"--tls-cipher-suites=TLS_AES_128_GCM_SHA256",
+			},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := llmisvc.SelectSingleNodeTemplateName(tt.runtime)
-			if got != tt.want {
-				t.Errorf("SelectSingleNodeTemplateName(%v) = %q, want %q", tt.runtime, got, tt.want)
+			preset := &v1alpha2.LLMInferenceServiceConfig{}
+			if err := yaml.Unmarshal([]byte(tlsProfileSchedulerFixture), preset); err != nil {
+				t.Fatalf("failed to unmarshal fixture: %v", err)
+			}
+
+			cfg := &llmisvc.Config{
+				EnableTLS:       tt.enableTLS,
+				TLSMinVersion:   tt.tlsMinVersion,
+				TLSCipherSuites: tt.tlsCipherSuites,
+			}
+
+			got, err := llmisvc.ReplaceVariables(&v1alpha2.LLMInferenceService{}, preset, cfg)
+			if err != nil {
+				t.Fatalf("ReplaceVariables() error = %v", err)
+			}
+
+			args := got.Spec.Router.Scheduler.Template.Containers[0].Args
+			if len(args) != len(tt.wantArgs) {
+				t.Fatalf("got %d args, want %d: %q", len(args), len(tt.wantArgs), args)
+			}
+			for i, want := range tt.wantArgs {
+				if args[i] != want {
+					t.Errorf("arg[%d] = %q, want %q", i, args[i], want)
+				}
+			}
+		})
+	}
+}
+
+func TestReplaceVariables_EPPMaxRequestBodySize(t *testing.T) {
+	tests := []struct {
+		name string
+		size string
+		want []string
+	}{
+		{
+			name: "unset disables the cap",
+			want: []string{"--max-request-body-size=0"},
+		},
+		{
+			name: "zero disables the cap",
+			size: "0",
+			want: []string{"--max-request-body-size=0"},
+		},
+		{
+			name: "configured size renders one flag",
+			size: "64MiB",
+			want: []string{"--max-request-body-size=64MiB"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			preset := &v1alpha2.LLMInferenceServiceConfig{}
+			if err := yaml.Unmarshal([]byte(eppMaxRequestBodySizeSchedulerFixture), preset); err != nil {
+				t.Fatalf("failed to unmarshal fixture: %v", err)
+			}
+
+			got, err := llmisvc.ReplaceVariables(
+				&v1alpha2.LLMInferenceService{},
+				preset,
+				&llmisvc.Config{EPPMaxRequestBodySize: tt.size},
+			)
+			if err != nil {
+				t.Fatalf("ReplaceVariables() error = %v", err)
+			}
+
+			args := got.Spec.Router.Scheduler.Template.Containers[0].Args
+			if diff := cmp.Diff(tt.want, args); diff != "" {
+				t.Errorf("args diff (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestReplaceVariables_TLSProfileVLLM(t *testing.T) {
+	tests := []struct {
+		name            string
+		tlsCipherSuites string
+		enableTLS       bool
+		wantContains    string
+		wantNotContains string
+	}{
+		{
+			name:            "cipher suites rendered in vllm command",
+			enableTLS:       true,
+			tlsCipherSuites: "ECDHE+AESGCM:ECDHE+CHACHA20",
+			wantContains:    "--ssl-ciphers ECDHE+AESGCM:ECDHE+CHACHA20",
+		},
+		{
+			name:            "cipher suites are version gated and probed",
+			enableTLS:       true,
+			tlsCipherSuites: "ECDHE+AESGCM:ECDHE+CHACHA20",
+			wantContains:    "[ \"$(printf '%s\\n%s\\n' \"0.15.0\" \"${VLLM_VERSION}\" | sort -V | head -1)\" = \"0.15.0\" ]",
+		},
+		{
+			name:            "empty cipher suites - flag omitted",
+			enableTLS:       true,
+			wantNotContains: "--ssl-ciphers",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			preset := &v1alpha2.LLMInferenceServiceConfig{}
+			if err := yaml.Unmarshal([]byte(tlsProfileVLLMFixture), preset); err != nil {
+				t.Fatalf("failed to unmarshal fixture: %v", err)
+			}
+
+			cfg := &llmisvc.Config{
+				EnableTLS:              tt.enableTLS,
+				TLSCipherSuitesOpenSSL: tt.tlsCipherSuites,
+			}
+
+			got, err := llmisvc.ReplaceVariables(&v1alpha2.LLMInferenceService{}, preset, cfg)
+			if err != nil {
+				t.Fatalf("ReplaceVariables() error = %v", err)
+			}
+
+			cmd := got.Spec.Template.Containers[0].Command[2]
+			if tt.wantContains != "" && !strings.Contains(cmd, tt.wantContains) {
+				t.Errorf("command should contain %q, got:\n%s", tt.wantContains, cmd)
+			}
+			if tt.wantNotContains != "" && strings.Contains(cmd, tt.wantNotContains) {
+				t.Errorf("command should not contain %q, got:\n%s", tt.wantNotContains, cmd)
+			}
+		})
+	}
+}
+
+func TestSelectSingleNodeTemplateNames(t *testing.T) {
+	tests := []struct {
+		name    string
+		runtime *string
+		want    []string
+	}{
+		{name: "nil runtime defaults to vllm template", runtime: nil, want: []string{"kserve-config-llm-template"}},
+		{name: "empty runtime defaults to vllm template", runtime: ptr.To(""), want: []string{"kserve-config-llm-template"}},
+		{name: "unknown runtime name defaults to vllm template", runtime: ptr.To("some-other-runtime"), want: []string{"kserve-config-llm-template"}},
+		{name: "kserve-llm-sglang runtime selects sglang template", runtime: ptr.To(llmisvc.SGLangServingRuntimeName), want: []string{"kserve-config-sglang-template"}},
+		{name: "kserve-llm-omni runtime layers the omni overlay on the vllm template", runtime: ptr.To(llmisvc.OmniServingRuntimeName), want: []string{"kserve-config-llm-template", "kserve-config-llm-omni-template"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := llmisvc.SelectSingleNodeTemplateNames(tt.runtime)
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("SelectSingleNodeTemplateNames(%v) = %v, want %v", tt.runtime, got, tt.want)
 			}
 		})
 	}

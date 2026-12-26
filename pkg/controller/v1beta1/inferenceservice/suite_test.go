@@ -24,16 +24,22 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	apierr "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/record"
+	"knative.dev/pkg/apis"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
 	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
 	"github.com/kserve/kserve/pkg/constants"
+	"github.com/kserve/kserve/pkg/controller/manageropts"
 	pkgtest "github.com/kserve/kserve/pkg/testing"
 )
 
@@ -57,6 +63,11 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	Expect(err).ToNot(HaveOccurred())
 
 	ctrlFunc := func(restCfg *rest.Config, mgr ctrl.Manager) error {
+		// Production also runs the TrainedModel controller on this manager.
+		// ISVC finalization reads its informer when deleting child models.
+		if _, err := mgr.GetCache().GetInformer(context.Background(), &v1alpha1.TrainedModel{}, cache.BlockUntilSynced(false)); err != nil {
+			return err
+		}
 		var csErr error
 		clientset, csErr = kubernetes.NewForConfig(restCfg)
 		if csErr != nil {
@@ -88,8 +99,12 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 
 	envTest := pkgtest.NewEnvTest().
 		WithControllers(ctrlFunc).
-		WithManagerOptions(func(opts *ctrl.Options) {
+		WithManagerOptions(func(opts *ctrl.Options, cfg *rest.Config) {
 			opts.Cache = cacheOpts
+			clientOpts, err := NewClientOptions(cfg)
+			Expect(err).NotTo(HaveOccurred())
+			opts.Client = clientOpts
+			Expect(manageropts.Apply(opts, PlatformOptions(cfg)...)).To(Succeed())
 		}).
 		// The suite manager/webhook must outlive BeforeSuite node context.
 		Start(context.Background())
@@ -120,6 +135,45 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	}
 	Expect(k8sClient.Create(ctx, configAutoscaler)).Should(Succeed())
 })
+
+// absentObject is an object a spec expects the controller not to create.
+type absentObject struct {
+	obj client.Object
+	key types.NamespacedName
+}
+
+func absent(obj client.Object, key types.NamespacedName) absentObject {
+	return absentObject{obj: obj, key: key}
+}
+
+// expectAbsent asserts that every object stays NotFound for fastTimeout. All objects
+// are polled in the same window, so checking N objects costs one window, not N.
+// Call it after waiting for a condition the controller writes at the end of a
+// reconcile (such as Stopped), so the window cannot pass before the controller acts.
+func expectAbsent(ctx context.Context, objs ...absentObject) {
+	GinkgoHelper()
+	Consistently(func(g Gomega) {
+		for _, o := range objs {
+			err := k8sClient.Get(ctx, o.key, o.obj)
+			g.Expect(err).To(HaveOccurred(), "%T %s should not be created", o.obj, o.key)
+			g.Expect(apierr.IsNotFound(err)).To(BeTrue(), "%T %s: want NotFound, got %v", o.obj, o.key, err)
+		}
+	}, fastTimeout, interval).Should(Succeed())
+}
+
+// expectIsvcCondition waits for a condition to reach the status and, on timeout, reports
+// what it last saw, so the failure shows what the controller did.
+func expectIsvcCondition(ctx context.Context, key types.NamespacedName, conditionType apis.ConditionType, want corev1.ConditionStatus) {
+	GinkgoHelper()
+	Eventually(func(g Gomega) {
+		isvc := &v1beta1.InferenceService{}
+		g.Expect(k8sClient.Get(ctx, key, isvc)).To(Succeed())
+		cond := isvc.Status.GetCondition(conditionType)
+		g.Expect(cond).NotTo(BeNil(), "InferenceService %s has no %s condition", key, conditionType)
+		g.Expect(cond.Status).To(Equal(want), "InferenceService %s condition %s, reason %q, message %q",
+			key, conditionType, cond.Reason, cond.Message)
+	}, timeout, interval).Should(Succeed())
+}
 
 // getBaseTestConfigs returns the common test configuration shared by all deployment modes
 func getBaseTestConfigs() map[string]string {

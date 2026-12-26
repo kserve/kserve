@@ -2,7 +2,7 @@ version: "2"
 
 run:
   timeout: 6m
-  go: "1.26"
+  go: "1.27"
   tests: true
 
 issues:
@@ -46,6 +46,9 @@ linters:
 
     # Check declaration order of types, consts, vars and funcs.
     - decorder
+
+    # Checks package imports against allow/deny lists.
+    - depguard
 
     # Checks assignments with too many blank identifiers (e.g. x, , , _, := f()).
     - dogsled
@@ -173,6 +176,19 @@ linters:
     - whitespace
 
   settings:
+    depguard:
+      rules:
+        # Downstreams import the API types without the rest of kserve. These
+        # packages bring in the cloud storage SDKs and credentials handling.
+        apis:
+          list-mode: lax
+          files:
+            - "**/pkg/apis/**"
+          deny:
+            - pkg: "github.com/kserve/kserve/pkg/agent"
+              desc: "pulls cloud storage SDKs into the API types; use pkg/types for shared definitions"
+            - pkg: "github.com/kserve/kserve/pkg/credentials"
+              desc: "pulls cloud storage SDKs into the API types"
     forbidigo:
       forbid:
         - pattern: '\.SetLogger\('
@@ -209,6 +225,17 @@ linters:
           alias: "runtime"
         - pkg: "sigs.k8s.io/gateway-api/apis/v1"
           alias: "gwapiv1"
+    recvcheck:
+      # recvcheck v0.3 swapped its built-in exclusions from Marshal* to
+      # Unmarshal* methods. Keep the Marshal* exclusions of v0.2 so value
+      # receivers on marshalers stay allowed, as with the previous linter.
+      exclusions:
+        - "*.MarshalText"
+        - "*.MarshalJSON"
+        - "*.MarshalYAML"
+        - "*.MarshalXML"
+        - "*.MarshalBinary"
+        - "*.GobEncode"
 
   exclusions:
     generated: lax

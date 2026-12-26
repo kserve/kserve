@@ -1794,6 +1794,10 @@
           "x-kubernetes-patch-merge-key": "name",
           "x-kubernetes-patch-strategy": "merge,retainKeys"
         },
+        "runtimeClassName": {
+          "description": "RuntimeClassName is the name of the RuntimeClass to use for this pod. More info: https://kubernetes.io/docs/concepts/containers/runtime-class/",
+          "type": "string"
+        },
         "schedulerName": {
           "description": "If specified, the pod will be dispatched by specified scheduler. If not specified, the pod will be dispatched by default scheduler.",
           "type": "string"
@@ -1918,6 +1922,10 @@
           "x-kubernetes-list-type": "map",
           "x-kubernetes-patch-merge-key": "name",
           "x-kubernetes-patch-strategy": "merge,retainKeys"
+        },
+        "runtimeClassName": {
+          "description": "RuntimeClassName is the name of the RuntimeClass to use for this pod. More info: https://kubernetes.io/docs/concepts/containers/runtime-class/",
+          "type": "string"
         },
         "schedulerName": {
           "description": "If specified, the pod will be dispatched by specified scheduler. If not specified, the pod will be dispatched by default scheduler.",
@@ -2407,8 +2415,12 @@
     "v1beta1.AuthenticationRef": {
       "type": "object",
       "properties": {
+        "kind": {
+          "description": "kind is the kind of the referenced authentication resource. Possible values are TriggerAuthentication and ClusterTriggerAuthentication. Defaults to TriggerAuthentication when empty.",
+          "type": "string"
+        },
         "name": {
-          "description": "name is the name of the authentication secret",
+          "description": "name is the name of the TriggerAuthentication or ClusterTriggerAuthentication",
           "type": "string",
           "default": ""
         }
@@ -4455,6 +4467,10 @@
           "default": {},
           "$ref": "#/definitions/v1beta1.PredictorSpec"
         },
+        "suspend": {
+          "description": "Suspend controls whether KServe creates serving workloads for this InferenceService. When true, the controller does not create child workloads and removes any that already exist. When false or unset, the InferenceService reconciles normally.\n\nThis field is the suspension point used by external queueing systems (for example Kueue) that admit an InferenceService against a quota. Suspension is all-or-nothing: a single value covers every workload the service manages, including the transformer, explainer and any canaries.",
+          "type": "boolean"
+        },
         "tracing": {
           "description": "Tracing configures distributed tracing across InferenceService components. When present, even as an empty object, tracing is enabled with defaults. When omitted, tracing is disabled.",
           "$ref": "#/definitions/v1beta1.TracingSpec"
@@ -4610,6 +4626,18 @@
         "kserveIngressGateway": {
           "type": "string"
         },
+        "llmInferenceServiceEPPMaxRequestBodySize": {
+          "description": "LLMInferenceServiceEPPMaxRequestBodySize caps the size of a single request body the llm-d-router EPP accepts. Use a whole-byte quantity such as 64Mi (a trailing B is accepted); 0 or unset means no per-request cap. The value must not exceed the EPP request-body memory budget (GOMEMLIMIT/16 by default), or the EPP refuses to start. It does not apply to schedulers pinned below llm-d-router v1.1.0.",
+          "type": "string"
+        },
+        "llmInferenceServiceTLSCipherSuites": {
+          "description": "LLMInferenceServiceTLSCipherSuites configures TLS 1.2 cipher suites using Go/IANA names; values are translated to OpenSSL names for vLLM.",
+          "type": "string"
+        },
+        "llmInferenceServiceTLSMinVersion": {
+          "description": "LLMInferenceServiceTLSMinVersion configures the minimum TLS version for Go-based LLMISVC components. vLLM does not expose a minimum-version option.",
+          "type": "string"
+        },
         "localGateway": {
           "type": "string"
         },
@@ -4627,6 +4655,10 @@
           "type": "string"
         },
         "pathTemplate": {
+          "type": "string"
+        },
+        "routeRuleNaming": {
+          "description": "RouteRuleNaming is \"preset\" (the default) or \"unique\", which suffixes the LLMInferenceService HTTPRoute rule names per service. An unsupported value sets HTTPRoutesReady=False on the services that use it.",
           "type": "string"
         },
         "urlScheme": {
@@ -4725,6 +4757,10 @@
           "description": "Registry configures the OCI registry used by capture and prefetch operations.",
           "default": {},
           "$ref": "#/definitions/v1beta1.KernelCacheRegistryConfig"
+        },
+        "runtimeImagePrefetch": {
+          "default": {},
+          "$ref": "#/definitions/v1beta1.KernelCacheRuntimeImagePrefetchConfig"
         }
       }
     },
@@ -4811,6 +4847,18 @@
           "description": "Name is the name of the referenced Role or ClusterRole.",
           "type": "string",
           "default": ""
+        }
+      }
+    },
+    "v1beta1.KernelCacheRuntimeImagePrefetchConfig": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "jobTTLSecondsAfterFinished": {
+          "type": "integer",
+          "format": "int32"
         }
       }
     },
@@ -5031,6 +5079,11 @@
         "reconcilationFrequencyInSecs": {
           "type": "integer",
           "format": "int64"
+        },
+        "sharedPVCImportFSGroup": {
+          "description": "SharedPVCImportFSGroup is applied to shared-PVC import Jobs, which run in the cache's own namespace. It is independent of FSGroup, which applies only to per-node download Jobs in JobNamespace. Leave it unset to let namespace admission assign the group.",
+          "type": "integer",
+          "format": "int64"
         }
       }
     },
@@ -5046,6 +5099,10 @@
           "description": "Number of log records per batch for blob storage. Defaults to 1 (immediate).",
           "type": "integer",
           "format": "int32"
+        },
+        "logAllResponses": {
+          "description": "Log responses regardless of their status code, and add a statuscode extension attribute to the response cloud event. Only 200 responses are logged when this is unset. Defaults to false. Applies only to the \"all\" and \"response\" modes. The \"request\" mode ignores it.",
+          "type": "boolean"
         },
         "marshallerUrl": {
           "description": "URL of the log marshaller service that transforms log records before storage. Defaults to the embedded JSON marshaller at http://localhost:9083/marshal.",

@@ -20,23 +20,23 @@ import (
 	"context"
 	"fmt"
 	"reflect"
-	"slices"
 	"strconv"
 
 	"google.golang.org/protobuf/proto"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/config"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
-	"k8s.io/client-go/kubernetes/scheme"
-
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
 	"github.com/kserve/kserve/pkg/constants"
+	"github.com/kserve/kserve/pkg/localmodelcache"
 	"github.com/kserve/kserve/pkg/utils"
+	"github.com/kserve/kserve/pkg/validation"
 )
 
 // logger for the mutating webhook.
@@ -132,8 +132,12 @@ func (d *InferenceServiceDefaulter) Default(ctx context.Context, isvc *Inference
 	var models *v1alpha1.LocalModelCacheList
 	var nsModels *v1alpha1.LocalModelNamespaceCacheList
 	if !localModelDisabledForIsvc && localModelConfig.Enabled {
+		modelScheme := runtime.NewScheme()
+		if err := v1alpha1.AddToScheme(modelScheme); err != nil {
+			return err
+		}
 		var c client.Client
-		if c, err = client.New(cfg, client.Options{Scheme: scheme.Scheme}); err != nil {
+		if c, err = client.New(cfg, client.Options{Scheme: modelScheme}); err != nil {
 			mutatorLogger.Error(err, "Failed to start client")
 			return err
 		}
@@ -496,11 +500,23 @@ func deleteLocalModelMetadata(isvc *InferenceService) {
 	if isvc.Annotations != nil {
 		delete(isvc.Annotations, constants.LocalModelSourceUriAnnotationKey)
 		delete(isvc.Annotations, constants.LocalModelPVCNameAnnotationKey)
+		delete(isvc.Annotations, constants.LocalModelCachePolicyInternalAnnotationKey)
+		delete(isvc.Annotations, constants.LocalModelCacheWaitIntentInternalAnnotationKey)
 	}
 }
 
 // setLocalModelLabel sets local model labels on the ISVC if a matching cache exists.
 // Namespace-scoped LocalModelNamespaceCache takes precedence over cluster-scoped LocalModelCache.
+//
+// The per-workload policy (serving.kserve.io/local-model-cache-policy) decides
+// how a not-ready shared-PVC cache is treated: with the default
+// FallbackToSource the ISVC follows the #6590 semantics (never bound to a
+// not-ready shared-PVC cache, released from a bound cache once its import
+// record for the current claim is gone); with CacheRequired the ISVC may be
+// bound to a not-ready shared-PVC cache as a fail-closed wait intent, and the
+// pod mutator keeps serving gated on the cache's import record for the current
+// claim instead of its Ready condition. The resolved policy is mirrored onto
+// the internal policy annotation so it propagates to the serving pod.
 func (isvc *InferenceService) setLocalModelLabel(models *v1alpha1.LocalModelCacheList, nsModels *v1alpha1.LocalModelNamespaceCacheList) {
 	var predictor ComponentImplementation
 	if predictor = isvc.Spec.Predictor.GetImplementation(); predictor == nil {
@@ -512,91 +528,163 @@ func (isvc *InferenceService) setLocalModelLabel(models *v1alpha1.LocalModelCach
 	isvcStorageUri := *isvc.Spec.Predictor.GetImplementation().GetStorageUri()
 	isvcNodeGroup, isvcNodeGroupExists := isvc.Annotations[constants.NodeGroupAnnotationKey]
 
-	// Check namespace-scoped LocalModelNamespaceCache first (higher priority)
-	if nsModels != nil {
-		for i, nsModel := range nsModels.Items {
-			if nsModel.Spec.MatchStorageURI(isvcStorageUri) {
-				var localModelPVCName string
-				switch {
-				case nsModel.Spec.SharedPVCMode():
-					// Shared-PVC mode: select only once Ready=True; the serving PVC is the
-					// referenced claim itself (node groups do not apply). An ISVC already
-					// bound to this cache stays bound if the cache later drops to NotReady
-					// (spec-generation bump, Job re-import), so a concurrent ISVC update does
-					// not strip the labels and roll pods back to downloading from source.
-					if !nsModel.IsReady() && isvc.Labels[constants.LocalModelLabel] != nsModel.Name {
-						continue
-					}
-					localModelPVCName = *nsModel.Spec.PVCRef
-				case isvcNodeGroupExists:
-					if slices.Contains(nsModel.Spec.NodeGroups, isvcNodeGroup) {
-						localModelPVCName = nsModel.Name + "-" + isvcNodeGroup
-					} else {
-						continue
-					}
-				default:
-					localModelPVCName = nsModel.Name + "-" + nsModel.Spec.NodeGroups[0]
-				}
-				if isvc.Labels == nil {
-					isvc.Labels = make(map[string]string)
-				}
-				if isvc.Annotations == nil {
-					isvc.Annotations = make(map[string]string)
-				}
-				isvc.Labels[constants.LocalModelLabel] = nsModels.Items[i].Name
-				isvc.Labels[constants.LocalModelNamespaceLabel] = nsModels.Items[i].Namespace
-				isvc.Annotations[constants.LocalModelSourceUriAnnotationKey] = nsModels.Items[i].Spec.SourceModelUri
-				isvc.Annotations[constants.LocalModelPVCNameAnnotationKey] = localModelPVCName
+	// A malformed non-empty value is already rejected by admission validation;
+	// reading it as CacheRequired here keeps the defaulter fail-closed instead
+	// of silently falling back to a source download.
+	cacheRequired, _ := validation.LocalModelCachePolicyRequired(isvc.Annotations)
 
-				mutatorLogger.Info("LocalModelNamespaceCache found", "model", nsModels.Items[i].Name, "modelNamespace", nsModels.Items[i].Namespace, "isvcNamespace", isvc.Namespace, "isvc", isvc.Name)
-				return
-			}
-		}
-	}
-
-	// Fall back to cluster-scoped LocalModelCache
-	if models == nil {
+	// Selection is deterministic and binding-aware (see
+	// localmodelcache.MatchCacheForURI): a cache the ISVC is already bound to
+	// keeps winning while it still matches the storage URI, otherwise ready
+	// shared-PVC caches are preferred over node-local caches, and the oldest
+	// cache breaks ties (independent of API list order). For a CacheRequired
+	// ISVC a not-ready shared-PVC cache may be matched for an unbound ISVC as a
+	// fail-closed wait intent: the binding records the intent to serve from
+	// that cache, and the pod mutator gates pods on the cache's import record
+	// for the current claim, so the workload never falls back to downloading
+	// from its original source URI.
+	match := localmodelcache.MatchCacheForURI(v1alpha1.LocalModelCacheSelection{
+		StorageURI:      isvcStorageUri,
+		NodeGroup:       isvcNodeGroup,
+		NodeGroupExists: isvcNodeGroupExists,
+		BoundCache:      isvc.Labels[constants.LocalModelLabel],
+		BoundNamespace:  isvc.Labels[constants.LocalModelNamespaceLabel],
+		CacheRequired:   cacheRequired,
+	}, models, nsModels)
+	if match == nil {
 		deleteLocalModelMetadata(isvc)
+		if cacheRequired {
+			// Preserve the opt-in when no cache matches: without the internal
+			// policy annotation the pod mutator would let the predictor fall
+			// back to downloading from the original source URI, silently
+			// dropping the user's CacheRequired intent. The annotation holds
+			// the pod until the local model cache reconciler re-runs this
+			// selection and binds the InferenceService once a matching cache
+			// appears (no edit of the service required).
+			setLocalModelCachePolicyInternalAnnotation(isvc, cacheRequired)
+		}
 		return
 	}
-	var localModel *v1alpha1.LocalModelCache
-	var localModelPVCName string
-	for i, model := range models.Items {
-		// both storage URI and node group have to match for the isvc to be considered cached
-		if model.Spec.MatchStorageURI(isvcStorageUri) {
-			if isvcNodeGroupExists {
-				if slices.Contains(model.Spec.NodeGroups, isvcNodeGroup) {
-					// isvc has the nodegroup annotation and it's in the node groups this model is cached on
-					localModelPVCName = model.Name + "-" + isvcNodeGroup
-				} else {
-					// isvc has the nodegroup annotation, but it's not in node groups this model is cached on
-					// isvc is not considered cached in this case
-					continue
-				}
-			} else {
-				// isvc doesn't have the nodegroup annotation. Use the first node group from model cache
-				localModelPVCName = model.Name + "-" + model.Spec.NodeGroups[0]
-			}
-			// found matched local model cache for isvc
-			localModel = &models.Items[i]
-			break
-		}
-	}
-	if localModel == nil {
-		deleteLocalModelMetadata(isvc)
-		return
-	}
+
 	if isvc.Labels == nil {
 		isvc.Labels = make(map[string]string)
 	}
 	if isvc.Annotations == nil {
 		isvc.Annotations = make(map[string]string)
 	}
-	isvc.Labels[constants.LocalModelLabel] = localModel.Name
-	// Remove namespace label for cluster-scoped model (in case it was previously set)
-	delete(isvc.Labels, constants.LocalModelNamespaceLabel)
-	isvc.Annotations[constants.LocalModelSourceUriAnnotationKey] = localModel.Spec.SourceModelUri
-	isvc.Annotations[constants.LocalModelPVCNameAnnotationKey] = localModelPVCName
+	isvc.Labels[constants.LocalModelLabel] = match.Cache
+	if match.Namespace != "" {
+		isvc.Labels[constants.LocalModelNamespaceLabel] = match.Namespace
+	} else {
+		// Cluster-scoped bindings must not carry the namespace label.
+		delete(isvc.Labels, constants.LocalModelNamespaceLabel)
+	}
+	isvc.Annotations[constants.LocalModelSourceUriAnnotationKey] = match.SourceURI
+	isvc.Annotations[constants.LocalModelPVCNameAnnotationKey] = match.PVCName
+	setLocalModelCachePolicyInternalAnnotation(isvc, cacheRequired)
+	// A binding to a not-yet-Ready shared-PVC cache is only a wait intent: the
+	// service has never served from the cache's current claim. The annotation
+	// is carried to the pod template, where the pod mutator holds the pods
+	// until the cache reports Ready, and the cache reconciler clears it once
+	// the selection resolves to a servable cache (and does not count the
+	// service as a consumer blocking re-import of the claim while set).
+	// The bound fast-path in SelectLocalModelNamespaceCache cannot report the
+	// intent on a re-run, so a CacheRequired binding whose shared-PVC cache is
+	// still importing (neither Ready, nor an import record attesting a usable
+	// copy on the current claim) keeps the intent: without this, the first
+	// re-run of the selection (e.g. from the cache reconciler) would release a
+	// still-waiting workload before its cache ever turned Ready.
+	// The intent is also sticky through a blocked re-import (not Ready with
+	// the old import record still on the claim): a workload still waiting must
+	// not become a consumer of that record, because it would then block the
+	// replacement import it is waiting for. It is released only when the cache
+	// reports Ready; once cleared it is never re-added, since a workload that
+	// served from the record legitimately counts as a consumer.
+	hadWaitIntent := isvc.Annotations[constants.LocalModelCacheWaitIntentInternalAnnotationKey] == constants.LocalModelCacheWaitIntentValue
+	waitIntent := match.WaitIntent || sharedPVCCacheStillImporting(match, nsModels) ||
+		(hadWaitIntent && sharedPVCCacheNotReady(match, nsModels))
+	if waitIntent {
+		isvc.Annotations[constants.LocalModelCacheWaitIntentInternalAnnotationKey] = constants.LocalModelCacheWaitIntentValue
+	} else {
+		delete(isvc.Annotations, constants.LocalModelCacheWaitIntentInternalAnnotationKey)
+	}
 
-	mutatorLogger.Info("LocalModelCache found", "model", localModel.Name, "namespace", isvc.Namespace, "isvc", isvc.Name)
+	mutatorLogger.Info("LocalModelCache found", "model", match.Cache, "modelNamespace", match.Namespace, "isvcNamespace", isvc.Namespace, "isvc", isvc.Name)
+}
+
+// sharedPVCCacheStillImporting reports whether match refers to a
+// namespace-scoped shared-PVC cache that a CacheRequired workload is bound to
+// while it is still importing: not Ready and with no import record attesting
+// a usable copy on the current claim. A binding to such a cache began as a
+// wait intent; the bound fast-path in SelectLocalModelNamespaceCache returns
+// early without re-classifying it, so re-runs of the selection (defaulting
+// through an unrelated edit, or the cache reconciler's rebind) consult the
+// cache directly to keep the intent. Once a record appears the intent is no
+// longer held by this helper: pods of a bound workload are admitted by the
+// record. A workload that has not served yet keeps the intent through the
+// sticky clause in setLocalModelLabel until the cache is Ready, so it counts
+// as a consumer only after it actually used the claim.
+func sharedPVCCacheStillImporting(match *localmodelcache.CacheEntry, nsModels *v1alpha1.LocalModelNamespaceCacheList) bool {
+	return sharedPVCCacheNotReady(match, nsModels) && !sharedPVCCacheHoldsImportRecord(match, nsModels)
+}
+
+// sharedPVCCacheNotReady reports whether match refers to the namespace-scoped
+// shared-PVC cache in nsModels and that cache is not Ready to serve.
+func sharedPVCCacheNotReady(match *localmodelcache.CacheEntry, nsModels *v1alpha1.LocalModelNamespaceCacheList) bool {
+	if match == nil || match.Namespace == "" || nsModels == nil {
+		return false
+	}
+	for i := range nsModels.Items {
+		c := &nsModels.Items[i]
+		if c.Name != match.Cache || c.Namespace != match.Namespace {
+			continue
+		}
+		return c.Spec.SharedPVCMode() && !c.IsReady()
+	}
+	return false
+}
+
+// sharedPVCCacheHoldsImportRecord reports whether the namespace-scoped cache
+// match refers to carries an import record, regardless of which claim it
+// attests (the caller already holds a binding to this cache for the current
+// claim; the bound fast-path re-run only observes the cache's own state).
+func sharedPVCCacheHoldsImportRecord(match *localmodelcache.CacheEntry, nsModels *v1alpha1.LocalModelNamespaceCacheList) bool {
+	if match == nil || match.Namespace == "" || nsModels == nil {
+		return false
+	}
+	for i := range nsModels.Items {
+		c := &nsModels.Items[i]
+		if c.Name == match.Cache && c.Namespace == match.Namespace {
+			return c.Status.SharedPVCImport != nil
+		}
+	}
+	return false
+}
+
+// setLocalModelCachePolicyInternalAnnotation mirrors the resolved
+// local-model-cache-policy onto the internal annotation consumed by the pod
+// mutator. Setting it unconditionally (not only for CacheRequired) makes the
+// propagated value authoritative for the pod even if the user later edits the
+// public annotation on the object without going through defaulting again.
+func setLocalModelCachePolicyInternalAnnotation(isvc *InferenceService, cacheRequired bool) {
+	if isvc.Annotations == nil {
+		isvc.Annotations = make(map[string]string)
+	}
+	if cacheRequired {
+		isvc.Annotations[constants.LocalModelCachePolicyInternalAnnotationKey] = constants.LocalModelCachePolicyCacheRequired
+	} else {
+		isvc.Annotations[constants.LocalModelCachePolicyInternalAnnotationKey] = constants.LocalModelCachePolicyFallbackToSource
+	}
+}
+
+// RefreshLocalModelCacheBinding re-runs the admission defaulter's local model
+// cache selection on an InferenceService outside the webhook, for
+// reconcile-time re-binding. A CacheRequired InferenceService created before
+// its matching cache existed stays unbound at admission; the local model cache
+// reconciler calls this once a matching cache appears (or leaves the wait
+// intent) and persists the metadata change, so the service recovers without an
+// edit. Callers that re-run the selection on an object fetched from the API
+// must persist only the metadata this function changed.
+func (isvc *InferenceService) RefreshLocalModelCacheBinding(models *v1alpha1.LocalModelCacheList, nsModels *v1alpha1.LocalModelNamespaceCacheList) {
+	isvc.setLocalModelLabel(models, nsModels)
 }

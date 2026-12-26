@@ -443,7 +443,7 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
-          python-version: "3.10"
+          python-version: "3.11"
 
       - name: Setup Minikube
         uses: ./.github/actions/minikube-setup
@@ -543,7 +543,7 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
-          python-version: "3.10"
+          python-version: "3.11"
 
       - name: Setup Minikube
         uses: ./.github/actions/minikube-setup
@@ -656,7 +656,7 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
-          python-version: "3.10"
+          python-version: "3.11"
 
       - name: Free-up disk space
         uses: ./.github/actions/free-up-disk-space
@@ -761,7 +761,7 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
-          python-version: "3.10"
+          python-version: "3.11"
 
       - name: Free-up disk space
         uses: ./.github/actions/free-up-disk-space
@@ -889,7 +889,7 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
-          python-version: "3.10"
+          python-version: "3.11"
 
       - name: Setup Minikube
         uses: ./.github/actions/minikube-setup
@@ -937,6 +937,14 @@ jobs:
           kubectl patch knativeserving knative-serving -n knative-serving --type=merge \
             --patch '{"spec":{"config":{"deployment":{"queue-sidecar-image":"kserve/qpext:${{ env.TAG }}"},"observability":{"request-metrics-protocol":"prometheus"}}}}'
           kubectl wait --for=condition=Ready -n knative-serving knativeserving knative-serving --timeout=120s
+          deployments=$(kubectl get deployments -n knative-serving -o name)
+          if [[ -z "$deployments" ]]; then
+            echo "No Knative Serving deployments found"
+            exit 1
+          fi
+          while IFS= read -r deployment; do
+            kubectl rollout status -n knative-serving "$deployment" --timeout=300s
+          done <<< "$deployments"
           kubectl get configmap config-deployment -n knative-serving -o jsonpath='{.data.queue-sidecar-image}'
           echo
       - name: Run queue proxy extension E2E tests
@@ -977,7 +985,7 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
-          python-version: "3.10"
+          python-version: "3.11"
 
       - name: Free-up disk space
         uses: ./.github/actions/free-up-disk-space
@@ -1057,7 +1065,7 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
-          python-version: "3.10"
+          python-version: "3.11"
 
       - name: Setup Minikube
         uses: ./.github/actions/minikube-setup
@@ -1078,6 +1086,13 @@ jobs:
           deployment-mode: "raw"
           enable-keda: "true"
           network-layer: ${{ matrix.network-layer }}
+          observability: "jaeger"
+
+      - name: Verify Jaeger setup
+        run: |
+          kubectl wait --for=condition=ready pod \
+            -l app.kubernetes.io/name=jaeger \
+            -n observability --timeout=120s
 
       - name: Download base images
         uses: ./.github/actions/base-download
@@ -1138,7 +1153,12 @@ jobs:
         timeout-minutes: 30
         run: |
           ./test/scripts/gh-actions/run-e2e-tests.sh "raw" "6" ${{ matrix.network-layer }}
-      
+
+      - name: Run canary tracing network-layer guard tests
+        if: matrix.network-layer == 'istio-ingress'
+        run: |
+          ./test/scripts/gh-actions/run-e2e-tests.sh "tracing_scope" "1" "istio-ingress"
+
       # Run dual protocol (gRPC/REST) test only for gatewayapi as it is the only one supporting it currently.
       - name: Run E2E tests - Dual Protocol
         if: matrix.network-layer == 'envoy-gatewayapi' || matrix.network-layer == 'istio-gatewayapi'
@@ -1215,7 +1235,7 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
-          python-version: "3.10"
+          python-version: "3.11"
 
       - name: Setup Minikube
         uses: ./.github/actions/minikube-setup
@@ -1325,7 +1345,7 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
-          python-version: "3.10"
+          python-version: "3.11"
 
       - name: Setup Minikube
         uses: ./.github/actions/minikube-setup
@@ -1439,7 +1459,7 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
-          python-version: "3.10"
+          python-version: "3.11"
 
       - name: Setup Minikube
         uses: ./.github/actions/minikube-setup
@@ -1523,7 +1543,7 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
-          python-version: "3.10"
+          python-version: "3.11"
 
       - name: Setup Minikube
         uses: ./.github/actions/minikube-setup
@@ -1608,7 +1628,7 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
-          python-version: "3.10"
+          python-version: "3.11"
 
       - name: Setup Minikube
         uses: ./.github/actions/minikube-setup

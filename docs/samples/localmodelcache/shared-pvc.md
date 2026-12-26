@@ -99,6 +99,36 @@ kubectl apply -f shared-pvc.yaml
   occur.
 - The Job records the referenced PVC UID and storage key. Recreating the PVC under
   the same name invalidates the old import and creates a replacement Job.
+- The Job's Pod `fsGroup` comes from `localModel.sharedPVCImportFSGroup` in the
+  `inferenceservice-config` ConfigMap (default `1000`). It is independent of
+  `localModel.fsGroup`, which applies only to per-node download Jobs in the admin-owned
+  job namespace; the two can differ because the import Job runs in the cache's own
+  namespace. RWX drivers with CSIDriver `fsGroupPolicy: File` (for example
+  `csi-driver-nfs`) need the group so the UID 1000 storage-initializer can write a
+  root-owned volume. Where namespace admission assigns the group (for example an
+  OpenShift SCC that rejects a fixed value), remove the key (Helm:
+  `--set kserve.localmodel.sharedPVCImportFSGroup=null`) and the Job requests none.
+- `inferenceservice-config` settings, including `sharedPVCImportFSGroup`, are read only
+  when the import Job is created; changing them does not replace an existing Job. To
+  apply a changed setting, delete a pending or failed import Job. A wrong `fsGroup` can
+  leave the Job pending (admission rejects its Pod) or failed (the import cannot write
+  the volume). A completed Job is kept, since its data is already on the claim.
+- A **successful** import is recorded in `status.sharedPVCImport` (PVC UID and
+  completion time). If the completed Job is later deleted while InferenceServices or
+  LLMInferenceServices still reference the cache, no replacement Job is created: the
+  Job writes straight into the destination those workloads read. The cache reports
+  `ReimportBlocked` and stays that way until the consumers are removed; then exactly
+  one replacement Job is created. Consumer removal is normally observed through the
+  InferenceService and LLMInferenceService watches; the blocked cache also re-checks
+  its consumers once a minute, which covers `disableVolumeManagement`, where those
+  watches are not registered. A recreated PVC (new UID) is imported again regardless
+  of consumers, since it holds no data.
+- Once the last consumer object is gone, the replacement Job is still held back while
+  any Pod in the namespace mounts the claim (terminating Pods of a deleted consumer, or
+  a Pod that mounts the claim outside any InferenceService). The rule is the one
+  `pvc-protection` uses: a Pod referencing the claim that has not reached `Succeeded`
+  or `Failed` is still reading it. The cache keeps reporting `ReimportBlocked` with the
+  Pod count and re-checks once a minute, since no watch fires when a Pod exits.
 - A Job with the deterministic name that is not owned by the cache is never adopted
   or deleted; the cache reports `ImportJobConflict` until the collision is removed.
 
@@ -110,7 +140,8 @@ The cache reports a single positive-polarity `Ready` condition (with
 
 | `Ready` status | Reason | Meaning |
 |----------------|--------|---------|
-| `False` | `PVCNotFound` | The referenced PVC does not exist in the namespace yet. |
+| `False` | `PVCNotFound` | The referenced PVC does not exist in the namespace. If it was deleted after an import, the import record is cleared and bound workloads are released on their next update. |
+| `False` | `PVCTerminating` | The referenced PVC is being deleted and is held only while Pods still mount it. No new workload is bound and no import Job is created; the import record is kept for the workloads draining from it. |
 | `False` | `UnsupportedVolumeMode` | The PVC uses `Block` volume mode. |
 | `False` | `UnsupportedAccessMode` | The PVC does not include `ReadWriteMany`. |
 | `False` | `InsufficientCapacity` | The PVC requested/bound storage is smaller than `modelSize`. |
@@ -120,6 +151,7 @@ The cache reports a single positive-polarity `Ready` condition (with
 | `False` | `ImportFailed` | The import Job failed; delete the Job to retry. |
 | `False` | `ImportCredentialError` | The `serviceAccountName`/`storage` credentials could not be resolved; no Job is created and the import is retried with backoff once they exist. |
 | `False` | `ImportJobConflict` | The deterministic import Job name is occupied by a Job the cache does not own. |
+| `False` | `ReimportBlocked` | The completed import Job is gone but consumers still reference the cache, or Pods still mount the claim; once both are gone one replacement import is created. |
 | `True`  | `ImportSucceeded` | The model is imported and available for serving. |
 
 `lastTransitionTime` changes only when the `Ready` status (True/False/Unknown)
@@ -134,9 +166,62 @@ model onto the **same** PVC conflict (`DestinationConflict`); two caches importi
 
 ## Readiness ordering and resulting URI
 
-An InferenceService, LLMInferenceService base model, or LoRA adapter is routed to the
-shared copy **only after** the cache reaches `Ready: True`. Until then the workload
-falls back to its original `storageUri` as if the cache were absent.
+By default an InferenceService, LLMInferenceService base model, or LoRA adapter is
+routed to the shared copy **only after** the cache reaches `Ready: True`. Until then
+the workload falls back to its original `storageUri` as if the cache were absent.
+
+A workload that is already bound to the cache stays bound if the cache later reports
+`Ready: False` (for example `ReimportBlocked`, `PVCTerminating`, or a spec-generation
+bump) while `status.sharedPVCImport` still records the import: the data is still on the
+claim, so an unrelated update to the InferenceService or LLMInferenceService does not
+strip the binding or roll its pods back to downloading from source. The record is
+cleared when the referenced claim is gone (`PVCNotFound`) and when a fresh import starts
+onto a recreated claim; in both cases the claim holds no data the workload can use. By
+default a bound workload updated then falls back to its original `storageUri` (the
+storage initializer, or a modelcar for `oci://`) and binds again on a later update once
+the cache is `Ready: True`. The binding is also released when the workload no longer
+matches the cache's `sourceModelUri`.
+
+### Per-workload cache policy
+
+Whether readiness gates **serving** is a per-workload decision, because only the
+workload owner knows whether the workload may download its own copy to its node's root
+disk instead. Two workloads using the same `LocalModelNamespaceCache` can therefore
+need different policies, so the policy lives on the workload, not on the cache:
+
+```yaml
+metadata:
+  annotations:
+    serving.kserve.io/local-model-cache-policy: CacheRequired
+```
+
+- `FallbackToSource` (the default, also when the annotation is unset): the behavior
+  described above. A not-Ready cache never receives new bindings, and an existing
+  binding survives recuts through the import record, but serving is never blocked:
+  once the record is cleared the workload falls back to its original `storageUri`.
+- `CacheRequired`: serving from the cache is gated on the cache's import record for
+  the **current claim** (`status.sharedPVCImport`), not on `Ready: True` (which also
+  folds in node-agent propagation state):
+  - a workload whose current claim is not attested by the record (a new binding, or a
+    claim that was recreated) waits for the import instead of downloading to root
+    disk: the pod-creating webhook rejects its pods while the cache is not Ready, and
+    an LLMInferenceService reports the wait through its `LocalModelCacheReady`
+    condition with reason `SharedPVCImportIncomplete`. The wait intent is sticky: once
+    it is recorded (a binding made while the cache was not Ready), it is kept through
+    every state where the record still attests the live claim - including
+    `ReimportBlocked`, where dropping it would count the never-served workload as a
+    consumer and permanently block the replacement import it is waiting for - and it
+    is cleared once the cache can serve it (`Ready: True`). It is never re-added
+    afterward: a binding that has served from the record keeps serving through later
+    degradation instead of waiting again.
+  - a workload already bound to the claim the record attests keeps serving through
+    `ReimportBlocked` and node-agent failures; the degradation shows on
+    LLMInferenceService as `LocalModelCacheReady: False` with reason
+    `SharedPVCServingFromImportRecord` (independent of the `Ready` rollup) rather
+    than as a reconcile error. The workload stops serving only once the record no
+    longer attests the live claim.
+
+Any other annotation value is rejected on admission (create and update).
 
 Once ready, the served model resolves to:
 
