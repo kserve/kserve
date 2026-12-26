@@ -424,6 +424,26 @@ def _parse_patterns_from_env(env_var_name: str) -> Optional[List[str]]:
         return patterns if patterns else None
 
 
+def _parse_host_http_headers(host: Optional[str]) -> dict:
+    """Parse HTTP request headers from the ``{hostname}-headers`` environment variable."""
+    if not host:
+        return {}
+    env_var = f"{host}{_HEADERS_SUFFIX}"
+    raw = os.getenv(env_var, "{}")
+    try:
+        headers = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(
+            f"Invalid JSON in environment variable {env_var!r}: {exc}"
+        ) from exc
+    if not isinstance(headers, dict):
+        raise RuntimeError(
+            f"Environment variable {env_var!r} must contain a JSON object, "
+            f"got {type(headers).__name__}"
+        )
+    return headers
+
+
 def _detect_goarch() -> str:
     """Map platform.machine() to the Go GOARCH used in OCI image-index platform
     entries, so the right per-architecture manifest is selected. Unknown values
@@ -1974,11 +1994,8 @@ class Storage(object):
             raise RuntimeError("No filename contained in URI: %s" % (uri))
 
         # Get header information from host url
-        headers = {}
         host_uri = url.hostname
-
-        headers_json = os.getenv(host_uri + _HEADERS_SUFFIX, "{}")
-        headers = json.loads(headers_json)
+        headers = _parse_host_http_headers(host_uri)
 
         try:
             response = _pinned_http_get(
