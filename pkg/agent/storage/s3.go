@@ -77,7 +77,7 @@ func (m *S3Provider) DownloadModel(modelDir string, modelName string, storageUri
 			if strings.HasSuffix(*object.Key, "/") {
 				continue
 			}
-			subObjectKey := strings.TrimPrefix(*object.Key, prefix)
+			subObjectKey := relativeObjectPath(*object.Key, prefix)
 			fileName := filepath.Join(modelDir, modelName, subObjectKey)
 
 			if FileExists(fileName) {
