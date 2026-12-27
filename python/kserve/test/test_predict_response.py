@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import orjson
+import json
 import pandas as pd
 import pytest
 
@@ -70,7 +70,7 @@ def test_dataframe_string_column_as_binary_output():
     response = get_predict_response(request, result, "model")
 
     body, json_length = response.to_rest()
-    header = orjson.loads(body[:json_length])["outputs"][0]
+    header = json.loads(body[:json_length])["outputs"][0]
     assert header["datatype"] == "BYTES"
     assert "data" not in header
     # Each element is a 4-byte length prefix followed by the string.
