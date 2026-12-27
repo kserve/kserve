@@ -74,7 +74,7 @@ class OpenAIEndpoints:
         try:
             params = CreateCompletionRequestAdapter.validate_python(request_body)
         except ValidationError as e:
-            raise RequestValidationError from e
+            raise RequestValidationError(errors=e.errors()) from e
         params = request_body
         model_name = params.model
         model_ready = await self.dataplane.model_ready(model_name)
@@ -118,7 +118,7 @@ class OpenAIEndpoints:
         try:
             params = ChatCompletionRequestAdapter.validate_python(request_body)
         except ValidationError as e:
-            raise RequestValidationError from e
+            raise RequestValidationError(errors=e.errors()) from e
         params = request_body
         model_name = params.model
         model_ready = await self.dataplane.model_ready(model_name)
@@ -161,7 +161,7 @@ class OpenAIEndpoints:
         try:
             params = EmbeddingRequestAdapter.validate_python(request_body)
         except ValidationError as e:
-            raise RequestValidationError from e
+            raise RequestValidationError(errors=e.errors()) from e
         params = request_body
         model_name = params.model
         model_ready = await self.dataplane.model_ready(model_name)
