@@ -236,3 +236,35 @@ def test_gcs_no_patterns_downloads_all(mock_client):
     assert mock_safetensors.download_to_filename.called
     assert mock_bin.download_to_filename.called
     assert mock_json.download_to_filename.called
+
+
+def test_gcs_prefix_download_lists_each_page_once(tmp_path):
+    from google.cloud import storage
+
+    def list_page(**kwargs):
+        if kwargs["query_params"].get("pageToken") == "second-page":
+            return {"items": [{"name": "model/weights.bin", "bucket": "example"}]}
+        return {
+            "items": [{"name": "model/config.json", "bucket": "example"}],
+            "nextPageToken": "second-page",
+        }
+
+    client = storage.Client.create_anonymous_client()
+    with (
+        mock.patch("google.cloud.storage.Client", return_value=client),
+        mock.patch.object(
+            client._connection,
+            "api_request",
+            side_effect=list_page,
+        ) as list_objects,
+        mock.patch.object(
+            storage.Blob, "download_to_filename", autospec=True
+        ) as download,
+    ):
+        Storage.download("gs://example/model", str(tmp_path))
+
+    assert list_objects.call_count == 2
+    assert [(call.args[0].name, call.args[1]) for call in download.call_args_list] == [
+        ("model/config.json", str(tmp_path / "config.json")),
+        ("model/weights.bin", str(tmp_path / "weights.bin")),
+    ]

@@ -23,6 +23,11 @@ git init -q --bare "$tmp/src"
 echo "$(git rev-parse --path-format=absolute --git-common-dir)/objects" >"$tmp/src/objects/info/alternates"
 git -C "$tmp/src" update-ref refs/heads/verify "$sha"
 
+# Pick the toolchain here, against the repo's go.mod and the usual module cache.
+# A toolchain the go command switches to later is unpacked read-only into
+# GOMODCACHE, and the trap could not delete the throwaway one.
+go=$(go env GOROOT)/bin/go
+
 # Runs outside the module so that go.mod and go.sum are left alone.
 # GOPRIVATE skips the checksum database, which has never seen this commit.
 if ! (cd "$tmp" && env \
@@ -30,10 +35,11 @@ if ! (cd "$tmp" && env \
   GOPRIVATE=github.com/kserve/kserve \
   GOMODCACHE="$tmp/mod" \
   GOFLAGS=-modcacherw \
+  GOTOOLCHAIN=local \
   GIT_CONFIG_COUNT=1 \
   GIT_CONFIG_KEY_0="url.file://$tmp/src.insteadOf" \
   GIT_CONFIG_VALUE_0=https://github.com/kserve/kserve \
-  go mod download github.com/kserve/kserve@"$sha"); then
+  "$go" mod download github.com/kserve/kserve@"$sha"); then
   echo "FAIL: github.com/kserve/kserve@$sha cannot be downloaded as a Go module."
   echo "If the module is too large, move the largest non-Go directory into its own"
   echo "module with a nested go.mod, as install/ is (kserve#6305)."

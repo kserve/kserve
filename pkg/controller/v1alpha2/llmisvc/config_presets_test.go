@@ -17,10 +17,12 @@ limitations under the License.
 package llmisvc_test
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -98,13 +100,13 @@ func TestPresetFiles(t *testing.T) {
 								},
 								{
 									Name:         "tls-certs",
-									VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "test-llm-preset-kserve-self-signed-certs"}},
+									VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "test-llm-preset-kserve-self-signed-certs"}}, //nolint:gosec // G101: fake test credential
 								},
 							},
 							InitContainers: []corev1.Container{
 								{
 									Name:  "llm-d-routing-sidecar",
-									Image: "ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.0.0",
+									Image: "ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.1.0",
 									Command: []string{
 										"/app/pd-sidecar",
 										"--port=8000",
@@ -192,7 +194,7 @@ func TestPresetFiles(t *testing.T) {
 							Containers: []corev1.Container{
 								{
 									Name:  "main",
-									Image: "ghcr.io/llm-d/llm-d-cuda:v0.9.0",
+									Image: "vllm/vllm-openai:v0.34.0",
 									Ports: []corev1.ContainerPort{
 										{
 											ContainerPort: 8001,
@@ -200,6 +202,7 @@ func TestPresetFiles(t *testing.T) {
 										},
 									},
 									Env: []corev1.EnvVar{
+										{Name: "KSERVE_ARGS_CONFIG_VERSION", Value: "1"},
 										{Name: "KSERVE_KV_TRANSFER_ARGS"},
 										{Name: "KSERVE_MODEL_ARGS"},
 										{
@@ -336,14 +339,14 @@ func TestPresetFiles(t *testing.T) {
 								},
 								{
 									Name:         "tls-certs",
-									VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "test-llm-preset-kserve-self-signed-certs"}},
+									VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "test-llm-preset-kserve-self-signed-certs"}}, //nolint:gosec // G101: fake test credential
 								},
 							},
 							TerminationGracePeriodSeconds: ptr.To(int64(60)),
 							Containers: []corev1.Container{
 								{
 									Name:  "main",
-									Image: "ghcr.io/llm-d/llm-d-cuda:v0.9.0",
+									Image: "vllm/vllm-openai:v0.34.0",
 									Ports: []corev1.ContainerPort{
 										{
 											ContainerPort: 8001,
@@ -390,6 +393,7 @@ func TestPresetFiles(t *testing.T) {
 										},
 									},
 									Env: []corev1.EnvVar{
+										{Name: "KSERVE_ARGS_CONFIG_VERSION", Value: "1"},
 										{Name: "KSERVE_KV_TRANSFER_ARGS"},
 										{Name: "KSERVE_MODEL_ARGS"},
 										{
@@ -476,13 +480,13 @@ func TestPresetFiles(t *testing.T) {
 								},
 								{
 									Name:         "tls-certs",
-									VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "test-llm-preset-kserve-self-signed-certs"}},
+									VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "test-llm-preset-kserve-self-signed-certs"}}, //nolint:gosec // G101: fake test credential
 								},
 							},
 							Containers: []corev1.Container{
 								{
 									Name:  "main",
-									Image: "ghcr.io/llm-d/llm-d-cuda:v0.9.0",
+									Image: "vllm/vllm-openai:v0.34.0",
 									Ports: []corev1.ContainerPort{
 										{
 											ContainerPort: 8000,
@@ -490,6 +494,7 @@ func TestPresetFiles(t *testing.T) {
 										},
 									},
 									Env: []corev1.EnvVar{
+										{Name: "KSERVE_ARGS_CONFIG_VERSION", Value: "1"},
 										{Name: "KSERVE_KV_TRANSFER_ARGS"},
 										{Name: "KSERVE_MODEL_ARGS"},
 										{
@@ -929,7 +934,7 @@ func TestVLLMPresetsRenderRootPath(t *testing.T) {
 	}
 
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".yaml") {
+		if entry.IsDir() || entry.Name() == "kustomization.yaml" || !strings.HasSuffix(entry.Name(), ".yaml") {
 			continue
 		}
 
@@ -959,6 +964,134 @@ func TestVLLMPresetsRenderRootPath(t *testing.T) {
 				t.Errorf("rendered %d root-path flags, want %d:\n%s", gotCount, wantCount, renderedYAML)
 			}
 		})
+	}
+}
+
+// vllmLaunch is the start of the command every vLLM preset uses to start the server.
+const vllmLaunch = `eval "exec vllm serve`
+
+// vllmLaunchRunner returns a function that executes a preset container's launch
+// command with the given container args, substituting only the vllm executable, and
+// returns the arguments vllm received.
+func vllmLaunchRunner(t *testing.T) func(t *testing.T, container *corev1.Container, args ...string) []string {
+	t.Helper()
+	bashPath, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not available")
+	}
+
+	// Stand-in for vllm that prints each argument it receives on its own line.
+	stubDir := t.TempDir()
+	stub := "#!/bin/sh\nfor arg in \"$@\"; do printf 'arg<%s>\\n' \"$arg\"; done\n"
+	if err := os.WriteFile(filepath.Join(stubDir, "vllm"), []byte(stub), 0o755); err != nil { //nolint:gosec // G306: stub must be executable
+		t.Fatalf("write vllm stub: %v", err)
+	}
+
+	return func(t *testing.T, container *corev1.Container, args ...string) []string {
+		t.Helper()
+		// Skip the setup that precedes the launch command; it probes the real image.
+		start := strings.Index(container.Command[2], vllmLaunch)
+		if start < 0 {
+			t.Fatalf("launch command %q not found", vllmLaunch)
+		}
+		// The shape the kubelet runs: the command, then the container args.
+		argv := append([]string{"-c", container.Command[2][start:]}, container.Command[3:]...)
+		argv = append(argv, args...)
+		cmd := exec.CommandContext(t.Context(), bashPath, argv...) // #nosec G204 -- repository preset and fixed test input, not user data
+		cmd.Env = []string{"PATH=" + stubDir + ":/usr/bin:/bin", "VLLM_API_SERVER_COUNT=8", "DP_ADDRESS=127.0.0.1", "START_RANK=0"}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("launch command failed: %v\n%s", err, out)
+		}
+
+		lines := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+		got := make([]string, 0, len(lines))
+		for _, line := range lines {
+			arg, ok := strings.CutPrefix(line, "arg<")
+			if !ok {
+				t.Fatalf("unexpected output line %q in:\n%s", line, out)
+			}
+			got = append(got, strings.TrimSuffix(arg, ">"))
+		}
+		return got
+	}
+}
+
+// vllmLaunchContainers returns the main containers of a rendered preset that start vLLM.
+func vllmLaunchContainers(config *v1alpha2.LLMInferenceServiceConfig) map[string]*corev1.Container {
+	out := map[string]*corev1.Container{}
+	for role, pod := range podSpecs(config) {
+		for i := range pod.Containers {
+			container := &pod.Containers[i]
+			if container.Name == "main" && len(container.Command) >= 3 && strings.Contains(container.Command[2], vllmLaunch) {
+				out[role] = container
+			}
+		}
+	}
+	return out
+}
+
+// TestVLLMPresetsForwardContainerArgsVerbatim executes the launch command of every
+// built-in vLLM preset and verifies that container args reach vLLM unchanged: one
+// argument per entry, with spaces and quotes preserved, and nothing added when no
+// args are set.
+func TestVLLMPresetsForwardContainerArgsVerbatim(t *testing.T) {
+	run := vllmLaunchRunner(t)
+
+	userArgs := []string{
+		"--max-model-len=4096",
+		"--override-generation-config",
+		`{"temperature": 0.5, "top_p": 0.9}`,
+		"--chat-template",
+		"it's a template",
+	}
+
+	presetsDir := filepath.Join(kservetesting.ProjectRoot(), "config", "llmisvcconfig")
+	llmSvc := llmisvc.LLMInferenceServiceSample()
+
+	entries, err := os.ReadDir(presetsDir)
+	if err != nil {
+		t.Fatalf("read presets directory: %v", err)
+	}
+
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".yaml") {
+			continue
+		}
+
+		filename := entry.Name()
+		filePath := filepath.Join(presetsDir, filename)
+		data, err := os.ReadFile(filepath.Clean(filePath))
+		if err != nil {
+			t.Fatalf("read %s: %v", filename, err)
+		}
+		if !strings.Contains(string(data), vllmLaunch) {
+			continue
+		}
+
+		rendered, err := llmisvc.ReplaceVariables(llmSvc, loadConfig(t, data, filePath), &llmisvc.Config{})
+		if err != nil {
+			t.Fatalf("render %s: %v", filename, err)
+		}
+
+		for role, container := range vllmLaunchContainers(rendered) {
+			t.Run(filename+"/"+role, func(t *testing.T) {
+				withoutArgs := run(t, container)
+				if slices.Contains(withoutArgs, "") {
+					t.Errorf("an empty argument is passed when no container args are set: %q", withoutArgs)
+				}
+
+				want := append(slices.Clone(withoutArgs), userArgs...)
+				if diff := cmp.Diff(want, run(t, container, userArgs...)); diff != "" {
+					t.Errorf("container args were not forwarded verbatim (-want +got):\n%s", diff)
+				}
+
+				// The controller formats the args it adds by this declaration.
+				if version, _ := utils.GetEnvVarValue(container.Env, "KSERVE_ARGS_CONFIG_VERSION"); version != "1" {
+					t.Errorf("preset forwards container args verbatim but does not set KSERVE_ARGS_CONFIG_VERSION=1")
+				}
+			})
+		}
 	}
 }
 
@@ -1237,6 +1370,15 @@ func TestPresetRenderingInvariants(t *testing.T) {
 						if version, _ := utils.GetEnvVarValue(container.Env, "KSERVE_TRACING_CONFIG_VERSION"); version != "1" {
 							t.Errorf("%s routing sidecar must opt in to tracing injection", path)
 						}
+						// Sidecars below llm-d-router v1.0.0 only accept --secure-proxy; later ones keep it as an alias.
+						argv := strings.Join(slices.Concat(container.Command, container.Args), " ")
+						if !strings.Contains(argv, "--secure-proxy=") || strings.Contains(argv, "--secure-serving") {
+							t.Errorf("%s routing sidecar must set --secure-proxy, not --secure-serving", path)
+						}
+						// The sidecar image runs as 65532; the 2000 pinned on vLLM containers is not its UID.
+						if sc := container.SecurityContext; sc != nil && sc.RunAsUser != nil {
+							t.Errorf("%s routing sidecar sets runAsUser %d", path, *sc.RunAsUser)
+						}
 					}
 				}
 				if pod.TerminationGracePeriodSeconds == nil {
@@ -1251,6 +1393,110 @@ func TestPresetRenderingInvariants(t *testing.T) {
 
 	if checked == 0 {
 		t.Fatal("no presets checked")
+	}
+}
+
+func TestSchedulerPresetRendersGOMEMLIMITFromMemoryLimit(t *testing.T) {
+	filePath := filepath.Join(
+		kservetesting.ProjectRoot(),
+		"config", "llmisvcconfig", "config-llm-scheduler.yaml",
+	)
+	data, err := os.ReadFile(filepath.Clean(filePath))
+	if err != nil {
+		t.Fatalf("Failed to read config-llm-scheduler.yaml: %v", err)
+	}
+	config := loadConfig(t, data, filePath)
+
+	var main *corev1.Container
+	for i := range config.Spec.Router.Scheduler.Template.Containers {
+		if config.Spec.Router.Scheduler.Template.Containers[i].Name == "main" {
+			main = &config.Spec.Router.Scheduler.Template.Containers[i]
+			break
+		}
+	}
+	if main == nil {
+		t.Fatal("Expected a main container in the scheduler preset")
+	}
+
+	var env *corev1.EnvVar
+	for i := range main.Env {
+		if main.Env[i].Name == "GOMEMLIMIT" {
+			env = &main.Env[i]
+			break
+		}
+	}
+	if env == nil {
+		t.Fatal("Expected the scheduler main container to set GOMEMLIMIT")
+	}
+	if env.ValueFrom != nil {
+		t.Fatalf("Expected GOMEMLIMIT to be controller-rendered, got %#v", env)
+	}
+	if got := env.Value; got != "{{ eppGOMEMLIMIT .Spec.Router }}" {
+		t.Errorf("GOMEMLIMIT template = %q, want the scheduler memory-limit helper", got)
+	}
+}
+
+func TestSchedulerPresetKeepsTLSMetricsScheme(t *testing.T) {
+	filePath := filepath.Join(
+		kservetesting.ProjectRoot(),
+		"config", "llmisvcconfig", "config-llm-scheduler.yaml",
+	)
+	data, err := os.ReadFile(filepath.Clean(filePath))
+	if err != nil {
+		t.Fatalf("Failed to read config-llm-scheduler.yaml: %v", err)
+	}
+	config := loadConfig(t, data, filePath)
+
+	out, err := llmisvc.ReplaceVariables(
+		llmisvc.LLMInferenceServiceSample(),
+		config,
+		&llmisvc.Config{EnableTLS: true},
+	)
+	if err != nil {
+		t.Fatalf("ReplaceVariables() returned unexpected error: %v", err)
+	}
+
+	container := findMainContainerForPresetTest(t, out.Spec.Router.Scheduler.Template.Containers)
+	if !strings.Contains(strings.Join(container.Command, "\n"), "--model-server-metrics-scheme=https") {
+		t.Fatalf("Expected TLS scheduler command to include the HTTPS metrics scheme, got: %q", container.Command)
+	}
+}
+
+func TestPresetUpstreamVLLMMainContainersSetNonRootUID(t *testing.T) {
+	presetsDir := filepath.Join(kservetesting.ProjectRoot(), "config", "llmisvcconfig")
+	entries, err := os.ReadDir(presetsDir)
+	if err != nil {
+		t.Fatalf("Failed to read preset directory: %v", err)
+	}
+
+	checked := 0
+	for _, entry := range entries {
+		if entry.IsDir() || entry.Name() == "kustomization.yaml" || !strings.HasSuffix(entry.Name(), ".yaml") {
+			continue
+		}
+
+		filePath := filepath.Join(presetsDir, entry.Name())
+		data, err := os.ReadFile(filepath.Clean(filePath))
+		if err != nil {
+			t.Fatalf("Failed to read %s: %v", filePath, err)
+		}
+		config := loadConfig(t, data, filePath)
+
+		for podName, pod := range podSpecs(config) {
+			for _, container := range pod.Containers {
+				if container.Name != "main" || !strings.Contains(container.Image, "vllm-openai:v0.34.0") {
+					continue
+				}
+				checked++
+				if container.SecurityContext == nil || container.SecurityContext.RunAsUser == nil || *container.SecurityContext.RunAsUser != 2000 {
+					t.Errorf("%s %s main container uses upstream vLLM v0.34.0 without runAsUser 2000", entry.Name(), podName)
+				}
+			}
+		}
+	}
+
+	if checked == 0 {
+		t.Fatal("no upstream vLLM v0.34.0 main containers checked")
 	}
 }
 
@@ -1548,5 +1794,195 @@ func TestVLLMPresetsDeclareModelArgsSlot(t *testing.T) {
 	}
 	if engines != 13 {
 		t.Errorf("Found %d vLLM engine containers across presets, want 13; update this count when adding a preset", engines)
+	}
+}
+
+// rustFrontendGateMarker is the first line of the Rust-frontend gating block
+// that every vLLM serve preset renders immediately before its TLS probe
+// section and launch command.
+const rustFrontendGateMarker = "# The vLLM Rust frontend"
+
+// TestVLLMPresetsSkipUnsupportedRustFrontendArgs executes every built-in vLLM
+// preset from its Rust-frontend gate onward with a stub vllm and verifies the
+// selected frontend decides which arguments reach vLLM: the Python frontend
+// keeps --root-path and --enable-ssl-refresh, while a pod that force-selects
+// the Rust frontend (VLLM_USE_RUST_FRONTEND, parsed as bool(int(value)) like
+// vllm/envs.py) receives neither — the Rust frontend exits at startup on both,
+// and --root-path is redundant anyway because the router rewrites the path
+// prefix away before requests reach the pod. The gate must also apply with
+// platform TLS off, so scenarios vary both the frontend selection and TLS.
+func TestVLLMPresetsSkipUnsupportedRustFrontendArgs(t *testing.T) {
+	bashPath, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not available")
+	}
+
+	// Stand-in for vllm: prints every argument it receives on its own line.
+	stubDir := t.TempDir()
+	stub := "#!/bin/sh\n" +
+		"for arg in \"$@\"; do printf 'arg<%s>\\n' \"$arg\"; done\n"
+	if err := os.WriteFile(filepath.Join(stubDir, "vllm"), []byte(stub), 0o755); err != nil { //nolint:gosec // G306: stub must be executable
+		t.Fatalf("write vllm stub: %v", err)
+	}
+
+	scenarios := []struct {
+		name           string
+		tls            bool
+		env            map[string]string
+		wantRootPath   bool
+		wantSslRefresh bool
+	}{
+		{
+			name:           "Python frontend keeps both arguments",
+			tls:            true,
+			wantRootPath:   true,
+			wantSslRefresh: true,
+		},
+		{
+			// How a service turns off a 1 inherited from a baseRef.
+			name:           "VLLM_USE_RUST_FRONTEND=0 keeps both arguments",
+			tls:            true,
+			env:            map[string]string{"VLLM_USE_RUST_FRONTEND": "0"},
+			wantRootPath:   true,
+			wantSslRefresh: true,
+		},
+		{
+			name:           "Rust frontend drops both arguments",
+			tls:            true,
+			env:            map[string]string{"VLLM_USE_RUST_FRONTEND": "1"},
+			wantRootPath:   false,
+			wantSslRefresh: false,
+		},
+		{
+			// Any non-zero integer selects the Rust frontend, like bool(int(v)).
+			name:           "Rust frontend with a non-one integer drops both arguments",
+			tls:            true,
+			env:            map[string]string{"VLLM_USE_RUST_FRONTEND": "2"},
+			wantRootPath:   false,
+			wantSslRefresh: false,
+		},
+		{
+			// The gate must not be wrapped in the TLS template conditional.
+			name:         "Rust frontend with TLS off still drops --root-path",
+			tls:          false,
+			env:          map[string]string{"VLLM_USE_RUST_FRONTEND": "1"},
+			wantRootPath: false,
+			// --enable-ssl-refresh is template-omitted when TLS is off.
+			wantSslRefresh: false,
+		},
+		{
+			// vLLM's own bool(int(...)) parse rejects these; the gate must not
+			// pretend to skip arguments on their behalf.
+			name:           "values vLLM cannot parse keep both arguments",
+			tls:            true,
+			env:            map[string]string{"VLLM_USE_RUST_FRONTEND": "true"},
+			wantRootPath:   true,
+			wantSslRefresh: true,
+		},
+		{
+			// "auto" leaves the frontend choice to vLLM: not forced on.
+			name:           "auto keeps both arguments",
+			tls:            true,
+			env:            map[string]string{"VLLM_USE_RUST_FRONTEND": "auto"},
+			wantRootPath:   true,
+			wantSslRefresh: true,
+		},
+		{
+			// Bash arithmetic would read these as octal and fail the launch,
+			// while vLLM's int() parse is decimal and selects the frontend.
+			name:           "Rust frontend with a leading zero drops both arguments",
+			tls:            true,
+			env:            map[string]string{"VLLM_USE_RUST_FRONTEND": "08"},
+			wantRootPath:   false,
+			wantSslRefresh: false,
+		},
+		{
+			name:           "Rust frontend with a padded value drops both arguments",
+			tls:            true,
+			env:            map[string]string{"VLLM_USE_RUST_FRONTEND": "007"},
+			wantRootPath:   false,
+			wantSslRefresh: false,
+		},
+		{
+			// int("00") is 0: zero in any padding keeps the Python frontend.
+			name:           "padded zero keeps both arguments",
+			tls:            true,
+			env:            map[string]string{"VLLM_USE_RUST_FRONTEND": "00"},
+			wantRootPath:   true,
+			wantSslRefresh: true,
+		},
+	}
+
+	presetsDir := filepath.Join(kservetesting.ProjectRoot(), "config", "llmisvcconfig")
+	llmSvc := llmisvc.LLMInferenceServiceSample()
+
+	entries, err := os.ReadDir(presetsDir)
+	if err != nil {
+		t.Fatalf("read presets directory: %v", err)
+	}
+
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".yaml") {
+			continue
+		}
+
+		filename := entry.Name()
+		filePath := filepath.Join(presetsDir, filename)
+		data, err := os.ReadFile(filepath.Clean(filePath))
+		if err != nil {
+			t.Fatalf("read %s: %v", filename, err)
+		}
+		if !strings.Contains(string(data), vllmLaunch) {
+			continue
+		}
+
+		for _, tc := range scenarios {
+			t.Run(filename+"/"+tc.name, func(t *testing.T) {
+				rendered, err := llmisvc.ReplaceVariables(llmSvc, loadConfig(t, data, filePath), &llmisvc.Config{EnableTLS: tc.tls})
+				if err != nil {
+					t.Fatalf("render %s: %v", filename, err)
+				}
+
+				for role, container := range vllmLaunchContainers(rendered) {
+					t.Run(role, func(t *testing.T) {
+						start := strings.Index(container.Command[2], rustFrontendGateMarker)
+						if start < 0 {
+							t.Fatalf("Rust-frontend gate marker missing from launch command:\n%s", container.Command[2])
+						}
+						// Execute the gate and the launch: everything before the
+						// gate probes the image and is covered by other tests.
+						argv := append([]string{"-c", container.Command[2][start:]}, container.Command[3:]...)
+						cmd := exec.CommandContext(t.Context(), bashPath, argv...) // #nosec G204 -- repository preset and fixed test input, not user data
+						cmd.Env = []string{"PATH=" + stubDir + ":/usr/bin:/bin", "VLLM_API_SERVER_COUNT=8", "DP_ADDRESS=127.0.0.1", "START_RANK=0"}
+						for k, v := range tc.env {
+							cmd.Env = append(cmd.Env, k+"="+v)
+						}
+						var stdout, stderr bytes.Buffer
+						cmd.Stdout = &stdout
+						cmd.Stderr = &stderr
+						if err := cmd.Run(); err != nil {
+							t.Fatalf("launch command failed: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
+						}
+
+						lines := strings.Split(strings.TrimSuffix(stdout.String(), "\n"), "\n")
+						args := make([]string, 0, len(lines))
+						for _, line := range lines {
+							arg, ok := strings.CutPrefix(line, "arg<")
+							if !ok {
+								t.Fatalf("unexpected output line %q in:\n%s", line, stdout.String())
+							}
+							args = append(args, strings.TrimSuffix(arg, ">"))
+						}
+
+						if got := slices.Contains(args, "--root-path"); got != tc.wantRootPath {
+							t.Errorf("%s/%s: --root-path presence = %v, want %v (args: %q)\nstderr:\n%s", filename, role, got, tc.wantRootPath, args, stderr.String())
+						}
+						if got := slices.Contains(args, "--enable-ssl-refresh"); got != tc.wantSslRefresh {
+							t.Errorf("%s/%s: --enable-ssl-refresh presence = %v, want %v (args: %q)\nstderr:\n%s", filename, role, got, tc.wantSslRefresh, args, stderr.String())
+						}
+					})
+				}
+			})
+		}
 	}
 }

@@ -23,15 +23,78 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/stretchr/testify/require"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
 	"github.com/kserve/kserve/pkg/constants"
 	isvcutils "github.com/kserve/kserve/pkg/controller/v1beta1/inferenceservice/utils"
 )
+
+func TestAutoscalerWithMissingCPUAverageValue(t *testing.T) {
+	for _, autoscalerClass := range []string{"", "hpa", "none", "external"} {
+		for _, existingOwner := range []string{"absent", "kserve", "external"} {
+			t.Run(autoscalerClass+"/"+existingOwner, func(t *testing.T) {
+				scheme := runtime.NewScheme()
+				require.NoError(t, autoscalingv2.AddToScheme(scheme))
+				componentMeta := metav1.ObjectMeta{Name: "predictor", Namespace: "default"}
+				if autoscalerClass != "" {
+					componentMeta.Annotations = map[string]string{constants.AutoscalerClass: autoscalerClass}
+				}
+				componentExt := &v1beta1.ComponentExtensionSpec{
+					AutoScaling: &v1beta1.AutoScalingSpec{
+						Metrics: []v1beta1.MetricsSpec{{
+							Type: v1beta1.ResourceMetricSourceType,
+							Resource: &v1beta1.ResourceMetricSource{
+								Name:   v1beta1.ResourceMetricCPU,
+								Target: v1beta1.MetricTarget{Type: v1beta1.AverageValueMetricType},
+							},
+						}},
+					},
+				}
+				kubeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+				existing := &autoscalingv2.HorizontalPodAutoscaler{
+					ObjectMeta: metav1.ObjectMeta{Name: componentMeta.Name, Namespace: componentMeta.Namespace},
+					Spec:       autoscalingv2.HorizontalPodAutoscalerSpec{MaxReplicas: 3},
+				}
+				if existingOwner != "absent" {
+					owner := metav1.OwnerReference{APIVersion: "apps/v1", Kind: "Deployment", Name: "owner", UID: "owner-uid"}
+					if existingOwner == "kserve" {
+						owner.APIVersion = "serving.kserve.io/v1beta1"
+						owner.Kind = "InferenceService"
+					}
+					existing.OwnerReferences = []metav1.OwnerReference{owner}
+					require.NoError(t, kubeClient.Create(t.Context(), existing))
+				}
+
+				reconciler, err := NewAutoscalerReconciler(kubeClient, scheme, componentMeta, componentExt, nil)
+				if autoscalerClass == "" || autoscalerClass == "hpa" {
+					require.ErrorContains(t, err, "averageValue must be set for cpu metric with AverageValue target")
+					require.Nil(t, reconciler)
+					return
+				}
+				require.NoError(t, err)
+				for range 2 {
+					require.NoError(t, reconciler.Reconcile(t.Context()))
+					actual := &autoscalingv2.HorizontalPodAutoscaler{}
+					err := kubeClient.Get(t.Context(), client.ObjectKeyFromObject(existing), actual)
+					if existingOwner == "external" {
+						require.NoError(t, err)
+						require.Equal(t, existing, actual)
+					} else {
+						require.True(t, apierrors.IsNotFound(err), "expected no HPA, got %v", err)
+					}
+				}
+			})
+		}
+	}
+}
 
 func TestGetAutoscalerClass(t *testing.T) {
 	serviceName := "my-model"

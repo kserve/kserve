@@ -18,7 +18,7 @@ from typing import Any, Dict, AsyncGenerator, Optional, Union
 from fastapi import Request
 
 import httpx
-import orjson
+import meteorjson
 from pydantic import ValidationError
 
 from ....logging import logger
@@ -220,7 +220,7 @@ class OpenAIProxyModel(OpenAIGenerativeModel):
             return None
 
         if self.skip_upstream_validation:
-            obj = orjson.loads(data)
+            obj = meteorjson.loads(data)
             completion_chunk = CompletionChunk.model_construct(**obj)
         else:
             completion_chunk = CompletionChunk.model_validate_json(data)
@@ -243,7 +243,7 @@ class OpenAIProxyModel(OpenAIGenerativeModel):
         if data == "[DONE]":
             return None
         if self.skip_upstream_validation:
-            obj = orjson.loads(data)
+            obj = meteorjson.loads(data)
             chat_completion_chunk = ChatCompletionChunk.model_construct(**obj)
         else:
             chat_completion_chunk = ChatCompletionChunk.model_validate_json(data)

@@ -587,6 +587,102 @@ func TestAutoscalerClassHPA(t *testing.T) {
 	}
 }
 
+func TestHPACPUAverageValueAdmission(t *testing.T) {
+	base := &InferenceService{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "cpu-target",
+			Namespace: "default",
+			Annotations: map[string]string{
+				"serving.kserve.io/deploymentMode":  "Standard",
+				"serving.kserve.io/autoscalerClass": "hpa",
+			},
+		},
+		Spec: InferenceServiceSpec{
+			Predictor: PredictorSpec{
+				ComponentExtensionSpec: ComponentExtensionSpec{
+					AutoScaling: &AutoScalingSpec{
+						Metrics: []MetricsSpec{{
+							Type: ResourceMetricSourceType,
+							Resource: &ResourceMetricSource{
+								Name: ResourceMetricCPU,
+								Target: MetricTarget{
+									Type:         AverageValueMetricType,
+									AverageValue: NewMetricQuantity("500m"),
+								},
+							},
+						}},
+					},
+				},
+				Tensorflow: &TFServingSpec{
+					PredictorExtensionSpec: PredictorExtensionSpec{
+						StorageURI:     proto.String("gs://testbucket/testmodel"),
+						RuntimeVersion: proto.String("0.14.0"),
+					},
+				},
+			},
+		},
+	}
+	tests := []struct {
+		name    string
+		target  MetricTarget
+		wantErr string
+	}{
+		{
+			name:    "missing average value",
+			target:  MetricTarget{Type: AverageValueMetricType},
+			wantErr: "the AverageValue type should be set",
+		},
+		{
+			name:    "utilization cannot replace missing average value",
+			target:  MetricTarget{Type: AverageValueMetricType, AverageUtilization: ptr.To(int32(80))},
+			wantErr: "the AverageValue type should be set",
+		},
+		{
+			name:   "valid average value",
+			target: MetricTarget{Type: AverageValueMetricType, AverageValue: NewMetricQuantity("500m")},
+		},
+		{
+			name:   "default utilization",
+			target: MetricTarget{},
+		},
+		{
+			name:   "explicit utilization",
+			target: MetricTarget{Type: UtilizationMetricType, AverageUtilization: ptr.To(int32(60))},
+		},
+		{
+			name:   "utilization without type",
+			target: MetricTarget{AverageUtilization: ptr.To(int32(60))},
+		},
+		{
+			name:   "utilization without percentage uses default",
+			target: MetricTarget{Type: UtilizationMetricType},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, operation := range []string{"create", "update"} {
+				t.Run(operation, func(t *testing.T) {
+					g := gomega.NewGomegaWithT(t)
+					isvc := base.DeepCopy()
+					isvc.Spec.Predictor.AutoScaling.Metrics[0].Resource.Target = tc.target
+					validator := InferenceServiceValidator{}
+					var err error
+					if operation == "create" {
+						_, err = validator.ValidateCreate(t.Context(), isvc)
+					} else {
+						_, err = validator.ValidateUpdate(t.Context(), base.DeepCopy(), isvc)
+					}
+					if tc.wantErr != "" {
+						g.Expect(err).To(gomega.MatchError(tc.wantErr))
+					} else {
+						g.Expect(err).NotTo(gomega.HaveOccurred())
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestAutoscalerClassKEDA(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
 	scenarios := map[string]struct {
@@ -3227,4 +3323,75 @@ func TestValidateInferenceServiceTracing(t *testing.T) {
 			g.Expect(err.Error()).To(gomega.ContainSubstring(tt.errorField))
 		})
 	}
+}
+
+func TestValidateCreateRejectsUnsupportedLocalModelCachePolicyAnnotation(t *testing.T) {
+	g := gomega.NewGomegaWithT(t)
+	for _, tt := range []struct {
+		name    string
+		missing bool
+		value   string
+		wantErr bool
+	}{
+		{name: "unset is the default and admitted", missing: true},
+		{name: "CacheRequired is admitted", value: " CacheRequired "},
+		{name: "FallbackToSource is admitted case-insensitively", value: "fallbacktosource"},
+		{name: "typo is rejected", value: "CacheRequire", wantErr: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			isvc := makeTestInferenceService()
+			if !tt.missing {
+				isvc.Annotations = map[string]string{constants.LocalModelCachePolicyAnnotationKey: tt.value}
+			}
+
+			_, err := (&InferenceServiceValidator{}).ValidateCreate(t.Context(), &isvc)
+
+			if !tt.wantErr {
+				g.Expect(err).NotTo(gomega.HaveOccurred())
+				return
+			}
+			g.Expect(err).To(gomega.HaveOccurred())
+			g.Expect(err.Error()).To(gomega.ContainSubstring(constants.LocalModelCachePolicyAnnotationKey))
+		})
+	}
+}
+
+func TestValidateCreateRejectsCacheRequiredWithStorageUris(t *testing.T) {
+	g := gomega.NewGomegaWithT(t)
+
+	isvc := makeTestInferenceService()
+	isvc.Spec.Predictor.Tensorflow.StorageURI = nil
+	isvc.Spec.Predictor.StorageUris = []StorageUri{{Uri: "s3://bucket/model", MountPath: "/mnt/models"}}
+	isvc.Annotations = map[string]string{constants.LocalModelCachePolicyAnnotationKey: constants.LocalModelCachePolicyCacheRequired}
+
+	_, err := (&InferenceServiceValidator{}).ValidateCreate(t.Context(), &isvc)
+
+	g.Expect(err).To(gomega.HaveOccurred())
+	g.Expect(err.Error()).To(gomega.ContainSubstring("storageUris"))
+	g.Expect(err.Error()).To(gomega.ContainSubstring(constants.LocalModelCachePolicyCacheRequired))
+
+	// Without the CacheRequired opt-in the combination stays admitted.
+	isvc.Annotations = nil
+	_, err = (&InferenceServiceValidator{}).ValidateCreate(t.Context(), &isvc)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+}
+
+func TestValidateCreateRejectsCacheRequiredWithModelStorage(t *testing.T) {
+	g := gomega.NewGomegaWithT(t)
+
+	isvc := makeTestInferenceService()
+	isvc.Spec.Predictor.Tensorflow.StorageURI = proto.String("s3://testbucket/testmodel")
+	isvc.Spec.Predictor.Tensorflow.Storage = &ModelStorageSpec{StorageSpec: StorageSpec{Path: proto.String("/model")}}
+	isvc.Annotations = map[string]string{constants.LocalModelCachePolicyAnnotationKey: constants.LocalModelCachePolicyCacheRequired}
+
+	_, err := (&InferenceServiceValidator{}).ValidateCreate(t.Context(), &isvc)
+
+	g.Expect(err).To(gomega.HaveOccurred())
+	g.Expect(err.Error()).To(gomega.ContainSubstring("storage"))
+	g.Expect(err.Error()).To(gomega.ContainSubstring(constants.LocalModelCachePolicyCacheRequired))
+
+	// Without the CacheRequired opt-in the combination stays admitted.
+	isvc.Annotations = nil
+	_, err = (&InferenceServiceValidator{}).ValidateCreate(t.Context(), &isvc)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
 }

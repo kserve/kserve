@@ -36,6 +36,7 @@ import (
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/constants"
+	"github.com/kserve/kserve/pkg/controller/manageropts"
 	"github.com/kserve/kserve/pkg/controller/v1alpha2/llmisvc"
 	pkgtest "github.com/kserve/kserve/pkg/testing"
 	llmisvcwebhook "github.com/kserve/kserve/pkg/webhook/admission/llminferenceservice"
@@ -63,6 +64,8 @@ func SetupTestEnv(ctx context.Context) *pkgtest.Client {
 	llmCtrlFunc := func(cfg *rest.Config, mgr ctrl.Manager) error {
 		clientSet, err := kubernetes.NewForConfig(cfg)
 		gomega.Expect(err).NotTo(gomega.HaveOccurred())
+		clientOpts, err := llmisvc.NewClientOptions(cfg)
+		gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
 		eventBroadcaster := record.NewBroadcaster()
 		eventBroadcaster.StartRecordingToSink(&typedcorev1.EventSinkImpl{Interface: clientSet.CoreV1().Events("")})
@@ -78,7 +81,7 @@ func SetupTestEnv(ctx context.Context) *pkgtest.Client {
 			// the default requeue would make every such spec wait it out.
 			FinalizationRequeueAfter: ptr.To(250 * time.Millisecond),
 		}
-		return llmCtrl.SetupWithManager(mgr)
+		return llmCtrl.SetupWithManager(mgr, clientOpts)
 	}
 
 	llmConfigCtrlFunc := func(_ *rest.Config, mgr ctrl.Manager) error {
@@ -106,6 +109,7 @@ func SetupTestEnv(ctx context.Context) *pkgtest.Client {
 			// different objects interfering with each other.
 			opts.Controller.MaxConcurrentReconciles = llmisvc.DefaultMaxConcurrentReconciles
 			opts.Cache.ReaderFailOnMissingInformer = true
+			gomega.Expect(manageropts.Apply(opts, llmisvc.PlatformOptions(cfg)...)).To(gomega.Succeed())
 		}).
 		// The suite manager/webhook must outlive BeforeSuite node context.
 		Start(context.Background()) //nolint:contextcheck // intentional: manager context must not be tied to BeforeSuite

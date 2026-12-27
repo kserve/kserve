@@ -139,6 +139,28 @@ def test_enabled_tracing_adds_response_trace_header():
     )
 
 
+def test_enabled_tracing_adds_w3c_tracestate_header():
+    app = FastAPI()
+
+    @app.get("/inference")
+    async def inference():
+        return {"ok": True}
+
+    FastAPIInstrumentor.instrument_app(app, tracer_provider=TracerProvider())
+    app.add_middleware(TraceResponseHeaderMiddleware)
+
+    response = TestClient(app).get(
+        "/inference",
+        headers={
+            "traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+            "tracestate": "rojo=00f067aa0ba902b7,congo=t61rcWkgMzE",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.headers["tracestate"] == "rojo=00f067aa0ba902b7,congo=t61rcWkgMzE"
+
+
 @pytest.mark.parametrize(
     "url",
     [

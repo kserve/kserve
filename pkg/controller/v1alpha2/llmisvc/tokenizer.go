@@ -231,6 +231,15 @@ func (r *LLMISVCReconciler) expectedTokenizerDeployment(ctx context.Context, llm
 		return d, nil
 	}
 
+	// The tokenizer downloads and mounts the base-model cache exactly like the
+	// main workload, so its pod template must carry the same cache metadata:
+	// the internal cache-policy and wait-intent annotations and the
+	// base-model cache labels let the pod mutator's gate hold a replacement
+	// tokenizer pod (an existing ReplicaSet recreating it after the claim was
+	// recreated empty) until the import completes, instead of mounting the
+	// incomplete claim.
+	propagateLocalModelCacheMetadata(llmSvc, &d.Spec.Template)
+
 	// Build the pod spec from the merged tokenizer template
 	if llmSvc.Spec.Router != nil && llmSvc.Spec.Router.Scheduler != nil && llmSvc.Spec.Router.Scheduler.Tokenizer != nil &&
 		llmSvc.Spec.Router.Scheduler.Tokenizer.Template != nil {
@@ -238,7 +247,7 @@ func (r *LLMISVCReconciler) expectedTokenizerDeployment(ctx context.Context, llm
 	}
 
 	if container := utils.GetContainerWithName(&d.Spec.Template.Spec, tokenizerDeploymentContainerName); container != nil && supportsComponentTracing(container) {
-		injectVLLMTracing(llmSvc.Spec.Tracing, llmSvc.Namespace, llmSvc.Name, defaultTokenizerServiceName, container)
+		injectTokenizerTracing(llmSvc.Spec.Tracing, llmSvc.Namespace, llmSvc.Name, container)
 	}
 
 	// Fetch the current deployment before resolving the ServiceAccount so

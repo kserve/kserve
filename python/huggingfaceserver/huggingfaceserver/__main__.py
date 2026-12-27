@@ -228,13 +228,26 @@ def load_model():
         raise RuntimeError("Backend is set to 'vllm' but vLLM is not available")
 
     if is_vllm_backend_enabled(args, model_id_or_path):
+        from vllm.entrypoints.serve.utils.request_logger import (
+            RequestLogger as VLLMRequestLogger,
+        )
         from .vllm.vllm_model import VLLMModel
 
         args.model = args.model_id or args.model_dir
         args.revision = args.model_revision
         if args.served_model_name is not None:
             args.model_name = args.served_model_name[0]
-        model = VLLMModel(args.model_name, args, request_logger=request_logger)
+        # vLLM's serving classes call methods (e.g. log_request_body, log_outputs) that the
+        # trimmed-down KServe RequestLogger does not implement, so they need vLLM's own.
+        model = VLLMModel(
+            args.model_name,
+            args,
+            request_logger=(
+                None
+                if args.disable_log_requests
+                else VLLMRequestLogger(max_log_len=args.max_log_len)
+            ),
+        )
 
     else:
         kwargs = vars(args)
