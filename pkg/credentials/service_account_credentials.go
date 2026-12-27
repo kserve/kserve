@@ -346,6 +346,18 @@ func (c *CredentialBuilder) mountSecretCredential(ctx context.Context, secretNam
 	if _, ok := secret.Data[s3SecretAccessKeyName]; ok {
 		log.Info("Setting secret envs for s3", "S3Secret", secret.Name)
 		envs := s3.BuildSecretEnvs(secret, &c.config.S3)
+		// MergeEnvs keeps the existing AWS key refs, so this secret's keys
+		// are ignored; drop its session token too, or the token would come
+		// from a different secret than the keys.
+		if envVarExists(container.Env, s3.AWSAccessKeyId) {
+			filtered := make([]corev1.EnvVar, 0, len(envs))
+			for _, env := range envs {
+				if env.Name != s3.AWSSessionToken {
+					filtered = append(filtered, env)
+				}
+			}
+			envs = filtered
+		}
 		// Merge envs here to override values possibly present from IAM Role annotations with values from secret annotations
 		container.Env = utils.MergeEnvs(container.Env, envs)
 	} else if _, ok := secret.Data[gcsCredentialFileName]; ok {

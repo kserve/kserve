@@ -2415,3 +2415,61 @@ func TestCredentialBuilder_CreateStorageSpecSecretEnvs(t *testing.T) {
 		}
 	}
 }
+
+func TestS3SessionTokenNotTakenFromSecondSecret(t *testing.T) {
+	g := gomega.NewGomegaWithT(t)
+	serviceAccount := &corev1.ServiceAccount{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "multi-s3-secrets",
+			Namespace: "default",
+		},
+		Secrets: []corev1.ObjectReference{
+			{Name: "static-s3-secret", Namespace: "default"},
+			{Name: "temp-s3-secret", Namespace: "default"},
+		},
+	}
+	staticSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "static-s3-secret", Namespace: "default"},
+		Data: map[string][]byte{
+			"awsAccessKeyID":     []byte("static-key"),
+			"awsSecretAccessKey": []byte("static-secret"),
+		},
+	}
+	tempSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "temp-s3-secret", Namespace: "default"},
+		Data: map[string][]byte{
+			"awsAccessKeyID":     []byte("temp-key"),
+			"awsSecretAccessKey": []byte("temp-secret"),
+			"awsSessionToken":    []byte("temp-token"),
+		},
+	}
+	g.Expect(c.Create(t.Context(), serviceAccount)).NotTo(gomega.HaveOccurred())
+	g.Expect(c.Create(t.Context(), staticSecret)).NotTo(gomega.HaveOccurred())
+	g.Expect(c.Create(t.Context(), tempSecret)).NotTo(gomega.HaveOccurred())
+	defer func() {
+		_ = c.Delete(t.Context(), serviceAccount)
+		_ = c.Delete(t.Context(), staticSecret)
+		_ = c.Delete(t.Context(), tempSecret)
+	}()
+
+	container := &corev1.Container{}
+	var volumes []corev1.Volume
+	builder := NewCredentialBuilder(c, clientset, configMap)
+	g.Expect(builder.CreateSecretVolumeAndEnv(
+		t.Context(), serviceAccount.Namespace, nil, serviceAccount.Name, container, &volumes,
+	)).To(gomega.Succeed())
+
+	var hasAccessKeyID, hasSessionToken bool
+	for _, env := range container.Env {
+		switch env.Name {
+		case s3.AWSAccessKeyId:
+			hasAccessKeyID = true
+			g.Expect(env.ValueFrom).NotTo(gomega.BeNil())
+			g.Expect(env.ValueFrom.SecretKeyRef.Name).To(gomega.Equal("static-s3-secret"))
+		case s3.AWSSessionToken:
+			hasSessionToken = true
+		}
+	}
+	g.Expect(hasAccessKeyID).To(gomega.BeTrue())
+	g.Expect(hasSessionToken).To(gomega.BeFalse(), "session token from temp-s3-secret must not be combined with static-s3-secret keys")
+}
