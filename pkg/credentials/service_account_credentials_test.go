@@ -2473,3 +2473,56 @@ func TestS3SessionTokenNotTakenFromSecondSecret(t *testing.T) {
 	g.Expect(hasAccessKeyID).To(gomega.BeTrue())
 	g.Expect(hasSessionToken).To(gomega.BeFalse(), "session token from temp-s3-secret must not be combined with static-s3-secret keys")
 }
+
+func TestS3SessionTokenKeptForSameSecretPreconfiguredKey(t *testing.T) {
+	g := gomega.NewGomegaWithT(t)
+	serviceAccount := &corev1.ServiceAccount{
+		ObjectMeta: metav1.ObjectMeta{Name: "preset-key-sa", Namespace: "default"},
+		Secrets:    []corev1.ObjectReference{{Name: "temp-s3-secret-preset", Namespace: "default"}},
+	}
+	tempSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "temp-s3-secret-preset", Namespace: "default"},
+		Data: map[string][]byte{
+			"awsAccessKeyID":     []byte("temp-key"),
+			"awsSecretAccessKey": []byte("temp-secret"),
+			"awsSessionToken":    []byte("temp-token"),
+		},
+	}
+	g.Expect(c.Create(t.Context(), serviceAccount)).NotTo(gomega.HaveOccurred())
+	g.Expect(c.Create(t.Context(), tempSecret)).NotTo(gomega.HaveOccurred())
+	defer func() {
+		_ = c.Delete(t.Context(), serviceAccount)
+		_ = c.Delete(t.Context(), tempSecret)
+	}()
+
+	// The pod template already references the access key in the same secret
+	// that carries the session token, so the token must be kept.
+	container := &corev1.Container{
+		Env: []corev1.EnvVar{{
+			Name: s3.AWSAccessKeyId,
+			ValueFrom: &corev1.EnvVarSource{
+				SecretKeyRef: &corev1.SecretKeySelector{
+					LocalObjectReference: corev1.LocalObjectReference{Name: "temp-s3-secret-preset"},
+					Key:                  "awsAccessKeyID",
+				},
+			},
+		}},
+	}
+	var volumes []corev1.Volume
+	builder := NewCredentialBuilder(c, clientset, configMap)
+	g.Expect(builder.CreateSecretVolumeAndEnv(
+		t.Context(), serviceAccount.Namespace, nil, serviceAccount.Name, container, &volumes,
+	)).To(gomega.Succeed())
+
+	var token *corev1.EnvVar
+	for i := range container.Env {
+		if container.Env[i].Name == s3.AWSSessionToken {
+			token = &container.Env[i]
+			break
+		}
+	}
+	g.Expect(token).NotTo(gomega.BeNil(), "session token must be kept when the preconfigured key comes from the same secret")
+	g.Expect(token.ValueFrom).NotTo(gomega.BeNil())
+	g.Expect(token.ValueFrom.SecretKeyRef.Name).To(gomega.Equal("temp-s3-secret-preset"))
+	g.Expect(token.ValueFrom.SecretKeyRef.Key).To(gomega.Equal("awsSessionToken"))
+}

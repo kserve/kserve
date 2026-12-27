@@ -240,6 +240,17 @@ func envVarExists(envs []corev1.EnvVar, name string) bool {
 	return false
 }
 
+// awsKeyFromOtherSecret reports whether envs already carry an AWS_ACCESS_KEY_ID
+// that does not reference secretName.
+func awsKeyFromOtherSecret(envs []corev1.EnvVar, secretName string) bool {
+	for _, e := range envs {
+		if e.Name == s3.AWSAccessKeyId {
+			return e.ValueFrom == nil || e.ValueFrom.SecretKeyRef == nil || e.ValueFrom.SecretKeyRef.Name != secretName
+		}
+	}
+	return false
+}
+
 // CreateStorageSpecSecretEnvsWithSecretFallback resolves storage credentials for local model
 // download jobs. It first looks up storageKey inside the storage-config secret. When that
 // entry is missing, it falls back to treating storageKey as a standalone secret name with
@@ -346,10 +357,11 @@ func (c *CredentialBuilder) mountSecretCredential(ctx context.Context, secretNam
 	if _, ok := secret.Data[s3SecretAccessKeyName]; ok {
 		log.Info("Setting secret envs for s3", "S3Secret", secret.Name)
 		envs := s3.BuildSecretEnvs(secret, &c.config.S3)
-		// MergeEnvs keeps the existing AWS key refs, so this secret's keys
-		// are ignored; drop its session token too, or the token would come
-		// from a different secret than the keys.
-		if envVarExists(container.Env, s3.AWSAccessKeyId) {
+		// MergeEnvs keeps an existing AWS_ACCESS_KEY_ID ref and ignores this
+		// secret's keys. If that ref names another secret, drop this secret's
+		// session token too, or the token would come from a different secret
+		// than the keys. A ref to this same secret keeps its token.
+		if awsKeyFromOtherSecret(container.Env, secret.Name) {
 			filtered := make([]corev1.EnvVar, 0, len(envs))
 			for _, env := range envs {
 				if env.Name != s3.AWSSessionToken {
