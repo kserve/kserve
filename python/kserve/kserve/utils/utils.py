@@ -181,13 +181,29 @@ def to_headers(context: ServicerContext) -> Dict[str, str]:
     return headers
 
 
+def _null_to_nan(value):
+    # JSON null arrives as None, and None is not seen by np.nan-based missing
+    # value detection, so a missing value is never imputed (#6874).
+    if value is None:
+        return np.nan
+    if isinstance(value, List):
+        return [_null_to_nan(item) for item in value]
+    if isinstance(value, Dict):
+        return {key: _null_to_nan(item) for key, item in value.items()}
+    return value
+
+
 def get_predict_input(
-    payload: Union[Dict, InferRequest], columns: List = None
+    payload: Union[Dict, InferRequest],
+    columns: List = None,
+    convert_null_to_nan: bool = False,
 ) -> Union[np.ndarray, pd.DataFrame, List[str]]:
     if isinstance(payload, Dict):
         instances = payload["inputs"] if "inputs" in payload else payload["instances"]
         if len(instances) == 0:
             return np.array(instances)
+        if convert_null_to_nan:
+            instances = [_null_to_nan(instance) for instance in instances]
         if isinstance(instances[0], Dict) or (
             isinstance(instances[0], List)
             and len(instances[0]) != 0
@@ -201,6 +217,11 @@ def get_predict_input(
         else:
             if isinstance(instances[0], str):
                 return instances
+            if convert_null_to_nan:
+                # Keep the object dtype for every batch: rows with strings
+                # cannot cast to float, and casting only all-number batches
+                # would make the dtype depend on the batch composition.
+                return np.array(instances, dtype=object)
             return np.array(instances)
     elif isinstance(payload, InferRequest):
         content_type = ""
