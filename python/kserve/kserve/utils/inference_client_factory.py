@@ -43,9 +43,20 @@ class InferenceClientFactory:
         return self._rest_v1_client
 
     async def close(self):
-        if self._grpc_client is not None:
-            await self._grpc_client.close()
-        if self._rest_v1_client is not None:
-            await self._rest_v1_client.close()
-        if self._rest_v2_client is not None:
-            await self._rest_v2_client.close()
+        clients = (self._grpc_client, self._rest_v1_client, self._rest_v2_client)
+        self._grpc_client = None
+        self._rest_v1_client = None
+        self._rest_v2_client = None
+
+        first_error = None
+        for client in clients:
+            if client is None:
+                continue
+            try:
+                await client.close()
+            except Exception as error:
+                if first_error is None:
+                    first_error = error
+
+        if first_error is not None:
+            raise first_error
