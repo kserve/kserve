@@ -521,6 +521,38 @@ func TestValidateLoRAModelRoutingStrategyAnnotation(t *testing.T) {
 	}
 }
 
+func TestValidateRouteRuleNamingAnnotation(t *testing.T) {
+	validator := &LLMInferenceServiceValidator{}
+	for _, tt := range []struct {
+		name    string
+		value   *string
+		wantErr bool
+	}{
+		{name: "absent defers to the ConfigMap", value: nil},
+		{name: "empty defers to the ConfigMap", value: ptr.To("")},
+		{name: "preset", value: ptr.To("preset")},
+		{name: "unique", value: ptr.To("unique")},
+		{name: "trimmed and case-insensitive like the consumer", value: ptr.To(" Unique ")},
+		{name: "unsupported value is rejected at admission", value: ptr.To("suffixed"), wantErr: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			svc := newBaseLLMInferenceServiceV1Alpha2()
+			if tt.value != nil {
+				svc.Spec.Annotations = map[string]string{constants.RouteRuleNamingAnnotationKey: *tt.value}
+			}
+
+			_, err := validator.ValidateCreate(t.Context(), svc)
+
+			if !tt.wantErr {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, constants.RouteRuleNamingAnnotationKey)
+			require.ErrorContains(t, err, "Unsupported value")
+		})
+	}
+}
+
 func TestValidateManagedDRAAnnotations(t *testing.T) {
 	validator := &LLMInferenceServiceValidator{}
 
@@ -992,6 +1024,22 @@ func TestValidateKVCacheOffloading(t *testing.T) {
 		assert.Equal(t, field.ErrorTypeInvalid, errs[0].Type)
 	})
 
+	t.Run("pvc.spec rejects ReadOnlyMany", func(t *testing.T) {
+		errs := validator.validateKVCacheOffloading(makeSvc(&KVCacheOffloadingSpec{
+			CPU: resource.MustParse("10Gi"),
+			Secondary: []SecondaryTierSpec{{FileSystem: &FileSystemTierSpec{
+				PVC: &PVCTierSpec{
+					Spec: &corev1.PersistentVolumeClaimSpec{
+						AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadOnlyMany},
+					},
+				},
+			}}},
+		}))
+		require.Len(t, errs, 1)
+		assert.Equal(t, field.ErrorTypeInvalid, errs[0].Type)
+		assert.Contains(t, errs[0].Field, "accessModes")
+	})
+
 	t.Run("prefill kvCacheOffloading is also validated", func(t *testing.T) {
 		svc := &LLMInferenceService{
 			Spec: LLMInferenceServiceSpec{
@@ -1265,6 +1313,8 @@ func TestValidateModelExpress(t *testing.T) {
 	}{
 		{name: "disabled", modelURI: "oci://registry/model:tag"},
 		{name: "native s3", annotations: map[string]string{constants.ModelExpressModeAnnotationKey: "native"}, modelURI: "s3://bucket/llama"},
+		{name: "native s3 CacheRequired rejected", annotations: map[string]string{constants.ModelExpressModeAnnotationKey: "native", constants.LocalModelCachePolicyAnnotationKey: constants.LocalModelCachePolicyCacheRequired}, modelURI: "s3://bucket/llama", wantFields: []string{field.NewPath("metadata", "annotations").Key(constants.LocalModelCachePolicyAnnotationKey).String()}},
+		{name: "layered s3 CacheRequired admitted", annotations: map[string]string{constants.ModelExpressModeAnnotationKey: "layered", constants.LocalModelCachePolicyAnnotationKey: constants.LocalModelCachePolicyCacheRequired}, modelURI: "s3://bucket/llama"},
 		{name: "native hf with remote adapter", annotations: map[string]string{constants.ModelExpressModeAnnotationKey: "native"}, modelURI: "hf://org/model", loraURIs: []string{"s3://bucket/adapter"}},
 		{name: "layered pvc", annotations: map[string]string{constants.ModelExpressModeAnnotationKey: "layered"}, modelURI: "pvc://models/llama"},
 		{name: "native pvc rejected", annotations: map[string]string{constants.ModelExpressModeAnnotationKey: "native"}, modelURI: "pvc://models/llama", wantFields: []string{uriField}},
@@ -1297,6 +1347,35 @@ func TestValidateModelExpress(t *testing.T) {
 			for i, e := range errs {
 				assert.Equal(t, tt.wantFields[i], e.Field)
 			}
+		})
+	}
+}
+
+func TestValidateCreateRejectsUnsupportedLocalModelCachePolicyAnnotation(t *testing.T) {
+	validator := &LLMInferenceServiceValidator{}
+	for _, tt := range []struct {
+		name    string
+		value   string
+		wantErr bool
+	}{
+		{name: "unset is the default and admitted"},
+		{name: "CacheRequired is admitted", value: " CacheRequired "},
+		{name: "FallbackToSource is admitted case-insensitively", value: "fallbacktosource"},
+		{name: "typo is rejected", value: "CacheRequire", wantErr: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			svc := newBaseLLMInferenceServiceV1Alpha2()
+			if tt.value != "" || tt.name != "unset is the default and admitted" {
+				svc.Annotations = map[string]string{constants.LocalModelCachePolicyAnnotationKey: tt.value}
+			}
+
+			_, err := validator.ValidateCreate(t.Context(), svc)
+
+			if !tt.wantErr {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, constants.LocalModelCachePolicyAnnotationKey)
 		})
 	}
 }

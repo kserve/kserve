@@ -70,6 +70,64 @@ func TestLoadConfigValidatesAndNormalizesTLSProfile(t *testing.T) {
 	require.ErrorContains(t, err, "unrecognized TLS version")
 }
 
+func TestLoadConfigValidatesEPPMaxRequestBodySize(t *testing.T) {
+	tests := []struct {
+		name    string
+		value   string
+		want    string
+		wantErr string
+	}{
+		{
+			name:  "empty leaves the limit unset",
+			value: "",
+		},
+		{
+			name:  "binary size with byte suffix is trimmed",
+			value: " 64MiB ",
+			want:  "64MiB",
+		},
+		{
+			name:    "invalid unit fails config loading",
+			value:   "64invalid",
+			wantErr: "non-negative whole-byte Kubernetes quantity",
+		},
+		{
+			name:  "zero disables the limit",
+			value: "0",
+			want:  "0",
+		},
+		{
+			name:    "negative size fails config loading",
+			value:   "-1Mi",
+			wantErr: "non-negative whole-byte Kubernetes quantity",
+		},
+		{
+			name:    "fractional byte count fails config loading",
+			value:   "1.5",
+			wantErr: "non-negative whole-byte Kubernetes quantity",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cm := fixture.InferenceServiceCfgMap(constants.KServeNamespace)
+			if tt.value != "" {
+				fixture.SetIngressConfigKey(cm, "llmInferenceServiceEPPMaxRequestBodySize", tt.value)
+			}
+			c := fake.NewClientBuilder().WithScheme(clientgoscheme.Scheme).WithObjects(cm).Build()
+
+			got, err := llmisvc.LoadConfig(t.Context(), c)
+
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got.EPPMaxRequestBodySize)
+		})
+	}
+}
+
 func TestLoadConfigLoRAModelRoutingStrategy(t *testing.T) {
 	for _, tt := range []struct {
 		input   string
@@ -98,6 +156,31 @@ func TestLoadConfigLoRAModelRoutingStrategy(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Equal(t, tt.want, got.LoRAModelRoutingStrategy, "the loaded value is defaulted and lowercased")
+		})
+	}
+}
+
+func TestLoadConfigRouteRuleNaming(t *testing.T) {
+	for _, tt := range []struct {
+		input string
+		want  llmisvc.RouteRuleNaming
+	}{
+		{input: "", want: llmisvc.RouteRuleNamingPreset},
+		{input: "preset", want: llmisvc.RouteRuleNamingPreset},
+		{input: "UNIQUE", want: llmisvc.RouteRuleNamingUnique},
+		{input: "Unsupported", want: "unsupported"},
+	} {
+		t.Run(tt.input, func(t *testing.T) {
+			cm := fixture.InferenceServiceCfgMap(constants.KServeNamespace)
+			if tt.input != "" {
+				fixture.SetIngressConfigKey(cm, "routeRuleNaming", tt.input)
+			}
+			c := fake.NewClientBuilder().WithScheme(clientgoscheme.Scheme).WithObjects(cm).Build()
+
+			got, err := llmisvc.LoadConfig(t.Context(), c)
+
+			require.NoError(t, err, "an unsupported value fails the routes that use it, not config loading")
+			require.Equal(t, tt.want, got.RouteRuleNaming, "the loaded value is defaulted and lowercased")
 		})
 	}
 }

@@ -12,13 +12,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import asyncio
+import ipaddress
 import json
 import ssl
+from urllib.request import getproxies
 from typing import Union, List, Tuple, Any, Optional, Sequence, Mapping, Dict
 
 import grpc
 import httpx
-from orjson import orjson
+import meteorjson
+from opentelemetry import propagate, trace
 
 from .constants.constants import PredictorProtocol, INFERENCE_CONTENT_LENGTH_HEADER
 from .errors import UnsupportedProtocol, InvalidInput
@@ -114,24 +118,28 @@ class InferenceGRPCClient:
         if ":" not in url:
             port = 443 if use_ssl else 80
             url = f"{url}:{port}"
-        # Default retry config
-        service_config_json = json.dumps(
-            {
-                "methodConfig": [
-                    {
-                        # Apply retry to all methods
-                        "name": [{}],
-                        "retryPolicy": {
-                            "maxAttempts": retries,
-                            "initialBackoff": "0.1s",
-                            "maxBackoff": "1s",
-                            "backoffMultiplier": 2,
-                            "retryableStatusCodes": ["UNAVAILABLE"],
-                        },
-                    }
-                ]
-            }
-        )
+        # Default retry config. gRPC rejects a retry policy with maxAttempts
+        # below 2, so it is built only when at least one retry is requested.
+        service_config_json = None
+        if retries is not None and retries > 0:
+            service_config_json = json.dumps(
+                {
+                    "methodConfig": [
+                        {
+                            # Apply retry to all methods
+                            "name": [{}],
+                            "retryPolicy": {
+                                # maxAttempts counts the first call too.
+                                "maxAttempts": retries + 1,
+                                "initialBackoff": "0.1s",
+                                "maxBackoff": "1s",
+                                "backoffMultiplier": 2,
+                                "retryableStatusCodes": ["UNAVAILABLE"],
+                            },
+                        }
+                    ]
+                }
+            )
         # Explicitly check "is not None" here to support passing an empty
         # list to specify setting no channel arguments.
         if channel_args is not None:
@@ -144,7 +152,7 @@ class InferenceGRPCClient:
                         break
                 if ("grpc.enable_retries", 1) not in channel_opt:
                     channel_opt.append(("grpc.enable_retries", 1))
-                if not is_exist and retries > 0:
+                if not is_exist and service_config_json is not None:
                     channel_opt.append(("grpc.service_config", service_config_json))
         else:
             # To specify custom channel_opt, see the channel_args parameter.
@@ -152,7 +160,7 @@ class InferenceGRPCClient:
                 ("grpc.max_send_message_length", -1),
                 ("grpc.max_receive_message_length", -1),
             ]
-            if retries > 0:
+            if service_config_json is not None:
                 channel_opt.append(("grpc.enable_retries", 1))
                 channel_opt.append(("grpc.service_config", service_config_json))
 
@@ -332,6 +340,59 @@ class InferenceGRPCClient:
             raise rpc_error
 
 
+def _environment_proxy_mounts() -> dict[str, str | None]:
+    """Translate standard proxy settings into HTTPX mount patterns."""
+    proxy_info = getproxies()
+    mounts = {}
+
+    for scheme in ("http", "https", "all"):
+        proxy = proxy_info.get(scheme)
+        if proxy:
+            mounts[f"{scheme}://"] = proxy if "://" in proxy else f"http://{proxy}"
+
+    for host in proxy_info.get("no", "").split(","):
+        host = host.strip()
+        if host == "*":
+            return {}
+        if not host:
+            continue
+        if "://" in host:
+            pattern = host
+        else:
+            try:
+                address = ipaddress.ip_address(host.split("/")[0])
+            except ValueError:
+                pattern = (
+                    f"all://{host}" if host.lower() == "localhost" else f"all://*{host}"
+                )
+            else:
+                pattern = f"all://[{host}]" if address.version == 6 else f"all://{host}"
+        mounts[pattern] = None
+
+    return mounts
+
+
+class _ProxyRetryTransport(httpx.AsyncBaseTransport):
+    def __init__(self, transport: httpx.AsyncBaseTransport, retries: int):
+        self._transport = transport
+        self._retries = retries
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        attempt = 0
+        while True:
+            try:
+                return await self._transport.handle_async_request(request)
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                if attempt >= self._retries:
+                    raise
+                if attempt:
+                    await asyncio.sleep(0.5 * 2 ** (attempt - 1))
+                attempt += 1
+
+    async def aclose(self):
+        await self._transport.aclose()
+
+
 class RESTConfig:
     """
     Configuration for REST inference client.
@@ -365,6 +426,7 @@ class RESTConfig:
         auth=None,
         verbose: bool = False,
     ):
+        self._custom_transport = transport is not None
         self.transport = transport
         self.protocol = (
             protocol.value if isinstance(protocol, PredictorProtocol) else protocol
@@ -378,13 +440,22 @@ class RESTConfig:
         self.auth = auth
         self.transport = transport
         self.verbose = verbose
-        if self.transport is None:
-            httpx.AsyncHTTPTransport(
-                retries=self.retries,
-                http2=self.http2,
-                cert=self.cert,
-                verify=self.verify,
-            )
+        if not self._custom_transport:
+            self.transport = self._create_transport()
+
+    def _create_transport(self, proxy=None):
+        transport = httpx.AsyncHTTPTransport(
+            retries=self.retries if proxy is None else 0,
+            http2=self.http2,
+            cert=self.cert,
+            verify=self.verify,
+            proxy=proxy,
+        )
+        return (
+            _ProxyRetryTransport(transport, self.retries)
+            if proxy is not None
+            else transport
+        )
 
 
 class InferenceRESTClient:
@@ -395,8 +466,17 @@ class InferenceRESTClient:
 
     def __init__(self, config: RESTConfig = None):
         self._config = RESTConfig() if config is None else config
+        mounts = None
+        if not self._config._custom_transport:
+            # HTTPX ignores environment proxies when a transport is supplied.
+            # Reconstruct its proxy mounts so NO_PROXY and scheme precedence still apply.
+            mounts = {
+                pattern: self._config._create_transport(proxy=proxy) if proxy else None
+                for pattern, proxy in _environment_proxy_mounts().items()
+            }
         self._client = httpx.AsyncClient(
             transport=self._config.transport,
+            mounts=mounts,
             http2=self._config.http2,
             timeout=self._config.timeout,
             auth=self._config.auth,
@@ -489,17 +569,26 @@ class InferenceRESTClient:
         if self._config.verbose:
             logger.info("url: %s", url)
             logger.info("request data: %s", data)
+        headers = dict(headers) if headers else {}
         if isinstance(data, InferRequest):
             data, json_length = data.to_rest()
             if json_length:
-                headers = headers or {}
                 headers[INFERENCE_CONTENT_LENGTH_HEADER] = str(json_length)
                 headers["content-type"] = "application/octet-stream"
         if isinstance(data, dict):
-            data = orjson.dumps(data)
-            headers = dict(headers) if headers else {}
+            data = meteorjson.dumps(data)
             if not any(k.lower() == "content-type" for k in headers):
                 headers["content-type"] = "application/json"
+        if trace.get_current_span().get_span_context().is_valid:
+            # HTTP header names are case-insensitive. Remove stale incoming
+            # context before injecting the active span so httpx cannot send
+            # both TraceParent and traceparent to the predictor.
+            headers = {
+                key: value
+                for key, value in headers.items()
+                if key.lower() not in {"traceparent", "tracestate"}
+            }
+            propagate.inject(headers)
         response = await self._client.post(
             url, content=data, headers=headers, timeout=timeout
         )
@@ -513,7 +602,7 @@ class InferenceRESTClient:
             response_headers.update(response.headers)
         # If inference graph result, return it as dict
         if is_graph_endpoint:
-            output = orjson.loads(response.content)
+            output = meteorjson.loads(response.content)
         elif is_v2(self._config.protocol):
             json_length = response.headers.get(
                 INFERENCE_CONTENT_LENGTH_HEADER, len(response.content)
@@ -521,7 +610,7 @@ class InferenceRESTClient:
             output = InferResponse.from_bytes(response.content, int(json_length))
         # Should be v1 protocol result, return it as dict
         else:
-            output = orjson.loads(response.content)
+            output = meteorjson.loads(response.content)
         return output
 
     async def explain(
@@ -554,7 +643,7 @@ class InferenceRESTClient:
         if self._config.verbose:
             logger.info("url: %s", url)
             logger.info("request data: %s", data)
-        data = orjson.dumps(data)
+        data = meteorjson.dumps(data)
         headers = dict(headers) if headers else {}
         if not any(k.lower() == "content-type" for k in headers):
             headers["content-type"] = "application/json"
@@ -567,7 +656,7 @@ class InferenceRESTClient:
             )
         if not response.is_success:
             raise self._construct_http_status_error(response)
-        return orjson.loads(response.content)
+        return meteorjson.loads(response.content)
 
     async def is_server_ready(
         self,

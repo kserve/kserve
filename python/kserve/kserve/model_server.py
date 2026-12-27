@@ -22,7 +22,6 @@ from importlib import metadata
 from typing import Any, Callable, Dict, List, Optional
 
 from fastapi import FastAPI
-from fastapi.responses import ORJSONResponse
 
 from . import context as kserve_context
 from . import logging
@@ -44,6 +43,7 @@ from .protocol.dataplane import DataPlane
 from .protocol.grpc.server import GRPCServer
 from .protocol.model_repository_extension import ModelRepositoryExtension
 from .protocol.rest.multiprocess.server import RESTServerMultiProcess
+from .protocol.rest.responses import MeteorJSONResponse
 from .protocol.rest.server import RESTServer
 from .utils import utils
 from .utils.inference_client_factory import InferenceClientFactory
@@ -229,7 +229,7 @@ app = FastAPI(
     version=metadata.version("kserve"),
     docs_url="/docs" if args.enable_docs_url else None,
     redoc_url=None,
-    default_response_class=ORJSONResponse,
+    default_response_class=MeteorJSONResponse,
 )
 
 
@@ -302,7 +302,13 @@ class ModelServer:
         self.workers = workers
         self.event_loop = event_loop
         self.max_threads = max_threads
-        self.max_asyncio_workers = max_asyncio_workers
+        # Resolve before constructing REST workers so spawned processes receive
+        # the same limit rather than falling back to asyncio's own default.
+        self.max_asyncio_workers = (
+            min(32, utils.cpu_count() + 4)
+            if max_asyncio_workers is None
+            else max_asyncio_workers
+        )
         self.timeout_keep_alive = timeout_keep_alive
         self.enable_grpc = enable_grpc
         self.enable_docs_url = enable_docs_url
@@ -346,9 +352,6 @@ class ModelServer:
         else:
             loop.set_exception_handler(self._custom_exception_handler)
 
-        if self.max_asyncio_workers is None:
-            # formula as suggest in https://bugs.python.org/issue35279
-            self.max_asyncio_workers = min(32, utils.cpu_count() + 4)
         logger.info(f"Setting max asyncio worker threads as {self.max_asyncio_workers}")
         loop.set_default_executor(
             concurrent.futures.ThreadPoolExecutor(max_workers=self.max_asyncio_workers)
@@ -364,6 +367,8 @@ class ModelServer:
             signal.signal(sig, lambda sig, frame: self.stop(sig))
 
     async def _serve(self):
+        # asyncio.run creates a new loop; configure the loop serving requests.
+        self.setup_event_loop()
         await asyncio.gather(*self.servers)
 
     def start(self, models: List[BaseKServeModel]) -> None:
@@ -383,6 +388,7 @@ class ModelServer:
                 workers=self.workers,
                 grace_period=self.grace_period,
                 log_config_file=args.log_config_file,
+                max_asyncio_workers=self.max_asyncio_workers,
                 event_loop=self.event_loop,
                 timeout_keep_alive=self.timeout_keep_alive,
                 ssl_certfile=self.ssl_certfile,
@@ -413,7 +419,6 @@ class ModelServer:
                 grace_period=self.grace_period,
             )
             self.servers.append(self._grpc_server.start(self.max_threads))
-        self.setup_event_loop()
         self.register_signal_handler()
         asyncio.run(self._serve())
 
@@ -425,18 +430,23 @@ class ModelServer:
         """
 
         async def shutdown():
-            await InferenceClientFactory().close()
-            logger.info("Stopping the model server")
-            if self._rest_multiprocess_server:
-                logger.info("Stopping the rest server")
-                await self._rest_multiprocess_server.stop(sig)
-            if self._grpc_server:
-                logger.info("Stopping the grpc server")
-                await self._grpc_server.stop(sig)
+            try:
+                await InferenceClientFactory().close()
+                logger.info("Stopping the model server")
+                if self._rest_multiprocess_server:
+                    logger.info("Stopping the rest server")
+                    await self._rest_multiprocess_server.stop(sig)
+                if self._grpc_server:
+                    logger.info("Stopping the grpc server")
+                    await self._grpc_server.stop(sig)
+            finally:
+                # Unload only after the servers have drained, so in-flight
+                # requests don't run against a stopped model or engine. Unload
+                # even if a server failed to stop.
+                for model_name in list(self.registered_models.get_models().keys()):
+                    self.registered_models.unload(model_name)
 
         asyncio.create_task(shutdown())
-        for model_name in list(self.registered_models.get_models().keys()):
-            self.registered_models.unload(model_name)
 
     def register_exception_handler(
         self,

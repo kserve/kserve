@@ -144,10 +144,10 @@ const (
 	precisePrefixCacheScorerName = "precise-prefix-cache-scorer"
 )
 
-// routerPresetMinVersion is the minimum llm-d-router version that supports the
-// preset-based EPPConfig plugins. Services running older router images fall
-// back to the hardcoded schedulerConfigText().
-var routerPresetMinVersion = semver.New("0.11.0")
+// routerPresetMinVersion is the minimum llm-d-router version that supports
+// both the preset-based EPPConfig plugins and the llm-d.ai/v1 API. Services
+// running older router images fall back to the hardcoded schedulerConfigText().
+var routerPresetMinVersion = semver.New("1.0.0")
 
 var useVersionedConfig, _ = strconv.ParseBool(constants.GetEnvOrDefault("LLM_INFERENCE_SERVICE_VERSIONED_CONFIG", "true"))
 
@@ -243,6 +243,8 @@ type CombinedConfig struct {
 	ResolvedSchedulerConfigMap *types.NamespacedName
 }
 
+type routingSidecarArgsError struct{ error }
+
 // routerVersionSupportsPreset reports whether the scheduler config's declared
 // llm-d-router version (app.kubernetes.io/version annotation) is >=
 // routerPresetMinVersion. Returns false when the annotation is absent or
@@ -255,12 +257,79 @@ func routerVersionSupportsPreset(ctx context.Context, cfg *v1alpha2.LLMInference
 	if !ok || versionStr == "" {
 		return false
 	}
-	v, err := semver.NewVersion(versionStr)
+	supportsPreset, err := versionAtLeast(versionStr, routerPresetMinVersion.String())
 	if err != nil {
 		log.FromContext(ctx).Error(err, "Failed to parse llm-d-router version from scheduler config", "version", versionStr)
 		return false
 	}
-	return v.Compare(*routerPresetMinVersion) >= 0
+	return supportsPreset
+}
+
+// validateRoutingSidecarArgs rejects P/D sidecar commands incompatible with
+// the required minimum llm-d-router version. The scheduler version annotation
+// applies to both the endpoint-picker and routing-sidecar images.
+// Legacy --pool-group values are not rejected here; migrateLegacyPoolGroup
+// rewrites them after base-config reconciliation.
+func validateRoutingSidecarArgs(spec *v1alpha2.LLMInferenceServiceSpec) error {
+	if spec == nil || spec.Prefill == nil || spec.Router == nil || spec.Router.Scheduler == nil {
+		return nil
+	}
+
+	minVersion := "1.0.0"
+	routerIsV1, _ := versionAtLeast(
+		spec.Router.Scheduler.Annotations["app.kubernetes.io/version"],
+		minVersion,
+	)
+	if !routerIsV1 {
+		return nil
+	}
+
+	for _, workload := range []struct {
+		field string
+		pod   *corev1.PodSpec
+	}{
+		{"spec.template", spec.Template},
+		{"spec.worker", spec.Worker},
+	} {
+		sidecar := routingSidecar(workload.pod)
+		if sidecar == nil {
+			continue
+		}
+		args := slices.Concat(sidecar.Command, sidecar.Args)
+		var actions []string
+		if _, found := flagValue(args, "--vllm-port"); found {
+			actions = append(actions, "replace --vllm-port with --model-server-port and use llm-d-router-disagg-sidecar v1.0.0 or newer")
+		}
+		if len(actions) > 0 {
+			return &routingSidecarArgsError{fmt.Errorf(
+				"%s llm-d-routing-sidecar command is incompatible with llm-d-router v%s+: %s; update the LLMInferenceService spec or its referenced LLMInferenceServiceConfig",
+				workload.field, minVersion, strings.Join(actions, " and "),
+			)}
+		}
+	}
+	return nil
+}
+
+func flagValue(args []string, name string) (string, bool) {
+	for i, arg := range args {
+		if arg == name && i+1 < len(args) {
+			return args[i+1], true
+		}
+		if value, found := strings.CutPrefix(arg, name+"="); found {
+			return value, true
+		}
+	}
+	return "", false
+}
+
+func versionAtLeast(version, minimum string) (bool, error) {
+	versionValue, err := semver.NewVersion(version)
+	if err != nil {
+		return false, err
+	}
+
+	minimumVersion := semver.New(minimum)
+	return versionValue.Compare(*minimumVersion) >= 0, nil
 }
 
 // hasSchedulerEPPConfig reports whether a spec already supplies an EPPConfig for
@@ -407,6 +476,13 @@ func (r *LLMISVCReconciler) reconcileBaseRefs(ctx context.Context, llmSvc *v1alp
 		if errors.As(err, &dpRouting) {
 			llmSvc.MarkPresetsCombinedNotReady("DataParallelRoutingInvalid", "%s", dpRouting.Error())
 			return nil, reconcile.TerminalError(dpRouting)
+		}
+
+		var sidecarArgs *routingSidecarArgsError
+		if errors.As(err, &sidecarArgs) {
+			r.Eventf(llmSvc, corev1.EventTypeWarning, "RoutingSidecarArgsInvalid", "%s", sidecarArgs.Error())
+			llmSvc.MarkPresetsCombinedNotReady("RoutingSidecarArgsInvalid", "%s", sidecarArgs.Error())
+			return nil, reconcile.TerminalError(sidecarArgs)
 		}
 
 		llmSvc.MarkPresetsCombinedNotReady("CombineBaseError", "%s", conditionMessage(err))
@@ -625,7 +701,17 @@ func (r *LLMISVCReconciler) combineBaseRefsConfig(ctx context.Context, llmSvc *v
 			// Select the default EndpointPickerConfig from the llmisvcconfig presets.
 			// The presets require llm-d-router image version >= routerPresetMinVersion.
 			// Older images fall back to the hardcoded schedulerConfigText().
-			if injectDefaultSchedulerConfig && routerVersionSupportsPreset(ctx, schedulerCfg) {
+			// The final merge applies the service after baseRefs, so its
+			// scheduler version wins over both baseRefs and the well-known config.
+			versionCfg := schedulerCfg
+			if resolvedSpec.Router.Scheduler.Annotations["app.kubernetes.io/version"] != "" {
+				versionCfg = &v1alpha2.LLMInferenceServiceConfig{Spec: resolvedSpec}
+			}
+			if llmSvc.Spec.Router != nil && llmSvc.Spec.Router.Scheduler != nil &&
+				llmSvc.Spec.Router.Scheduler.Annotations["app.kubernetes.io/version"] != "" {
+				versionCfg = &v1alpha2.LLMInferenceServiceConfig{Spec: llmSvc.Spec}
+			}
+			if injectDefaultSchedulerConfig && routerVersionSupportsPreset(ctx, versionCfg) {
 				switch {
 				case isOmniRuntime(resolvedSpec.Runtime):
 					// Omni TTS/TTI: load-only profile. The text prefix-cache
@@ -818,6 +904,13 @@ func (r *LLMISVCReconciler) combineBaseRefsConfig(ctx context.Context, llmSvc *v
 		return &CombinedConfig{Config: llmSvcCfg, AppliedConfigRefs: appliedRefs}, err
 	}
 
+	// Publisher path matches are normalized here, before reconcileBaseRefs
+	// dry-run validates the rendered config.
+	if llmSvcCfg.Spec.Router != nil && llmSvcCfg.Spec.Router.Route != nil && llmSvcCfg.Spec.Router.Route.HTTP.HasSpec() {
+		route := llmSvcCfg.Spec.Router.Route.HTTP.Spec
+		route.Rules = normalizePublisherPathMatches(route.Rules, &effectiveSvc)
+	}
+
 	// Add the lora-affinity-scorer to the scheduler config only when
 	// .spec.model.lora.adapters is set and the user did not supply their own
 	// scheduler config (via .spec.router.scheduler.config or a config flag in
@@ -835,6 +928,10 @@ func (r *LLMISVCReconciler) combineBaseRefsConfig(ctx context.Context, llmSvc *v
 
 	if err := applyKVCacheCarriers(llmSvcCfg); err != nil {
 		return nil, err
+	}
+
+	if err := validateRoutingSidecarArgs(&llmSvcCfg.Spec); err != nil {
+		return &CombinedConfig{Config: llmSvcCfg, AppliedConfigRefs: appliedRefs}, err
 	}
 
 	injectOmniRuntimeArgs(llmSvcCfg, isOmniRuntime(resolvedSpec.Runtime))
@@ -1150,6 +1247,7 @@ type templateGlobalConfig struct {
 	TLSMinVersion           string
 	TLSCipherSuites         string
 	TLSCipherSuitesOpenSSL  string
+	EPPMaxRequestBodySize   string
 
 	// ModelBasedRoutingHeaderName is the HTTP header used to select a model in
 	// shared-gateway deployments (e.g. "X-Gateway-Model-Name"). Exposed here so
@@ -1197,6 +1295,7 @@ var templateFuncs = map[string]any{
 		}
 		return strings.Join(ports, ",")
 	},
+	"eppGOMEMLIMIT": eppGOMEMLIMIT,
 	// shutdownTimeout computes the vLLM --shutdown-timeout value from a *corev1.PodSpec
 	// (or nil): max(0, tgps - preStop - min(5, tgps)), defaulting tgps to 60 when unset.
 	// The 5-second buffer reserves time for signal propagation and final process cleanup
@@ -1303,6 +1402,7 @@ func ReplaceVariables(llmSvc *v1alpha2.LLMInferenceService, llmSvcCfg *v1alpha2.
 			TLSMinVersion:               reconcilerConfig.TLSMinVersion,
 			TLSCipherSuites:             reconcilerConfig.TLSCipherSuites,
 			TLSCipherSuitesOpenSSL:      reconcilerConfig.TLSCipherSuitesOpenSSL,
+			EPPMaxRequestBodySize:       reconcilerConfig.EPPMaxRequestBodySize,
 			ModelBasedRoutingHeaderName: reconcilerConfig.ModelBasedRoutingHeaderName,
 		}
 		infPoolNamespacedName := types.NamespacedName{
@@ -1434,9 +1534,51 @@ func MergeSpecs(ctx context.Context, cfgs ...v1alpha2.LLMInferenceServiceSpec) (
 	return out, nil
 }
 
+func hasPVCEvictorResources(resources corev1.ResourceRequirements) bool {
+	return len(resources.Requests) > 0 || len(resources.Limits) > 0 || len(resources.Claims) > 0
+}
+
+func pvcEvictorContainerRef(podSpec *corev1.PodSpec) *corev1.Container {
+	index := findPVCEvictorContainerTemplateIndex(podSpec)
+	if index < 0 {
+		return nil
+	}
+	return &podSpec.Containers[index]
+}
+
+func replacePVCEvictorResources(finalPodSpec, overridePodSpec *corev1.PodSpec) {
+	if finalPodSpec == nil || overridePodSpec == nil {
+		return
+	}
+	finalContainer := pvcEvictorContainerRef(finalPodSpec)
+	overrideContainer := pvcEvictorContainerRef(overridePodSpec)
+	if finalContainer == nil || overrideContainer == nil || !hasPVCEvictorResources(overrideContainer.Resources) {
+		return
+	}
+	finalContainer.Resources = *overrideContainer.Resources.DeepCopy()
+}
+
+func normalizePVCEvictorMerge(final, override *v1alpha2.LLMInferenceServiceSpec) {
+	if final == nil || override == nil {
+		return
+	}
+
+	replacePVCEvictorResources(final.Template, override.Template)
+	replacePVCEvictorResources(final.Worker, override.Worker)
+
+	if final.Prefill == nil || override.Prefill == nil {
+		return
+	}
+	replacePVCEvictorResources(final.Prefill.Template, override.Prefill.Template)
+	replacePVCEvictorResources(final.Prefill.Worker, override.Prefill.Worker)
+}
+
 // mergeSpecs performs a strategic merge by creating a clean patch from the override
 // object and applying it to the base object.
 func mergeSpecs(ctx context.Context, base, override v1alpha2.LLMInferenceServiceSpec) (v1alpha2.LLMInferenceServiceSpec, error) {
+	base = *base.DeepCopy()
+	replaceEnvOverrides(&base, &override)
+
 	baseJSON, err := json.Marshal(base)
 	if err != nil {
 		return v1alpha2.LLMInferenceServiceSpec{}, fmt.Errorf("could not marshal base spec: %w", err)
@@ -1483,7 +1625,94 @@ func mergeSpecs(ctx context.Context, base, override v1alpha2.LLMInferenceService
 	if err := json.Unmarshal(mergedJSON, &finalSpec); err != nil {
 		return v1alpha2.LLMInferenceServiceSpec{}, fmt.Errorf("could not unmarshal merged spec: %w", err)
 	}
+	normalizePVCEvictorMerge(&finalSpec, &override)
 	return finalSpec, nil
+}
+
+// replaceEnvOverrides clears the value source of a base EnvVar when an override
+// sets it from another kind of source. Kubernetes strategic merge would otherwise
+// combine, for example, a base valueFrom with an override value, which is invalid
+// for EnvVar.
+func replaceEnvOverrides(base, override *v1alpha2.LLMInferenceServiceSpec) {
+	if base == nil || override == nil {
+		return
+	}
+
+	for _, pair := range [][2]*corev1.PodSpec{
+		{base.Template, override.Template},
+		{base.Worker, override.Worker},
+	} {
+		replacePodSpecEnvOverrides(pair[0], pair[1])
+	}
+	if base.Prefill != nil && override.Prefill != nil {
+		replacePodSpecEnvOverrides(base.Prefill.Template, override.Prefill.Template)
+		replacePodSpecEnvOverrides(base.Prefill.Worker, override.Prefill.Worker)
+	}
+	if base.Router != nil && override.Router != nil &&
+		base.Router.Scheduler != nil && override.Router.Scheduler != nil {
+		replacePodSpecEnvOverrides(base.Router.Scheduler.Template, override.Router.Scheduler.Template)
+		if base.Router.Scheduler.Tokenizer != nil && override.Router.Scheduler.Tokenizer != nil {
+			replacePodSpecEnvOverrides(base.Router.Scheduler.Tokenizer.Template, override.Router.Scheduler.Tokenizer.Template)
+		}
+	}
+}
+
+func replacePodSpecEnvOverrides(base, override *corev1.PodSpec) {
+	if base == nil || override == nil {
+		return
+	}
+
+	replaceContainerEnvOverrides(base.Containers, override.Containers)
+	replaceContainerEnvOverrides(base.InitContainers, override.InitContainers)
+}
+
+func replaceContainerEnvOverrides(base, override []corev1.Container) {
+	for i := range override {
+		for j := range base {
+			if base[j].Name == override[i].Name {
+				clearReplacedEnvSources(base[j].Env, override[i].Env)
+			}
+		}
+	}
+}
+
+// clearReplacedEnvSources empties, in place, the source of each base entry the
+// override sets from another kind of source. The entry keeps its slot: env order
+// is part of the pod template, and a $(VAR) reference only sees earlier entries.
+func clearReplacedEnvSources(base, override []corev1.EnvVar) {
+	for _, value := range override {
+		if value.Value == "" && (value.ValueFrom == nil || *value.ValueFrom == (corev1.EnvVarSource{})) {
+			continue
+		}
+		for i := range base {
+			if base[i].Name == value.Name && !sameEnvValueSource(base[i], value) {
+				base[i].Value, base[i].ValueFrom = "", nil
+			}
+		}
+	}
+}
+
+func sameEnvValueSource(a, b corev1.EnvVar) bool {
+	return envValueSourceName(a.ValueFrom) == envValueSourceName(b.ValueFrom)
+}
+
+func envValueSourceName(source *corev1.EnvVarSource) string {
+	switch {
+	case source == nil:
+		return "value"
+	case source.FieldRef != nil:
+		return "fieldRef"
+	case source.ResourceFieldRef != nil:
+		return "resourceFieldRef"
+	case source.ConfigMapKeyRef != nil:
+		return "configMapKeyRef"
+	case source.SecretKeyRef != nil:
+		return "secretKeyRef"
+	case source.FileKeyRef != nil:
+		return "fileKeyRef"
+	default:
+		return "unknown"
+	}
 }
 
 func isDefaultBackendRef(llmSvc *v1alpha2.LLMInferenceService, ref gwapiv1.BackendRef) bool {

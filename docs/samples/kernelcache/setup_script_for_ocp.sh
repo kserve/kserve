@@ -109,7 +109,7 @@ KERNELCACHE_CONFIG="$(cat <<EOF
   "defaultNodeGroup": "${KERNELCACHE_NODE_GROUP}",
   "jobNamespace": "${KERNELCACHE_JOBS_NS}",
   "mcvImage": "${MCV_IMAGE}",
-  "prefetchImage": "registry.access.redhat.com/ubi9/ubi-minimal:latest",
+  "prefetchImage": "registry.access.redhat.com/ubi9/ubi-minimal:9.9",
   "registry": {
     "endpoint": "${KERNELCACHE_REGISTRY_ENDPOINT}",
     "caConfigMapRef": {

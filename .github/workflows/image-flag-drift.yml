@@ -12,6 +12,7 @@ on:
       - "docs/samples/**"
       - "test/**"
       - "hack/verify-image-flag-drift.sh"
+      - "hack/verify-image-flag-drift_test.sh"
       - ".github/workflows/image-flag-drift.yml"
   merge_group:
     types: [checks_requested]
@@ -25,7 +26,9 @@ jobs:
   flag-drift:
     name: Verify bumped images accept our flags
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Pulls of several GB per bumped image take most of the time, and each vLLM
+    # replay loads the framework before it parses, about 20 s on a runner.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -34,8 +37,48 @@ jobs:
       - name: Install yq
         run: make yq
 
+      - name: Test the check
+        env:
+          YQ: ./bin/yq
+        run: ./hack/verify-image-flag-drift_test.sh
+
+      # A pull_request run checks out the merge commit, whose first parent is the
+      # base the PR merges into. pull_request.base.sha can be older: on #6705 it
+      # was the PR's fork point, so every bump merged since counted as its own.
+      - name: Resolve base
+        env:
+          MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+            # On any other checkout HEAD^1 is the PR's own previous commit.
+            if git rev-parse -q --verify HEAD^2 >/dev/null; then
+              base=$(git rev-parse HEAD^1)
+            else
+              echo "::warning::HEAD is not a merge commit, comparing with pull_request.base.sha"
+              base=$PR_BASE
+            fi
+          else
+            base=${MERGE_GROUP_BASE:-origin/master}
+          fi
+          echo "BASE_REF=${base}" >> "$GITHUB_ENV"
+
+      # The replay pulls the bumped images, and a vLLM one alone is several GB:
+      # #6732 ran the runner out of disk. Freeing space takes one to three minutes, so
+      # only a diff that touches an image line pays for it.
+      - name: Detect image changes
+        id: images
+        run: |
+          if grep -qE '^\+[[:space:]]*-?[[:space:]]*image:' \
+            < <(git diff --no-renames -U0 "$BASE_REF" HEAD -- config charts docs/samples test); then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Free up disk space
+        if: steps.images.outputs.changed == 'true'
+        uses: ./.github/actions/free-up-disk-space
+
       - name: Verify
         env:
-          BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || 'origin/master' }}
           YQ: ./bin/yq
         run: ./hack/verify-image-flag-drift.sh

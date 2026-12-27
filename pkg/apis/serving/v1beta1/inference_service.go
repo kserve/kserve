@@ -22,6 +22,16 @@ import (
 
 // InferenceServiceSpec is the top level type for this resource
 type InferenceServiceSpec struct {
+	// Suspend controls whether KServe creates serving workloads for this InferenceService.
+	// When true, the controller does not create child workloads and removes any that already
+	// exist. When false or unset, the InferenceService reconciles normally.
+	//
+	// This field is the suspension point used by external queueing systems (for example Kueue)
+	// that admit an InferenceService against a quota. Suspension is all-or-nothing: a single
+	// value covers every workload the service manages, including the transformer, explainer
+	// and any canaries.
+	// +optional
+	Suspend *bool `json:"suspend,omitempty"`
 	// Tracing configures distributed tracing across InferenceService components.
 	// When present, even as an empty object, tracing is enabled with defaults.
 	// When omitted, tracing is disabled.
@@ -127,6 +137,12 @@ type LoggerSpec struct {
 	// Only used when BatchSize > 1. Defaults to "0" (no time-based flushing).
 	// +optional
 	BatchInterval *string `json:"batchInterval,omitempty"`
+	// Log responses regardless of their status code, and add a statuscode extension
+	// attribute to the response cloud event. Only 200 responses are logged when this
+	// is unset. Defaults to false. Applies only to the "all" and "response" modes.
+	// The "request" mode ignores it.
+	// +optional
+	LogAllResponses *bool `json:"logAllResponses,omitempty"`
 }
 
 // MetricsBackend enum

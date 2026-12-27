@@ -180,8 +180,10 @@ func (r *LLMISVCReconciler) expectedSingleNodeMainPodTemplate(ctx context.Contex
 		},
 	}
 
+	var evictorTemplate *corev1.Container
 	if llmSvc.Spec.Template != nil && !utils.GetForceStopRuntime(llmSvc) {
 		template.Spec = *llmSvc.Spec.Template.DeepCopy()
+		evictorTemplate = takePVCEvictorContainerTemplate(&template.Spec)
 
 		var serviceAccount *corev1.ServiceAccount = nil
 		if hasRoutingSidecar(template.Spec) || config.ModelExpress != nil {
@@ -214,7 +216,7 @@ func (r *LLMISVCReconciler) expectedSingleNodeMainPodTemplate(ctx context.Contex
 			return nil, fmt.Errorf("failed to attach model artifacts to main pod template: %w", err)
 		}
 		if llmSvc.Spec.KVCacheOffloading != nil {
-			attachKVCacheSecondaryTiers(&template.Spec, llmSvc.Spec.KVCacheOffloading.Secondary, "main")
+			attachKVCacheSecondaryTiers(&template.Spec, llmSvc.Spec.KVCacheOffloading.Secondary, "main", evictorTemplate)
 		}
 		if err := attachModelExpress(llmSvc, &template.Spec, config.ModelExpress); err != nil {
 			return nil, fmt.Errorf("failed to attach ModelExpress: %w", err)
@@ -225,6 +227,9 @@ func (r *LLMISVCReconciler) expectedSingleNodeMainPodTemplate(ctx context.Contex
 
 	utils.PropagateMap(llmSvc.Spec.Labels, &template.Labels)
 	utils.PropagateMap(llmSvc.Spec.Annotations, &template.Annotations, nonPropagatedSpecAnnotations...)
+	if llmSvc.Spec.KVCacheOffloading != nil {
+		template.Labels = addPVCEvictorConsumerLabels(template.Labels, llmSvc.Spec.KVCacheOffloading.Secondary, evictorTemplate != nil)
+	}
 
 	// Inject tracing instrumentation when spec.tracing is set
 	if llmSvc.Spec.Tracing != nil {
@@ -328,8 +333,15 @@ func (r *LLMISVCReconciler) expectedSingleNodePrefillPodTemplate(ctx context.Con
 		template.Labels = maps.Clone(labels)
 	}
 
+	var evictorTemplate *corev1.Container
 	if llmSvc.Spec.Prefill != nil && llmSvc.Spec.Prefill.Template != nil && !utils.GetForceStopRuntime(llmSvc) {
 		template.Spec = *llmSvc.Spec.Prefill.Template.DeepCopy()
+		evictorTemplate = takePVCEvictorContainerTemplate(&template.Spec)
+		if evictorTemplate == nil {
+			evictorTemplate = findPVCEvictorContainerTemplate(llmSvc.Spec.Template)
+		} else {
+			evictorTemplate = inheritPVCEvictorImage(evictorTemplate, findPVCEvictorContainerTemplate(llmSvc.Spec.Template))
+		}
 
 		// A prefill workload that already runs keeps the ServiceAccount it
 		// runs with — including none — whichever backend deploys it: the
@@ -374,7 +386,7 @@ func (r *LLMISVCReconciler) expectedSingleNodePrefillPodTemplate(ctx context.Con
 			return nil, fmt.Errorf("failed to attach model artifacts to prefill pod template: %w", err)
 		}
 		if llmSvc.Spec.Prefill != nil && llmSvc.Spec.Prefill.KVCacheOffloading != nil {
-			attachKVCacheSecondaryTiers(&template.Spec, llmSvc.Spec.Prefill.KVCacheOffloading.Secondary, "main")
+			attachKVCacheSecondaryTiers(&template.Spec, llmSvc.Spec.Prefill.KVCacheOffloading.Secondary, "main", evictorTemplate)
 		}
 		if err := attachModelExpress(llmSvc, &template.Spec, config.ModelExpress); err != nil {
 			return nil, fmt.Errorf("failed to attach ModelExpress: %w", err)
@@ -386,6 +398,9 @@ func (r *LLMISVCReconciler) expectedSingleNodePrefillPodTemplate(ctx context.Con
 	if llmSvc.Spec.Prefill != nil {
 		utils.PropagateMap(llmSvc.Spec.Prefill.Labels, &template.Labels)
 		utils.PropagateMap(llmSvc.Spec.Prefill.Annotations, &template.Annotations, nonPropagatedSpecAnnotations...)
+		if llmSvc.Spec.Prefill.KVCacheOffloading != nil {
+			template.Labels = addPVCEvictorConsumerLabels(template.Labels, llmSvc.Spec.Prefill.KVCacheOffloading.Secondary, evictorTemplate != nil)
+		}
 	}
 
 	// Inject tracing instrumentation when spec.tracing is set
@@ -429,6 +444,21 @@ func propagateDeploymentObjectMetadata(llmSvc *v1alpha2.LLMInferenceService, exp
 func propagatePodTemplateMetadata(llmSvc *v1alpha2.LLMInferenceService, template *corev1.PodTemplateSpec) {
 	utils.PropagatePrefixedMap(llmSvc.GetAnnotations(), &template.Annotations, deploymentApprovedAnnotationPrefixes...)
 	utils.PropagatePrefixedMap(llmSvc.GetLabels(), &template.Labels, deploymentApprovedLabelPrefixes...)
+}
+
+// propagateLocalModelCacheMetadata propagates only the local-model-cache
+// annotations and labels from the LLMInferenceService to a pod template that
+// mounts the base-model cache (standalone tokenizer, and scheduler with a
+// tokenizer sidecar). The internal cache-policy and wait-intent annotations
+// plus the base-model cache labels let the pod mutator's shared-PVC cache
+// gate hold a replacement pod until the cache import completes, instead of
+// mounting an incomplete claim. The LoRA binding annotation is stripped: these
+// pods never mount adapters (LLMISVCSchedulerAttachesLoRA is false), so the
+// gate must not hold them on an adapter claim they do not use.
+func propagateLocalModelCacheMetadata(llmSvc *v1alpha2.LLMInferenceService, template *corev1.PodTemplateSpec) {
+	utils.PropagatePrefixedMap(llmSvc.GetAnnotations(), &template.Annotations, constants.LocalModelLabel)
+	utils.PropagatePrefixedMap(llmSvc.GetLabels(), &template.Labels, constants.LocalModelLabel)
+	delete(template.Annotations, constants.LocalModelLoRAAnnotationKey)
 }
 
 // deployedDeploymentPodSpec returns the pod spec of the Deployment named key, or an

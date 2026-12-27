@@ -17,7 +17,6 @@ limitations under the License.
 package logger
 
 import (
-	"bufio"
 	"bytes"
 	"io"
 	"net/http"
@@ -45,12 +44,16 @@ type loggingResponseWriter struct {
 }
 
 func (w *loggingResponseWriter) Write(b []byte) (int, error) {
-	n, err := w.responseBuffer.Write(b)
-	if err != nil {
-		w.log.Error(err, "Failed to write response buffer")
-		return n, err
+	// responseBuffer is nil when the caller already knows the response body
+	// will never be logged (logMode == LogRequest): skip capturing it, since
+	// buffering a body nobody will read wastes memory on every request.
+	if w.responseBuffer != nil {
+		if _, err := w.responseBuffer.Write(b); err != nil {
+			w.log.Error(err, "Failed to write response buffer")
+			return 0, err
+		}
 	}
-	n, err = w.ResponseWriter.Write(b)
+	n, err := w.ResponseWriter.Write(b)
 	if err != nil {
 		w.log.Error(err, "Failed to write response")
 		return n, err
@@ -87,11 +90,12 @@ type LoggerHandler struct {
 	annotations      map[string]string
 	certName         string
 	tlsSkipVerify    bool
+	logAllResponses  bool
 }
 
 func New(logUrl *url.URL, sourceUri *url.URL, logMode v1beta1.LoggerType,
 	inferenceService string, namespace string, endpoint string, component string, next http.Handler, metadataHeaders []string,
-	certName string, annotations map[string]string, tlsSkipVerify bool,
+	certName string, annotations map[string]string, tlsSkipVerify bool, logAllResponses bool,
 ) http.Handler {
 	logf.SetLogger(zap.New())
 	return &LoggerHandler{
@@ -108,6 +112,7 @@ func New(logUrl *url.URL, sourceUri *url.URL, logMode v1beta1.LoggerType,
 		metadataHeaders:  metadataHeaders,
 		certName:         certName,
 		tlsSkipVerify:    tlsSkipVerify,
+		logAllResponses:  logAllResponses,
 	}
 }
 
@@ -167,25 +172,41 @@ func (eh *LoggerHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Proxy Request
 	r.Body = io.NopCloser(bytes.NewBuffer(body))
-	// TODO: Set a reasonable initial buffer size
-	var responseBuf bytes.Buffer
-	lrw := &loggingResponseWriter{ResponseWriter: w, responseBuffer: &responseBuf, log: eh.log}
-	eh.next.ServeHTTP(lrw, r)
-	// Read the response body from the buffer
-	reader := bufio.NewReader(lrw.responseBuffer)
-	responseBody, err := io.ReadAll(reader)
-	if err != nil {
-		eh.log.Error(err, "Failed to read response body")
+	// Only capture the response body when it might actually get logged --
+	// buffering it for logMode == LogRequest would hold the whole response
+	// in memory for nothing.
+	captureResponse := eh.logMode == v1beta1.LogAll || eh.logMode == v1beta1.LogResponse
+	var responseBuf *bytes.Buffer
+	if captureResponse {
+		// TODO: Set a reasonable initial buffer size
+		responseBuf = &bytes.Buffer{}
 	}
+	lrw := &loggingResponseWriter{ResponseWriter: w, responseBuffer: responseBuf, log: eh.log}
+	eh.next.ServeHTTP(lrw, r)
 	// Record the time when the response is received
 	responseTime := time.Now()
 	// log Response
-	if lrw.statusCode == http.StatusOK {
-		if eh.logMode == v1beta1.LogAll || eh.logMode == v1beta1.LogResponse {
+	if lrw.statusCode == http.StatusOK || eh.logAllResponses {
+		if captureResponse {
+			statusCode := 0
+			if eh.logAllResponses {
+				statusCode = lrw.statusCode
+				// A handler that only calls Write never calls WriteHeader, and net/http implies a 200.
+				if statusCode == 0 {
+					statusCode = http.StatusOK
+				}
+			}
+			// responseBuf already holds the full response body; no need to
+			// wrap it in another reader and copy it again. This aliases
+			// responseBuf's backing array instead of copying it, which is
+			// only safe because nothing writes to responseBuf (via lrw)
+			// after eh.next.ServeHTTP returns above -- if that ever changes,
+			// switch back to a copy (e.g. bytes.Clone(responseBuf.Bytes())).
+			responseBody := responseBuf.Bytes()
 			if err := QueueLogRequest(LogRequest{
 				Url:              eh.logUrl,
 				Bytes:            &responseBody,
-				ContentType:      contentType,
+				ContentType:      responseContentType(lrw, contentType),
 				ReqType:          CEInferenceResponse,
 				Id:               id,
 				SourceUri:        eh.sourceUri,
@@ -198,6 +219,7 @@ func (eh *LoggerHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				CertName:         eh.certName,
 				TlsSkipVerify:    eh.tlsSkipVerify,
 				OccurrenceTime:   responseTime,
+				StatusCode:       statusCode,
 			}); err != nil {
 				eh.log.Error(err, "Failed to log response")
 			}
@@ -205,6 +227,13 @@ func (eh *LoggerHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	} else {
 		eh.log.Info("Failed to proxy request", "status code", lrw.statusCode)
 	}
+}
+
+func responseContentType(w http.ResponseWriter, requestContentType string) string {
+	if contentType := w.Header().Get("Content-Type"); contentType != "" {
+		return contentType
+	}
+	return requestContentType
 }
 
 func getOrCreateID(r *http.Request) string {

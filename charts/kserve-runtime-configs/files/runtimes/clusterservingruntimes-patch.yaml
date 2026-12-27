@@ -642,7 +642,7 @@ spec:
   disabled: {{ .Values.kserve.servingruntime.vllmserver.disabled }}
   containers:
     - name: kserve-container
-      image: "{{ .Values.kserve.servingruntime.vllmserver.image }}:{{ .Values.kserve.servingruntime.vllmserver.tag | default .Values.kserve.version }}"
+      image: "{{ .Values.kserve.servingruntime.vllmserver.image }}:{{ .Values.kserve.servingruntime.vllmserver.tag }}"
       imagePullPolicy: {{ .Values.kserve.servingruntime.vllmserver.imagePullPolicy }}
       args:
         - "--port=8080"

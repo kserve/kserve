@@ -1,5 +1,5 @@
 kserve:
-  version: v0.21.0
+  version: v0.22.0-rc1
   createSharedResources: true
   inferenceServiceConfig:
     enabled: ''
@@ -101,8 +101,11 @@ kserve:
     jobNamespace: 'kserve-kernelcache-jobs'
     mcvImage: 'kserve/kserve-mcv'
     mcvTag: ''
-    prefetchImage: 'registry.access.redhat.com/ubi9/ubi-minimal:latest'
+    prefetchImage: 'registry.access.redhat.com/ubi9/ubi-minimal:9.9'
     prefetchTag: ''
+    runtimeImagePrefetch:
+      enabled: false
+      jobTTLSecondsAfterFinished: 86400
     registry:
       endpoint: ''
       caConfigMapRef:

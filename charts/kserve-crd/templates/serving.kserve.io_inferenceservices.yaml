@@ -581,6 +581,11 @@ spec:
                                               type: string
                                             authenticationRef:
                                               properties:
+                                                kind:
+                                                  enum:
+                                                    - TriggerAuthentication
+                                                    - ClusterTriggerAuthentication
+                                                  type: string
                                                 name:
                                                   type: string
                                               required:
@@ -4642,6 +4647,8 @@ spec:
                                 type: string
                               batchSize:
                                 type: integer
+                              logAllResponses:
+                                type: boolean
                               marshallerUrl:
                                 type: string
                               metadataAnnotations:
@@ -18018,6 +18025,11 @@ spec:
                                         type: string
                                       authenticationRef:
                                         properties:
+                                          kind:
+                                            enum:
+                                              - TriggerAuthentication
+                                              - ClusterTriggerAuthentication
+                                            type: string
                                           name:
                                             type: string
                                         required:
@@ -19777,6 +19789,8 @@ spec:
                           type: string
                         batchSize:
                           type: integer
+                        logAllResponses:
+                          type: boolean
                         marshallerUrl:
                           type: string
                         metadataAnnotations:
@@ -21500,6 +21514,11 @@ spec:
                                         type: string
                                       authenticationRef:
                                         properties:
+                                          kind:
+                                            enum:
+                                              - TriggerAuthentication
+                                              - ClusterTriggerAuthentication
+                                            type: string
                                           name:
                                             type: string
                                         required:
@@ -24787,6 +24806,8 @@ spec:
                           type: string
                         batchSize:
                           type: integer
+                        logAllResponses:
+                          type: boolean
                         marshallerUrl:
                           type: string
                         metadataAnnotations:
@@ -36772,6 +36793,8 @@ spec:
                           type: string
                       type: object
                   type: object
+                suspend:
+                  type: boolean
                 tracing:
                   properties:
                     exporter:
@@ -37311,6 +37334,11 @@ spec:
                                         type: string
                                       authenticationRef:
                                         properties:
+                                          kind:
+                                            enum:
+                                              - TriggerAuthentication
+                                              - ClusterTriggerAuthentication
+                                            type: string
                                           name:
                                             type: string
                                         required:
@@ -39070,6 +39098,8 @@ spec:
                           type: string
                         batchSize:
                           type: integer
+                        logAllResponses:
+                          type: boolean
                         marshallerUrl:
                           type: string
                         metadataAnnotations:

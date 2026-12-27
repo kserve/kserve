@@ -2,7 +2,8 @@
 
 set -e
 
-VLLM_VERSION=v0.24.0
+# Keep in sync with the vllm pin in the `llm` extra of python/kserve/pyproject.toml.
+VLLM_VERSION=v0.34.0
 VLLM_DIR=vllm-clone
 VLLM_TARGET_DEVICE="${VLLM_TARGET_DEVICE:-cpu}"
 

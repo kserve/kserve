@@ -1,5 +1,7 @@
 # Code/manifest generation and artifact sync.
 
+##@ Code generation
+
 # --fail keeps an HTTP error body out of the downloaded artifact; 5xx and timeouts are
 # retried so a flaky release download does not fail the whole generation run.
 CURL ?= curl --fail --silent --show-error --location --retry 3 --retry-delay 2
@@ -16,15 +18,23 @@ generate-quick-install-scripts: validate-infra-scripts $(PYTHON_VENV)
 	@$(PYTHON_BIN)/pip install -q -r hack/setup/scripts/install-script-generator/requirements.txt
 	@$(PYTHON_BIN)/python hack/setup/scripts/install-script-generator/generator.py
 
-generate-chart-manifests:
+generate-chart-manifests: helm-docs ## After config/ or charts/_common edits: regenerate chart files, then helm lint. Needs helm.
 	@bash hack/setup/scripts/generate_chart_manifests.sh
 	make lint-helm-charts
 	make verify-helm-helpers-consistency
+	@# Chart READMEs are rendered from each chart's values.yaml, which the script above
+	@# regenerates from charts/_common. Run helm-docs here, after the sync, so a change to a
+	@# common value is documented on the first precommit pass rather than the second.
+	$(HELM_DOCS) --chart-search-root=charts --output-file=README.md
 
-# Generate manifests e.g. CRD, RBAC etc.
-manifests: controller-gen kustomize yq
+# The llmisvc CRD charts send conversion and CA injection to the namespace kserve-llmisvc-resources
+# runs in; config/crd keeps kserve for the kustomize install.
+LLMISVC_CRD_WEBHOOK_NS := {{ .Values.webhookNamespace | default .Release.Namespace }}
+LLMISVC_CRD_CHART_NS := | .metadata.annotations[\"cert-manager.io/inject-ca-from\"] = \"$(LLMISVC_CRD_WEBHOOK_NS)/llmisvc-serving-cert\" | .spec.conversion.webhook.clientConfig.service.namespace = \"$(LLMISVC_CRD_WEBHOOK_NS)\"
+
+manifests: controller-gen kustomize yq ## After API type or RBAC marker changes: CRDs, RBAC, deepcopy. Needs network.
 	@$(CONTROLLER_GEN) $(CRD_OPTIONS) paths=./pkg/apis/serving/... output:crd:dir=config/crd/full	
-	@$(CONTROLLER_GEN) rbac:roleName=kserve-manager-role paths={./pkg/controller/v1alpha1/inferencegraph,./pkg/controller/v1alpha1/trainedmodel,./pkg/controller/v1beta1/inferenceservice} output:rbac:artifacts:config=config/rbac
+	@$(CONTROLLER_GEN) rbac:roleName=kserve-manager-role paths={./pkg/controller/v1alpha1/inferencegraph,./pkg/controller/v1alpha1/trainedmodel,./pkg/controller/v1beta1/inferenceservice,./pkg/webhook/admission/pod} output:rbac:artifacts:config=config/rbac
 	@$(CONTROLLER_GEN) rbac:roleName=kserve-llmisvc-manager-role paths=./pkg/controller/v1alpha2/llmisvc output:rbac:artifacts:config=config/rbac/llmisvc
 	@$(CONTROLLER_GEN) rbac:roleName=kserve-localmodel-manager-role paths=./pkg/controller/v1alpha1/localmodel output:rbac:artifacts:config=config/rbac/localmodel
 	@$(CONTROLLER_GEN) rbac:roleName=kserve-kernelcache-nodegroup-manager paths=./pkg/controller/v1alpha1/kernelcache output:rbac:artifacts:config=config/rbac/kernelcache
@@ -85,7 +95,8 @@ manifests: controller-gen kustomize yq
 	# we can override only specific values (both versions).
 	# All edits to a file run as one sequential yq pipeline: each yq invocation re-parses the
 	# multi-megabyte CRD.
-	@set -e; strip='.'; required='.'; \
+	# Drop spec.suspend from the LLMInferenceServiceConfig schema: it is only valid on LLMInferenceService.
+	@set -e; strip='.'; required='.'; configonly='.'; \
 	for ver in 0 1; do \
 		base=".spec.versions[$$ver].schema.openAPIV3Schema.properties.spec.properties"; \
 		for path in \
@@ -108,8 +119,9 @@ manifests: controller-gen kustomize yq
 		for path in worker template prefill.properties.template prefill.properties.worker router.properties.scheduler.properties.template; do \
 			required="$$required | del($$base.$$path.required)"; \
 		done; \
+		configonly="$$configonly | del($$base.suspend)"; \
 	done; \
-	$(YQ) "$$strip | $$required" -i config/crd/full/llmisvc/serving.kserve.io_llminferenceserviceconfigs.yaml; \
+	$(YQ) "$$strip | $$required | $$configonly" -i config/crd/full/llmisvc/serving.kserve.io_llminferenceserviceconfigs.yaml; \
 	$(YQ) "$$required" -i config/crd/full/llmisvc/serving.kserve.io_llminferenceservices.yaml
 
 	# InferenceService CRD edits, as one yq pipeline:
@@ -140,7 +152,7 @@ manifests: controller-gen kustomize yq
 		$(YQ) -e "select(.metadata.name == \"$$crd.serving.kserve.io\")" "$$tmp/kserve.yaml" > charts/kserve-crd/templates/serving.kserve.io_$$crd.yaml; \
 	done; \
 	for crd in llminferenceservices llminferenceserviceconfigs; do \
-		$(YQ) -e "select(.metadata.name == \"$$crd.serving.kserve.io\")" "$$tmp/llmisvc.yaml" > charts/kserve-llmisvc-crd/templates/serving.kserve.io_$$crd.yaml; \
+		$(YQ) -e "select(.metadata.name == \"$$crd.serving.kserve.io\") $(LLMISVC_CRD_CHART_NS)" "$$tmp/llmisvc.yaml" > charts/kserve-llmisvc-crd/templates/serving.kserve.io_$$crd.yaml; \
 	done; \
 	{ \
 		cat "$$tmp/kserve.yaml"; echo "---"; \
@@ -166,7 +178,7 @@ manifests: controller-gen kustomize yq
 		$(YQ) -e "select(.metadata.name == \"$$crd.serving.kserve.io\")" "$$tmp/kserve.yaml" > charts/kserve-crd-minimal/templates/serving.kserve.io_$$crd.yaml; \
 	done; \
 	for crd in llminferenceservices llminferenceserviceconfigs; do \
-		$(YQ) -e "select(.metadata.name == \"$$crd.serving.kserve.io\")" "$$tmp/llmisvc.yaml" > charts/kserve-llmisvc-crd-minimal/templates/serving.kserve.io_$$crd.yaml; \
+		$(YQ) -e "select(.metadata.name == \"$$crd.serving.kserve.io\") $(LLMISVC_CRD_CHART_NS)" "$$tmp/llmisvc.yaml" > charts/kserve-llmisvc-crd-minimal/templates/serving.kserve.io_$$crd.yaml; \
 	done
 	cp -f config/crd/minimal/localmodel/*.yaml charts/kserve-localmodel-crd-minimal/templates/
 	cp -f config/crd/minimal/kernelcache/*.yaml charts/kserve-localmodel-crd-minimal/templates/
@@ -177,8 +189,7 @@ manifests: controller-gen kustomize yq
     # Copy Test inferenceconfig configmap to test overlay
 	cp config/configmap/inferenceservice.yaml config/overlays/test/configmap/inferenceservice.yaml
 
-# Generate code
-generate: controller-gen helm-docs
+generate: controller-gen ## After API type changes: clientsets, OpenAPI, Python SDK, chart READMEs. Needs Java.
 	@# Preserve existing copyright years across regeneration.
 	@grep -rn 'Copyright [0-9]\{4\} The KServe Authors' --include='*.go' --include='*.py' \
 		pkg/ cmd/ python/ 2>/dev/null | \
@@ -189,10 +200,8 @@ generate: controller-gen helm-docs
 	COPYRIGHT_YEARS_CACHE=/tmp/copyright_years_cache hack/python-sdk/client-gen.sh
 	@python3 hack/setup/preserve-copyright-years.py /tmp/copyright_years_cache
 	@rm -f /tmp/copyright_years_cache
-	$(HELM_DOCS) --chart-search-root=charts --output-file=README.md
 
-# Update uv.lock files
-uv-lock: $(UV)
+uv-lock: $(UV) ## After Python dependency changes: re-lock the python/ uv.lock files. Needs network.
 # Update the kserve package first as other packages depends on it.
 	cd ./python && \
 	cd kserve && $(UV) lock && cd .. && \

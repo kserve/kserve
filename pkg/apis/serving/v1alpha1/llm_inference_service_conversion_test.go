@@ -17,6 +17,7 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"cmp"
 	"testing"
 
 	kedav1alpha1 "github.com/kedacore/keda/v2/apis/keda/v1alpha1"
@@ -32,6 +33,7 @@ import (
 	duckv1 "knative.dev/pkg/apis/duck/v1"
 	igwapiv1 "sigs.k8s.io/gateway-api-inference-extension/api/v1"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
+	"sigs.k8s.io/randfill"
 
 	igwapiv1alpha2 "github.com/kserve/kserve/pkg/apis/gie/v1alpha2pool"
 
@@ -798,7 +800,7 @@ func TestLLMInferenceServiceConversion_StatusRoundtrip_V1Alpha2ToV1Alpha1(t *tes
 		Spec:       v1alpha2.LLMInferenceServiceSpec{Model: v1alpha2.LLMModelSpec{URI: *apis.HTTPS("example.com")}},
 		Status: v1alpha2.LLMInferenceServiceStatus{
 			URL:     apis.HTTPS("example.com"),
-			Address: addressSingular,
+			Address: addressSingular, //nolint:staticcheck // SA1019: covers conversion of the deprecated field
 			Addresses: []v1alpha2.SourcedAddress{
 				{
 					Addressable: duckv1.Addressable{
@@ -838,6 +840,75 @@ func TestLLMInferenceServiceConversion_StatusRoundtrip_V1Alpha2ToV1Alpha1(t *tes
 	assert.Equal(t, "gateway-external", *restored.Status.Addresses[0].Name)
 	assert.Equal(t, "https://example.com/ns/m", restored.Status.Addresses[0].URL.String())
 	assert.Nil(t, restored.Status.Addresses[0].Origin, "Origin is lost on v1alpha2 -> v1alpha1 -> v1alpha2 roundtrip")
+}
+
+func TestLLMInferenceServiceConversion_RouterStatus(t *testing.T) {
+	gateway := func(name gwapiv1.ObjectName) gwapiv1.ObjectReference {
+		return gwapiv1.ObjectReference{Group: "gateway.networking.k8s.io", Kind: "Gateway", Namespace: new(gwapiv1.Namespace("gateways")), Name: name}
+	}
+	routes := []gwapiv1.ObjectReference{{Group: "gateway.networking.k8s.io", Kind: "HTTPRoute", Name: "route"}}
+	pool := &gwapiv1.ObjectReference{Group: "inference.networking.k8s.io", Kind: "InferencePool", Name: "pool"}
+	epp := &gwapiv1.ObjectReference{Kind: "Service", Name: "epp"}
+
+	tests := []struct {
+		name  string
+		hub   *v1alpha2.RouterStatus
+		spoke *RouterStatus
+		// restored is the hub status after the round trip, when v1alpha1 cannot hold all of it.
+		restored *v1alpha2.RouterStatus
+	}{
+		{name: "no router status"},
+		{name: "empty router status", hub: &v1alpha2.RouterStatus{}, spoke: &RouterStatus{}},
+		{
+			name: "gateways in order",
+			hub: &v1alpha2.RouterStatus{Gateways: []v1alpha2.ObservedGateway{
+				{ObjectReference: gateway("b"), Listeners: []gwapiv1.SectionName{"https", "http"}, HTTPRoutes: routes},
+				{ObjectReference: gateway("a")},
+			}},
+			spoke: &RouterStatus{Gateways: []ObservedGateway{
+				{ObjectReference: gateway("b"), Listeners: []gwapiv1.SectionName{"https", "http"}, HTTPRoutes: routes},
+				{ObjectReference: gateway("a")},
+			}},
+		},
+		{
+			name:  "scheduler with a pool only",
+			hub:   &v1alpha2.RouterStatus{Scheduler: &v1alpha2.ObservedSchedulerStatus{InferencePool: pool}},
+			spoke: &RouterStatus{Scheduler: &ObservedSchedulerStatus{InferencePool: pool}},
+		},
+		{
+			name: "fields v1alpha1 does not have",
+			hub: &v1alpha2.RouterStatus{
+				Scheduler: &v1alpha2.ObservedSchedulerStatus{Service: epp, Features: &v1alpha2.SchedulerFeatures{FlowControl: v1alpha2.FlowControlEnabled}},
+				Group:     &v1alpha2.GroupStatus{Name: "group"},
+			},
+			spoke:    &RouterStatus{Scheduler: &ObservedSchedulerStatus{Service: epp}},
+			restored: &v1alpha2.RouterStatus{Scheduler: &v1alpha2.ObservedSchedulerStatus{Service: epp}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			spoke := &LLMInferenceService{}
+			require.NoError(t, spoke.ConvertFrom(&v1alpha2.LLMInferenceService{Status: v1alpha2.LLMInferenceServiceStatus{Router: tt.hub}}))
+			assert.Equal(t, tt.spoke, spoke.Status.Router)
+
+			restored := &v1alpha2.LLMInferenceService{}
+			require.NoError(t, (&LLMInferenceService{Status: LLMInferenceServiceStatus{Router: tt.spoke}}).ConvertTo(restored))
+			assert.Equal(t, cmp.Or(tt.restored, tt.hub), restored.Status.Router)
+		})
+	}
+}
+
+// A field that is added to the v1alpha1 status and not converted fails here.
+func TestLLMInferenceServiceConversion_StatusRoundTrip(t *testing.T) {
+	for seed := range int64(100) {
+		src := &LLMInferenceService{}
+		randfill.NewWithSeed(seed).Fill(&src.Status)
+
+		hub, restored := &v1alpha2.LLMInferenceService{}, &LLMInferenceService{}
+		require.NoError(t, src.ConvertTo(hub))
+		require.NoError(t, restored.ConvertFrom(hub))
+		require.Equal(t, src.Status, restored.Status, "seed %d", seed)
+	}
 }
 
 func TestLLMInferenceServiceConversion_PreservesTracing(t *testing.T) {
@@ -1348,4 +1419,157 @@ func TestLLMInferenceServiceConversion_EmptyRuntimeRoundTrips(t *testing.T) {
 	restored := &LLMInferenceService{}
 	require.NoError(t, restored.ConvertFrom(dst))
 	assert.Nil(t, restored.Spec.Runtime)
+}
+
+// A v1alpha1 client reading a stored v1alpha2 service and writing it back must keep the confidential spec.
+func TestLLMInferenceServiceConversion_PreservesConfidential(t *testing.T) {
+	adapterName := "my-adapter"
+	model := v1alpha2.LLMModelSpec{
+		URI: apis.URL{Scheme: "hf", Host: "meta-llama/Llama-2-7b"},
+		Confidential: &v1alpha2.ConfidentialSpec{
+			Enabled:    true,
+			ResourceId: ptr.To("kbs:///default/key/model"),
+		},
+		LoRA: &v1alpha2.LoRASpec{
+			Adapters: []v1alpha2.LLMModelSpec{{
+				URI:          apis.URL{Scheme: "hf", Host: "my-org/my-adapter"},
+				Name:         &adapterName,
+				Confidential: &v1alpha2.ConfidentialSpec{Enabled: true},
+			}},
+		},
+	}
+
+	t.Run("LLMInferenceService", func(t *testing.T) {
+		hub := &v1alpha2.LLMInferenceService{
+			ObjectMeta: metav1.ObjectMeta{Name: "test-llm-confidential", Namespace: "default"},
+			Spec:       v1alpha2.LLMInferenceServiceSpec{Model: *model.DeepCopy()},
+		}
+
+		spoke := &LLMInferenceService{}
+		require.NoError(t, spoke.ConvertFrom(hub))
+		restored := &v1alpha2.LLMInferenceService{}
+		require.NoError(t, spoke.ConvertTo(restored))
+
+		assert.Equal(t, model, restored.Spec.Model)
+	})
+
+	t.Run("LLMInferenceServiceConfig", func(t *testing.T) {
+		hub := &v1alpha2.LLMInferenceServiceConfig{
+			ObjectMeta: metav1.ObjectMeta{Name: "test-llm-config-confidential", Namespace: "default"},
+			Spec:       v1alpha2.LLMInferenceServiceSpec{Model: *model.DeepCopy()},
+		}
+
+		spoke := &LLMInferenceServiceConfig{}
+		require.NoError(t, spoke.ConvertFrom(hub))
+		restored := &v1alpha2.LLMInferenceServiceConfig{}
+		require.NoError(t, spoke.ConvertTo(restored))
+
+		assert.Equal(t, model, restored.Spec.Model)
+	})
+}
+
+func TestLLMInferenceServiceConversion_NilConfidentialPreserved(t *testing.T) {
+	src := &LLMInferenceService{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-llm-no-confidential", Namespace: "default"},
+		Spec: LLMInferenceServiceSpec{
+			Model: LLMModelSpec{URI: apis.URL{Scheme: "hf", Host: "meta-llama/Llama-2-7b"}},
+		},
+	}
+
+	hub := &v1alpha2.LLMInferenceService{}
+	require.NoError(t, src.ConvertTo(hub))
+	assert.Nil(t, hub.Spec.Model.Confidential)
+
+	restored := &LLMInferenceService{}
+	require.NoError(t, restored.ConvertFrom(hub))
+	assert.Nil(t, restored.Spec.Model.Confidential)
+}
+
+func TestLLMInferenceServiceConversion_PreservesSuspend(t *testing.T) {
+	tests := []struct {
+		name    string
+		suspend *bool
+	}{
+		{name: "suspended", suspend: ptr.To(true)},
+		{name: "explicitly not suspended", suspend: ptr.To(false)},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			src := &LLMInferenceService{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-llm-suspend",
+					Namespace: "default",
+				},
+				Spec: LLMInferenceServiceSpec{
+					Suspend: tt.suspend,
+					Model: LLMModelSpec{
+						URI: apis.URL{Scheme: "hf", Host: "Qwen/Qwen2.5-7B-Instruct"},
+					},
+				},
+			}
+
+			// v1alpha1 -> v1alpha2
+			hub := &v1alpha2.LLMInferenceService{}
+			require.NoError(t, src.ConvertTo(hub))
+			require.NotNil(t, hub.Spec.Suspend)
+			assert.Equal(t, *tt.suspend, *hub.Spec.Suspend)
+
+			// v1alpha2 -> v1alpha1 (roundtrip)
+			restored := &LLMInferenceService{}
+			require.NoError(t, restored.ConvertFrom(hub))
+			require.NotNil(t, restored.Spec.Suspend)
+			assert.Equal(t, *tt.suspend, *restored.Spec.Suspend)
+		})
+	}
+}
+
+func TestLLMInferenceServiceConversion_SuspendNilPreserved(t *testing.T) {
+	src := &LLMInferenceService{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-llm-no-suspend",
+			Namespace: "default",
+		},
+		Spec: LLMInferenceServiceSpec{
+			Model: LLMModelSpec{
+				URI: apis.URL{Scheme: "hf", Host: "Qwen/Qwen2.5-7B-Instruct"},
+			},
+		},
+	}
+
+	// An unset suspend must stay unset in both directions: defaulting it to false
+	// would make the field part of every strategic merge patch built from the spec.
+	hub := &v1alpha2.LLMInferenceService{}
+	require.NoError(t, src.ConvertTo(hub))
+	assert.Nil(t, hub.Spec.Suspend)
+
+	restored := &LLMInferenceService{}
+	require.NoError(t, restored.ConvertFrom(hub))
+	assert.Nil(t, restored.Spec.Suspend)
+}
+
+func TestLLMInferenceServiceConversion_SuspendFromHub(t *testing.T) {
+	// v1alpha2 -> v1alpha1 -> v1alpha2, to cover a service authored against the hub version.
+	hub := &v1alpha2.LLMInferenceService{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-llm-suspend-hub",
+			Namespace: "default",
+		},
+		Spec: v1alpha2.LLMInferenceServiceSpec{
+			Suspend: ptr.To(true),
+			Model: v1alpha2.LLMModelSpec{
+				URI: apis.URL{Scheme: "hf", Host: "Qwen/Qwen2.5-7B-Instruct"},
+			},
+		},
+	}
+
+	spoke := &LLMInferenceService{}
+	require.NoError(t, spoke.ConvertFrom(hub))
+	require.NotNil(t, spoke.Spec.Suspend)
+	assert.True(t, *spoke.Spec.Suspend)
+
+	roundtripped := &v1alpha2.LLMInferenceService{}
+	require.NoError(t, spoke.ConvertTo(roundtripped))
+	require.NotNil(t, roundtripped.Spec.Suspend)
+	assert.True(t, *roundtripped.Spec.Suspend)
 }

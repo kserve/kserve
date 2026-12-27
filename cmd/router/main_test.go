@@ -17,6 +17,7 @@ limitations under the License.
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	crand "crypto/rand"
@@ -28,6 +29,7 @@ import (
 	"net/http/httptest"
 	"regexp"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -846,6 +848,72 @@ func TestCallServiceWhenMultipleHeadersToPropagateUsingPatterns(t *testing.T) {
 	require.Equal(t, expectedResponse, response)
 }
 
+func TestCallServiceW3CHeaders(t *testing.T) {
+	previousPatterns, previousTimeouts := compiledHeaderPatterns, routerTimeouts
+	t.Cleanup(func() {
+		compiledHeaderPatterns, routerTimeouts = previousPatterns, previousTimeouts
+	})
+	routerTimeouts = nil
+	const w3cPattern = "(?i)^(traceparent|tracestate|baggage)$"
+	const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+	for _, tc := range []struct {
+		name     string
+		patterns []string
+		forward  bool
+	}{
+		{"unconfigured", nil, false},
+		{"lowercase patterns miss canonical names", []string{"traceparent", "tracestate", "baggage"}, false},
+		{"case insensitive W3C pattern", []string{w3cPattern}, true},
+		{"overlapping patterns do not duplicate values", []string{w3cPattern, "(?i)^traceparent$", "(?i)^baggage$"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var err error
+			compiledHeaderPatterns, err = compilePatterns(tc.patterns)
+			require.NoError(t, err)
+			// Parse wire-format names instead of constructing a noncanonical Header map.
+			request, err := http.ReadRequest(bufio.NewReader(strings.NewReader(
+				"POST / HTTP/1.1\r\nHost: router\r\n" +
+					"traceparent: " + traceparent + "\r\nTrAcEsTaTe: vendor=state\r\n" +
+					"baggage: user=alice\r\nbaggage: region=west\r\n" +
+					"x-unrelated: secret\r\nx-traceparent: near-match\r\n\r\n")))
+			require.NoError(t, err)
+			defer request.Body.Close()
+			require.Equal(t, []string{traceparent}, request.Header["Traceparent"])
+			require.Equal(t, []string{"vendor=state"}, request.Header["Tracestate"])
+			require.Equal(t, []string{"user=alice", "region=west"}, request.Header["Baggage"])
+			received := make(chan http.Header, 1)
+			downstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				received <- r.Header.Clone()
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer downstream.Close()
+			_, status, err := callService(downstream.URL, []byte(`{}`), request.Header)
+			require.NoError(t, err)
+			require.Equal(t, http.StatusOK, status)
+			headers := <-received
+			for _, name := range []string{"traceparent", "tracestate", "baggage"} {
+				if tc.forward {
+					require.Equal(t, request.Header.Values(name), headers.Values(name), name)
+				} else {
+					require.Empty(t, headers.Values(name), name)
+				}
+			}
+			require.Empty(t, headers.Values("X-Unrelated"))
+			require.Empty(t, headers.Values("X-Traceparent"))
+		})
+	}
+}
+
+func TestCompilePatternsTraceHeaders(t *testing.T) {
+	patterns, err := compilePatterns([]string{".*Trace-Id.*"})
+	require.NoError(t, err)
+	require.Len(t, patterns, 1)
+	require.True(t, patterns[0].MatchString("X-B3-Trace-Id"))
+	require.False(t, patterns[0].MatchString("Traceparent"))
+	_, err = compilePatterns([]string{"*Trace-Id*"})
+	require.Error(t, err)
+}
+
 func TestCallServiceWhenMultipleHeadersToPropagateUsingInvalidPattern(t *testing.T) {
 	// Start a local HTTP server
 	model1 := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
@@ -1115,5 +1183,57 @@ func TestCryptoRandIntUpperBoundWithFix(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, n.Int64() >= 0 && n.Int64() < 100,
 			"rand.Int(100) returned out-of-range value %d on iteration %d", n.Int64(), i)
+	}
+}
+
+func TestGraphHandlerContentType(t *testing.T) {
+	testCases := []struct {
+		name                string
+		stepResponse        string
+		expectedContentType string
+	}{
+		{
+			name:                "json response",
+			stepResponse:        `{"predictions":"1"}`,
+			expectedContentType: "application/json",
+		},
+		{
+			name:                "html response is served as plain text",
+			stepResponse:        `<html><script>alert(1)</script></html>`,
+			expectedContentType: "text/plain; charset=utf-8",
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			model := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
+				_, _ = rw.Write([]byte(testCase.stepResponse))
+			}))
+			defer model.Close()
+
+			inferenceGraph = &v1alpha1.InferenceGraphSpec{
+				Nodes: map[string]v1alpha1.InferenceRouter{
+					v1alpha1.GraphRootNodeName: {
+						RouterType: v1alpha1.Sequence,
+						Steps: []v1alpha1.InferenceStep{
+							{StepName: "model", InferenceTarget: v1alpha1.InferenceTarget{ServiceURL: model.URL}},
+						},
+					},
+				},
+			}
+			router := httptest.NewServer(http.HandlerFunc(graphHandler))
+			defer router.Close()
+
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, router.URL, bytes.NewBufferString(`{}`))
+			require.NoError(t, err)
+			resp, err := http.DefaultClient.Do(req)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			body, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+
+			assert.Equal(t, testCase.expectedContentType, resp.Header.Get("Content-Type"))
+			assert.Equal(t, testCase.stepResponse, string(body))
+		})
 	}
 }

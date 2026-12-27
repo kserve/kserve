@@ -44,7 +44,7 @@ const (
 
 	// WorkloadReady is True when all workload sub-conditions (MainWorkloadReady,
 	// WorkerWorkloadReady, PrefillWorkloadReady, PrefillWorkerWorkloadReady,
-	// ScalingReady, PrefillScalingReady) that are present are True.
+	// ScalingReady, PrefillScalingReady, PVCEvictorReady) that are present are True.
 	// Aggregated by DetermineWorkloadReadiness. Always present.
 	WorkloadReady apis.ConditionType = "WorkloadsReady"
 
@@ -90,6 +90,11 @@ const (
 	// Only present when autoscaling is configured for the prefill workload in
 	// P/D disaggregated serving topologies; cleared (unset) otherwise.
 	PrefillScalingReady apis.ConditionType = "PrefillScalingReady"
+
+	// PVCEvictorReady is True when all shared PVC evictor Deployments required by
+	// this service have available replicas. Only present when pvc.ref evictors
+	// are configured.
+	PVCEvictorReady apis.ConditionType = "PVCEvictorReady"
 )
 
 // Router sub-conditions rolled up into RouterReady.
@@ -168,6 +173,33 @@ const (
 	// Independent of the Ready rollup.
 	// Only present when serving.kserve.io/exp-modelexpress-mode is set.
 	ModelExpressReady apis.ConditionType = "ModelExpressReady"
+
+	// LocalModelCacheReady is True when the workload's shared-PVC local model
+	// cache binding can serve the model from a cache whose import completed.
+	// Independent of the Ready rollup: a workload that already holds the
+	// imported copy on its current claim keeps serving (and stays Ready) through
+	// node-agent propagation failures, with reason
+	// SharedPVCServingFromImportRecord. False with reason
+	// SharedPVCImportIncomplete while the workload waits for an import onto the
+	// current claim instead of serving (or downloading to its own root disk).
+	// Only present when the workload opts into
+	// serving.kserve.io/local-model-cache-policy: CacheRequired. Cached
+	// workloads without that policy (FallbackToSource, the default) never have
+	// this condition: their serving path is not gated on cache readiness.
+	LocalModelCacheReady apis.ConditionType = "LocalModelCacheReady"
+)
+
+const (
+	// SharedPVCImportIncompleteReason marks LocalModelCacheReady False while the
+	// bound shared-PVC cache is not Ready and no model is imported onto the
+	// current claim: the workload waits for the import instead of serving.
+	SharedPVCImportIncompleteReason = "SharedPVCImportIncomplete"
+
+	// SharedPVCServingFromImportRecordReason marks LocalModelCacheReady False
+	// while the bound shared-PVC cache is not Ready (e.g. node-agent
+	// propagation incomplete) but the workload keeps serving the model copy
+	// that the cache's import record attests on the current claim.
+	SharedPVCServingFromImportRecordReason = "SharedPVCServingFromImportRecord"
 )
 
 var llmInferenceServiceCondSet = apis.NewLivingConditionSet(
@@ -244,6 +276,18 @@ func (in *LLMInferenceService) MarkModelExpressUnset() {
 	_ = in.GetConditionSet().Manage(in.GetStatus()).ClearCondition(ModelExpressReady)
 }
 
+func (in *LLMInferenceService) MarkLocalModelCacheReady() {
+	in.GetConditionSet().Manage(in.GetStatus()).MarkTrue(LocalModelCacheReady)
+}
+
+func (in *LLMInferenceService) MarkLocalModelCacheNotReady(reason, messageFormat string, messageA ...interface{}) {
+	in.GetConditionSet().Manage(in.GetStatus()).MarkFalse(LocalModelCacheReady, reason, messageFormat, messageA...)
+}
+
+func (in *LLMInferenceService) MarkLocalModelCacheUnset() {
+	_ = in.GetConditionSet().Manage(in.GetStatus()).ClearCondition(LocalModelCacheReady)
+}
+
 func (in *LLMInferenceService) MarkScalingReady() {
 	in.GetConditionSet().Manage(in.GetStatus()).MarkTrue(ScalingReady)
 }
@@ -268,6 +312,18 @@ func (in *LLMInferenceService) MarkPrefillScalingUnset() {
 	_ = in.GetConditionSet().Manage(in.GetStatus()).ClearCondition(PrefillScalingReady)
 }
 
+func (in *LLMInferenceService) MarkPVCEvictorReady() {
+	in.GetConditionSet().Manage(in.GetStatus()).MarkTrue(PVCEvictorReady)
+}
+
+func (in *LLMInferenceService) MarkPVCEvictorNotReady(reason, messageFormat string, messageA ...interface{}) {
+	in.GetConditionSet().Manage(in.GetStatus()).MarkFalse(PVCEvictorReady, reason, messageFormat, messageA...)
+}
+
+func (in *LLMInferenceService) MarkPVCEvictorUnset() {
+	_ = in.GetConditionSet().Manage(in.GetStatus()).ClearCondition(PVCEvictorReady)
+}
+
 // DetermineWorkloadReadiness rolls up sub-conditions into the top-level WorkloadsReady
 // condition. Any sub-condition that is False blocks overall readiness.
 //
@@ -284,6 +340,7 @@ func (in *LLMInferenceService) DetermineWorkloadReadiness() {
 		in.GetStatus().GetCondition(PrefillWorkerWorkloadReady),
 		in.GetStatus().GetCondition(ScalingReady),
 		in.GetStatus().GetCondition(PrefillScalingReady),
+		in.GetStatus().GetCondition(PVCEvictorReady),
 	}
 
 	for _, cond := range subConditions {
