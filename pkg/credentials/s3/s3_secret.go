@@ -30,8 +30,10 @@ Boto: https://boto3.amazonaws.com/v1/documentation/api/latest/guide/configuratio
 const (
 	AWSAccessKeyId         = "AWS_ACCESS_KEY_ID"
 	AWSSecretAccessKey     = "AWS_SECRET_ACCESS_KEY" // #nosec G101
+	AWSSessionToken        = "AWS_SESSION_TOKEN"     // #nosec G101
 	AWSAccessKeyIdName     = "awsAccessKeyID"
 	AWSSecretAccessKeyName = "awsSecretAccessKey"
+	AWSSessionTokenName    = "awsSessionToken"
 	AWSEndpointUrl         = "AWS_ENDPOINT_URL"
 	AWSRegion              = "AWS_DEFAULT_REGION"
 	S3Endpoint             = "S3_ENDPOINT"
@@ -47,6 +49,7 @@ const (
 type S3Config struct {
 	S3AccessKeyIDName        string `json:"s3AccessKeyIDName,omitempty"`
 	S3SecretAccessKeyName    string `json:"s3SecretAccessKeyName,omitempty"`
+	S3SessionTokenName       string `json:"s3SessionTokenName,omitempty"`
 	S3Endpoint               string `json:"s3Endpoint,omitempty"`
 	S3UseHttps               string `json:"s3UseHttps,omitempty"`
 	S3Region                 string `json:"s3Region,omitempty"`
@@ -80,6 +83,12 @@ func BuildSecretEnvs(secret *corev1.Secret, s3Config *S3Config) []corev1.EnvVar 
 	if s3Config.S3SecretAccessKeyName != "" {
 		s3SecretAccessKeyName = s3Config.S3SecretAccessKeyName
 	}
+	// The issue asks for the session-token secret key to be configurable
+	// through inferenceservice-config, consistent with the other S3 keys.
+	s3SessionTokenName := AWSSessionTokenName
+	if s3Config.S3SessionTokenName != "" {
+		s3SessionTokenName = s3Config.S3SessionTokenName
+	}
 	envs := make([]corev1.EnvVar, 0, 2)
 	envs = append(envs, corev1.EnvVar{
 		Name: AWSAccessKeyId,
@@ -102,6 +111,23 @@ func BuildSecretEnvs(secret *corev1.Secret, s3Config *S3Config) []corev1.EnvVar 
 			},
 		},
 	})
+
+	// Temporary credentials obtained through AWS STS also need the session
+	// token; inject it only when the secret provides one so existing secrets
+	// with static keys keep working unchanged.
+	if _, ok := secret.Data[s3SessionTokenName]; ok {
+		envs = append(envs, corev1.EnvVar{
+			Name: AWSSessionToken,
+			ValueFrom: &corev1.EnvVarSource{
+				SecretKeyRef: &corev1.SecretKeySelector{
+					LocalObjectReference: corev1.LocalObjectReference{
+						Name: secret.Name,
+					},
+					Key: s3SessionTokenName,
+				},
+			},
+		})
+	}
 
 	envs = append(envs, BuildS3EnvVars(secret.Annotations, &secret.Data, s3Config)...)
 
