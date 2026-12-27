@@ -1423,8 +1423,8 @@ class InferResponse:
         for infer_output in self.outputs:
             if (
                 use_raw_outputs
-                and infer_output.data
                 and isinstance(infer_output.data, list)
+                and infer_output.data
             ):
                 infer_output.data = infer_output.as_numpy()
             if isinstance(infer_output.data, np.ndarray):

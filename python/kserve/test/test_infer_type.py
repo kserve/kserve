@@ -679,6 +679,104 @@ class TestInferResponse:
         res = infer_res.to_grpc()
         assert res == expected
 
+    @pytest.mark.parametrize(
+        "datatype, values, dtype, use_binary_outputs",
+        [
+            pytest.param("FP16", [1, 2], np.float16, False, id="fp16-array"),
+            pytest.param("FP16", [1, 2], None, False, id="fp16-list"),
+            pytest.param("FP16", [0], np.float16, False, id="fp16-zero"),
+            pytest.param("FP32", [1, 2], np.float32, True, id="binary-fp32-array"),
+        ],
+    )
+    def test_to_grpc_raw_output(self, datatype, values, dtype, use_binary_outputs):
+        expected_data = np.array(
+            values, dtype=np.float16 if datatype == "FP16" else np.float32
+        )
+        output = InferOutput(
+            name="output-0",
+            shape=[len(values)],
+            datatype=datatype,
+            data=values.copy() if dtype is None else np.array(values, dtype=dtype),
+        )
+        response = InferResponse(
+            response_id="123",
+            model_name="TestModel",
+            infer_outputs=[output],
+            use_binary_outputs=use_binary_outputs,
+        )
+
+        result = ModelInferResponse.FromString(response.to_grpc().SerializeToString())
+
+        assert result == ModelInferResponse(
+            id="123",
+            model_name="TestModel",
+            outputs=[
+                {
+                    "name": "output-0",
+                    "shape": [len(values)],
+                    "datatype": datatype,
+                    "parameters": {
+                        "binary_data_size": InferParameter(
+                            int64_param=expected_data.nbytes
+                        )
+                    },
+                }
+            ],
+            raw_output_contents=[expected_data.tobytes(order="C")],
+        )
+
+    def test_to_grpc_mixed_raw_outputs(self):
+        fp32 = np.array([3, 4], dtype=np.float32)
+        fp16 = np.array([1, 2], dtype=np.float16)
+        response = InferResponse(
+            response_id="123",
+            model_name="TestModel",
+            infer_outputs=[
+                InferOutput(
+                    name="fp32", shape=[2], datatype="FP32", data=fp32.tolist()
+                ),
+                InferOutput(name="fp16", shape=[2], datatype="FP16", data=fp16),
+            ],
+        )
+
+        result = ModelInferResponse.FromString(response.to_grpc().SerializeToString())
+
+        assert result == ModelInferResponse(
+            id="123",
+            model_name="TestModel",
+            outputs=[
+                {
+                    "name": "fp32",
+                    "shape": [2],
+                    "datatype": "FP32",
+                    "parameters": {
+                        "binary_data_size": InferParameter(int64_param=fp32.nbytes)
+                    },
+                },
+                {
+                    "name": "fp16",
+                    "shape": [2],
+                    "datatype": "FP16",
+                    "parameters": {
+                        "binary_data_size": InferParameter(int64_param=fp16.nbytes)
+                    },
+                },
+            ],
+            raw_output_contents=[fp32.tobytes(order="C"), fp16.tobytes(order="C")],
+        )
+
+    def test_to_grpc_empty_fp16_list(self):
+        response = InferResponse(
+            response_id="123",
+            model_name="TestModel",
+            infer_outputs=[
+                InferOutput(name="output-0", shape=[0], datatype="FP16", data=[])
+            ],
+        )
+
+        with pytest.raises(InvalidInput, match="invalid output datatype"):
+            response.to_grpc()
+
     def test_from_grpc(self):
         infer_res = ModelInferResponse(
             model_name="TestModel",
