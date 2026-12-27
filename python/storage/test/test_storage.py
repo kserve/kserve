@@ -30,6 +30,7 @@ import requests
 from kserve_storage import Storage
 from kserve_storage.kserve_storage import (
     _assert_http_storage_uri_allowed,
+    _is_under_prefix,
     _parse_patterns_from_env,
     _pinned_http_get,
     _should_download,
@@ -572,6 +573,15 @@ def test_http_uri_paths(uri, response, expected_error):
 
 
 @pytest.mark.parametrize(
+    "content_type",
+    [
+        "application/octet-stream",
+        "application/gzip",
+        "application/x-gzip",
+        "application/gzip; name=model.joblib.gz",
+    ],
+)
+@pytest.mark.parametrize(
     "uri,expected_file",
     [
         ("https://foo.bar/model.joblib.gz", "model.joblib"),
@@ -579,15 +589,33 @@ def test_http_uri_paths(uri, response, expected_error):
         ("https://foo.bar/download?file=model.joblib.gz", "download"),
     ],
 )
-def test_http_uri_gzipped_single_file(uri, expected_file):
+def test_http_uri_gzipped_single_file(uri, expected_file, content_type):
     payload = b"model bytes"
-    response = MockHttpResponse(200, gzip.compress(payload), "application/octet-stream")
+    response = MockHttpResponse(200, gzip.compress(payload), content_type)
     with mock.patch("requests.Session.get", return_value=response):
         with tempfile.TemporaryDirectory() as out_dir:
             assert Storage.download(uri, out_dir=out_dir) == out_dir
             assert os.listdir(out_dir) == [expected_file]
             with open(os.path.join(out_dir, expected_file), "rb") as f:
                 assert f.read() == payload
+
+
+@pytest.mark.parametrize(
+    "filename,content_type",
+    [
+        ("model.joblib", "application/gzip"),
+        ("model.zip", "application/gzip"),
+        ("model.joblib.gz", "application/zip"),
+        ("model.joblib.gz", "application/gzip-extra"),
+    ],
+)
+def test_http_uri_rejects_mismatched_gzip_content_type(
+    tmp_path, filename, content_type
+):
+    response = MockHttpResponse(200, gzip.compress(b"model bytes"), content_type)
+    with mock.patch("requests.Session.get", return_value=response):
+        with pytest.raises(RuntimeError, match="Content-Type"):
+            Storage.download(f"https://foo.bar/{filename}", out_dir=str(tmp_path))
 
 
 @pytest.mark.parametrize(
@@ -809,6 +837,23 @@ def test_git_repo_download_public_repo_no_auth(mock_clone):
     # redirected request is rejected before urllib3 opens a connection.
     with pytest.raises(RuntimeError, match="blocked host or IP"):
         kwargs["pool_manager"].urlopen("GET", "http://169.254.169.254/latest/meta-data")
+
+
+@pytest.mark.parametrize(
+    "key,prefix,expected",
+    [
+        ("models/bert/config.json", "models/bert", True),
+        ("models/bert/a/b/model.pt", "models/bert", True),
+        ("models/bert-v2/weights", "models/bert", False),
+        ("models/bert/config.json", "models/bert/", True),
+        ("models/bert-v2/weights", "models/bert/", False),
+        ("models/model.pt", "models/model.pt", True),
+        ("models/model.pt.bak", "models/model.pt", False),
+        ("models/bert/config.json", "", True),
+    ],
+)
+def test_is_under_prefix(key, prefix, expected):
+    assert _is_under_prefix(key, prefix) is expected
 
 
 # Tests for _should_download and _parse_patterns_from_env

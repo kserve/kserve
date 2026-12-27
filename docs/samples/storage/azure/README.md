@@ -6,6 +6,16 @@ By default, KServe uses anonymous client to download artifacts. To point to an A
 
 e.g. https://kserve.blob.core.windows.net/triton/simple_string/
 
+## Azure Blob prefix matching
+
+With the Python storage initializer, add `?strictPrefix=true` to the Azure
+Blob `storageUri` to match the exact blob key or blobs under the requested
+directory. If the URI already has a SAS query string, append
+`&strictPrefix=true`.
+
+Legacy prefix matching remains the default and logs a deprecation warning.
+Before opting in, replace partial filename prefixes with full blob keys.
+
 ## Using Private Blobs
 KServe supports authenticating using an Azure Service Principle.
 ### Create an authorized Azure Service Principle

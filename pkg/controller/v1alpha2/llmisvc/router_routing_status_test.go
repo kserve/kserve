@@ -394,3 +394,59 @@ func TestStatusURLClearedWithoutRoute(t *testing.T) {
 		})
 	}
 }
+
+// Between updateRoutingStatus and EvaluateInferencePoolConditions the pass can still
+// fail, so what updateRoutingStatus leaves in status.router can be what gets published.
+func TestSchedulerStatusWithoutRoute(t *testing.T) {
+	scheduler := &v1alpha2.ObservedSchedulerStatus{
+		InferencePool: &gwapiv1.ObjectReference{Kind: "InferencePool", Name: "svc-inference-pool"},
+	}
+	withScheduler := &v1alpha2.RouterSpec{Scheduler: &v1alpha2.SchedulerSpec{}}
+	withGateway := &v1alpha2.RouterSpec{
+		Gateway: &v1alpha2.GatewaySpec{Refs: []v1alpha2.GatewayObjectReference{LLMGatewayRef("gw-1", "ns-a")}},
+	}
+	withBoth := withGateway.DeepCopy()
+	withBoth.Scheduler = &v1alpha2.SchedulerSpec{}
+	stale := v1alpha2.RouterStatus{
+		Gateways: []v1alpha2.ObservedGateway{observedGateway("gw-old", "ns-a", nil, nil)},
+		Group:    &v1alpha2.GroupStatus{Name: "group"},
+	}
+	observed := stale
+	observed.Scheduler = scheduler
+
+	tests := []struct {
+		name     string
+		router   *v1alpha2.RouterSpec
+		previous v1alpha2.RouterStatus
+		expected *v1alpha2.RouterStatus
+	}{
+		{name: "configured scheduler stays, gateways and group go", router: withScheduler, previous: observed, expected: &v1alpha2.RouterStatus{Scheduler: scheduler}},
+		{
+			name: "gateway refs are reported next to the scheduler", router: withBoth, previous: observed,
+			expected: &v1alpha2.RouterStatus{
+				Gateways:  []v1alpha2.ObservedGateway{observedGateway("gw-1", "ns-a", nil, nil)},
+				Scheduler: scheduler,
+			},
+		},
+		{name: "scheduler not observed yet", router: withScheduler, previous: stale},
+		{name: "scheduler removed", router: &v1alpha2.RouterSpec{}, previous: observed},
+		{
+			name: "scheduler removed, gateway refs stay", router: withGateway, previous: observed,
+			expected: &v1alpha2.RouterStatus{Gateways: []v1alpha2.ObservedGateway{observedGateway("gw-1", "ns-a", nil, nil)}},
+		},
+		{name: "router removed", previous: observed},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			reconciler, llmSvc := specRefRoutingFixture(g, LLMGatewayRef("gw-1", "ns-a"))
+			llmSvc.Spec.Router = tt.router
+			llmSvc.Status.Router = &tt.previous
+
+			_, err := llmisvc.UpdateRoutingStatusForTest(t.Context(), reconciler, llmSvc)
+			g.Expect(err).ToNot(HaveOccurred())
+			g.Expect(llmSvc.Status.Router).To(Equal(tt.expected))
+		})
+	}
+}

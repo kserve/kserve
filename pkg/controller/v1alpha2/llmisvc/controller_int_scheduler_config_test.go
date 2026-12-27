@@ -19,6 +19,7 @@ package llmisvc_test
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -27,6 +28,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
@@ -209,6 +211,158 @@ schedulingProfiles:
 			Expect(found).To(BeTrue(), "Expected to find --config-text in scheduler deployment")
 			Expect(configText).To(Equal("existing-config-from-template"))
 			Expect(countConfigTextArgs(expectedDeployment)).To(Equal(1), "Expected exactly one --config-text argument")
+		})
+	})
+
+	Context("File scheduler config", func() {
+		DescribeTable("reconciles a --config-file template while TLS is on", func(ctx SpecContext, svcName string, args ...string) {
+			// given
+			testNs := NewTestNamespace(ctx, envTest)
+			llmSvc := LLMInferenceService(svcName,
+				InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
+				WithModelURI("hf://facebook/opt-125m"),
+				WithManagedScheduler(),
+			)
+			llmSvc.Spec.Router.Scheduler.Template = &corev1.PodSpec{
+				Containers: []corev1.Container{{Name: "main", Args: args}},
+			}
+
+			// when
+			Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
+			DeferCleanup(func(ctx SpecContext) {
+				testNs.DeleteAndWait(ctx, llmSvc)
+			})
+
+			// then
+			Eventually(func(g Gomega, ctx context.Context) {
+				scheduler := &appsv1.Deployment{}
+				g.Expect(envTest.Get(ctx, types.NamespacedName{
+					Name:      kmeta.ChildName(llmSvc.Name, "-kserve-router-scheduler"),
+					Namespace: testNs.Name,
+				}, scheduler)).To(Succeed())
+
+				epp := schedulerMainContainer(scheduler)
+				g.Expect(epp.Command).To(ContainElement("--secure-serving=true"), "the spec needs TLS on")
+				g.Expect(epp.Args).To(Equal(args))
+				g.Expect(epp.Command).NotTo(ContainElement(HavePrefix("--model-server-metrics-scheme")))
+			}).WithContext(ctx).Should(Succeed())
+			expectEvent(ctx, llmSvc, "MetricsSchemeNotApplied")
+		},
+			Entry("path as its own arg", "test-llm-config-file-tls", "--config-file", "/etc/epp/config.yaml"),
+			Entry("path after an equals sign", "test-llm-config-file-eq-tls", "--config-file=/etc/epp/config.yaml"),
+		)
+	})
+
+	Context("Unsafe ZMQ endpoint upgrade", func() {
+		It("keeps the old scheduler deployment and reports a terminal error", func(ctx SpecContext) {
+			svcName := "test-llm-unsafe-zmq-upgrade"
+			testNs := NewTestNamespace(ctx, envTest)
+
+			unsafeConfig := `
+apiVersion: llm-d.ai/v1alpha1
+kind: EndpointPickerConfig
+plugins:
+- type: precise-prefix-cache-producer
+  parameters:
+    kvEventsConfig:
+      zmqEndpoint: tcp://*:5557
+`
+
+			llmSvc := LLMInferenceService(svcName,
+				InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
+				WithModelURI("hf://facebook/opt-125m"),
+				WithManagedRoute(),
+				WithManagedGateway(),
+				WithManagedScheduler(),
+				WithSchedulerConfigInline(unsafeConfig),
+			)
+			llmSvc.Spec.Router.Scheduler.Annotations = map[string]string{
+				"app.kubernetes.io/version": "1.0.0",
+			}
+			llmSvc.Spec.Router.Scheduler.Template = &corev1.PodSpec{
+				Containers: []corev1.Container{{
+					Name:  "main",
+					Image: "ghcr.io/llm-d/llm-d-router-endpoint-picker:v1.0.0",
+					Ports: []corev1.ContainerPort{
+						{Name: "grpc", ContainerPort: 9002, Protocol: corev1.ProtocolTCP},
+						{Name: "grpc-health", ContainerPort: 9003, Protocol: corev1.ProtocolTCP},
+						{Name: "metrics", ContainerPort: 9090, Protocol: corev1.ProtocolTCP},
+					},
+				}},
+			}
+
+			Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
+			defer func() {
+				testNs.DeleteAndWait(ctx, llmSvc)
+			}()
+
+			deployment := &appsv1.Deployment{}
+			deploymentKey := types.NamespacedName{
+				Name:      kmeta.ChildName(svcName, "-kserve-router-scheduler"),
+				Namespace: testNs.Name,
+			}
+			Eventually(func(ctx context.Context) error {
+				return envTest.Get(ctx, deploymentKey, deployment)
+			}).WithContext(ctx).Should(Succeed())
+			oldImage := deployment.Spec.Template.Spec.Containers[0].Image
+			oldMain := schedulerMainContainer(deployment)
+			Expect(slices.Concat(oldMain.Command, oldMain.Args)).NotTo(ContainElement(HavePrefix("--max-request-body-size")),
+				"llm-d-router v1.0.0 exits on the unknown flag")
+
+			Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				current := &v1alpha2.LLMInferenceService{}
+				if err := envTest.Get(ctx, types.NamespacedName{Name: svcName, Namespace: testNs.Name}, current); err != nil {
+					return err
+				}
+				current.Spec.Router.Scheduler.Annotations = map[string]string{
+					"app.kubernetes.io/version": "1.1.0",
+				}
+				current.Spec.Router.Scheduler.Template.Containers[0].Image = "ghcr.io/llm-d/llm-d-router-endpoint-picker:v1.1.0"
+				return envTest.Update(ctx, current)
+			})).To(Succeed())
+
+			Eventually(func(g Gomega, ctx context.Context) {
+				updated := &v1alpha2.LLMInferenceService{}
+				g.Expect(envTest.Get(ctx, types.NamespacedName{Name: svcName, Namespace: testNs.Name}, updated)).To(Succeed())
+				condition := updated.Status.GetCondition(v1alpha2.SchedulerWorkloadReady)
+				g.Expect(condition).NotTo(BeNil())
+				g.Expect(condition.Reason).To(Equal("UnsafeKVEventsZMQEndpoint"))
+				g.Expect(condition.Message).To(ContainSubstring("any peer that can reach the socket"))
+			}).WithContext(ctx).Should(Succeed())
+
+			Consistently(func(g Gomega, ctx context.Context) {
+				current := &appsv1.Deployment{}
+				g.Expect(envTest.Get(ctx, deploymentKey, current)).To(Succeed())
+				g.Expect(current.Spec.Template.Spec.Containers[0].Image).To(Equal(oldImage))
+			}).WithContext(ctx).Should(Succeed())
+
+			safeConfig := `
+apiVersion: llm-d.ai/v1alpha1
+kind: EndpointPickerConfig
+plugins:
+- type: precise-prefix-cache-producer
+  parameters:
+    kvEventsConfig:
+      discoverPods: true
+      podDiscoveryConfig:
+        socketPort: 5557
+`
+			Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				current := &v1alpha2.LLMInferenceService{}
+				if err := envTest.Get(ctx, types.NamespacedName{Name: svcName, Namespace: testNs.Name}, current); err != nil {
+					return err
+				}
+				WithSchedulerConfigInline(safeConfig)(current)
+				return envTest.Update(ctx, current)
+			})).To(Succeed())
+
+			Eventually(func(g Gomega, ctx context.Context) {
+				current := &appsv1.Deployment{}
+				g.Expect(envTest.Get(ctx, deploymentKey, current)).To(Succeed())
+				g.Expect(current.Spec.Template.Spec.Containers[0].Image).To(Equal("ghcr.io/llm-d/llm-d-router-endpoint-picker:v1.1.0"))
+				main := schedulerMainContainer(current)
+				g.Expect(slices.Concat(main.Command, main.Args)).To(ContainElement("--max-request-body-size=0"))
+			}).WithContext(ctx).Should(Succeed())
 		})
 	})
 
@@ -564,6 +718,151 @@ schedulingProfiles:
 					"legacy plugin should not appear when using presets")
 
 				g.Expect(schedulerProfileNames(configText)).To(ConsistOf("default"))
+			}).WithContext(ctx).Should(Succeed())
+		})
+
+		It("should set GOMEMLIMIT with headroom from the scheduler memory limit", func(ctx SpecContext) {
+			svcName := "test-llm-gomemlimit-headroom"
+			testNs := NewTestNamespace(ctx, envTest)
+
+			llmSvc := LLMInferenceService(svcName,
+				InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
+				WithModelURI("hf://facebook/opt-125m"),
+				WithManagedRoute(),
+				WithManagedGateway(),
+				WithManagedScheduler(),
+			)
+
+			Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
+			defer func() {
+				testNs.DeleteAndWait(ctx, llmSvc)
+			}()
+
+			expectedDeployment := &appsv1.Deployment{}
+			Eventually(func(g Gomega, ctx context.Context) {
+				g.Expect(envTest.Get(ctx, types.NamespacedName{
+					Name:      kmeta.ChildName(svcName, "-kserve-router-scheduler"),
+					Namespace: testNs.Name,
+				}, expectedDeployment)).To(Succeed())
+
+				main := schedulerMainContainer(expectedDeployment)
+				g.Expect(main.Env).To(ContainElement(corev1.EnvVar{
+					Name:  "GOMEMLIMIT",
+					Value: "15461882266",
+				}))
+				for _, env := range main.Env {
+					if env.Name == "GOMEMLIMIT" {
+						g.Expect(env.ValueFrom).To(BeNil())
+					}
+				}
+				g.Expect(main.Resources.Limits.Memory().String()).To(Equal("16Gi"))
+			}).WithContext(ctx).Should(Succeed())
+		})
+
+		It("should render the configured request body limit and keep a user-set GOMEMLIMIT", func(ctx SpecContext) {
+			svcName := "test-llm-epp-body-limit"
+			testNs := NewTestNamespace(ctx, envTest)
+
+			PatchIngressConfigKey(ctx, envTest.Client, "llmInferenceServiceEPPMaxRequestBodySize", "64MiB")
+			defer PatchIngressConfigKey(ctx, envTest.Client, "llmInferenceServiceEPPMaxRequestBodySize", nil)
+
+			llmSvc := LLMInferenceService(svcName,
+				InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
+				WithModelURI("hf://facebook/opt-125m"),
+				WithManagedRoute(),
+				WithManagedGateway(),
+				WithManagedScheduler(),
+			)
+			llmSvc.Spec.Router.Scheduler.Template = &corev1.PodSpec{
+				Containers: []corev1.Container{{
+					Name: "main",
+					Env: []corev1.EnvVar{{
+						Name:  "GOMEMLIMIT",
+						Value: "8GiB",
+					}},
+					Resources: corev1.ResourceRequirements{
+						Limits: corev1.ResourceList{
+							corev1.ResourceMemory: resource.MustParse("8Gi"),
+						},
+					},
+				}},
+			}
+
+			Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
+			defer func() {
+				testNs.DeleteAndWait(ctx, llmSvc)
+			}()
+
+			expectedDeployment := &appsv1.Deployment{}
+			Eventually(func(g Gomega, ctx context.Context) {
+				g.Expect(envTest.Get(ctx, types.NamespacedName{
+					Name:      kmeta.ChildName(svcName, "-kserve-router-scheduler"),
+					Namespace: testNs.Name,
+				}, expectedDeployment)).To(Succeed())
+
+				main := schedulerMainContainer(expectedDeployment)
+				g.Expect(slices.Concat(main.Command, main.Args)).To(ContainElement("--max-request-body-size=64MiB"))
+				g.Expect(main.Env).To(ContainElement(corev1.EnvVar{
+					Name:  "GOMEMLIMIT",
+					Value: "8GiB",
+				}))
+				g.Expect(main.Resources.Limits.Memory().String()).To(Equal("8Gi"))
+			}).WithContext(ctx).Should(Succeed())
+		})
+
+		It("should preserve a user-specified GOMEMLIMIT resource reference", func(ctx SpecContext) {
+			svcName := "test-llm-user-gomemlimit-ref"
+			testNs := NewTestNamespace(ctx, envTest)
+
+			llmSvc := LLMInferenceService(svcName,
+				InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
+				WithModelURI("hf://facebook/opt-125m"),
+				WithManagedRoute(),
+				WithManagedGateway(),
+				WithManagedScheduler(),
+			)
+			llmSvc.Spec.Router.Scheduler.Template = &corev1.PodSpec{
+				Containers: []corev1.Container{{
+					Name: "main",
+					Env: []corev1.EnvVar{{
+						Name: "GOMEMLIMIT",
+						ValueFrom: &corev1.EnvVarSource{
+							ResourceFieldRef: &corev1.ResourceFieldSelector{
+								ContainerName: "main",
+								Resource:      "limits.memory",
+								Divisor:       resource.MustParse("1Ki"),
+							},
+						},
+					}},
+				}},
+			}
+
+			Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
+			defer func() {
+				testNs.DeleteAndWait(ctx, llmSvc)
+			}()
+
+			expectedDeployment := &appsv1.Deployment{}
+			Eventually(func(g Gomega, ctx context.Context) {
+				g.Expect(envTest.Get(ctx, types.NamespacedName{
+					Name:      kmeta.ChildName(svcName, "-kserve-router-scheduler"),
+					Namespace: testNs.Name,
+				}, expectedDeployment)).To(Succeed())
+
+				var gomemlimit *corev1.EnvVar
+				for i := range schedulerMainContainer(expectedDeployment).Env {
+					if schedulerMainContainer(expectedDeployment).Env[i].Name == "GOMEMLIMIT" {
+						gomemlimit = &schedulerMainContainer(expectedDeployment).Env[i]
+						break
+					}
+				}
+				g.Expect(gomemlimit).NotTo(BeNil())
+				g.Expect(gomemlimit.Value).To(BeEmpty())
+				g.Expect(gomemlimit.ValueFrom).NotTo(BeNil())
+				g.Expect(gomemlimit.ValueFrom.ResourceFieldRef).NotTo(BeNil())
+				g.Expect(gomemlimit.ValueFrom.ResourceFieldRef.ContainerName).To(Equal("main"))
+				g.Expect(gomemlimit.ValueFrom.ResourceFieldRef.Resource).To(Equal("limits.memory"))
+				g.Expect(gomemlimit.ValueFrom.ResourceFieldRef.Divisor.String()).To(Equal("1Ki"))
 			}).WithContext(ctx).Should(Succeed())
 		})
 
@@ -2447,6 +2746,75 @@ schedulingProfiles:
 			}).WithContext(ctx).WithTimeout(2 * time.Second).Should(BeNil())
 		})
 	})
+
+	Context("Model server metrics port flag", func() {
+		It("should warn and keep reconciling when the port cannot be moved into the config", func(ctx SpecContext) {
+			svcName := "test-llm-metrics-port-flag"
+			testNs := NewTestNamespace(ctx, envTest)
+
+			llmSvc := LLMInferenceService(svcName,
+				InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
+				WithModelURI("hf://facebook/opt-125m"),
+				WithManagedRoute(),
+				WithManagedGateway(),
+				WithManagedScheduler(),
+			)
+			// Kubernetes expands the reference when the container starts, so the
+			// controller cannot read the port.
+			llmSvc.Spec.Router.Scheduler.Template = &corev1.PodSpec{
+				Containers: []corev1.Container{{
+					Name: "main",
+					Args: []string{"--model-server-metrics-port=$(METRICS_PORT)"},
+				}},
+			}
+			Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
+			defer testNs.DeleteAndWait(ctx, llmSvc)
+
+			Eventually(func(g Gomega, ctx context.Context) {
+				d := &appsv1.Deployment{}
+				g.Expect(envTest.Get(ctx, types.NamespacedName{
+					Name:      kmeta.ChildName(svcName, "-kserve-router-scheduler"),
+					Namespace: testNs.Name,
+				}, d)).To(Succeed())
+				for _, c := range d.Spec.Template.Spec.Containers {
+					g.Expect(slices.Concat(c.Command, c.Args)).NotTo(ContainElement(ContainSubstring("model-server-metrics-port")))
+				}
+			}).WithContext(ctx).Should(Succeed())
+
+			expectEvent(ctx, llmSvc, "MetricsPortNotApplied")
+		})
+
+		It("should not claim the port is dropped when the reconcile fails", func(ctx SpecContext) {
+			svcName := "test-llm-metrics-port-failure"
+			testNs := NewTestNamespace(ctx, envTest)
+
+			llmSvc := LLMInferenceService(svcName,
+				InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
+				WithModelURI("hf://facebook/opt-125m"),
+				WithManagedRoute(),
+				WithManagedGateway(),
+				WithManagedScheduler(),
+			)
+			// The path cannot be moved into a file, so the Deployment is never updated.
+			llmSvc.Spec.Router.Scheduler.Template = &corev1.PodSpec{
+				Containers: []corev1.Container{{
+					Name: "main",
+					Args: []string{
+						"--config-file", "/etc/scheduler/config.yaml",
+						"--model-server-metrics-path=/custom/metrics",
+						"--model-server-metrics-port=8002",
+					},
+				}},
+			}
+			Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
+			defer testNs.DeleteAndWait(ctx, llmSvc)
+
+			expectEvent(ctx, llmSvc, "Error")
+			Consistently(func(ctx context.Context) *corev1.Event {
+				return findEvent(ctx, envTest.Client, llmSvc, "MetricsPortNotApplied")
+			}).WithContext(ctx).WithTimeout(2 * time.Second).Should(BeNil())
+		})
+	})
 })
 
 // expectNoManagedScheduler asserts that llmSvc has no InferencePool and no scheduler
@@ -2581,6 +2949,15 @@ func pluginTypesFromConfig(configText string) ([]string, error) {
 		pluginTypes[i] = p.Type
 	}
 	return pluginTypes, nil
+}
+
+func schedulerMainContainer(deployment *appsv1.Deployment) corev1.Container {
+	for _, container := range deployment.Spec.Template.Spec.Containers {
+		if container.Name == schedulerContainerName {
+			return container
+		}
+	}
+	return corev1.Container{}
 }
 
 func pluginHasParameters(configText, pluginType string) (bool, error) {

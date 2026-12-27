@@ -23,7 +23,6 @@ a bypassed EPP: the service's own EPP then counts nothing.
 """
 
 import os
-import re
 from collections import Counter
 
 import pytest
@@ -34,12 +33,15 @@ from ..common.http_retry import post_with_retry
 from .diagnostic import collect_diagnostics
 from .fixtures import (
     apply_epp_tls_workaround,
+    epp_metrics,
     has_istio,
     inject_k8s_proxy,
+    metric_samples,
 )
 from .logging import log_execution, logger
 from .test_llm_inference_service import (
     TestCase,
+    assert_flow_control,
     completions_payload,
     create_llmisvc,
     get_llm_service_url,
@@ -59,11 +61,6 @@ pytestmark = [
 ]
 
 REQUESTS_PER_SERVICE = 10
-EPP_METRICS_PORT = 9090
-
-_REQUEST_TOTAL_SAMPLE = re.compile(
-    r"^llm_d_epp_request_total(?:\{[^}]*\})?\s+(\S+)", re.MULTILINE
-)
 
 
 def epp_request_total(core_api: client.CoreV1Api, namespace: str, name: str) -> float:
@@ -75,32 +72,8 @@ def epp_request_total(core_api: client.CoreV1Api, namespace: str, name: str) -> 
     loses its traffic to another service never gets one. The test catches a
     renamed counter through the own-EPP check instead.
     """
-    pods = core_api.list_namespaced_pod(
-        namespace,
-        label_selector=(
-            "app.kubernetes.io/component=llminferenceservice-router-scheduler,"
-            f"app.kubernetes.io/name={name}"
-        ),
-    ).items
-    running = [p.metadata.name for p in pods if p.status.phase == "Running"]
-    if not running:
-        raise AssertionError(
-            f"no running scheduler pod for {namespace}/{name} "
-            f"(pods: {[p.metadata.name for p in pods]})"
-        )
-
-    total = 0.0
-    for pod in running:
-        resp = core_api.connect_get_namespaced_pod_proxy_with_path(
-            f"{pod}:{EPP_METRICS_PORT}",
-            namespace,
-            "metrics",
-            _preload_content=False,
-        )
-        total += sum(
-            float(v) for v in _REQUEST_TOTAL_SAMPLE.findall(resp.data.decode())
-        )
-    return total
+    metrics = epp_metrics(core_api, namespace, name)
+    return sum(v for _, v in metric_samples(metrics, "llm_d_epp_request_total"))
 
 
 def _two_services(*extra_refs: str) -> TestCase:
@@ -147,7 +120,8 @@ def _two_services(*extra_refs: str) -> TestCase:
 @log_execution
 def test_each_service_scheduled_by_own_epp(test_case: TestCase, unique_names: bool):
     """Requests to each service raise its own EPP's request counter by at least
-    the number sent and leave the other service's EPP counter unchanged."""
+    the number sent and leave the other service's EPP counter unchanged. The
+    default config leaves EPP flow control off, in status and in the EPP."""
     inject_k8s_proxy()
 
     kserve_client = KServeClient(
@@ -166,6 +140,8 @@ def test_each_service_scheduled_by_own_epp(test_case: TestCase, unique_names: bo
             create_llmisvc(kserve_client, tc.llm_service)
         for tc in services:
             wait_for_llm_isvc_ready(kserve_client, tc.llm_service, tc.wait_timeout)
+        for name in names:
+            assert_flow_control(kserve_client, name, namespace, "Disabled")
         # A fixed gateway passes either way, so check the names are what this
         # param is about: shared preset names are the collision's precondition.
         rule_names = [
@@ -236,6 +212,17 @@ def test_each_service_scheduled_by_own_epp(test_case: TestCase, unique_names: bo
         assert not violations, "requests not scheduled by their own EPP: " + "; ".join(
             violations
         )
+
+        # With the gate off the EPP records flow control series only for
+        # requests below priority 0, which it checks for saturation. This test
+        # sends priority 0, so any such series means flow control is on.
+        for name in names:
+            fc_samples = [
+                line
+                for line in epp_metrics(core_api, namespace, name).splitlines()
+                if line.startswith("llm_d_epp_flow_control_")
+            ]
+            assert not fc_samples, f"{name}: flow control metrics {fc_samples[:3]}"
     except Exception:
         test_failed = True
         for name in names:

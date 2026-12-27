@@ -11,3 +11,11 @@ To install the chart, run the following:
 ```console
 $ helm install kserve-llmisvc-crd-minimal oci://ghcr.io/kserve/charts/kserve-llmisvc-crd-minimal --version v0.22.0-rc1
 ```
+
+Install it in the namespace of `kserve-llmisvc-resources`, or set `webhookNamespace` to that namespace.
+
+## Values
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| webhookNamespace | string | `""` | Namespace that runs the `llmisvc-webhook-server-service` Service and the `llmisvc-serving-cert` Certificate, i.e. where `kserve-llmisvc-resources` is installed. The CRD conversion webhook and its cert-manager CA injection point there. Empty means the release namespace. |
