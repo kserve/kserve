@@ -222,6 +222,7 @@ data:
           "s3": {
               "s3AccessKeyIDName": "AWS_ACCESS_KEY_ID",
               "s3SecretAccessKeyName": "AWS_SECRET_ACCESS_KEY",
+              "s3SessionTokenName": "awsSessionToken",
               "s3Endpoint": "",
               "s3UseHttps": "",
               "s3Region": "",
@@ -241,7 +242,9 @@ data:
      # Boto: https://boto3.amazonaws.com/v1/documentation/api/latest/guide/configuration.html#using-environment-variables
      #
      # The `s3AccessKeyIDName` and `s3SecretAccessKeyName` fields are only used from this configmap when static credentials (IAM User Access Key Secret)
-     # are used as the authentication method for AWS S3.
+     # are used as the authentication method for AWS S3. `s3SessionTokenName` names the secret key
+     # holding an AWS session token for temporary (STS) credentials; the token is only injected
+     # when the secret provides that key.
      # The rest of the fields are used in both authentication methods (IAM Role for Service Account & IAM User Access Key Secret) if a non-empty value is provided.
      credentials: |-
        {
@@ -267,6 +270,12 @@ data:
 
               # s3SecretAccessKeyName specifies the s3 secret access key name
               "s3SecretAccessKeyName": "AWS_SECRET_ACCESS_KEY",
+
+              # s3SessionTokenName specifies the secret key holding the AWS session token.
+              # The token is injected as AWS_SESSION_TOKEN only when the secret provides this key;
+              # it is required for temporary credentials obtained through AWS STS, and unused
+              # for static IAM user keys.
+              "s3SessionTokenName": "awsSessionToken",
 
               # s3Endpoint specifies the s3 endpoint
               "s3Endpoint": "",
@@ -773,6 +782,7 @@ data:
        "s3": {
            "s3AccessKeyIDName": "AWS_ACCESS_KEY_ID",
            "s3SecretAccessKeyName": "AWS_SECRET_ACCESS_KEY",
+           "s3SessionTokenName": "awsSessionToken",
            "s3Endpoint": "",
            "s3UseHttps": "",
            "s3Region": "",

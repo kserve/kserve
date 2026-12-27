@@ -484,7 +484,9 @@ func TestS3Secret(t *testing.T) {
 					Name: "s3-secret",
 				},
 				Data: map[string][]byte{
-					AWSSessionTokenName: []byte("session-token"), //nolint:gosec // G101: fake test credential
+					AWSAccessKeyIdName:     []byte("key-id"),        //nolint:gosec // G101: fake test credential
+					AWSSecretAccessKeyName: []byte("access-key"),    //nolint:gosec // G101: fake test credential
+					AWSSessionTokenName:    []byte("session-token"), //nolint:gosec // G101: fake test credential
 				},
 			},
 			expected: []corev1.EnvVar{
@@ -524,6 +526,43 @@ func TestS3Secret(t *testing.T) {
 			},
 		},
 
+		"S3SecretWithSessionTokenButNoKeys": {
+			// A secret carrying only a session token must not inject the token:
+			// a token alone (or merged with another secret's keys) is rejected by S3.
+			secret: &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "s3-secret",
+				},
+				Data: map[string][]byte{
+					AWSSessionTokenName: []byte("session-token"), //nolint:gosec // G101: fake test credential
+				},
+			},
+			expected: []corev1.EnvVar{
+				{
+					Name: AWSAccessKeyId,
+					ValueFrom: &corev1.EnvVarSource{
+						SecretKeyRef: &corev1.SecretKeySelector{
+							LocalObjectReference: corev1.LocalObjectReference{
+								Name: "s3-secret",
+							},
+							Key: AWSAccessKeyIdName,
+						},
+					},
+				},
+				{
+					Name: AWSSecretAccessKey,
+					ValueFrom: &corev1.EnvVarSource{
+						SecretKeyRef: &corev1.SecretKeySelector{
+							LocalObjectReference: corev1.LocalObjectReference{
+								Name: "s3-secret",
+							},
+							Key: AWSSecretAccessKeyName,
+						},
+					},
+				},
+			},
+		},
+
 		"S3SecretWithConfiguredSessionTokenKey": {
 			config: S3Config{
 				S3SessionTokenName: "test-session-token",
@@ -533,7 +572,9 @@ func TestS3Secret(t *testing.T) {
 					Name: "s3-secret",
 				},
 				Data: map[string][]byte{
-					"test-session-token": []byte("session-token"), //nolint:gosec // G101: fake test credential
+					AWSAccessKeyIdName:     []byte("key-id"),        //nolint:gosec // G101: fake test credential
+					AWSSecretAccessKeyName: []byte("access-key"),    //nolint:gosec // G101: fake test credential
+					"test-session-token":   []byte("session-token"), //nolint:gosec // G101: fake test credential
 				},
 			},
 			expected: []corev1.EnvVar{

@@ -114,19 +114,23 @@ func BuildSecretEnvs(secret *corev1.Secret, s3Config *S3Config) []corev1.EnvVar 
 
 	// Temporary credentials obtained through AWS STS also need the session
 	// token; inject it only when the secret provides one so existing secrets
-	// with static keys keep working unchanged.
-	if _, ok := secret.Data[s3SessionTokenName]; ok {
-		envs = append(envs, corev1.EnvVar{
-			Name: AWSSessionToken,
-			ValueFrom: &corev1.EnvVarSource{
-				SecretKeyRef: &corev1.SecretKeySelector{
-					LocalObjectReference: corev1.LocalObjectReference{
-						Name: secret.Name,
+	// with static keys keep working unchanged. All three credential refs come
+	// from this same secret: callers merge envs from multiple secrets, and a
+	// token from a different secret than the keys would be rejected by S3.
+	if _, hasAccessKey := secret.Data[s3AccessKeyIdName]; hasAccessKey {
+		if _, ok := secret.Data[s3SessionTokenName]; ok {
+			envs = append(envs, corev1.EnvVar{
+				Name: AWSSessionToken,
+				ValueFrom: &corev1.EnvVarSource{
+					SecretKeyRef: &corev1.SecretKeySelector{
+						LocalObjectReference: corev1.LocalObjectReference{
+							Name: secret.Name,
+						},
+						Key: s3SessionTokenName,
 					},
-					Key: s3SessionTokenName,
 				},
-			},
-		})
+			})
+		}
 	}
 
 	envs = append(envs, BuildS3EnvVars(secret.Annotations, &secret.Data, s3Config)...)
