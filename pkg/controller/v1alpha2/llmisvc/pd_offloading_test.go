@@ -18,6 +18,7 @@ package llmisvc_test
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -50,6 +51,10 @@ func TestPDPresetsKeepTransferWithOffloading(t *testing.T) {
 		if !strings.Contains(name, "decode") && !strings.Contains(name, "prefill") {
 			continue
 		}
+		nixlRole := "kv_consumer"
+		if strings.Contains(name, "prefill") {
+			nixlRole = "kv_producer"
+		}
 		data, err := os.ReadFile(filepath.Clean(file))
 		if err != nil {
 			t.Fatal(err)
@@ -73,12 +78,17 @@ func TestPDPresetsKeepTransferWithOffloading(t *testing.T) {
 			for role, c := range vllmLaunchContainers(got) {
 				label := name + "/" + role + "/offloading=" + map[bool]string{false: "off", true: "on"}[offload]
 				t.Run(label, func(t *testing.T) {
-					connectors, raw := connectorsOf(t, bash, bin, c)
-					if !connectors["NixlConnector"] {
-						t.Errorf("no NixlConnector: decode recomputes the prompt. Got %s", raw)
+					roles, raw := connectorsOf(t, bash, bin, c)
+					want := map[string]string{"NixlConnector": nixlRole}
+					if offload {
+						want = map[string]string{
+							"MultiConnector":                     "kv_both",
+							"MultiConnector/NixlConnector":       nixlRole,
+							"MultiConnector/OffloadingConnector": "kv_both",
+						}
 					}
-					if connectors["OffloadingConnector"] != offload {
-						t.Errorf("OffloadingConnector = %v, want %v", connectors["OffloadingConnector"], offload)
+					if !maps.Equal(roles, want) {
+						t.Errorf("connector roles = %v, want %v. Got %s", roles, want, raw)
 					}
 					if _, raw := connectorsOf(t, bash, bin, c, `VLLM_ADDITIONAL_ARGS=--kv-transfer-config '{"kv_connector":"Mine"}'`); raw != "" {
 						t.Errorf("a user-supplied --kv-transfer-config is overridden with %s", raw)
@@ -89,7 +99,8 @@ func TestPDPresetsKeepTransferWithOffloading(t *testing.T) {
 	}
 }
 
-func connectorsOf(t *testing.T, bash, bin string, c *corev1.Container, env ...string) (map[string]bool, string) {
+// connectorsOf returns the kv_role of every connector the preset selects. A child is keyed as parent/child.
+func connectorsOf(t *testing.T, bash, bin string, c *corev1.Container, env ...string) (map[string]string, string) {
 	t.Helper()
 	script := c.Command[2]
 	from, to := strings.Index(script, `KV_TRANSFER_ARGS=""`), strings.Index(script, vllmLaunch)
@@ -110,8 +121,8 @@ func connectorsOf(t *testing.T, bash, bin string, c *corev1.Container, env ...st
 	}
 	raw := string(out)[strings.LastIndex(string(out), "RESULT")+len("RESULT"):]
 	type kv struct {
-		Connector string `json:"kv_connector"`
-		Extra     struct {
+		kvChild
+		Extra struct {
 			Connectors []kvChild `json:"connectors"`
 		} `json:"kv_connector_extra_config"`
 	}
@@ -121,13 +132,14 @@ func connectorsOf(t *testing.T, bash, bin string, c *corev1.Container, env ...st
 			t.Fatalf("vllm would reject %q: %v", raw, err)
 		}
 	}
-	found := map[string]bool{p.Connector: true}
+	found := map[string]string{p.Connector: p.Role}
 	for _, k := range p.Extra.Connectors {
-		found[k.Connector] = true
+		found[p.Connector+"/"+k.Connector] = k.Role
 	}
 	return found, raw
 }
 
 type kvChild struct {
 	Connector string `json:"kv_connector"`
+	Role      string `json:"kv_role"`
 }
