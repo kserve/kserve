@@ -59,3 +59,11 @@ const KVTransferArgsEnvVarForTest = kvTransferArgsEnvVar
 func ApplyKVCacheCarriersForTest(cfg *v1alpha2.LLMInferenceServiceConfig) error {
 	return applyKVCacheCarriers(cfg)
 }
+
+// ConfigNotFoundError exposes configNotFoundError for testing.
+type ConfigNotFoundError = configNotFoundError
+
+// ListAvailableConfigsForTest exposes (*LLMISVCReconciler).listAvailableConfigs for testing.
+func (r *LLMISVCReconciler) ListAvailableConfigsForTest(ctx context.Context, namespaces []string) []string {
+	return r.listAvailableConfigs(ctx, namespaces)
+}

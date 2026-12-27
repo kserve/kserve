@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
+	"github.com/kserve/kserve/pkg/constants"
 	. "github.com/kserve/kserve/pkg/controller/v1alpha2/llmisvc/fixture"
 	. "github.com/kserve/kserve/pkg/testing"
 )
@@ -62,7 +63,12 @@ var _ = Describe("LLMInferenceService Config resolution", func() {
 				g.Expect(current.Status).To(HaveCondition(string(v1alpha2.PresetsCombined), "False"))
 				cond := current.Status.GetCondition(v1alpha2.PresetsCombined)
 				g.Expect(cond.Reason).To(Equal("ConfigNotFound"))
-				g.Expect(cond.Message).To(ContainSubstring("does-not-exist"))
+				g.Expect(cond.Message).To(ContainSubstring(`"does-not-exist"`),
+					"message should quote the missing config name")
+				g.Expect(cond.Message).To(ContainSubstring("not found in namespaces"),
+					"message should name the searched namespaces")
+				g.Expect(cond.Message).To(ContainSubstring("available configs:"),
+					"message should include the available-configs hint (even if empty)")
 
 				// The controller stops before creating children, so Ready must come from
 				// PresetsCombined, not from stale workload/router conditions.
@@ -83,6 +89,57 @@ var _ = Describe("LLMInferenceService Config resolution", func() {
 				WithPolling(300 * time.Millisecond).
 				Should(Succeed())
 		})
+
+		DescribeTable("should list the configs that do exist, service namespace first",
+			func(ctx SpecContext, svcName, localConfig, systemConfig string) {
+				// given
+				testNs := NewTestNamespace(ctx, envTest)
+
+				localCfg := LLMInferenceServiceConfig(localConfig,
+					InNamespace[*v1alpha2.LLMInferenceServiceConfig](testNs.Name),
+				)
+				Expect(envTest.Create(ctx, localCfg)).To(Succeed())
+				defer func() {
+					Expect(envTest.Delete(ctx, localCfg)).To(Succeed())
+				}()
+
+				systemCfg := LLMInferenceServiceConfig(systemConfig,
+					InNamespace[*v1alpha2.LLMInferenceServiceConfig](constants.KServeNamespace),
+				)
+				Expect(envTest.Create(ctx, systemCfg)).To(Succeed())
+				defer func() {
+					Expect(envTest.Delete(ctx, systemCfg)).To(Succeed())
+				}()
+
+				llmSvc := LLMInferenceService(svcName,
+					InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
+					WithModelURI("hf://facebook/opt-125m"),
+					WithModelName("facebook/opt-125m"),
+					WithBaseRefs(corev1.LocalObjectReference{Name: "does-not-exist"}),
+				)
+
+				// when
+				Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
+				defer func() {
+					testNs.DeleteAndWait(ctx, llmSvc)
+				}()
+
+				// then
+				Eventually(func(g Gomega, ctx context.Context) error {
+					current := &v1alpha2.LLMInferenceService{}
+					g.Expect(envTest.Get(ctx, client.ObjectKeyFromObject(llmSvc), current)).To(Succeed())
+
+					g.Expect(current.Status).To(HaveCondition(string(v1alpha2.PresetsCombined), "False"))
+					cond := current.Status.GetCondition(v1alpha2.PresetsCombined)
+					g.Expect(cond.Reason).To(Equal("ConfigNotFound"))
+					g.Expect(cond.Message).To(ContainSubstring("available configs: [%s/%s %s/", testNs.Name, localConfig, constants.KServeNamespace))
+					g.Expect(cond.Message).To(ContainSubstring(" %s/%s", constants.KServeNamespace, systemConfig))
+					return nil
+				}).WithContext(ctx).Should(Succeed())
+			},
+			Entry("when each namespace has its own config", "test-llm-cfg-available", "test-llm-cfg-local", "test-llm-cfg-system"),
+			Entry("when both namespaces have a config with the same name", "test-llm-cfg-same-name", "test-llm-cfg-shared", "test-llm-cfg-shared"),
+		)
 
 		It("should recover PresetsCombined to True when the missing BaseRef config is created", func(ctx SpecContext) {
 			// given - a service pointing to a config that does not exist yet
