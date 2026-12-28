@@ -22,6 +22,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
 	"knative.dev/pkg/apis"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
@@ -33,7 +34,7 @@ import (
 	. "github.com/kserve/kserve/pkg/testing"
 )
 
-var _ = Describe("LLMInferenceService router status through v1alpha1", Ordered, ContinueOnFailure, func() {
+var _ = Describe("LLMInferenceService status through v1alpha1", Ordered, ContinueOnFailure, func() {
 	var (
 		webhooksOnly *Client
 
@@ -47,7 +48,18 @@ var _ = Describe("LLMInferenceService router status through v1alpha1", Ordered, 
 				Listeners:       []gwapiv1.SectionName{"https"},
 				HTTPRoutes:      []gwapiv1.ObjectReference{route},
 			}},
-			Scheduler: &v1alpha2.ObservedSchedulerStatus{InferencePool: &pool, Service: &epp},
+			Scheduler: &v1alpha2.ObservedSchedulerStatus{
+				InferencePool: &pool, Service: &epp,
+				Features: &v1alpha2.SchedulerFeatures{FlowControl: v1alpha2.FlowControlEnabled},
+			},
+			Group: &v1alpha2.GroupStatus{Name: "canary", Members: []v1alpha2.GroupMemberStatus{{Name: "opt", Weight: 100}}},
+		}
+		workloads = &v1alpha2.WorkloadStatus{Primary: &v1alpha2.ObservedWorkloadStatus{
+			TypedLocalObjectReference: corev1.TypedLocalObjectReference{Kind: "Deployment", Name: "opt"},
+			ReadyReplicas:             new(int32(1)),
+		}}
+		applied = []v1alpha2.AppliedConfigRef{
+			{Name: "base", Namespace: "models", Source: v1alpha2.AppliedConfigSourceUserRef},
 		}
 	)
 
@@ -67,7 +79,7 @@ var _ = Describe("LLMInferenceService router status through v1alpha1", Ordered, 
 		return llmSvc
 	}
 
-	// readV1Alpha1 stores a service with the wanted router status and reads it through v1alpha1.
+	// readV1Alpha1 stores a service with the expected status and reads it through v1alpha1.
 	readV1Alpha1 := func(ctx context.Context) *v1alpha1.LLMInferenceService {
 		GinkgoHelper()
 		llmSvc := LLMInferenceService("opt",
@@ -82,6 +94,8 @@ var _ = Describe("LLMInferenceService router status through v1alpha1", Ordered, 
 			return webhooksOnly.Create(ctx, llmSvc)
 		}).WithContext(ctx).Should(Succeed())
 		llmSvc.Status.Router = want.DeepCopy()
+		llmSvc.Status.Workloads = workloads.DeepCopy()
+		llmSvc.Status.AppliedConfigRefs = applied
 		Expect(webhooksOnly.Status().Update(ctx, llmSvc)).To(Succeed())
 		Expect(stored(ctx, key).Status.Router).To(HaveValue(Equal(want)), "setup: the stored object has the router status")
 
@@ -97,11 +111,15 @@ var _ = Describe("LLMInferenceService router status through v1alpha1", Ordered, 
 				Listeners:       []gwapiv1.SectionName{"https"},
 				HTTPRoutes:      []gwapiv1.ObjectReference{route},
 			}},
-			Scheduler: &v1alpha1.ObservedSchedulerStatus{InferencePool: &pool, Service: &epp},
+			Scheduler: &v1alpha1.ObservedSchedulerStatus{
+				InferencePool: &pool, Service: &epp,
+				Features: &v1alpha1.SchedulerFeatures{FlowControl: v1alpha1.FlowControlEnabled},
+			},
+			Group: &v1alpha1.GroupStatus{Name: "canary", Members: []v1alpha1.GroupMemberStatus{{Name: "opt", Weight: 100}}},
 		})))
 	})
 
-	It("should keep the stored router status on an update", func(ctx SpecContext) {
+	It("should keep the stored status on an update", func(ctx SpecContext) {
 		old := readV1Alpha1(ctx)
 		old.Labels = map[string]string{"updated-through": "v1alpha1"}
 		Expect(webhooksOnly.Update(ctx, old)).To(Succeed())
@@ -109,9 +127,11 @@ var _ = Describe("LLMInferenceService router status through v1alpha1", Ordered, 
 		after := stored(ctx, client.ObjectKeyFromObject(old))
 		Expect(after.Labels).To(HaveKeyWithValue("updated-through", "v1alpha1"))
 		Expect(after.Status.Router).To(HaveValue(Equal(want)))
+		Expect(after.Status.Workloads).To(Equal(workloads))
+		Expect(after.Status.AppliedConfigRefs).To(Equal(applied))
 	})
 
-	It("should keep the stored router status on a status write", func(ctx SpecContext) {
+	It("should keep the stored status on a status write", func(ctx SpecContext) {
 		old := readV1Alpha1(ctx)
 		old.Status.URL = apis.HTTPS("written-through.v1alpha1")
 		Expect(webhooksOnly.Status().Update(ctx, old)).To(Succeed())
@@ -119,5 +139,30 @@ var _ = Describe("LLMInferenceService router status through v1alpha1", Ordered, 
 		after := stored(ctx, client.ObjectKeyFromObject(old))
 		Expect(after.Status.URL).To(Equal(apis.HTTPS("written-through.v1alpha1")))
 		Expect(after.Status.Router).To(HaveValue(Equal(want)))
+		Expect(after.Status.Workloads).To(Equal(workloads))
+		Expect(after.Status.AppliedConfigRefs).To(Equal(applied))
+	})
+
+	It("should keep config references on a v1alpha1 label edit", func(ctx SpecContext) {
+		ns := NewTestNamespace(ctx, webhooksOnly)
+		config := LLMInferenceServiceConfig("base", InNamespace[*v1alpha2.LLMInferenceServiceConfig](ns.Name))
+		Eventually(func() error {
+			return webhooksOnly.Create(ctx, config)
+		}).WithContext(ctx).Should(Succeed())
+		refs := []v1alpha2.UntypedObjectReference{{Name: "opt", Namespace: gwapiv1.Namespace(ns.Name)}}
+		config.Status.ReferencedBy = refs
+		Expect(webhooksOnly.Status().Update(ctx, config)).To(Succeed())
+
+		key := client.ObjectKeyFromObject(config)
+		old := &v1alpha1.LLMInferenceServiceConfig{}
+		Expect(webhooksOnly.Get(ctx, key, old)).To(Succeed())
+		Expect(old.Status.ReferencedBy).To(ConsistOf(v1alpha1.UntypedObjectReference(refs[0])))
+		old.Labels = map[string]string{"updated-through": "v1alpha1"}
+		Expect(webhooksOnly.Update(ctx, old)).To(Succeed())
+
+		after := &v1alpha2.LLMInferenceServiceConfig{}
+		Expect(webhooksOnly.Get(ctx, key, after)).To(Succeed())
+		Expect(after.Labels).To(HaveKeyWithValue("updated-through", "v1alpha1"))
+		Expect(after.Status.ReferencedBy).To(Equal(refs))
 	})
 })
