@@ -667,6 +667,47 @@ func TestTrafficFieldsChanged(t *testing.T) {
 	}
 }
 
+func TestGroupBackendAfterPoolChange(t *testing.T) {
+	for _, group := range []gwapiv1.Group{constants.InferencePoolV1Alpha2APIGroupName, constants.InferencePoolV1APIGroupName} {
+		t.Run(string(group), func(t *testing.T) {
+			scheme := runtime.NewScheme()
+			require.NoError(t, v1alpha2.AddToScheme(scheme))
+			self := memberSvc("canary", "g", 20, false, metav1.Now())
+			self.Status.Router = &v1alpha2.RouterStatus{Scheduler: &v1alpha2.ObservedSchedulerStatus{
+				InferencePool: &gwapiv1.ObjectReference{Group: constants.InferencePoolV1APIGroupName, Kind: "InferencePool", Name: "old-external"},
+			}}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&self).
+				WithIndex(&v1alpha2.LLMInferenceService{}, groupFieldIndex, groupIndexValue).Build()
+			r := &LLMISVCReconciler{Client: c}
+
+			// Group injection runs before the pool check refreshes scheduler status.
+			want := gwapiv1.BackendObjectReference{
+				Group: ptr.To(group), Kind: ptr.To(gwapiv1.Kind("InferencePool")),
+				Name: "canary-inference-pool", Port: ptr.To(gwapiv1.PortNumber(8000)),
+			}
+			route := &gwapiv1.HTTPRoute{}
+			route.Spec.Rules = []gwapiv1.HTTPRouteRule{
+				{
+					Matches: []gwapiv1.HTTPRouteMatch{{Path: &gwapiv1.HTTPPathMatch{Value: ptr.To("/default/canary/v1")}}},
+					BackendRefs: []gwapiv1.HTTPBackendRef{{BackendRef: gwapiv1.BackendRef{
+						BackendObjectReference: gwapiv1.BackendObjectReference{Name: "canary-kserve-workload-svc"},
+					}}},
+				},
+				{BackendRefs: []gwapiv1.HTTPBackendRef{{BackendRef: gwapiv1.BackendRef{BackendObjectReference: *want.DeepCopy()}}}},
+			}
+
+			matching, _, err := r.injectGroupBackendRefs(t.Context(), &self, route)
+			require.NoError(t, err)
+			require.Len(t, matching, 1)
+			assert.Equal(t, want, matching[0].backendRef)
+			refs := route.Spec.Rules[1].BackendRefs
+			require.Len(t, refs, 1)
+			assert.Equal(t, want, refs[0].BackendObjectReference)
+			assert.Equal(t, ptr.To(int32(20)), refs[0].Weight)
+		})
+	}
+}
+
 func TestResolveMemberBackendRef(t *testing.T) {
 	tests := []struct {
 		name    string
