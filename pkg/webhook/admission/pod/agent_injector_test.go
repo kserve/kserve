@@ -24,6 +24,7 @@ import (
 
 	"github.com/onsi/gomega"
 	"github.com/onsi/gomega/types"
+	"github.com/spf13/pflag"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	fakeclientset "k8s.io/client-go/kubernetes/fake"
@@ -2641,6 +2642,50 @@ func TestInjectAgentLogAllResponsesPrecedence(t *testing.T) {
 			} else {
 				g.Expect(logAllResponsesArgs).To(gomega.ConsistOf(tc.expectedArg))
 			}
+		})
+	}
+}
+
+func TestInjectAgentMetadataAnnotationValues(t *testing.T) {
+	scenarios := map[string]struct {
+		value string
+		arg   string
+	}{
+		"plain":           {value: "Bar", arg: "first=Bar,second=Buzz"},
+		"comma":           {value: "team-a,team-b", arg: `"first=team-a,team-b",second=Buzz`},
+		"comma and equal": {value: "a=1,b=2", arg: `"first=a=1,b=2",second=Buzz`},
+		"json":            {value: `{"a":1,"b":2}`, arg: `"first={""a"":1,""b"":2}",second=Buzz`},
+		"newline":         {value: "a\nb", arg: "\"first=a\nb\",second=Buzz"},
+	}
+	for name, scenario := range scenarios {
+		t.Run(name, func(t *testing.T) {
+			g := gomega.NewGomegaWithT(t)
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "deployment", Namespace: "default",
+					Annotations: map[string]string{
+						constants.LoggerInternalAnnotationKey:                    "true",
+						constants.LoggerMetadataAnnotationsInternalAnnotationKey: "first,second",
+						"first":  scenario.value,
+						"second": "Buzz",
+					},
+				},
+				Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "sklearn"}}},
+			}
+			clientset := fakeclientset.NewSimpleClientset()
+			injector := &AgentInjector{
+				credentials.NewCredentialBuilder(c, clientset, &corev1.ConfigMap{Data: map[string]string{}}),
+				agentConfig, loggerConfig, batcherTestConfig,
+			}
+			g.Expect(injector.InjectAgent(pod)).To(gomega.Succeed())
+
+			agent := pod.Spec.Containers[len(pod.Spec.Containers)-1]
+			g.Expect(agent.Args).To(gomega.ContainElements(LoggerArgumentMetadataAnnotations, scenario.arg))
+
+			flags := pflag.NewFlagSet("agent", pflag.ContinueOnError)
+			got := flags.StringSlice("metadata-annotations", nil, "")
+			g.Expect(flags.Parse([]string{LoggerArgumentMetadataAnnotations, scenario.arg})).To(gomega.Succeed())
+			g.Expect(*got).To(gomega.Equal([]string{"first=" + scenario.value, "second=Buzz"}))
 		})
 	}
 }
