@@ -291,8 +291,9 @@ func TestCreatePVCReleasesStaleClaimRefOnRetainedPV(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get PV: %v", err)
 	}
-	if gotPV.Spec.ClaimRef != nil {
-		t.Fatalf("PV claimRef = %#v, want nil so the recreated claim can bind", gotPV.Spec.ClaimRef)
+	if gotPV.Spec.ClaimRef == nil || gotPV.Spec.ClaimRef.Name != "cache-gpu" ||
+		gotPV.Spec.ClaimRef.Namespace != "ns" || gotPV.Spec.ClaimRef.UID != "" {
+		t.Fatalf("PV claimRef = %#v, want name and namespace kept with the stale UID cleared", gotPV.Spec.ClaimRef)
 	}
 
 	gotPVC, err := cs.CoreV1().PersistentVolumeClaims("ns").Get(ctx, "cache-gpu", metav1.GetOptions{})
@@ -430,8 +431,9 @@ func TestReleaseStaleClaimRefRepairsRecreatedPendingClaim(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get PV: %v", err)
 	}
-	if gotPV.Spec.ClaimRef != nil {
-		t.Fatalf("PV claimRef = %#v, want nil so the pending claim can bind", gotPV.Spec.ClaimRef)
+	if gotPV.Spec.ClaimRef == nil || gotPV.Spec.ClaimRef.Name != "cache-gpu" ||
+		gotPV.Spec.ClaimRef.Namespace != "ns" || gotPV.Spec.ClaimRef.UID != "" {
+		t.Fatalf("PV claimRef = %#v, want name and namespace kept with the stale UID cleared", gotPV.Spec.ClaimRef)
 	}
 }
 
@@ -547,7 +549,8 @@ func TestCreatePVCRepairsExistingPendingClaim(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get PV: %v", err)
 	}
-	if gotPV.Spec.ClaimRef != nil {
-		t.Fatalf("PV claimRef = %#v, want nil so the existing pending claim can bind", gotPV.Spec.ClaimRef)
+	if gotPV.Spec.ClaimRef == nil || gotPV.Spec.ClaimRef.Name != "cache-gpu" ||
+		gotPV.Spec.ClaimRef.Namespace != "ns" || gotPV.Spec.ClaimRef.UID != "" {
+		t.Fatalf("PV claimRef = %#v, want name and namespace kept with the stale UID cleared", gotPV.Spec.ClaimRef)
 	}
 }

@@ -413,15 +413,16 @@ func CreatePV(
 	return nil
 }
 
-// releaseStaleClaimRef clears the claimRef of a PersistentVolume that still points at the
-// claim the controller is about to recreate, so the new claim can bind to it. A serving PV
-// uses persistentVolumeReclaimPolicy Retain, so the PV controller keeps the claimRef of the
-// deleted claim and marks the volume Released. A new claim with the same name but a new UID
-// is then rejected with "already bound to a different claim" and stays Pending forever.
-// A claimRef with an empty UID is a reference reserved for the named claim, so it
-// already lets that claim bind. A reference to a claim that is bound, or to the
-// claim that exists with the same UID, is live and left alone. The patch re-tests
-// the claimRef it read, so a claim that binds before the release is cleared is
+// releaseStaleClaimRef clears the stale UID from the claimRef of a PersistentVolume that
+// still points at the claim the controller is about to recreate, so the new claim can bind
+// to it. Keeping the name and namespace reserves the volume for that claim, so another
+// waiting claim cannot take it first. A serving PV uses persistentVolumeReclaimPolicy Retain,
+// so the PV controller keeps the claimRef of the deleted claim and marks the volume Released.
+// A new claim with the same name but a new UID is then rejected with "already bound to a
+// different claim" and stays Pending forever. A claimRef with an empty UID is a reference
+// reserved for the named claim, so it already lets that claim bind. A reference to a claim
+// that is bound, or to the claim that exists with the same UID, is live and left alone. The
+// patch re-tests the claimRef it read, so a claim that binds before the release is cleared is
 // left alone instead of being unbound.
 func releaseStaleClaimRef(
 	ctx context.Context,
@@ -468,7 +469,7 @@ func releaseStaleClaimRef(
 		{"op": "test", "path": "/spec/claimRef/name", "value": claimRef.Name},
 		{"op": "test", "path": "/spec/claimRef/namespace", "value": claimRef.Namespace},
 		{"op": "test", "path": "/spec/claimRef/uid", "value": claimRef.UID},
-		{"op": "remove", "path": "/spec/claimRef"},
+		{"op": "remove", "path": "/spec/claimRef/uid"},
 	})
 	if err != nil {
 		log.Error(err, "Failed to build stale claim reference patch", "pv", name)
@@ -503,7 +504,8 @@ func CreatePVC(
 		log.Info("Create PVC", "name", spec.Name, "namespace", namespace)
 
 		// The claim does not exist, so a claimRef on the volume can only name the
-		// claim that was deleted earlier. Clear it before creating the new claim.
+		// claim that was deleted earlier. Clear its stale UID before creating the
+		// new claim, keeping the name and namespace reservation.
 		if spec.Spec.VolumeName != "" {
 			if err := releaseStaleClaimRef(ctx, clientset.CoreV1().PersistentVolumes(), persistentVolumeClaims, log, spec.Spec.VolumeName, namespace, spec.Name); err != nil {
 				log.Error(err, "Release stale claim reference", "pv", spec.Spec.VolumeName)
