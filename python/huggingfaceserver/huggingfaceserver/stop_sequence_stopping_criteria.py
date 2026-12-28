@@ -70,6 +70,9 @@ def truncate_at_stop_sequence(
 
     The OpenAI API does not include the stop sequence in the generated text. ``start`` skips text that is
     not generated (for example an echoed prompt), which must be returned unchanged.
+
+    This searches anywhere in the generated text, so it is not used to remove a stop that was already
+    matched on tokens. Use ``strip_trailing_stop_sequence`` for that.
     """
     cut: Optional[int] = None
     for seq in stop_sequences:
@@ -87,21 +90,41 @@ def stop_sequence_holdback(
     """
     Return how many trailing characters of a streamed ``text`` must be withheld.
 
-    Those characters are the longest suffix of ``text`` that is a proper prefix of a stop sequence, or,
-    when a full stop sequence is already present, everything from its first occurrence. They may turn
-    out to be (part of) a stop sequence that must not be sent to the client. Characters before
+    Those characters are the longest suffix of the generated part of ``text`` that is a prefix of a
+    stop sequence, including a full stop sequence when it is itself that suffix. A matched stop ends
+    generation, so a stop sequence that appears earlier in the text is left alone. Characters before
     ``start`` are never withheld.
     """
+    searchable = text[start:]
     hold = 0
     for seq in stop_sequences:
         if not seq:
             continue
-        idx = text.find(seq, start)
-        if idx != -1:
-            hold = max(hold, len(text) - idx)
-            continue
-        for k in range(min(len(seq) - 1, len(text) - start), 0, -1):
-            if text.endswith(seq[:k]):
+        max_k = min(len(seq), len(searchable))
+        for k in range(max_k, 0, -1):
+            if searchable.endswith(seq[:k]):
                 hold = max(hold, k)
                 break
     return hold
+
+
+def strip_trailing_stop_sequence(
+    text: str, stop_sequences: Sequence[str], start: int = 0
+) -> str:
+    """
+    Remove a stop sequence from ``text`` only when it is the suffix of the generated text.
+
+    The stopping criteria matches stop tokens at the end of the generated sequence, so the decoded
+    stop is at the end of the text. The same characters earlier in the answer are kept. When more
+    than one stop sequence is a suffix, the longest one is removed. ``start`` skips text that is not
+    generated (for example an echoed prompt), which must be returned unchanged.
+    """
+    cut: Optional[int] = None
+    for seq in stop_sequences:
+        if not seq or len(seq) > len(text) - start:
+            continue
+        if text.endswith(seq):
+            idx = len(text) - len(seq)
+            if cut is None or idx < cut:
+                cut = idx
+    return text if cut is None else text[:cut]

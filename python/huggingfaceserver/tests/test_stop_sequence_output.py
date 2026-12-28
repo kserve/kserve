@@ -26,6 +26,7 @@ from huggingfaceserver.generative_model import (
 from huggingfaceserver.stop_sequence_stopping_criteria import (
     StopSequenceStoppingCriteria,
     stop_sequence_holdback,
+    strip_trailing_stop_sequence,
     truncate_at_stop_sequence,
 )
 from kserve.constants.constants import LLM_STATS_KEY
@@ -94,7 +95,7 @@ async def _stream_chunks(pieces, stop, triggered, generated_start=0):
 @pytest.mark.asyncio
 async def test_streamer_drops_stop_sequence_split_across_chunks():
     chunks = await _stream_chunks(
-        [" the", " largest", " city"], [" largest"], triggered=True
+        [" the", " larg", "est"], [" largest"], triggered=True
     )
     texts = [chunk.choices[0].text for chunk in chunks]
     assert "".join(texts) == " the"
@@ -248,6 +249,9 @@ async def test_non_streaming_strips_tokenizer_normalized_stop_sequence():
                 for seq in sequences
             ]
 
+        def encode(self, seq, return_tensors=None, add_special_tokens=False):
+            return [558]
+
     stop_tokens = torch.tensor([3, 5681], dtype=torch.long)
     criteria = StopSequenceStoppingCriteria(
         input_length=0, stop_sequences=[stop_tokens]
@@ -268,7 +272,7 @@ async def test_non_streaming_strips_tokenizer_normalized_stop_sequence():
     )
     assert HuggingfaceGenerativeModel._build_stop_sequences(
         stub_self, ["setzen "], [stop_tokens]
-    ) == ["setzen ", "setzen"]
+    ) == ["setzen ", "setzen", " setzen"]
 
     response_queue: asyncio.Queue = asyncio.Queue()
     loop = asyncio.get_running_loop()
@@ -291,3 +295,181 @@ async def test_non_streaming_strips_tokenizer_normalized_stop_sequence():
     HuggingfaceGenerativeModel._handle_request(stub_self, req)
     outputs = await response_queue.get()
     assert outputs == ["wir"]
+
+
+class _StubInputs(dict):
+    def to(self, device):
+        return self
+
+
+class StubSentencePieceTokenizer:
+    # SentencePiece/T5: "setzen " encodes to [3, 5681] and decodes as "setzen".
+    vocab = {
+        0: "",
+        3: "",
+        10: "translate",
+        11: "",
+        36: "be",
+        558: "wir",
+        537: "den",
+        5681: "setzen",
+        700: " ok",
+        1448: "word",
+    }
+
+    def decode(self, token_ids, skip_special_tokens=True):
+        return "".join(self.vocab[int(t)] for t in token_ids)
+
+    def batch_decode(self, sequences, skip_special_tokens=True):
+        return [
+            self.decode(seq, skip_special_tokens=skip_special_tokens)
+            for seq in sequences
+        ]
+
+    def encode(self, seq, return_tensors=None, add_special_tokens=False):
+        mapping = {"setzen ": [3, 5681], "setzen": [3, 5681], "word": [1448]}
+        ids = mapping[seq]
+        if return_tensors == "pt":
+            return torch.tensor([ids], dtype=torch.long)
+        return ids
+
+    def __call__(
+        self, prompts, padding=True, return_attention_mask=True, return_tensors=None
+    ):
+        ids = torch.tensor([[10, 11]] * len(prompts), dtype=torch.long)
+        return _StubInputs({"input_ids": ids, "attention_mask": torch.ones_like(ids)})
+
+
+def _stub_completion_model(generated, is_encoder_decoder=True):
+    tokenizer = StubSentencePieceTokenizer()
+
+    class StubModel:
+        def generate(self, **kwargs):
+            for sc in kwargs["stopping_criteria"] or []:
+                sc(generated, torch.empty(0))
+            return generated
+
+    model = SimpleNamespace(
+        _tokenizer=tokenizer,
+        _model=StubModel(),
+        _device=torch.device("cpu"),
+        is_encoder_decoder=is_encoder_decoder,
+        max_length=128,
+        request_logger=None,
+        system_fingerprint=None,
+    )
+
+    def _submit_request(kwargs, request, context):
+        response_queue: asyncio.Queue = asyncio.Queue()
+        req = {
+            "response_queue": response_queue,
+            "kwargs": kwargs,
+            "request": request,
+            "loop": asyncio.get_running_loop(),
+            "context": context,
+        }
+        HuggingfaceGenerativeModel._handle_request(model, req)
+        return response_queue
+
+    model._submit_request = _submit_request
+    model._log_request = lambda request, raw_request=None: None
+    model._echoed_prompt_lengths = (
+        lambda request, input_ids: HuggingfaceGenerativeModel._echoed_prompt_lengths(
+            model, request, input_ids
+        )
+    )
+    model._build_stop_sequences = (
+        lambda stop, tokenized: HuggingfaceGenerativeModel._build_stop_sequences(
+            model, stop, tokenized
+        )
+    )
+    model.validate_supported_completion_params = (
+        lambda request: HuggingfaceGenerativeModel.validate_supported_completion_params(
+            model, request
+        )
+    )
+    model.build_generation_config = lambda request: None
+    return model
+
+
+async def _complete(model, **kwargs):
+    kwargs.setdefault("prompt", "translate")
+    request = CompletionRequest(model="t5-small", **kwargs)
+    return await HuggingfaceGenerativeModel.create_completion(model, request)
+
+
+def test_strip_trailing_stop_sequence_keeps_earlier_substring():
+    assert (
+        strip_trailing_stop_sequence("besetzenden wir setzen", ["setzen ", "setzen"])
+        == "besetzenden wir "
+    )
+    assert (
+        strip_trailing_stop_sequence("besetzenden", ["setzen ", "setzen"])
+        == "besetzenden"
+    )
+
+
+def test_holdback_ignores_stop_sequence_before_the_end():
+    assert stop_sequence_holdback("besetzenden", ["setzen"]) == 0
+    assert stop_sequence_holdback("wir setzen", ["setzen"]) == len("setzen")
+    assert stop_sequence_holdback("wir setz", ["setzen"]) == len("setz")
+
+
+@pytest.mark.asyncio
+async def test_non_streaming_keeps_earlier_text_containing_decoded_stop():
+    # "besetzenden" contains the decoded stop "setzen", but the matched stop tokens are
+    # the trailing [3, 5681]. Only those tokens should be removed.
+    generated = torch.tensor([[0, 36, 5681, 537, 558, 3, 5681]], dtype=torch.long)
+    model = _stub_completion_model(generated)
+    response = await _complete(model, stop=["setzen "], stream=False)
+    assert response.choices[0].text == "besetzendenwir"
+    assert response.choices[0].finish_reason == "stop"
+
+
+@pytest.mark.asyncio
+async def test_non_streaming_batch_row_without_stop_match_is_unchanged():
+    generated = torch.tensor(
+        [
+            [0, 558, 3, 5681],
+            [36, 5681, 537, 700],
+        ],
+        dtype=torch.long,
+    )
+    model = _stub_completion_model(generated)
+    response = await _complete(
+        model, prompt=["translate", "translate"], stop=["setzen "], stream=False
+    )
+    assert [choice.text for choice in response.choices] == ["wir", "besetzenden ok"]
+    assert response.choices[0].finish_reason == "stop"
+
+
+@pytest.mark.asyncio
+async def test_non_streaming_removes_stop_when_decoded_form_drops_trailing_space():
+    generated = torch.tensor([[0, 558, 3, 5681]], dtype=torch.long)
+    model = _stub_completion_model(generated)
+    response = await _complete(model, stop=["setzen "], stream=False)
+    assert response.choices[0].text == "wir"
+    assert response.choices[0].finish_reason == "stop"
+
+
+@pytest.mark.asyncio
+async def test_streamer_does_not_cut_valid_substring_of_decoded_stop():
+    chunks = await _stream_chunks(
+        ["be", "setzen", "den", " wir ", "setzen"],
+        ["setzen ", "setzen"],
+        triggered=True,
+    )
+    texts = [chunk.choices[0].text for chunk in chunks]
+    assert "".join(texts) == "besetzenden wir "
+    assert chunks[-1].choices[0].finish_reason == "stop"
+
+
+@pytest.mark.asyncio
+async def test_streamer_removes_trailing_decoded_stop_without_trailing_space():
+    chunks = await _stream_chunks(
+        ["wir ", "setzen"],
+        ["setzen ", "setzen", " setzen"],
+        triggered=True,
+    )
+    assert "".join(chunk.choices[0].text for chunk in chunks) == "wir"
+    assert chunks[-1].choices[0].finish_reason == "stop"

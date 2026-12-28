@@ -79,7 +79,7 @@ from .request_logger import RequestLogger
 from .stop_sequence_stopping_criteria import (
     StopSequenceStoppingCriteria,
     stop_sequence_holdback,
-    truncate_at_stop_sequence,
+    strip_trailing_stop_sequence,
 )
 from .task import (
     MLTask,
@@ -152,7 +152,9 @@ class CompletionStreamer:
                 self.finished = True
                 final_text = self._pending
                 if self._stop_triggered():
-                    final_text = truncate_at_stop_sequence(
+                    # The matched stop tokens are the end of generation, so only a trailing
+                    # stop is removed. The same characters earlier in the answer stay.
+                    final_text = strip_trailing_stop_sequence(
                         final_text,
                         self.stop_sequences,
                         min(self._echo_remaining, len(final_text)),
@@ -762,13 +764,9 @@ class HuggingfaceGenerativeModel(OpenAIChatAdapterModel):  # pylint:disable=c-ex
                 and stop_sequence_stopping_criteria.triggered
             ):
                 finish_reason = "stop"
-                echoed_lengths = self._echoed_prompt_lengths(
-                    request, inputs["input_ids"]
-                )
-                outputs = [
-                    truncate_at_stop_sequence(o, effective_stop_sequences, start)
-                    for o, start in zip(outputs, echoed_lengths, strict=True)
-                ]
+                # Matched stop tokens were already removed before decoding in
+                # _handle_request. Searching the decoded text again could cut earlier
+                # valid text, or rows that never matched a stop.
             else:
                 finish_reason = "length"
             choices = [
@@ -795,8 +793,10 @@ class HuggingfaceGenerativeModel(OpenAIChatAdapterModel):  # pylint:disable=c-ex
         self, stop: List[str], tokenized_stops: List[torch.LongTensor]
     ) -> List[str]:
         # Include each stop sequence's decoded token form alongside the raw string so
-        # tokenizers that normalize whitespace (such as SentencePiece) still match during
-        # string truncation and streaming holdback.
+        # tokenizers that normalize whitespace (such as SentencePiece) still match the
+        # trailing stop during streaming holdback. Decoding the stop tokens alone can
+        # also drop the leading space that is present when the same tokens follow text,
+        # so keep that in-context form too.
         sequences: List[str] = []
         for raw, token_ids in zip(stop, tokenized_stops, strict=True):
             if raw and raw not in sequences:
@@ -804,6 +804,21 @@ class HuggingfaceGenerativeModel(OpenAIChatAdapterModel):  # pylint:disable=c-ex
             decoded = self._tokenizer.decode(token_ids, skip_special_tokens=True)
             if decoded and decoded not in sequences:
                 sequences.append(decoded)
+            # Decode the stop tokens after a word so a leading space kept by the
+            # tokenizer in running text is included in the stop form.
+            if token_ids.shape[-1] == 0:
+                continue
+            anchor_ids = self._tokenizer.encode("word", add_special_tokens=False)
+            if len(anchor_ids) == 0:
+                continue
+            anchor_text = self._tokenizer.decode(anchor_ids, skip_special_tokens=True)
+            joined = self._tokenizer.decode(
+                list(anchor_ids) + token_ids.tolist(), skip_special_tokens=True
+            )
+            if anchor_text and joined.startswith(anchor_text):
+                contextual = joined[len(anchor_text) :]
+                if contextual and contextual not in sequences:
+                    sequences.append(contextual)
         return sequences
 
     def _echoed_prompt_lengths(
