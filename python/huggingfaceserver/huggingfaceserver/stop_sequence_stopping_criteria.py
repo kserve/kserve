@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from typing import List
+from typing import List, Optional, Sequence
 
 import torch
 from transformers import StoppingCriteria
@@ -46,3 +46,48 @@ class StopSequenceStoppingCriteria(StoppingCriteria):
                 self.triggered = True
                 return True
         return False
+
+
+def truncate_at_stop_sequence(
+    text: str, stop_sequences: Sequence[str], start: int = 0
+) -> str:
+    """
+    Remove the first stop sequence found in ``text`` at or after ``start``, and everything after it.
+
+    The OpenAI API does not include the stop sequence in the generated text. ``start`` skips text that is
+    not generated (for example an echoed prompt), which must be returned unchanged.
+    """
+    cut: Optional[int] = None
+    for seq in stop_sequences:
+        if not seq:
+            continue
+        idx = text.find(seq, start)
+        if idx != -1 and (cut is None or idx < cut):
+            cut = idx
+    return text if cut is None else text[:cut]
+
+
+def stop_sequence_holdback(
+    text: str, stop_sequences: Sequence[str], start: int = 0
+) -> int:
+    """
+    Return how many trailing characters of a streamed ``text`` must be withheld.
+
+    Those characters are the longest suffix of ``text`` that is a proper prefix of a stop sequence, or,
+    when a full stop sequence is already present, everything from its first occurrence. They may turn
+    out to be (part of) a stop sequence that must not be sent to the client. Characters before
+    ``start`` are never withheld.
+    """
+    hold = 0
+    for seq in stop_sequences:
+        if not seq:
+            continue
+        idx = text.find(seq, start)
+        if idx != -1:
+            hold = max(hold, len(text) - idx)
+            continue
+        for k in range(min(len(seq) - 1, len(text) - start), 0, -1):
+            if text.endswith(seq[:k]):
+                hold = max(hold, k)
+                break
+    return hold

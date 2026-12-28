@@ -76,7 +76,11 @@ from kserve.constants.constants import LLM_STATS_KEY
 from kserve.metrics import LLMStats
 
 from .request_logger import RequestLogger
-from .stop_sequence_stopping_criteria import StopSequenceStoppingCriteria
+from .stop_sequence_stopping_criteria import (
+    StopSequenceStoppingCriteria,
+    stop_sequence_holdback,
+    truncate_at_stop_sequence,
+)
 from .task import (
     MLTask,
     is_generative_task,
@@ -116,6 +120,8 @@ class CompletionStreamer:
         generate_queue: asyncio.Queue,
         stop_sequence_stopping_criteria: Optional[StopSequenceStoppingCriteria] = None,
         system_fingerprint: Optional[str] = None,
+        stop_sequences: Optional[List[str]] = None,
+        generated_start: int = 0,
     ):
         self.request = request
         self.generate_queue = generate_queue
@@ -123,23 +129,58 @@ class CompletionStreamer:
         self.id = generate_uuid()
         self.system_fingerprint = system_fingerprint
         self.stop_sequence_stopping_criteria = stop_sequence_stopping_criteria
+        # OpenAI does not return the stop sequence itself. Streamed text is buffered so that a stop
+        # sequence split across chunks is never sent; `generated_start` skips an echoed prompt.
+        self.stop_sequences = [s for s in (stop_sequences or []) if s]
+        self.generated_start = generated_start
+        self.buffered_text = ""
+        self.sent_chars = 0
+        self.finished = False
 
     def __aiter__(self):
         return self
 
     async def __anext__(self):
-        text = await self.generate_queue.get()
-        if isinstance(text, _GenerateError):
-            raise OpenAIError(str(text.exc)) from text.exc
-        if text is None:
+        if self.finished:
             raise StopAsyncIteration()
-        if (
+        while True:
+            text = await self.generate_queue.get()
+            if isinstance(text, _GenerateError):
+                raise OpenAIError(str(text.exc)) from text.exc
+            if text is None:
+                self.finished = True
+                final_text = self.buffered_text
+                if self._stop_triggered():
+                    final_text = truncate_at_stop_sequence(
+                        final_text, self.stop_sequences, self.generated_start
+                    )
+                out = final_text[self.sent_chars :]
+                self.sent_chars = len(final_text)
+                if not out and (self.sent_chars or not self.stop_sequences):
+                    raise StopAsyncIteration()
+                break
+            if not self.stop_sequences:
+                out = text
+                break
+            self.buffered_text += text
+            hold = stop_sequence_holdback(
+                self.buffered_text, self.stop_sequences, self.generated_start
+            )
+            emit_upto = len(self.buffered_text) - hold
+            if emit_upto > self.sent_chars:
+                out = self.buffered_text[self.sent_chars : emit_upto]
+                self.sent_chars = emit_upto
+                break
+        return self._chunk(out)
+
+    def _stop_triggered(self) -> bool:
+        return bool(
             self.stop_sequence_stopping_criteria
             and self.stop_sequence_stopping_criteria.triggered
-        ):
-            finish_reason = "stop"
-        else:
-            finish_reason = "length"
+        )
+
+    def _chunk(self, text: str) -> CompletionChunk:
+        finish_reason = "stop" if self._stop_triggered() else "length"
         choices = [
             CompletionChunkChoice(
                 finish_reason=finish_reason, index=self.index, text=text, logprobs=None
@@ -627,6 +668,7 @@ class HuggingfaceGenerativeModel(OpenAIChatAdapterModel):  # pylint:disable=c-ex
         generation_config = self.build_generation_config(request)
         stopping_criteria = None
         stop_sequence_stopping_criteria = None
+        stop: List[str] = []
         if request.stop is not None:
             stop = request.stop if isinstance(request.stop, list) else [request.stop]
             stop_sequences = [
@@ -659,6 +701,8 @@ class HuggingfaceGenerativeModel(OpenAIChatAdapterModel):  # pylint:disable=c-ex
                 generate_queue=response_queue,
                 system_fingerprint=self.system_fingerprint,
                 stop_sequence_stopping_criteria=stop_sequence_stopping_criteria,
+                stop_sequences=stop,
+                generated_start=self._echoed_prompt_length(request),
             )
 
             async def stream_results() -> AsyncGenerator[str, None]:
@@ -679,6 +723,14 @@ class HuggingfaceGenerativeModel(OpenAIChatAdapterModel):  # pylint:disable=c-ex
                 finish_reason = "stop"
             else:
                 finish_reason = "length"
+            if (
+                stop_sequence_stopping_criteria is not None
+                and stop_sequence_stopping_criteria.triggered
+            ):
+                generated_start = self._echoed_prompt_length(request)
+                outputs = [
+                    truncate_at_stop_sequence(o, stop, generated_start) for o in outputs
+                ]
             choices = [
                 CompletionChoice(
                     finish_reason=finish_reason, index=i, text=o, logprobs=None
@@ -698,6 +750,21 @@ class HuggingfaceGenerativeModel(OpenAIChatAdapterModel):  # pylint:disable=c-ex
                     total_tokens=stats.num_prompt_tokens + stats.num_generation_tokens,
                 ),
             )
+
+    def _echoed_prompt_length(self, request: CompletionRequest) -> int:
+        # Length of the prompt text placed before the generated text when echo is set.
+        # Stop sequences are only removed from generated text, so an echoed prompt is never cut.
+        if not request.echo:
+            return 0
+        prompt = request.prompt
+        if isinstance(prompt, str):
+            return len(prompt)
+        if isinstance(prompt, list) and prompt:
+            if isinstance(prompt[0], str):
+                return len(prompt[0])
+            token_ids = prompt[0] if isinstance(prompt[0], list) else prompt
+            return len(self._tokenizer.decode(token_ids, skip_special_tokens=True))
+        return 0
 
     def _log_request(
         self, request: CompletionRequest, raw_request: Optional[Request] = None
