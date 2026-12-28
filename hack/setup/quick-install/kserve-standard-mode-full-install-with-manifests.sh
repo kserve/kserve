@@ -13892,12 +13892,17 @@ spec:
               nodes:
                 additionalProperties:
                   properties:
+                    deadlineMillis:
+                      format: int64
+                      minimum: 1
+                      type: integer
                     routerType:
                       enum:
                       - Sequence
                       - Splitter
                       - Ensemble
                       - Switch
+                      - Fallback
                       type: string
                     steps:
                       items:

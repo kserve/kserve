@@ -4,7 +4,8 @@ InferenceRouter defines the router for each InferenceGraph node with one or mult
 ## Properties
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
-**router_type** | **str** | RouterType  - &#x60;Sequence:&#x60; chain multiple inference steps with input/output from previous step  - &#x60;Splitter:&#x60; randomly routes to the target service according to the weight  - &#x60;Ensemble:&#x60; routes the request to multiple models and then merge the responses  - &#x60;Switch:&#x60; routes the request to one of the steps based on condition | [default to '']
+**deadline_millis** | **int** | DeadlineMillis is the time budget in milliseconds of a Fallback node, measured from when the node starts. When it runs out, the node returns the response of the first listed step that has already succeeded and cancels the requests still in flight. Required for Fallback nodes and not allowed for other router types. | [optional] 
+**router_type** | **str** | RouterType  - &#x60;Sequence:&#x60; chain multiple inference steps with input/output from previous step  - &#x60;Splitter:&#x60; randomly routes to the target service according to the weight  - &#x60;Ensemble:&#x60; routes the request to multiple models and then merge the responses  - &#x60;Switch:&#x60; routes the request to one of the steps based on condition  - &#x60;Fallback:&#x60; sends the request to all steps in parallel and returns the response of the first step, in the order they are listed, that succeeds within &#x60;deadlineMillis&#x60; | [default to '']
 **steps** | [**list[V1alpha1InferenceStep]**](V1alpha1InferenceStep.md) | Steps defines destinations for the current router node | [optional] 
 
 [[Back to Model list]](../README.md#documentation-for-models) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to README]](../README.md)

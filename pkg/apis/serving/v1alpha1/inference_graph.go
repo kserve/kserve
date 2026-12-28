@@ -94,7 +94,7 @@ type ScaleMetric string
 
 // InferenceRouterType constant for inference routing types
 // +k8s:openapi-gen=true
-// +kubebuilder:validation:Enum=Sequence;Splitter;Ensemble;Switch
+// +kubebuilder:validation:Enum=Sequence;Splitter;Ensemble;Switch;Fallback
 type InferenceRouterType string
 
 // InferenceRouterType Enum
@@ -110,6 +110,10 @@ const (
 
 	// Switch routes the request to the model based on certain condition
 	Switch InferenceRouterType = "Switch"
+
+	// Fallback router sends the request to all steps in parallel and returns the response of the
+	// first step, in the order they are listed, that succeeds within the node's deadline
+	Fallback InferenceRouterType = "Fallback"
 )
 
 const (
@@ -264,7 +268,18 @@ type InferenceRouter struct {
 	//
 	// - `Switch:` routes the request to one of the steps based on condition
 	//
+	// - `Fallback:` sends the request to all steps in parallel and returns the response of the first
+	// step, in the order they are listed, that succeeds within `deadlineMillis`
+	//
 	RouterType InferenceRouterType `json:"routerType"`
+
+	// DeadlineMillis is the time budget in milliseconds of a Fallback node, measured from when the node
+	// starts. When it runs out, the node returns the response of the first listed step that has already
+	// succeeded and cancels the requests still in flight. Required for Fallback nodes and not allowed
+	// for other router types.
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	DeadlineMillis *int64 `json:"deadlineMillis,omitempty"`
 
 	// Steps defines destinations for the current router node
 	// +optional

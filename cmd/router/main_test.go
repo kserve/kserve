@@ -145,7 +145,7 @@ func TestSimpleModelChainer(t *testing.T) {
 		"Authorization": {"Bearer Token"},
 	}
 
-	res, _, err := routeStep("root", graphSpec, jsonBytes, headers)
+	res, _, err := routeStep(t.Context(), "root", graphSpec, jsonBytes, headers)
 	if err != nil {
 		t.Fatalf("routeStep failed: %v", err)
 	}
@@ -235,7 +235,7 @@ func TestSimpleModelEnsemble(t *testing.T) {
 	headers := http.Header{
 		"Authorization": {"Bearer Token"},
 	}
-	res, _, err := routeStep("root", graphSpec, jsonBytes, headers)
+	res, _, err := routeStep(t.Context(), "root", graphSpec, jsonBytes, headers)
 	if err != nil {
 		t.Fatalf("routeStep failed: %v", err)
 	}
@@ -447,7 +447,7 @@ func TestInferenceGraphWithCondition(t *testing.T) {
 	headers := http.Header{
 		"Authorization": {"Bearer Token"},
 	}
-	res, _, err := routeStep("root", graphSpec, jsonBytes, headers)
+	res, _, err := routeStep(t.Context(), "root", graphSpec, jsonBytes, headers)
 	if err != nil {
 		t.Fatalf("routeStep failed: %v", err)
 	}
@@ -543,7 +543,7 @@ func TestInferenceGraphSequenceWithUnmetCondition(t *testing.T) {
 	}
 	jsonBytes, _ := json.Marshal(input)
 	headers := http.Header{}
-	res, statusCode, err := routeStep("root", graphSpec, jsonBytes, headers)
+	res, statusCode, err := routeStep(t.Context(), "root", graphSpec, jsonBytes, headers)
 	if err != nil {
 		t.Fatalf("routeStep failed: %v", err)
 	}
@@ -617,7 +617,7 @@ func TestCallServiceWhenNoneHeadersToPropagateIsEmpty(t *testing.T) {
 	}
 	// Propagating no header
 	compiledHeaderPatterns = []*regexp.Regexp{}
-	res, _, err := callService(model1Url.String(), jsonBytes, headers)
+	res, _, err := callService(t.Context(), model1Url.String(), jsonBytes, headers)
 	if err != nil {
 		t.Fatalf("callService failed: %v", err)
 	}
@@ -683,7 +683,7 @@ func TestCallServiceWhen1HeaderToPropagate(t *testing.T) {
 	compiledHeaderPatterns, err = compilePatterns(headersToPropagate)
 	require.NoError(t, err)
 
-	res, _, err := callService(model1Url.String(), jsonBytes, headers)
+	res, _, err := callService(t.Context(), model1Url.String(), jsonBytes, headers)
 	require.NoError(t, err)
 
 	var response map[string]interface{}
@@ -748,7 +748,7 @@ func TestCallServiceWhenMultipleHeadersToPropagate(t *testing.T) {
 	compiledHeaderPatterns, err = compilePatterns(headersToPropagate)
 	require.NoError(t, err)
 
-	res, _, err := callService(model1Url.String(), jsonBytes, headers)
+	res, _, err := callService(t.Context(), model1Url.String(), jsonBytes, headers)
 	if err != nil {
 		t.Fatalf("callService failed: %v", err)
 	}
@@ -768,7 +768,7 @@ func TestCallServiceWhenMultipleHeadersToPropagate(t *testing.T) {
 
 func TestMalformedURL(t *testing.T) {
 	malformedURL := "http://single-1.default.{$your-domain}/switch"
-	_, response, err := callService(malformedURL, []byte{}, http.Header{})
+	_, response, err := callService(t.Context(), malformedURL, []byte{}, http.Header{})
 	require.Error(t, err)
 	require.Equal(t, 500, response)
 }
@@ -827,7 +827,7 @@ func TestCallServiceWhenMultipleHeadersToPropagateUsingPatterns(t *testing.T) {
 	compiledHeaderPatterns, err = compilePatterns(headersToPropagate)
 	require.NoError(t, err)
 
-	res, _, err := callService(model1Url.String(), jsonBytes, headers)
+	res, _, err := callService(t.Context(), model1Url.String(), jsonBytes, headers)
 	if err != nil {
 		t.Fatalf("callService failed: %v", err)
 	}
@@ -887,7 +887,7 @@ func TestCallServiceW3CHeaders(t *testing.T) {
 				w.WriteHeader(http.StatusOK)
 			}))
 			defer downstream.Close()
-			_, status, err := callService(downstream.URL, []byte(`{}`), request.Header)
+			_, status, err := callService(t.Context(), downstream.URL, []byte(`{}`), request.Header)
 			require.NoError(t, err)
 			require.Equal(t, http.StatusOK, status)
 			headers := <-received
@@ -966,7 +966,7 @@ func TestCallServiceWhenMultipleHeadersToPropagateUsingInvalidPattern(t *testing
 	compiledHeaderPatterns, err = compilePatterns(headersToPropagate)
 	require.Error(t, err)
 
-	res, _, err := callService(model1Url.String(), jsonBytes, headers)
+	res, _, err := callService(t.Context(), model1Url.String(), jsonBytes, headers)
 	if err != nil {
 		t.Fatalf("callService failed: %v", err)
 	}
@@ -1124,6 +1124,65 @@ func TestServerTimeout(t *testing.T) {
 				assert.Equal(t, http.StatusOK, statusCode)
 			}
 		})
+	}
+}
+
+// The router cancels the calls to the steps when the client of the graph disconnects.
+func TestGraphHandlerCancelsStepsWhenTheClientDisconnects(t *testing.T) {
+	called := make(chan struct{}, 1)
+	cancelled := make(chan struct{}, 1)
+	stop := make(chan struct{})
+	model := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		// The server notices a closed connection only once the request body has been read.
+		_, _ = io.ReadAll(r.Body)
+		called <- struct{}{}
+		select {
+		case <-r.Context().Done():
+			cancelled <- struct{}{}
+		case <-stop:
+		}
+	}))
+	defer model.Close()
+	graph := v1alpha1.InferenceGraphSpec{
+		Nodes: map[string]v1alpha1.InferenceRouter{
+			v1alpha1.GraphRootNodeName: {
+				RouterType: v1alpha1.Sequence,
+				Steps:      []v1alpha1.InferenceStep{{InferenceTarget: v1alpha1.InferenceTarget{ServiceURL: model.URL}}},
+			},
+		},
+	}
+	previous := inferenceGraph
+	inferenceGraph = &graph
+	t.Cleanup(func() { inferenceGraph = previous })
+	router := httptest.NewServer(http.HandlerFunc(graphHandler))
+	// Release the step before closing the router, which waits for the request it serves.
+	defer router.Close()
+	defer close(stop)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, router.URL, strings.NewReader(`{}`))
+	require.NoError(t, err)
+	clientDone := make(chan error, 1)
+	go func() {
+		resp, err := http.DefaultClient.Do(req)
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		clientDone <- err
+	}()
+	select {
+	case <-called:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the step was not called")
+	}
+	cancel()
+
+	require.ErrorIs(t, <-clientDone, context.Canceled)
+	select {
+	case <-cancelled:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the router did not cancel the call to the step after the client disconnected")
 	}
 }
 

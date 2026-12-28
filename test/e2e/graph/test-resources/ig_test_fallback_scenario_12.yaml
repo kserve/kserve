@@ -1,0 +1,15 @@
+# Every step fails, so the node returns the first step's response
+apiVersion: serving.kserve.io/v1alpha1
+kind: InferenceGraph
+metadata:
+  name: {{ graph_name }}
+spec:
+  nodes:
+    root:
+      routerType: Fallback
+      deadlineMillis: 30000
+      steps:
+      - name: "preferred"
+        serviceName: {{ error_404_isvc_id }}
+      - name: "fallback"
+        serviceName: {{ error_404_isvc_id }}
