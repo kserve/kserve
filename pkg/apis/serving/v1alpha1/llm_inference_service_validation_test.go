@@ -594,6 +594,8 @@ func TestValidateCreateModelExpress_V1Alpha1(t *testing.T) {
 		wantErr     string
 	}{
 		{name: "native hf is admitted", annotations: map[string]string{constants.ModelExpressModeAnnotationKey: "native"}, uri: apis.URL{Scheme: "hf", Host: "org", Path: "/model"}},
+		{name: "native hf CacheRequired rejected", annotations: map[string]string{constants.ModelExpressModeAnnotationKey: "native", constants.LocalModelCachePolicyAnnotationKey: constants.LocalModelCachePolicyCacheRequired}, uri: apis.URL{Scheme: "hf", Host: "org", Path: "/model"}, wantErr: constants.LocalModelCachePolicyAnnotationKey},
+		{name: "layered hf CacheRequired admitted", annotations: map[string]string{constants.ModelExpressModeAnnotationKey: "layered", constants.LocalModelCachePolicyAnnotationKey: constants.LocalModelCachePolicyCacheRequired}, uri: apis.URL{Scheme: "hf", Host: "org", Path: "/model"}},
 		{name: "native pvc is rejected", annotations: map[string]string{constants.ModelExpressModeAnnotationKey: "native"}, uri: apis.URL{Scheme: "pvc", Host: "models", Path: "/llama"}, wantErr: "spec.model.uri"},
 		{name: "layered pvc is admitted", annotations: map[string]string{constants.ModelExpressModeAnnotationKey: "layered"}, uri: apis.URL{Scheme: "pvc", Host: "models", Path: "/llama"}},
 		{name: "unknown mode is rejected", annotations: map[string]string{constants.ModelExpressModeAnnotationKey: "turbo"}, uri: apis.URL{Scheme: "hf", Host: "org", Path: "/model"}, wantErr: constants.ModelExpressModeAnnotationKey},
@@ -645,6 +647,33 @@ func TestValidateCreateConfidential_V1Alpha1(t *testing.T) {
 				return
 			}
 			require.ErrorContains(t, err, tt.wantErr)
+		})
+	}
+}
+
+// The v1alpha1 validator keeps its own checklist, so the shared cache policy
+// check must be wired here explicitly - the python SDK creates v1alpha1 objects.
+func TestValidateCreateRejectsUnsupportedLocalModelCachePolicyAnnotation(t *testing.T) {
+	validator := &LLMInferenceServiceValidator{}
+	for _, tt := range []struct {
+		name    string
+		value   string
+		wantErr bool
+	}{
+		{name: "CacheRequired is admitted", value: "CacheRequired"},
+		{name: "typo is rejected", value: "CacheRequire", wantErr: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			svc := newBaseLLMInferenceService()
+			svc.Annotations = map[string]string{constants.LocalModelCachePolicyAnnotationKey: tt.value}
+
+			_, err := validator.ValidateCreate(t.Context(), svc)
+
+			if !tt.wantErr {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, constants.LocalModelCachePolicyAnnotationKey)
 		})
 	}
 }
