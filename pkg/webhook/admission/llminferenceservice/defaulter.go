@@ -214,7 +214,7 @@ func setLocalModelLabel(
 	// of silently falling back to a source download.
 	cacheRequired, _ := kservevalidation.LocalModelCachePolicyRequired(llmSvc.Annotations)
 
-	modelUri := llmSvc.Spec.Model.URI.String()
+	modelUri := llmSvc.Spec.ModelURI()
 	mode, _ := llmSvc.ModelExpressMode()
 	baseSelection := v1alpha1.LocalModelCacheSelection{
 		StorageURI:      modelUri,

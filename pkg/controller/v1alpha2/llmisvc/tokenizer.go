@@ -297,7 +297,7 @@ func (r *LLMISVCReconciler) expectedTokenizerDeployment(ctx context.Context, llm
 	// scheduler credentials for existing storage backends so their tokenizer
 	// credentials are preserved on upgrade.
 	var existingServiceAccount *corev1.ServiceAccount
-	if !strings.HasPrefix(llmSvc.Spec.Model.URI.String(), constants.MsURIPrefix) &&
+	if !strings.HasPrefix(llmSvc.Spec.ModelURI(), constants.MsURIPrefix) &&
 		llmSvc.Spec.Router != nil && llmSvc.Spec.Router.Scheduler != nil &&
 		llmSvc.Spec.Router.Scheduler.Template != nil && llmSvc.Spec.Router.Scheduler.Template.ServiceAccountName != "" {
 		existingServiceAccount = &corev1.ServiceAccount{}

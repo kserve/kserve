@@ -201,7 +201,7 @@ func collectInfoMetrics(items []v1alpha2.LLMInferenceService, observabilityLabel
 			string(isvc.UID),
 			accelerator,
 			resolveModelName(isvc),
-			isvc.Spec.Model.URI.String(),
+			isvc.Spec.ModelURI(),
 		))
 	}
 	return out

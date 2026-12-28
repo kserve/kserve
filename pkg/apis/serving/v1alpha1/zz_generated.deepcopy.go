@@ -23,6 +23,7 @@ package v1alpha1
 import (
 	kedav1alpha1 "github.com/kedacore/keda/v2/apis/keda/v1alpha1"
 	"github.com/kserve/kserve/pkg/apis/gie/v1alpha2pool"
+	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/constants"
 	"k8s.io/api/autoscaling/v2"
 	"k8s.io/api/core/v1"
@@ -1591,6 +1592,11 @@ func (in *LLMInferenceServiceSpec) DeepCopyInto(out *LLMInferenceServiceSpec) {
 		in, out := &in.StorageInitializer, &out.StorageInitializer
 		*out = new(StorageInitializerSpec)
 		(*in).DeepCopyInto(*out)
+	}
+	if in.StorageURIs != nil {
+		in, out := &in.StorageURIs, &out.StorageURIs
+		*out = make([]v1alpha2.StorageURI, len(*in))
+		copy(*out, *in)
 	}
 	in.WorkloadSpec.DeepCopyInto(&out.WorkloadSpec)
 	if in.Router != nil {
