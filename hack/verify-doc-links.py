@@ -52,6 +52,10 @@ def failures(report):
                 yield source, entry
 
 
+def local_url(target):
+    return target if target.startswith(("https://", "http://")) else "repo:/" + target
+
+
 def local_failures(report, root):
     result = {}
     for source, entry in failures(report):
@@ -63,6 +67,10 @@ def local_failures(report, root):
         target = CONTROL.sub(lambda match: quote(match[0]), target)
         if url.fragment:
             target += "#" + url.fragment
+        # A raw directory is missing even when its tree link resolves to a README.
+        original = entry.get("original_url")
+        if original and is_raw_url(original) and Path(unquote(url.path)).is_dir():
+            target = original
         # Line numbers can shift without introducing a new broken link.
         source_path = Path(source)
         if source_path.is_absolute():
@@ -472,7 +480,7 @@ def main():
     observations = []
     for status, entries in (("missing", local), ("unknown", local_unknown)):
         for (source, target), detail in entries.items():
-            url = "repo:/" + target
+            url = local_url(target)
             location = {"path": source}
             if (source, target) in positions and not source.endswith(".ipynb"):
                 location["line"] = positions[(source, target)]
@@ -486,7 +494,7 @@ def main():
                 }
             )
     local = {
-        key: value for key, value in local.items() if "repo:/" + key[1] not in ignored
+        key: value for key, value in local.items() if local_url(key[1]) not in ignored
     }
     all_local_count = len(local)
     if args.base_dir:
@@ -501,7 +509,7 @@ def main():
     uncertain = {
         f"{source} → {target}": detail
         for (source, target), detail in local_unknown.items()
-        if "repo:/" + target not in ignored
+        if local_url(target) not in ignored
     }
     destinations = {}
     if not args.offline:

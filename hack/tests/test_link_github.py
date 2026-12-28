@@ -33,6 +33,27 @@ class GitHubTests(unittest.TestCase):
         )
         self.assertEqual(cells, ["```python\n# example", "# Actual heading"])
 
+    def test_unreadable_notebooks_do_not_interrupt_other_checks(self):
+        for content in (
+            b"version https://git-lfs.github.com/spec/v1\n",
+            b'{"worksheets": []}',
+            b'{"cells": {}}',
+            b'{"cells": [{"cell_type": "markdown", "source": null}]}',
+        ):
+            with self.subTest(content=content):
+                document = {
+                    "name": "demo.ipynb",
+                    "encoding": "base64",
+                    "content": base64.b64encode(content).decode(),
+                }
+                api = API(content=[(200, document), (200, {"type": "file"})])
+                verifier = GitHubVerifier(api, None)
+                base = "https://github.com/o/r/blob/main/"
+                self.assertEqual(
+                    verifier.check(base + "demo.ipynb#topic")["status"], "unknown"
+                )
+                self.assertEqual(verifier.check(base + "guide.md")["status"], "ok")
+
     def test_raw_urls_require_a_file(self):
         for url, expected in (
             ("https://raw.githubusercontent.com/o/r/main/docs", "missing"),

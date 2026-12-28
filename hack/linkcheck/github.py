@@ -242,10 +242,11 @@ class GitHubVerifier:
 
 def notebook_cells(content):
     """Return independently rendered Markdown cells; skip code and outputs."""
+    cells = json.loads(content)["cells"]
+    if not isinstance(cells, list):
+        raise ValueError("Notebook cells must be an array")
     return [
-        "".join(cell["source"])
-        for cell in json.loads(content)["cells"]
-        if cell["cell_type"] == "markdown"
+        "".join(cell["source"]) for cell in cells if cell["cell_type"] == "markdown"
     ]
 
 
@@ -261,9 +262,15 @@ def inspect_fragment(content, suffix, fragment, fragment_check):
             else "Source line range is missing",
         }
     if suffix == ".ipynb":
+        try:
+            cells = notebook_cells(content)
+        except (ValueError, KeyError, TypeError):
+            return {
+                "status": "unknown",
+                "detail": "Notebook contents cannot be used to verify this heading",
+            }
         results = [
-            inspect_fragment(cell, ".md", fragment, fragment_check)
-            for cell in notebook_cells(content)
+            inspect_fragment(cell, ".md", fragment, fragment_check) for cell in cells
         ]
         for status in ("ok", "unknown"):
             for result in results:

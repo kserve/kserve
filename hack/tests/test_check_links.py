@@ -282,6 +282,22 @@ class ScannerTests(unittest.TestCase):
                     )
                     self.assertEqual(bool(report["error_map"]), missing)
 
+    def test_raw_and_tree_links_to_a_directory_have_distinct_outcomes(self):
+        raw = "https://raw.githubusercontent.com/kserve/kserve/master/guide#topic"
+        tree = "https://github.com/kserve/kserve/tree/master/guide#topic"
+        with checkout(
+            {
+                "README.md": f"[raw]({raw})\n[tree]({tree})\n",
+                "guide/example.py": "pass\n",
+            }
+        ) as root:
+            code, report, _ = run_check(root, offline=True, advisory=True)
+            self.assertEqual(code, 0)
+            self.assertEqual(
+                {i["url"]: i["status"] for i in report["observations"]},
+                {raw: "missing", "repo:/guide#topic": "unknown"},
+            )
+
     def test_tag_checkout_does_not_impersonate_a_branch(self):
         with (
             checkout() as root,
