@@ -206,7 +206,7 @@ async def test_t5_stopping_criteria(t5_model: HuggingfaceGenerativeModel):
         stream=False,
     )
     response = await t5_model.create_completion(request)
-    assert response.choices[0].text == "wir setzen"
+    assert response.choices[0].text == "wir"
 
 
 @pytest.mark.asyncio

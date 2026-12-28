@@ -28,23 +28,37 @@ class StopSequenceStoppingCriteria(StoppingCriteria):
     stop_sequences: List[torch.LongTensor]
     start_length: int
     triggered: bool = False
+    matched_stop_lengths: List[int]
 
     def __init__(self, input_length: int, stop_sequences: List[torch.LongTensor]):
         self.input_length = input_length
         self.stop_sequences = stop_sequences
+        self.triggered = False
+        self.matched_stop_lengths = []
 
     def __call__(
         self, input_ids: torch.LongTensor, scores: torch.FloatTensor, **kwargs
     ) -> bool:
+        generated_length = input_ids.shape[-1] - self.input_length
+        matched_lengths = [0] * input_ids.shape[0]
+        matched = False
         for seq in self.stop_sequences:
+            seq_len = seq.shape[-1]
             # Make sure we have generated enough tokens to check this sequence against
-            if seq.shape[-1] > input_ids.shape[-1] - self.input_length:
+            if seq_len == 0 or seq_len > generated_length:
                 continue
             # If any of the sequences in the batch match the stop sequence we should
             # stop generation
-            if torch.any(torch.all(input_ids[:, -len(seq) :] == seq, dim=1)):
-                self.triggered = True
-                return True
+            row_matches = torch.all(input_ids[:, -seq_len:] == seq, dim=1)
+            if torch.any(row_matches):
+                matched = True
+                for i, is_match in enumerate(row_matches.tolist()):
+                    if is_match and seq_len > matched_lengths[i]:
+                        matched_lengths[i] = seq_len
+        if matched:
+            self.triggered = True
+            self.matched_stop_lengths = matched_lengths
+            return True
         return False
 
 
