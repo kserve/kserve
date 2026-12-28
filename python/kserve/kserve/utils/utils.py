@@ -181,18 +181,6 @@ def to_headers(context: ServicerContext) -> Dict[str, str]:
     return headers
 
 
-def _null_to_nan(value):
-    # JSON null arrives as None, and None is not seen by np.nan-based missing
-    # value detection, so a missing value is never imputed (#6874).
-    if value is None:
-        return np.nan
-    if isinstance(value, List):
-        return [_null_to_nan(item) for item in value]
-    if isinstance(value, Dict):
-        return {key: _null_to_nan(item) for key, item in value.items()}
-    return value
-
-
 def get_predict_input(
     payload: Union[Dict, InferRequest],
     columns: List = None,
@@ -200,18 +188,18 @@ def get_predict_input(
 ) -> Union[np.ndarray, pd.DataFrame, List[str]]:
     """Build the model input from a V1 payload.
 
-    With ``convert_null_to_nan`` enabled, JSON null entries become ``np.nan``
-    and the resulting dtype depends on the payload: a null-free payload is
-    untouched (same dtype and values as the default path), an all-numeric
-    batch with nulls is float64 with NaN, and batches holding strings or
-    dicts keep object dtype, since strings cannot cast to float.
+    With ``convert_null_to_nan`` enabled, the input is built exactly as the
+    default path builds it, then JSON null entries (``None``) are replaced
+    with ``np.nan`` in place, only where the result is object dtype: an
+    ndarray stays object, and only a DataFrame's object columns are touched.
+    A null-free payload is therefore unchanged. A null in an otherwise
+    numeric batch keeps object dtype, so a numeric transformer placed before
+    an imputer fails on that request, exactly as it does with the flag off.
     """
     if isinstance(payload, Dict):
         instances = payload["inputs"] if "inputs" in payload else payload["instances"]
         if len(instances) == 0:
             return np.array(instances)
-        if convert_null_to_nan:
-            instances = [_null_to_nan(instance) for instance in instances]
         if isinstance(instances[0], Dict) or (
             isinstance(instances[0], List)
             and len(instances[0]) != 0
@@ -221,21 +209,21 @@ def get_predict_input(
             for instance in instances:
                 dfs.append(pd.DataFrame(instance, columns=columns))
             inputs = pd.concat(dfs, axis=0)
+            if convert_null_to_nan:
+                for column in inputs.columns:
+                    if inputs[column].dtype == object:
+                        missing = inputs[column].isna()
+                        if missing.any():
+                            inputs.loc[missing, column] = np.nan
             return inputs
         else:
             if isinstance(instances[0], str):
                 return instances
-            if convert_null_to_nan:
-                inputs = np.array(instances)
-                if inputs.dtype.kind in "US":
-                    # The batch holds strings: without a None forcing object
-                    # dtype, np.array casts every value to str. Keep the
-                    # object dtype the default path gives such a batch.
-                    return np.array(instances, dtype=object)
-                # All-numeric batch: NaN fits in float64, so numeric
-                # transformers like FunctionTransformer(np.log1p) keep working.
-                return inputs
-            return np.array(instances)
+            inputs = np.array(instances)
+            if convert_null_to_nan and inputs.dtype == object:
+                # None is invisible to np.nan-based missing detection (#6874).
+                inputs[np.equal(inputs, None)] = np.nan
+            return inputs
     elif isinstance(payload, InferRequest):
         content_type = ""
         parameters = payload.parameters

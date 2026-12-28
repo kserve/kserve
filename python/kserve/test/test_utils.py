@@ -57,17 +57,38 @@ class TestGetPredictInputNullHandling:
         np.testing.assert_array_equal(result, default)
         np.log1p(result)
 
-    def test_opt_in_numeric_batch_with_null_is_float64(self):
+    def test_opt_in_leaves_null_free_mixed_batch_alone(self):
+        # A null-free batch mixing numbers and strings keeps the natural
+        # dtype np.array gives it, exactly like the flag-off path.
+        payload = {"instances": [[0.3, "red"]]}
+        default = get_predict_input(payload)
+        result = get_predict_input(payload, convert_null_to_nan=True)
+        assert result.dtype == default.dtype
+        np.testing.assert_array_equal(result, default)
+
+    def test_opt_in_numeric_batch_with_null_keeps_object_dtype(self):
         result = get_predict_input(
             {"instances": [[1.0, 2.0], [None, 4.0]]}, convert_null_to_nan=True
         )
-        # float64 accommodates NaN and keeps numeric sklearn transformers
-        # (for example FunctionTransformer(np.log1p)) working.
-        assert result.dtype == np.float64
+        # The batch is built exactly as the default path builds it, then None
+        # becomes NaN in place: object dtype is kept, so string-trained
+        # encoders keep working and large integers survive.
+        assert result.dtype == object
         assert np.isnan(result[1, 0])
         assert result[0, 0] == 1.0
         assert result[1, 1] == 4.0
-        assert np.isnan(np.log1p(result)[1, 0])
+
+    def test_opt_in_preserves_large_integer_ids(self):
+        # An ID above 2**53 must keep its exact value with the flag on; a
+        # float64 cast would round it (Greptile's finding on the PR).
+        big = 2**53 + 1
+        result = get_predict_input(
+            {"instances": [[big, None]]}, convert_null_to_nan=True
+        )
+        assert result.dtype == object
+        assert isinstance(result[0, 0], int)
+        assert result[0, 0] == big
+        assert np.isnan(result[0, 1])
 
     def test_default_preserves_null_in_dict_instances(self):
         result = get_predict_input({"instances": [{"a": [1.0], "b": [None]}]})

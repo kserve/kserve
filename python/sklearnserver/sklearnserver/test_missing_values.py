@@ -21,6 +21,7 @@ import joblib
 import numpy as np
 import pandas as pd
 import pytest
+from kserve.errors import InferenceError
 from kserve.protocol.infer_type import InferInput, InferRequest
 from sklearn.compose import ColumnTransformer
 from sklearn.impute import SimpleImputer
@@ -175,11 +176,38 @@ def test_opt_in_leaves_requests_without_null_alone(
     assert _score(model, [instance]) == default
 
 
+def _serve_encoder_only(tmp_path, as_frame=False):
+    """Fit a pipeline with no imputer: OneHotEncoder(handle_unknown="ignore")
+    handles NaN itself, trained on a string column."""
+    if as_frame:
+        X, num, cat = (
+            pd.DataFrame(STRING_ROWS, columns=["num", "cat"]),
+            ["num"],
+            ["cat"],
+        )
+    else:
+        X, num, cat = np.array(STRING_ROWS, dtype=object), [0], [1]
+    pipeline = make_pipeline(
+        ColumnTransformer(
+            [
+                ("num", "passthrough", num),
+                ("cat", OneHotEncoder(handle_unknown="ignore"), cat),
+            ]
+        ),
+        LogisticRegression(),
+    ).fit(X, LABELS)
+    joblib.dump(pipeline, tmp_path / "model.joblib")
+    model = SKLearnModel("model", str(tmp_path))
+    model.load()
+    return model
+
+
 def test_opt_in_numeric_function_transformer_pipeline(tmp_path, monkeypatch):
-    # Regression for manpreet712's report on the PR: with NULL_AS_NAN=true a
-    # numeric pipeline using FunctionTransformer(np.log1p) failed even for the
-    # null-free payload {"instances": [[0.3, 2.0]]}, because the opt-in path
-    # forced object dtype on every batch.
+    # With NULL_AS_NAN=true a null-free payload is a strict no-op, so
+    # FunctionTransformer(np.log1p) keeps working (manpreet712's report).
+    # A request that contains a null keeps object dtype, so a numeric
+    # transformer placed before the imputer fails on it, exactly as it does
+    # with the flag off (aykumar21's accepted trade-off).
     pipeline = make_pipeline(
         FunctionTransformer(np.log1p),
         SimpleImputer(missing_values=np.nan, strategy="mean"),
@@ -190,9 +218,35 @@ def test_opt_in_numeric_function_transformer_pipeline(tmp_path, monkeypatch):
     model.load()
 
     default = _score(model, [[0.3, 2.0]])
+    with pytest.raises(InferenceError):
+        _score(model, [[0.3, None]])
     monkeypatch.setenv(ENV_NULL_AS_NAN, "true")
     assert _score(model, [[0.3, 2.0]]) == default
-    # A null in a numeric batch arrives as NaN in a float64 array, so the
-    # transformer runs and the imputer fills the gap.
-    expected = model._model.predict_proba(np.array([[0.3, np.nan]]))[0, 1]
-    assert _score(model, [[0.3, None]])[0] == pytest.approx(expected)
+    with pytest.raises(InferenceError):
+        _score(model, [[0.3, None]])
+
+
+@pytest.mark.parametrize(
+    "instances, index",
+    [
+        ([[0.3, None]], 0),
+        ([[0.3, None], [0.3, "blue"]], 0),
+        ([[0.3, "red"], [0.3, None]], 1),
+    ],
+    ids=["alone", "first", "last"],
+)
+def test_opt_in_encoder_only_pipeline_handles_null(tmp_path, opt_in, instances, index):
+    # Regression for aykumar21's report on the PR: with no imputer in the
+    # pipeline, a null-containing batch must keep object dtype with NaN in
+    # place, so the encoder scores NaN as an unknown category instead of
+    # failing with "ufunc 'isnan' not supported".
+    model = _serve_encoder_only(tmp_path)
+    expected = model._model.predict_proba(np.array([[0.3, np.nan]], dtype=object))[0, 1]
+    assert _score(model, instances)[index] == pytest.approx(expected)
+
+
+def test_opt_in_encoder_only_pipeline_handles_null_in_dict_instances(tmp_path, opt_in):
+    model = _serve_encoder_only(tmp_path, as_frame=True)
+    reference = pd.DataFrame({"num": [0.3], "cat": pd.Series([np.nan], dtype=object)})
+    expected = model._model.predict_proba(reference)[0, 1]
+    assert _score(model, [_dict_instance(0.3, None)])[0] == pytest.approx(expected)
