@@ -23,6 +23,7 @@ const (
 	OciModelModeModelcar = "modelcar"
 	OciModelModeNative   = "native"
 	OciModelModeFetch    = "fetch"
+	OciModelModeCsi      = "csi"
 )
 
 type StorageInitializerConfig struct {
@@ -41,8 +42,11 @@ type StorageInitializerConfig struct {
 	// Backcompat: EnableOciImageSource (enableModelcar) remains functional; this is the newer switch.
 	EnableOciModelSupport bool `json:"enableOciModelSupport"`
 	// OciModelMode selects the materialization strategy for oci:// and oci+native:// URIs.
-	// Valid values: "modelcar" (default), "native", "fetch". Empty resolves to "modelcar".
+	// Valid values: "modelcar" (default), "native", "fetch", "csi". Empty resolves to "modelcar".
 	OciModelMode string `json:"ociModelMode"`
+	// OciCsiDriverName is the name of the CSI driver that serves oci+csi:// and ociModelMode csi volumes.
+	// Empty means model.csi.modelpack.org.
+	OciCsiDriverName string `json:"ociCsiDriverName,omitempty"`
 	// OciInsecureRegistry opts OCI pulls out of TLS verification (plain HTTP or
 	// self-signed certs with no distributable CA bundle). It applies to InferenceService
 	// oci+fetch:// init containers and to LocalModelCache / LocalModelNamespaceCache
