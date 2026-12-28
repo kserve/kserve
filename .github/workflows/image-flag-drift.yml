@@ -13,6 +13,8 @@ on:
       - "test/**"
       - "hack/verify-image-flag-drift.sh"
       - "hack/verify-image-flag-drift_test.sh"
+      - "hack/probe-vllm-rust.py"
+      - "pkg/controller/v1alpha2/llmisvc/testdata/vllm-rust-frontend.json"
       - ".github/workflows/image-flag-drift.yml"
   merge_group:
     types: [checks_requested]

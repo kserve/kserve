@@ -92,6 +92,13 @@ pull)
     exit 1
     ;;
 run)
+    if [[ -n ${FAKE_RUST:-} && $* == *" --entrypoint python3 "* ]]; then
+        while [[ $1 != --entrypoint ]]; do shift; done
+        echo "$3" >>"$FAKE/probed"
+        shift 3 # --entrypoint python3 image
+        [[ $FAKE_RUST == stopped ]] && exit 125
+        PYTHONPATH=$FAKE exec python3 "$@"
+    fi
     printf '%s\037' "$@" >>"$FAKE/runs"
     echo >>"$FAKE/runs"
     if [[ -n ${FAKE_ARGPARSE:-} ]]; then
@@ -611,6 +618,115 @@ a number before a redirection is its descriptor|PASS - no drift|vllm serve /m --
 trailing comment|PASS - no drift|vllm serve /m --kv-transfer-config k#v --port 8000||exec vllm serve /m --kv-transfer-config k#v --port 8000 # was --old-flag
 multi-line positional parameter|PASS - no drift|vllm serve /m --kv-transfer-config '{ "kv_connector":"X" }'|x0 --kv-transfer-config {\n"kv_connector":"X"\n}|exec vllm serve /m "$@"
 EOF
+
+# --- Rust frontend: run the real probe against a stand-in vllm package --------
+
+rust_tree() {
+    local repo=$1 tag=$2
+    printf 'containers:\n  - image: %s:%s\n' "$repo" "$tag" >"$e2e/config/app.yaml"
+    : >"$e2e/config/tokenizer.yaml"
+    if [[ $mode == mixed || $mode == tokenizer ]]; then
+        printf 'containers:\n  - image: %s:%s\n    command: ["bash", "-c", "exec vllm launch render /m --port 8000"]\n' \
+            "$repo" "$tag" >"$e2e/config/tokenizer.yaml"
+        [[ $mode == tokenizer ]] && : >"$e2e/config/app.yaml"
+    fi
+    git -C "$e2e" add -A
+    git -C "$e2e" write-tree
+}
+
+# Only the overlay changes. The flags live in an unchanged preset.
+mkdir -p "$e2e/config/llmisvcconfig"
+cat >"$e2e/config/llmisvcconfig/preset.yaml" <<'EOF'
+containers:
+  - image: vllm/vllm-openai:v0.34.0
+    command:
+      - bash
+      - -c
+      - |
+        exec vllm serve /mnt/models --root-path /ns/name --enable-ssl-refresh --future-option=42 --port 8000 \
+          --disable-uvicorn-access-log --disable-access-log-for-endpoints /health
+EOF
+
+rust_bump() {
+    local repo=$1 version=$2 mode=$3
+    fake_reset
+    mkdir -p "$FAKE/vllm" "$FAKE/vllm-$version.dist-info"
+    : >"$FAKE/vllm/__init__.py"
+    printf 'Name: vllm\nVersion: %s\n' "$version" >"$FAKE/vllm-$version.dist-info/METADATA"
+    cat >"$FAKE/vllm/vllm-rs" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >>"$FAKE/rust-args"
+case "$FAKE_RUST:$3" in
+    broken:--port | refused:--port) echo "loader error"; exit 1 ;;
+    old:--port)
+        echo "error: invalid value 'kserve-probe' for '--max-log-len <MAX_LOG_LEN>': argument is not implemented in Rust frontend yet"
+        exit 2 ;;
+    added:--collect-detailed-traces) ;;
+    legacy:--disable-uvicorn-access-log | current-log:--disable-access-log-for-endpoints | \
+    old:--enable-ssl-refresh | refused:--future-option* | *:--otlp-traces-endpoint | *:--collect-detailed-traces)
+        echo "error: invalid value 'x' for '${3%%=*} <VALUE>': argument is not implemented in Rust frontend yet"
+        exit 2 ;;
+esac
+if [[ ${!#} == kserve-probe ]]; then
+    echo "error: invalid value 'kserve-probe' for '--max-log-len <MAX_LOG_LEN>': invalid digit found in string"
+    exit 2
+fi
+echo "tokenizer error: failed to fetch model '/nonexistent'"
+exit 1
+EOF
+    chmod +x "$FAKE/vllm/vllm-rs"
+    [[ $mode == missing ]] && rm "$FAKE/vllm/vllm-rs"
+    base=$(rust_tree "$repo" v0.33.0)
+    head=$(rust_tree "$repo" nightly)
+    (
+        set -e
+        cd "$e2e"
+        blocking=0 advisory=0
+        export FAKE_RUST=$mode FAKE_MANIFEST=present FAKE_ARGPARSE=--port
+        BASE_REF=$base HEAD_REF=$head main
+    )
+}
+
+out=$(rust_bump vllm/vllm-openai 0.35.0+cpu old)
+check "Rust: old release matches all three refusals" "0" "$?"
+check "Rust: old release fully verified" yes "$(grep -q 'PASS\*\* - no drift' <<<"$out" && echo yes)"
+check "Rust: same CPU stand-in" "docker.io/vllm/vllm-openai-cpu:nightly" "$(cat "$FAKE/probed")"
+for flag in --port --root-path --enable-ssl-refresh --otlp-traces-endpoint --collect-detailed-traces \
+    --enable-lora --lora-modules --max-loras --max-cpu-loras --max-lora-rank --load-format --revision --kv-transfer-config; do
+    check "Rust: probes $flag once" 1 "$(grep -cE "^serve /nonexistent $flag( |=|$)" "$FAKE/rust-args")"
+done
+out=$(rust_bump docker.io/vllm/vllm-omni 0.36.0rc1.dev564+cpu current)
+check "Rust: nightly already supports refresh" 0 "$?"
+check "Rust: nightly fully verified" yes "$(grep -q 'PASS\*\* - no drift' <<<"$out" && echo yes)"
+check "Rust: Omni inherits the main launch" 1 "$(grep -c -- ' --omni ' "$FAKE/rust-args")"
+out=$(rust_bump vllm/vllm-openai-cpu 0.36.0 refused)
+check "Rust: newly refused preset flag blocks" 1 "$?"
+check "Rust: names the refused flag" yes "$(grep -q 'refuses .*--future-option' <<<"$out" && echo yes)"
+check "Rust: another flag can still be unverified" yes "$(grep -q 'UNVERIFIED.*--port' <<<"$out" && echo yes)"
+out=$(rust_bump vllm/vllm-openai-rocm 0.36.0 added)
+check "Rust: newly supported tracing flag blocks" 1 "$?"
+check "Rust: names the stale omission" yes "$(grep -q 'accepts .*--collect-detailed-traces' <<<"$out" && echo yes)"
+out=$(rust_bump vllm/vllm-openai 0.35.0 current)
+check "Rust: early certificate support blocks" 1 "$?"
+out=$(rust_bump vllm/vllm-openai 0.36.0 old)
+check "Rust: lost certificate support blocks" 1 "$?"
+out=$(rust_bump vllm/vllm-openai 0.36.0 broken)
+check "Rust: unrelated failure is advisory" 0 "$?"
+check "Rust: unrelated failure is visible" yes "$(grep -q 'UNVERIFIED.*--port' <<<"$out" && echo yes)"
+out=$(rust_bump vllm/vllm-openai 0.36.0 stopped)
+check "Rust: stopped engine is advisory" 0 "$?"
+check "Rust: stopped engine is visible" yes "$(grep -q 'UNVERIFIED.*did not finish' <<<"$out" && echo yes)"
+out=$(rust_bump vllm/vllm-openai 0.19.0 missing)
+check "Rust: no binary does not block" 0 "$?"
+check "Rust: missing binary is visible" yes "$(grep -q 'SKIPPED.*vllm-rs' <<<"$out" && echo yes)"
+out=$(rust_bump vllm/vllm-openai 0.36.0 legacy)
+check "Rust: legacy access-log fallback is inactive" 0 "$?"
+out=$(rust_bump vllm/vllm-openai 0.36.0 current-log)
+check "Rust: active access-log flag blocks" 1 "$?"
+out=$(rust_bump docker.io/vllm/vllm-openai-cpu 0.36.0 mixed)
+check "Rust: server and tokenizer bump" yes "$(grep -q 'vllm-rs .*probed' <<<"$out" && echo yes)"
+out=$(rust_bump docker.io/vllm/vllm-openai-cpu 0.36.0 tokenizer)
+check "Rust: tokenizer alone never uses the frontend" no "$([[ -e $FAKE/probed ]] && echo yes || echo no)"
 
 echo "$((total - fails))/${total} passed"
 ((fails == 0))

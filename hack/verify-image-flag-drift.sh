@@ -26,7 +26,9 @@
 #      tracks the tag - the llmisvc controller gates its flag migrations on
 #      that annotation rather than on the image, so a stale one leaves the
 #      migrations dormant against a binary that needs them,
-#   3. the new binary still accepts every flag our manifests pass it.
+#   3. the new binary still accepts every flag our manifests pass it,
+#   4. vllm-rs still refuses exactly the flags withheld for Rust compatibility.
+#      Either direction of confirmed drift blocks the bump.
 #
 # Checks 1 and 2 fail the build, and only on an unambiguous answer. They differ
 # deliberately when the answer cannot be had: an unparseable manifest blocks,
@@ -78,6 +80,7 @@ REPLAY_TIMEOUT=${REPLAY_TIMEOUT:-180}
 CANARY="--kserve-flag-drift-canary"
 VERSION_ANNOTATION="app.kubernetes.io/version"
 SCAN_PATHS=(config charts docs/samples test)
+HACK_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 CHANGED_FILES=""
 blocking=0 # fails the build
@@ -227,6 +230,8 @@ contexts_for() {
                 fi
                 ;;
             E)
+                # Flagless overlays otherwise disappear when grouped with a tokenizer.
+                ((${#cmd[@]})) || echo '!INHERITED'
                 is_shell "${cmd[0]:-}" || {
                     drop_multiline cmd
                     drop_multiline args
@@ -997,9 +1002,11 @@ check_image() {
     # shellcheck disable=SC2086 # files is a deliberately word-split list
     mapfile -t all < <(contexts_for "$repo" $files)
 
-    local shell_wrapped=0 launched="" unchecked=0 row rest via_shell="" mentioned=""
+    local shell_wrapped=0 launched="" unchecked=0 row rest via_shell="" mentioned="" inherited=0
     for row in "${all[@]+"${all[@]}"}"; do
-        if [[ $row == '!SHELL'* ]]; then
+        if [[ $row == '!INHERITED' ]]; then
+            inherited=1
+        elif [[ $row == '!SHELL'* ]]; then
             shell_wrapped=1
             rest=${row#*$'\t'}
             [[ -z $launched ]] && launched=${rest%%$'\t'*}
@@ -1039,7 +1046,17 @@ check_image() {
         [[ -n $mentioned ]] && echo "- note: the scripts also mention ${mentioned} outside a launch, so those were not replayed"
     fi
 
-    if [[ ${#contexts[@]} -eq 0 ]]; then
+    # Image-only overrides inherit the serve command. The tokenizer uses
+    # `vllm launch render`, which never selects the Rust frontend.
+    local rust=0
+    case $(qualify "$repo") in
+    docker.io/vllm/vllm-openai | docker.io/vllm/vllm-openai-* | docker.io/vllm/vllm-omni)
+        if ((inherited || shell_wrapped)) || [[ $(printf '%s\n' "${contexts[@]+"${contexts[@]}"}" | cut -f1 | sort -u) != "vllm launch render" ]]; then
+            rust=1
+        fi
+        ;;
+    esac
+    if [[ ${#contexts[@]} -eq 0 && $rust == 0 ]]; then
         [[ $shell_wrapped -eq 0 ]] &&
             echo "- note: the manifests pass no CLI flags to this image"
         echo
@@ -1078,6 +1095,14 @@ check_image() {
         return
     fi
 
+    if ((rust)); then
+        replay_vllm_rust
+        if [[ ${#contexts[@]} -eq 0 ]]; then
+            echo
+            return
+        fi
+    fi
+
     # The old image serves the --help comparison of replay_each and confirms a
     # missing command in replay_prefix, so it is pulled on first use and deleted
     # with this bump. Like is compared with like: the old stand-in for a bump
@@ -1101,6 +1126,54 @@ check_image() {
         "$ENGINE" rmi -f "$qold" >/dev/null 2>&1 || true
     fi
     echo
+}
+
+# A bump can touch just one overlay. Include launches from unchanged presets
+# too, and detect a partial read before deduplicating options in the probe.
+replay_vllm_rust() {
+    local file count rows result line complete=0
+    local -a launches=() parsed=()
+    while IFS=: read -r file count; do
+        rows=$(contexts_for '*' "$file")
+        mapfile -t parsed < <(awk -F'\t' '$1 == "!ARGV" && $2 == "vllm serve" {print $3}' <<<"$rows")
+        if [[ ${#parsed[@]} != "$count" ]]; then
+            echo "- UNVERIFIED: could not read every vllm serve launch in \`$file\`"
+            advisory=$((advisory + 1))
+        fi
+        launches+=("${parsed[@]+"${parsed[@]}"}")
+    done < <(git grep -c 'exec vllm serve' "$HEAD_REF" -- config/llmisvcconfig | cut -d: -f2-)
+    if [[ ${#launches[@]} == 0 ]]; then
+        echo "- UNVERIFIED: no vllm serve presets found for the vllm-rs probe"
+        advisory=$((advisory + 1))
+        return
+    fi
+    [[ ${repo##*/} == vllm-omni ]] && launches+=(--omni)
+    result=$(run_under "$qrun" python3 "$REPLAY_TIMEOUT" -c "$(<"$HACK_DIR/probe-vllm-rust.py")" \
+        "$(<"$HACK_DIR/../pkg/controller/v1alpha2/llmisvc/testdata/vllm-rust-frontend.json")" "${launches[@]}")
+    while IFS= read -r line; do
+        case "$line" in
+        "FAIL "*)
+            echo "- **FAIL**: ${line#FAIL }"
+            annotate error "$image" "${line#FAIL }"
+            blocking=$((blocking + 1))
+            ;;
+        "UNVERIFIED "*)
+            echo "- $line"
+            annotate warning "$image" "$line"
+            advisory=$((advisory + 1))
+            ;;
+        "SKIPPED "* | "DONE "*)
+            echo "- ${line#DONE }"
+            complete=1
+            ;;
+        *) log "$line" ;;
+        esac
+    done <<<"$result"
+    if (( ! complete )); then
+        echo "- UNVERIFIED: vllm-rs probe did not finish. See the job log."
+        annotate warning "$image" "vllm-rs probe did not finish"
+        advisory=$((advisory + 1))
+    fi
 }
 
 # Replay every flag belonging to one argv prefix. Reads contexts, argvs, qrun,
