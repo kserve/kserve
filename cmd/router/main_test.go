@@ -570,6 +570,39 @@ func TestInferenceGraphSequenceWithUnmetCondition(t *testing.T) {
 	assert.Equal(t, expectedResponse, response)
 }
 
+func TestInferenceGraphSequenceFailedStepBeforeUnmetCondition(t *testing.T) {
+	body := `{"error":"model overloaded"}`
+	model := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+		rw.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = rw.Write([]byte(body))
+	}))
+	defer model.Close()
+
+	graphSpec := v1alpha1.InferenceGraphSpec{
+		Nodes: map[string]v1alpha1.InferenceRouter{
+			"root": {
+				RouterType: v1alpha1.Sequence,
+				Steps: []v1alpha1.InferenceStep{
+					{
+						StepName:        "step1",
+						InferenceTarget: v1alpha1.InferenceTarget{ServiceURL: model.URL},
+					},
+					{
+						StepName:        "step2",
+						InferenceTarget: v1alpha1.InferenceTarget{ServiceURL: "http://dummy"}, // Not called
+						Condition:       "predictions",
+					},
+				},
+			},
+		},
+	}
+
+	res, statusCode, err := routeStep("root", graphSpec, []byte(`{"instances":[1]}`), http.Header{})
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusServiceUnavailable, statusCode)
+	assert.JSONEq(t, body, string(res))
+}
+
 func TestCallServiceWhenNoneHeadersToPropagateIsEmpty(t *testing.T) {
 	// Start a local HTTP server
 	model1 := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
