@@ -25,6 +25,8 @@ ignore-packages = [
   "nvidia-nvshmem-cu12",
   # CUDA 13 packages
   "nvidia-cublas",
+  "nvidia-cuda-cccl",
+  "nvidia-cuda-crt",
   "nvidia-cuda-cupti",
   "nvidia-cuda-nvrtc",
   "nvidia-cuda-runtime",

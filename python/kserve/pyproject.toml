@@ -89,7 +89,7 @@ llm = [
     # Single source of the vllm version of the GPU image (huggingface_server.Dockerfile). The CPU image
     # (huggingface_server_cpu.Dockerfile) and huggingfaceserver/tests/setup_vllm.sh build the same git tag
     # from source and must be updated together with this pin.
-    "vllm==0.34.0",
+    "vllm==0.36.0",
 ]
 
 [dependency-groups]
