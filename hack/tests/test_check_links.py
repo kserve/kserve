@@ -268,6 +268,33 @@ class ScannerTests(unittest.TestCase):
                 {("README.md", "code.py#L999999"), ("README.md", "code.py#L999")},
             )
 
+    def test_raw_checkout_links_require_files(self):
+        with checkout({"docs/README.md": "# Docs"}) as root:
+            checker = links.Checker(str(LYCHEE), root)
+            for url, missing in (
+                ("https://raw.githubusercontent.com/kserve/kserve/master/docs", True),
+                ("https://github.com/kserve/kserve/raw/master/docs", True),
+                ("https://github.com/kserve/kserve/tree/master/docs", False),
+            ):
+                with self.subTest(url=url):
+                    report = checker.local(
+                        root, name="raw", inventory={url: [{"path": "docs/README.md"}]}
+                    )
+                    self.assertEqual(bool(report["error_map"]), missing)
+
+    def test_tag_checkout_does_not_impersonate_a_branch(self):
+        with (
+            checkout() as root,
+            patch.dict(os.environ, {"DEFAULT_BRANCH": "master", "CHECKOUT_BRANCH": ""}),
+        ):
+            checker = links.Checker(str(LYCHEE), root)
+            for ref in ("master", "HEAD", "v1.0.0"):
+                self.assertIsNone(
+                    checker.checkout(
+                        f"https://github.com/kserve/kserve/blob/{ref}/doc.md", root
+                    )
+                )
+
     def test_release_checkout_does_not_impersonate_default_branch(self):
         with (
             checkout() as root,

@@ -21,7 +21,7 @@ from .github import README_NAMES, github_target, inspect_fragment, split_ref
 
 def checkout_target(url, root, checkout_branch, *, default_branch=None):
     parsed = github_target(url)
-    if parsed is None:
+    if parsed is None or not checkout_branch:
         return None
     owner, repo, parts, fragment = parsed
     if f"{owner}/{repo}".lower() not in ("kserve/kserve", "kubeflow/kfserving"):
@@ -69,11 +69,16 @@ def readme_target(directory):
     )
 
 
-def inspect_checkout(target, fragment, fragment_check):
+def inspect_checkout(target, fragment, fragment_check, *, raw=False):
     if not target.exists():
         return {
             "status": "missing",
             "detail": "File not found. Check if file exists and path is correct",
+        }
+    if raw and target.is_dir():
+        return {
+            "status": "missing",
+            "detail": "Raw links require a file, but the target is a directory",
         }
     if not fragment:
         return {"status": "ok", "detail": "Checkout target exists"}

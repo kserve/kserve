@@ -33,6 +33,16 @@ class GitHubTests(unittest.TestCase):
         )
         self.assertEqual(cells, ["```python\n# example", "# Actual heading"])
 
+    def test_raw_urls_require_a_file(self):
+        for url, expected in (
+            ("https://raw.githubusercontent.com/o/r/main/docs", "missing"),
+            ("https://github.com/o/r/raw/main/docs", "missing"),
+            ("https://github.com/o/r/tree/main/docs", "ok"),
+        ):
+            with self.subTest(url=url):
+                verifier = GitHubVerifier(API(content=(200, [])), None)
+                self.assertEqual(verifier.check(url)["status"], expected)
+
     def test_renamed_branch_urls_follow_github_redirects(self):
         api = API(refs=[], rename="main", content=(200, {"type": "file"}))
         result = GitHubVerifier(api, None).check(

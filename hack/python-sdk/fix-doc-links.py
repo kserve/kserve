@@ -105,9 +105,16 @@ def rewrite_docs(root, imports, *, versions=None):
             + ".md"
         )
     versions = module_versions(root) if versions is None else versions
-    references = {
-        name: pin_reference(url, versions) for name, url in references.items()
-    }
+    pinned = {url: pin_reference(url, versions) for url in references.values()}
+    references = {name: pinned[url] for name, url in references.items()}
+
+    # The generator retains some pages across runs. Refresh only the upstream
+    # targets in our type map, including links pinned by a previous run.
+    def refresh(match):
+        url = re.sub(r"@v[^/#]+(?=[/#])", "", match[1])
+        url = re.sub(r"/blob/v[^/]+/", "/blob/master/", url)
+        return "(" + pinned[url] + ")" if url in pinned else match[0]
+
     for source in sorted((root / "pkg/apis/serving").glob("*/*.go")):
         if source.name.endswith("_test.go") or source.name.startswith("zz_"):
             continue
@@ -134,6 +141,11 @@ def rewrite_docs(root, imports, *, versions=None):
         for original in document.read_text().splitlines():
             line = original.replace("[**object**](.md)", "**object**")
             line = re.sub(r"\(([^()/\s]+\.md)\)", replace, line)
+            line = re.sub(
+                r"\((https://(?:pkg\.go\.dev|github\.com/kubernetes/apimachinery)/[^()\s]+)\)",
+                refresh,
+                line,
+            )
             lines.append(line)
         changes[document] = "\n".join(lines) + "\n"
     for document, text in changes.items():

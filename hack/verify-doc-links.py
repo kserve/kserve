@@ -32,6 +32,7 @@ from linkcheck.checkout import checkout_target, inspect_checkout
 from linkcheck.github import (
     GitHubVerifier,
     github_target,
+    is_raw_url,
     notebook_cells,
     service_status,
 )
@@ -201,7 +202,9 @@ class Checker:
             if local is None:
                 continue
             target, fragment = local
-            result = inspect_checkout(target, fragment, self.fragment)
+            result = inspect_checkout(
+                target, fragment, self.fragment, raw=is_raw_url(url)
+            )
             if result["status"] == "ok":
                 continue
             entry = {

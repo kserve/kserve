@@ -59,6 +59,16 @@ class TriageTests(unittest.TestCase):
             "issue_number", json.loads((self.root / "state.json").read_text())
         )
 
+    def test_replaying_an_audit_uses_its_original_utc_day(self):
+        self.report["generated_at"] = "2026-01-02T00:15:00+02:00"
+        for _ in range(2):
+            result = self.run_cli()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            state = json.loads((self.root / "state.json").read_text())
+            self.assertEqual(state["last_run"], "2026-01-01")
+            record = next(iter(state["records"].values()))
+            self.assertEqual([s["date"] for s in record["samples"]], ["2026-01-01"])
+
     def test_pr_audit_cannot_advance_history_or_publish(self):
         self.report["scope"] = "pr"
         for args in ((), ("--publish",)):

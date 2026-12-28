@@ -46,6 +46,14 @@ def github_target(url):
     return None
 
 
+def is_raw_url(url):
+    parsed = urlsplit(url)
+    return parsed.hostname == "raw.githubusercontent.com" or (
+        parsed.hostname == "github.com"
+        and unquote(parsed.path).strip("/").split("/")[2:3] == ["raw"]
+    )
+
+
 def service_status(code):
     if code == -1:
         return "unknown"
@@ -133,6 +141,11 @@ class GitHubVerifier:
             return {
                 "status": service_status(status),
                 "detail": f"GitHub contents unavailable (HTTP {status})",
+            }
+        if isinstance(document, list) and is_raw_url(url):
+            return {
+                "status": "missing",
+                "detail": "Raw links require a file, but the target is a directory",
             }
         if not fragment:
             return {"status": "ok", "detail": "Target exists"}

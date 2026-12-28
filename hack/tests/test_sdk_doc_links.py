@@ -63,6 +63,24 @@ class SDKDocumentationTests(unittest.TestCase):
                 text,
             )
 
+    def test_retained_pages_follow_module_upgrades(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            docs = root / "python/kserve/docs"
+            docs.mkdir(parents=True)
+            page = docs / "Retained.md"
+            page.write_text(
+                "[pod](https://pkg.go.dev/k8s.io/api/core/v1#PodOS) [quantity](ResourceInt64Amount.md)\n"
+            )
+            for version in ("v0.36.0", "v0.37.1"):
+                doc_links.rewrite_docs(
+                    root,
+                    {},
+                    versions={"k8s.io/api": version, "k8s.io/apimachinery": version},
+                )
+                self.assertIn(f"k8s.io/api@{version}/core/v1#PodOS", page.read_text())
+                self.assertIn(f"apimachinery/blob/{version}/", page.read_text())
+
     def test_source_reference_does_not_churn_when_type_line_moves(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

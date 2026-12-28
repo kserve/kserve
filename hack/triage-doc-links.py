@@ -57,7 +57,7 @@ def main():
     report = read_json(args.report)
     validate_report(report)
     previous = read_json(args.state) if args.state.exists() else None
-    now = datetime.now(timezone.utc)
+    observed = datetime.fromisoformat(report["generated_at"]).astimezone(timezone.utc)
     api, issue = GitHubAPI(), None
     if args.publish:
         if (
@@ -72,14 +72,14 @@ def main():
             raise ValueError(
                 "Issue publishing requires this run's trusted default-branch audit"
             )
-        age = now - datetime.fromisoformat(report["generated_at"])
+        age = datetime.now(timezone.utc) - observed
         if not 0 <= age.total_seconds() <= 86400:
             raise ValueError("Refusing to publish a stale or future-dated audit")
         issue = find_issue(
             api, args.repository, previous.get("issue_number") if previous else None
         )
         previous = reconcile_from_issue(previous, issue)
-    state = advance(previous, report, now.date())
+    state = advance(previous, report, observed.date())
     plan = plan_issue(
         issue, state, args.repository, args.sha, args.run_url, audit_url=args.audit_url
     )

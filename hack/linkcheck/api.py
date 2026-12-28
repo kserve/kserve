@@ -19,6 +19,7 @@
 import json
 import os
 import time
+from http.client import IncompleteRead
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -69,7 +70,14 @@ class GitHubAPI:
                     and (error.headers or {}).get("X-RateLimit-Remaining") == "0"
                 ):
                     self.rate_limit = status
-            except (URLError, TimeoutError, OSError):
+            except (
+                URLError,
+                TimeoutError,
+                OSError,
+                IncompleteRead,
+                json.JSONDecodeError,
+                UnicodeDecodeError,
+            ):
                 status, result = 0, {"message": "GitHub API connection failed"}
             if method == "GET" and (status == 0 or status >= 500):
                 if attempt < 2:

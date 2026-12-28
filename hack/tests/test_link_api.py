@@ -1,5 +1,6 @@
 """API retries preserve uncertainty without duplicating issue writes."""
 
+from http.client import IncompleteRead
 import io
 from pathlib import Path
 import sys
@@ -62,6 +63,29 @@ class APITests(unittest.TestCase):
                     "POST", "/repos/o/r/issues", {"title": "example"}
                 )
             self.assertEqual(request.call_count, 1)
+
+    def test_incomplete_response_is_retried_only_for_reads(self, sleep):
+        with patch(
+            "linkcheck.api.urlopen",
+            side_effect=[IncompleteRead(b"{"), Response(b'{"id": 1}')],
+        ) as request:
+            self.assertEqual(GitHubAPI().get("/repos/o/r"), (200, {"id": 1}))
+            self.assertEqual(request.call_count, 2)
+        with patch(
+            "linkcheck.api.urlopen", side_effect=IncompleteRead(b"{")
+        ) as request:
+            with self.assertRaises(RuntimeError):
+                GitHubAPI().write("POST", "/repos/o/r/issues", {"title": "test"})
+            self.assertEqual(request.call_count, 1)
+
+    def test_invalid_json_exhausts_retries_and_pauses_verification(self, sleep):
+        with patch(
+            "linkcheck.api.urlopen", side_effect=[Response(b"{") for _ in range(3)]
+        ) as request:
+            api = GitHubAPI()
+            self.assertEqual(api.get("/repos/o/r")[0], 0)
+            self.assertEqual(api.get("/repos/o/other")[0], -1)
+            self.assertEqual(request.call_count, 3)
 
     def test_reads_retry_outages_and_cache_success(self, sleep):
         with patch(
