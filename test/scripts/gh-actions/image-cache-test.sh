@@ -461,15 +461,17 @@ source_of() {
 if [[ "$(source_of yes)" == cache ]]; then pass "verified tag is pulled by digest"; else fail "verified tag is pulled by digest"; fi
 
 # A registry or attestations API timeout turns the cache off for the rest of
-# the job: the next image builds without another lookup. STALL is "lookup",
-# "verify" or "pull".
+# the job: the next image builds without another lookup.
 stalled() {
   : >"${WORK}/lookups"
   STALL="$1" bash -c '
     set -o errexit -o nounset -o pipefail
     source "$1/'"${LIB}"'"
     lookups="$2"
-    _base_digest() { REPLY="sha256:stub-$1"; }
+    if [[ "${STALL}" != base ]]; then
+      _base_digest() { REPLY="sha256:stub-$1"; }
+    fi
+    sleep() { echo retry >>"${lookups}"; }
     if [[ "${STALL}" == verify ]]; then
       gh() { return 124; }
     else
@@ -480,7 +482,7 @@ stalled() {
       local IFS=" "
       if [[ "$*" == "buildx imagetools inspect"* ]]; then
         echo x >>"${lookups}"
-        if [[ "${STALL}" == lookup ]]; then return 124; fi
+        if [[ "${STALL}" == base || "${STALL}" == lookup ]]; then return 124; fi
         echo "{}"
         return 0
       fi
@@ -494,7 +496,7 @@ stalled() {
   awk "{print \$4}" "${WORK}/stalled.out" | xargs
   rm -f "${WORK}/stalled.out"
 }
-for stall in lookup verify pull; do
+for stall in base lookup verify pull; do
   got="$(stalled "${stall}") $(wc -l <"${WORK}/lookups")"
   if [[ "${got}" == "build build 1" ]]; then
     pass "a stalled ${stall} turns the cache off for the rest of the job"
@@ -502,6 +504,41 @@ for stall in lookup verify pull; do
     fail "a stalled ${stall} turns the cache off for the rest of the job: got [${got}], want [build build 1]"
   fi
 done
+# An anonymous registry timeout or an exhausted planning budget leaves every
+# unchecked image to its publish job. Neither should start another probe.
+for stall in public budget; do
+  : >"${WORK}/lookups"
+  planned="$(STALL="${stall}" bash -c '
+    set -o errexit -o nounset -o pipefail
+    source "$1/'"${LIB}"'"
+    lookups="$2"
+    _image_names() { printf "%s\n" router agent sklearnserver; }
+    image_key() { IMAGE_KEY=test; echo "$1" >>"${lookups}"; }
+    env() {
+      if [[ "${STALL}" == public ]]; then return 124; fi
+      SECONDS=$((SECONDS + 900))
+      return 1
+    }
+    E2E_IMAGE_CACHE=example.invalid/cache image_cache_plan 2>/dev/null
+  ' _ "${WORK}/baseline" "${WORK}/lookups")"
+  if [[ "$(cat "${WORK}/lookups")" == router ]] &&
+    [[ "${planned}" == '[{"group":"go","images":"router agent"},{"group":"python","images":"sklearnserver"}]' ]]; then
+    pass "planning stops probing after ${stall} timeout and schedules every missing image"
+  else
+    fail "planning after ${stall} timeout: probed [$(xargs <"${WORK}/lookups")], planned [${planned}]"
+  fi
+done
+
+# The workflow falls back to all groups if a single probe outlives the plan.
+# This path must work even when Docker itself is unresponsive.
+all_images="$(E2E_IMAGE_CACHE=example.invalid/cache "${WORK}/baseline/${LIB}" plan-all |
+  jq -r '.[].images' | xargs -n1 | sort | xargs)"
+if [[ "${all_images}" == "$(awk '{print $1}' <<<"${BASELINE}" | xargs)" ]]; then
+  pass "the planning timeout fallback schedules every image"
+else
+  fail "the planning timeout fallback scheduled [${all_images}]"
+fi
+
 if [[ "$(source_of no)" == build ]]; then pass "unattested tag is built"; else fail "unattested tag is built"; fi
 republished="$(bash -c '
   set -o errexit -o nounset -o pipefail

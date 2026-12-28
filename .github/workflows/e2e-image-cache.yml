@@ -39,6 +39,8 @@ on:
   pull_request:
     paths:
       - ".github/workflows/e2e-image-cache.yml"
+      # The permission check covers every workflow that reads the cache.
+      - ".github/workflows/e2e-test*.y*ml"
       - "test/scripts/gh-actions/image-cache.sh"
       - "test/scripts/gh-actions/image-cache-test.sh"
       # Every image they build needs a spec in image-cache.sh.
@@ -107,7 +109,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          groups="$(./test/scripts/gh-actions/image-cache.sh plan)"
+          # A stuck context build can outlive the deadline between images.
+          # Publish jobs recheck their keys before building.
+          cache=./test/scripts/gh-actions/image-cache.sh
+          groups="$(timeout -k 10 600 "$cache" plan)" || {
+            rc=$?
+            if ((rc != 124 && rc != 137)); then exit "$rc"; fi
+            echo "::warning::Image cache planning timed out. Scheduling all groups."
+            groups="$("$cache" plan-all)"
+          }
           echo "Missing: ${groups}"
           echo "groups=${groups}" >> "$GITHUB_OUTPUT"
 

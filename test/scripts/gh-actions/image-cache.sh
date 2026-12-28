@@ -35,6 +35,7 @@
 #
 #   image-cache.sh plan               publish jobs for the images e2e runs
 #                                     cannot use yet, as JSON
+#   image-cache.sh plan-all           all publish jobs, without lookups
 #   image-cache.sh publish <image>... build and push images unless attested
 #   image-cache.sh prune [days]       delete versions no current key uses, older
 #                                     than days (default 7)
@@ -150,7 +151,7 @@ _context_hash() {
 # the raw top-level manifest: one request, where --format walks every platform
 # manifest and trips registry rate limits.
 _base_digest() {
-  local ref=$1 digest attempt
+  local ref=$1 attempt
   if [[ "${ref}" == *@sha256:* ]]; then
     REPLY="${ref#*@}"
     return 0
@@ -160,10 +161,11 @@ _base_digest() {
     # A failure is remembered too, so images sharing the base don't retry.
     _IMAGE_CACHE_DIGESTS[${ref}]=-
     for attempt in 1 2 3 4; do
-      if digest="$(timeout 60 docker buildx imagetools inspect --raw "${ref}" | sha256sum; exit "${PIPESTATUS[0]}")"; then
-        _IMAGE_CACHE_DIGESTS[${ref}]="sha256:${digest%% *}"
+      if _image_digest "${ref}"; then
+        _IMAGE_CACHE_DIGESTS[${ref}]="${REPLY}"
         break
       fi
+      [[ -z "${_IMAGE_CACHE_STALLED:-}" ]] || return 1
       ((attempt == 4)) || sleep $((attempt * attempt * 3))
     done
   fi
@@ -404,9 +406,9 @@ _image_cache_stalled() {
 # not hang a build; a timeout reads as not published.
 _image_digest() {
   local digest rc=0
-  digest="$(timeout 60 docker buildx imagetools inspect --raw "$1" 2>/dev/null | sha256sum
+  digest="$(timeout -k 10 60 docker buildx imagetools inspect --raw "$1" 2>/dev/null | sha256sum
     exit "${PIPESTATUS[0]}")" || rc=$?
-  ((rc != 124)) || _image_cache_stalled "looking up $1"
+  ((rc != 124 && rc != 137)) || _image_cache_stalled "looking up $1"
   ((rc == 0)) || return 1
   REPLY="sha256:${digest%% *}"
 }
@@ -524,8 +526,9 @@ _image_public() {
   local config rc=0
   config="$(mktemp -d)" || return 1
   env -u BUILDX_BUILDER DOCKER_CONFIG="${config}" \
-    timeout 60 docker buildx imagetools inspect --raw "$1" >/dev/null 2>"${2:-/dev/null}" || rc=$?
+    timeout -k 10 60 docker buildx imagetools inspect --raw "$1" >/dev/null 2>"${2:-/dev/null}" || rc=$?
   rm -rf "${config}"
+  ((rc != 124 && rc != 137)) || _image_cache_stalled "checking public access to $1"
   return "${rc}"
 }
 
@@ -545,11 +548,16 @@ _image_group() {
 # e2e runs cannot read yet. Looks anonymously, as they do, so a private package
 # shows up as missing and its publish job fails loudly.
 image_cache_plan() {
-  local name group lines=""
+  # Leave room in the 15-minute job for setup and the last in-flight lookup.
+  local name group lines="" deadline=$((SECONDS + 480))
   while IFS= read -r name; do
+    if [[ -z "${_IMAGE_CACHE_STALLED:-}" ]] && ((SECONDS >= deadline)); then
+      _image_cache_stalled "planning cache lookups"
+    fi
     # An image that cannot be keyed here (e.g. a rate-limited base lookup) is
     # left to its publish job, which retries and fails loudly.
-    if ! image_key "${name}" || ! _image_public "${E2E_IMAGE_CACHE}:${name}-${IMAGE_KEY}" ||
+    if [[ -n "${_IMAGE_CACHE_STALLED:-}" ]] || ! image_key "${name}" ||
+      ! _image_public "${E2E_IMAGE_CACHE}:${name}-${IMAGE_KEY}" ||
       ! _image_verified "${E2E_IMAGE_CACHE}:${name}-${IMAGE_KEY}"; then
       group="$(_image_group "${name}")" || return 1
       lines+="${group} ${name}"$'\n'
@@ -700,13 +708,14 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   E2E_IMAGE_CACHE="${E2E_IMAGE_CACHE,,}"
   case "${1:-}" in
     plan) image_cache_plan ;;
+    plan-all) _IMAGE_CACHE_STALLED=1 image_cache_plan ;;
     publish)
       shift
       image_cache_publish "${@:?usage: $0 publish <image>...}"
       ;;
     prune) image_cache_prune "${@:2}" ;;
     *)
-      echo "usage: $0 plan | publish <image>... | prune [days]" >&2
+      echo "usage: $0 plan | plan-all | publish <image>... | prune [days]" >&2
       exit 2
       ;;
   esac
