@@ -147,11 +147,18 @@ def test_namespace_session(_e2e_worker_id):
     """One namespace per xdist worker. Per-test namespaces starve Knative/Istio ingress."""
     core_v1 = get_core_api()
     ns_name = worker_namespace_name(_e2e_worker_id)
+    started_at = datetime.now(timezone.utc)
 
     try:
         create_namespace(core_v1, ns_name)
         provision_secrets(core_v1, ns_name)
         provision_serving_runtimes(client.CustomObjectsApi(), ns_name)
+    except Exception:
+        collect_failure_diagnostics(
+            ns_name, "test_namespace_session", _e2e_worker_id, started_at
+        )
+        raise
+    else:
         yield ns_name
     finally:
         if skip_resource_deletion():

@@ -33,7 +33,9 @@ namespace is reused by the next test, so failures there are captured instead.
 ## E2E failure diagnostics
 
 When a test using `test_namespace` fails in setup or call, its namespace state
-is captured before per-test cleanup deletes it. Collection runs only when
+is captured before per-test cleanup deletes it. If worker namespace setup fails,
+diagnostics are saved under `test_namespace_session` before namespace deletion.
+Collection runs only when
 `E2E_DIAGNOSTICS_DIR` is set; `run-e2e-tests.sh` and `run-qpext-test.sh` set it
 to `${ARTIFACT_DIR:-/tmp}/e2e-diagnostics-<marker>`, and the
 `upload-test-results` action uploads it with the JUnit and JSON reports.

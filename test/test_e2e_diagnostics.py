@@ -65,6 +65,22 @@ def test_failed_test_is_captured_before_cleanup(run_e2e, e2e_calls):
     assert e2e_calls == [CREATED, captured("test_fails"), *CLEANUP, DELETED]
 
 
+@pytest.mark.parametrize(
+    "provision", ["provision_secrets", "provision_serving_runtimes"]
+)
+def test_worker_setup_failure_is_captured_before_deletion(
+    run_e2e, e2e_calls, monkeypatch, provision
+):
+    def fail_provisioning(api, namespace):
+        raise RuntimeError(f"{provision} failed")
+
+    monkeypatch.setattr(conftest, provision, fail_provisioning)
+    result = run_e2e(FAILING_TEST)
+    result.assert_outcomes(errors=1)
+    result.stdout.fnmatch_lines([f"*RuntimeError: {provision} failed*"])
+    assert e2e_calls == [CREATED, captured("test_namespace_session"), DELETED]
+
+
 def test_setup_failure_after_namespace_is_captured(run_e2e, e2e_calls):
     result = run_e2e(
         """

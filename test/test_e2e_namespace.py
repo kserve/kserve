@@ -41,7 +41,10 @@ def test_namespace_creation_timeout_still_deletes_namespace(
 
     monkeypatch.setattr(conftest, "create_namespace", timeout)
     run_e2e(PASSING_TEST).assert_outcomes(errors=1)
-    assert e2e_calls == [("delete_namespace", "worker")]
+    assert e2e_calls == [
+        ("collect", "worker", "test_namespace_session", "master"),
+        ("delete_namespace", "worker"),
+    ]
 
 
 def test_each_test_waits_for_pods_after_deleting_isvcs(run_e2e, e2e_calls):
