@@ -91,6 +91,9 @@ var _ = Describe("KEDA scaling CRD validation", func() {
 		Entry(nil, "v1alpha1", "LLMInferenceServiceConfig", "wva", "hpa-behavior", hpaBehavior, ""),
 		// Typed Go clients always send scalingModifiers, as an empty object when unset.
 		Entry(nil, "v1alpha2", "LLMInferenceService", "wva", "empty-modifiers", withEmptyModifiers, ""),
+		// name: "" was the only way to set behavior before the rule guarded an absent name.
+		Entry(nil, "v1alpha2", "LLMInferenceService", "keda", "hpa-empty-name", hpaEmptyName, ""),
+		Entry(nil, "v1alpha1", "LLMInferenceService", "keda", "hpa-empty-name", hpaEmptyName, ""),
 		Entry(nil, "v1alpha2", "LLMInferenceService", "keda", "hpa-name", hpaName, hpaNameMessage),
 		Entry(nil, "v1alpha1", "LLMInferenceService", "keda", "hpa-name", hpaName, hpaNameMessage),
 		Entry(nil, "v1alpha2", "LLMInferenceService", "wva", "formula", withFormula, scalingModifiersMessage),
@@ -103,6 +106,7 @@ var (
 		"scaleDown": map[string]any{"stabilizationWindowSeconds": int64(30)},
 	}
 	hpaBehavior        = map[string]any{"horizontalPodAutoscalerConfig": map[string]any{"behavior": behavior}}
+	hpaEmptyName       = map[string]any{"horizontalPodAutoscalerConfig": map[string]any{"name": "", "behavior": behavior}}
 	hpaName            = map[string]any{"horizontalPodAutoscalerConfig": map[string]any{"name": "user-hpa"}}
 	withEmptyModifiers = map[string]any{"horizontalPodAutoscalerConfig": map[string]any{"behavior": behavior}, "scalingModifiers": map[string]any{}}
 	withFormula        = map[string]any{"scalingModifiers": map[string]any{"formula": "wva_desired_replicas"}}
