@@ -37,6 +37,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/strategicpatch"
 	"k8s.io/utils/ptr"
+	"knative.dev/pkg/apis"
 	"knative.dev/pkg/kmeta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -1413,6 +1414,18 @@ func ReplaceVariables(llmSvc *v1alpha2.LLMInferenceService, llmSvcCfg *v1alpha2.
 			infPoolNamespacedName.Name = llmSvcCfg.Spec.Router.Scheduler.InferencePoolName(llmSvc)
 		}
 		gc.InferencePoolNamespacedName = infPoolNamespacedName.String()
+	}
+	// Expose the resolved base URI to presets without adding model.uri to the rendered spec.
+	if len(llmSvc.Spec.StorageURIs) > 0 {
+		modelURI, err := apis.ParseURL(llmSvc.Spec.ModelURI())
+		if err != nil {
+			return nil, fmt.Errorf("failed to parse base model URI from spec.storageUris: %w", err)
+		}
+		if modelURI != nil {
+			service := *llmSvc
+			service.Spec.Model.URI = *modelURI
+			llmSvc = &service
+		}
 	}
 	config := struct {
 		*v1alpha2.LLMInferenceService

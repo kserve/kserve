@@ -711,7 +711,7 @@ func (l *LLMInferenceServiceValidator) validateModelExpress(llmSvc *LLMInference
 			loraURIs = append(loraURIs, a.URI.String())
 		}
 	}
-	errs := kservevalidation.ValidateModelExpress(llmSvc.GetAnnotations(), llmSvc.Spec.Model.URI.String(), loraURIs)
+	errs := kservevalidation.ValidateModelExpress(llmSvc.GetAnnotations(), llmSvc.Spec.ModelURI(), loraURIs)
 	// Native ModelExpress hands weight loading entirely to ModelExpress: the
 	// resolved model URI stays an s3:// / hf:// source the workload downloads
 	// from, the shared-PVC cache path is skipped in the workload reconciler
@@ -839,7 +839,7 @@ func (l *LLMInferenceServiceValidator) validateConfidential(llmSvc *LLMInference
 	return kservevalidation.ValidateConfidentialSpec(
 		confidential.Enabled,
 		resourceId,
-		llmSvc.Spec.Model.URI.String(),
+		llmSvc.Spec.ModelURI(),
 		field.NewPath("spec", "model"),
 	)
 }

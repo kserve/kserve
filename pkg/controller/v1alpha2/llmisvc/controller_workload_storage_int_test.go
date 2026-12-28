@@ -186,6 +186,55 @@ var _ = Describe("LLMInferenceService Controller - Storage configuration", func(
 			validateOciStorageIsConfigured(expectedPrefillDeployment)
 		})
 
+		It("should reconcile base and draft ModelCars from storageUris", func(ctx SpecContext) {
+			testNs := NewTestNamespace(ctx, envTest)
+			const speculativeConfig = `{"method":"draft_model","model":"/mnt/models-spec/draft","num_speculative_tokens":4}`
+
+			llmSvc := LLMInferenceService("test-llm-draft-modelcar",
+				InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
+				WithModelName("base-model"),
+				WithTemplate(&corev1.PodSpec{
+					Containers: []corev1.Container{{Name: "main", Args: []string{"--speculative-config", speculativeConfig}}},
+				}),
+			)
+			llmSvc.Spec.StorageURIs = []v1alpha2.StorageURI{
+				{URI: "oci://registry.io/draft:v1", MountPath: "/mnt/models-spec/draft"},
+				{URI: "oci://registry.io/base:v1", MountPath: "/mnt/models"},
+			}
+
+			Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
+			defer testNs.DeleteAndWait(ctx, llmSvc)
+
+			deployment := &appsv1.Deployment{}
+			key := types.NamespacedName{Name: llmSvc.Name + "-kserve", Namespace: testNs.Name}
+			Eventually(func(g Gomega, ctx context.Context) error {
+				return envTest.Get(ctx, key, deployment)
+			}).WithContext(ctx).Should(Succeed())
+
+			pod := &deployment.Spec.Template.Spec
+			baseName, _, baseVolume := utils.ModelcarNames(0)
+			draftName, _, draftVolume := utils.ModelcarNames(1)
+			base := utils.GetContainerWithName(pod, baseName)
+			Expect(base).NotTo(BeNil())
+			Expect(base.Image).To(Equal("registry.io/base:v1"))
+			draft := utils.GetInitContainerWithName(pod, draftName)
+			Expect(draft).NotTo(BeNil())
+			Expect(draft.Image).To(Equal("registry.io/draft:v1"))
+			Expect(draft.RestartPolicy).To(Equal(ptr.To(corev1.ContainerRestartPolicyAlways)))
+			Expect(draft.StartupProbe).NotTo(BeNil())
+
+			main := utils.GetContainerWithName(pod, "main")
+			Expect(main).NotTo(BeNil())
+			Expect(main.Args).To(ContainElements("--speculative-config", speculativeConfig))
+			Expect(main.VolumeMounts).To(ContainElements(
+				corev1.VolumeMount{Name: baseVolume, MountPath: "/mnt"},
+				corev1.VolumeMount{Name: draftVolume, MountPath: "/mnt/models-spec"},
+			))
+			for _, volume := range pod.Volumes {
+				Expect(volume.Image).To(BeNil())
+			}
+		})
+
 		DescribeTable("should use storage-initializer to download model from a model hub URI", func(ctx SpecContext, modelURI string) {
 			// given
 			svcName := "test-llm-storage-hf"

@@ -160,7 +160,7 @@ func localModelCacheCouldBind(obj client.Object, llmSvc *v1alpha2.LLMInferenceSe
 
 	nodeGroup, nodeGroupExists := llmSvc.Annotations[constants.NodeGroupAnnotationKey]
 	if localmodelcache.MatchCacheForURI(v1alpha1.LocalModelCacheSelection{
-		StorageURI:      llmSvc.Spec.Model.URI.String(),
+		StorageURI:      llmSvc.Spec.ModelURI(),
 		NodeGroup:       nodeGroup,
 		NodeGroupExists: nodeGroupExists,
 		CacheRequired:   true,

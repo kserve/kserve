@@ -621,12 +621,25 @@ func ValidateOCIMountPaths(mountPaths []string, mode string) error {
 // Returns:
 //   - error: An error if the target container is not found or if configuration fails; otherwise, nil.
 func ConfigureModelcarToContainer(modelUri string, podSpec *corev1.PodSpec, targetContainerName string, modelPath string, storageConfig *types.StorageInitializerConfig, ociIndex int) error {
+	return configureModelcarToContainer(modelUri, podSpec, targetContainerName, modelPath, storageConfig, ociIndex, false)
+}
+
+// ConfigureModelcarBeforeMain starts a ModelCar as a restartable init container
+// and waits for its weights before starting the inference container.
+func ConfigureModelcarBeforeMain(modelUri string, podSpec *corev1.PodSpec, targetContainerName, modelPath string, storageConfig *types.StorageInitializerConfig, ociIndex int) error {
+	return configureModelcarToContainer(modelUri, podSpec, targetContainerName, modelPath, storageConfig, ociIndex, true)
+}
+
+func configureModelcarToContainer(modelUri string, podSpec *corev1.PodSpec, targetContainerName, modelPath string, storageConfig *types.StorageInitializerConfig, ociIndex int, waitBeforeMain bool) error {
 	targetContainer := GetContainerWithName(podSpec, targetContainerName)
 	if targetContainer == nil {
 		return fmt.Errorf("no container found with name %s", targetContainerName)
 	}
 
 	sidecarName, initName, volumeName := ModelcarNames(ociIndex)
+	if waitBeforeMain && (GetContainerWithName(podSpec, sidecarName) != nil || GetInitContainerWithName(podSpec, sidecarName) != nil) {
+		return fmt.Errorf("ModelCar container name %q is already in use", sidecarName)
+	}
 
 	// Indicate to the runtime that it the model directory could be
 	// available a bit later only so that it should wait and retry when
@@ -659,12 +672,22 @@ func ConfigureModelcarToContainer(modelUri string, podSpec *corev1.PodSpec, targ
 		image := strings.TrimPrefix(modelUri, constants.OciURIPrefix)
 
 		modelContainer := CreateModelcarContainer(sidecarName, image, modelPath, volumeName, storageConfig)
-		podSpec.Containers = append(podSpec.Containers, *modelContainer)
-
-		// Add the model container as an init-container to pre-fetch the model before
-		// the runtimes starts.
-		modelInitContainer := CreateModelcarInitContainer(initName, image, storageConfig)
-		podSpec.InitContainers = append(podSpec.InitContainers, *modelInitContainer)
+		if waitBeforeMain {
+			modelContainer.RestartPolicy = ptr.To(corev1.ContainerRestartPolicyAlways)
+			modelContainer.StartupProbe = &corev1.Probe{
+				ProbeHandler: corev1.ProbeHandler{
+					Exec: &corev1.ExecAction{Command: []string{"sh", "-c", `test -d "$1"`, "--", modelPath}},
+				},
+				PeriodSeconds:    1,
+				FailureThreshold: 30,
+			}
+			podSpec.InitContainers = append(podSpec.InitContainers, *modelContainer)
+		} else {
+			podSpec.Containers = append(podSpec.Containers, *modelContainer)
+			// Pre-fetch the model before the runtime starts.
+			modelInitContainer := CreateModelcarInitContainer(initName, image, storageConfig)
+			podSpec.InitContainers = append(podSpec.InitContainers, *modelInitContainer)
+		}
 	}
 
 	// Enable process namespace sharing so that the modelcar's root filesystem

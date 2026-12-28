@@ -82,6 +82,9 @@ type LLMInferenceServiceConfigStatus struct {
 }
 
 // LLMInferenceServiceSpec defines the desired state of LLMInferenceService.
+// +kubebuilder:validation:XValidation:rule="!has(self.model) || has(self.model.uri) || has(self.storageUris)",message="spec.model.uri or spec.storageUris is required when spec.model is specified"
+// +kubebuilder:validation:XValidation:rule="!has(self.storageUris) || !has(self.model) || !has(self.model.uri) || size(self.model.uri) == 0",message="spec.model.uri and spec.storageUris are mutually exclusive"
+// +kubebuilder:validation:XValidation:rule="!has(self.storageUris) || self.storageUris.filter(source, !has(source.mountPath) || source.mountPath == '/mnt/models').size() == 1",message="spec.storageUris must contain exactly one base model mounted at /mnt/models"
 type LLMInferenceServiceSpec struct {
 	// Suspend controls whether KServe creates serving workloads for this LLMInferenceService.
 	// When true, the controller does not create the decode, prefill, scheduler or tokenizer
@@ -119,6 +122,16 @@ type LLMInferenceServiceSpec struct {
 	// StorageInitializer configuration for model artifact fetching.
 	// +optional
 	StorageInitializer *StorageInitializerSpec `json:"storageInitializer,omitempty"`
+
+	// StorageURIs lists the OCI ModelCar images mounted by the service in ModelCar mode.
+	// Exactly one entry mounts the base model at /mnt/models. Each additional entry
+	// requires a distinct parent directory and mounts before inference starts.
+	// Mutually exclusive with model.uri. Multiple entries require the default cache policy.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=10
+	StorageURIs []StorageURI `json:"storageUris,omitempty"`
 
 	// WorkloadSpec configurations for the primary inference deployment.
 	// In a standard setup, this defines the main model server deployment.
@@ -336,11 +349,27 @@ type ConfidentialSpec struct {
 	ResourceId *string `json:"resourceId,omitempty"`
 }
 
+// StorageURI identifies a ModelCar image and the path to its weights.
+type StorageURI struct {
+	// URI is an oci:// reference to a ModelCar image with weights under /models.
+	// +kubebuilder:validation:Pattern=`^oci://[^[:space:]]+$`
+	URI string `json:"uri"`
+
+	// MountPath is the absolute path to the weights in the inference container.
+	// It defaults to /mnt/models, which identifies the base model.
+	// +kubebuilder:default="/mnt/models"
+	// +kubebuilder:validation:Pattern=`^/.*`
+	// +kubebuilder:validation:MaxLength=255
+	// +optional
+	MountPath string `json:"mountPath,omitempty"`
+}
+
 // LLMModelSpec defines the model source and its characteristics.
 type LLMModelSpec struct {
 	// URI of the model, specifying its location, e.g., hf://meta-llama/Llama-4-Scout-17B-16E-Instruct
-	// The storage-initializer init container uses this URI to download the model.
-	URI apis.URL `json:"uri"`
+	// Required when storageUris is omitted.
+	// +optional
+	URI apis.URL `json:"uri,omitempty"`
 
 	// Name is the name of the model as it will be set in the "model" parameter for an incoming request.
 	// If omitted, it will default to `metadata.name`. For LoRA adapters, this field is required.

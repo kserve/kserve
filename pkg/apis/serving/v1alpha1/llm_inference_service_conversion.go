@@ -18,6 +18,7 @@ package v1alpha1
 
 import (
 	"encoding/json"
+	"slices"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/conversion"
@@ -142,10 +143,11 @@ func (dst *LLMInferenceServiceConfig) ConvertFrom(srcRaw conversion.Hub) error {
 
 func convertSpecToV1Alpha2(src *LLMInferenceServiceSpec) v1alpha2.LLMInferenceServiceSpec {
 	dst := v1alpha2.LLMInferenceServiceSpec{
-		Model:    convertModelSpecToV1Alpha2(&src.Model),
-		Runtime:  src.Runtime,
-		Suspend:  src.Suspend,
-		BaseRefs: src.BaseRefs,
+		Model:       convertModelSpecToV1Alpha2(&src.Model),
+		StorageURIs: slices.Clone(src.StorageURIs),
+		Runtime:     src.Runtime,
+		Suspend:     src.Suspend,
+		BaseRefs:    src.BaseRefs,
 	}
 
 	// StorageInitializer - direct copy since structs are identical
@@ -184,10 +186,11 @@ func convertSpecToV1Alpha2(src *LLMInferenceServiceSpec) v1alpha2.LLMInferenceSe
 
 func convertSpecFromV1Alpha2(src *v1alpha2.LLMInferenceServiceSpec) LLMInferenceServiceSpec {
 	dst := LLMInferenceServiceSpec{
-		Model:    convertModelSpecFromV1Alpha2(&src.Model),
-		Runtime:  src.Runtime,
-		Suspend:  src.Suspend,
-		BaseRefs: src.BaseRefs,
+		Model:       convertModelSpecFromV1Alpha2(&src.Model),
+		StorageURIs: slices.Clone(src.StorageURIs),
+		Runtime:     src.Runtime,
+		Suspend:     src.Suspend,
+		BaseRefs:    src.BaseRefs,
 	}
 
 	// StorageInitializer - direct copy since structs are identical

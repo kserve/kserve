@@ -453,7 +453,7 @@ func (l *LLMInferenceServiceValidator) validateModelExpress(llmSvc *LLMInference
 			loraURIs = append(loraURIs, a.URI.String())
 		}
 	}
-	errs := kservevalidation.ValidateModelExpress(llmSvc.GetAnnotations(), llmSvc.Spec.Model.URI.String(), loraURIs)
+	errs := kservevalidation.ValidateModelExpress(llmSvc.GetAnnotations(), v1alpha2.ResolveModelURI(llmSvc.Spec.Model.URI, llmSvc.Spec.StorageURIs), loraURIs)
 	// Native ModelExpress cannot honor the CacheRequired policy (see the
 	// v1alpha2 twin of this check).
 	if mode, _ := kservevalidation.ModelExpressModeFromAnnotations(llmSvc.GetAnnotations()); mode == kservevalidation.ModelExpressModeNative {
@@ -481,7 +481,7 @@ func (l *LLMInferenceServiceValidator) validateConfidential(llmSvc *LLMInference
 	return kservevalidation.ValidateConfidentialSpec(
 		confidential.Enabled,
 		confidential.ResourceId,
-		llmSvc.Spec.Model.URI.String(),
+		v1alpha2.ResolveModelURI(llmSvc.Spec.Model.URI, llmSvc.Spec.StorageURIs),
 		field.NewPath("spec", "model"),
 	)
 }

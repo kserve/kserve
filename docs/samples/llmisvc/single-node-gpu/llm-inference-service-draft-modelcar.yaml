@@ -1,0 +1,24 @@
+apiVersion: serving.kserve.io/v1alpha2
+kind: LLMInferenceService
+metadata:
+  name: base-with-draft
+spec:
+  model:
+    name: base-model
+  storageUris:
+    - uri: oci://registry.example.com/base-model:v1
+      mountPath: /mnt/models
+    - uri: oci://registry.example.com/draft-model:v1
+      mountPath: /mnt/models-spec/draft
+  replicas: 1
+  router:
+    route: {}
+  template:
+    containers:
+      - name: main
+        args:
+          - --speculative-config
+          - '{"method":"draft_model","model":"/mnt/models-spec/draft","num_speculative_tokens":4}'
+        resources:
+          limits:
+            nvidia.com/gpu: "1"
