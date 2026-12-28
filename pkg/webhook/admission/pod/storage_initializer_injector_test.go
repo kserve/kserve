@@ -1379,13 +1379,15 @@ func makePod() *corev1.Pod {
 
 func TestCredentialInjection(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
+	s3Pod := makePod()
+	s3Pod.Annotations[constants.StorageInitializerSourceUriInternalAnnotationKey] = "s3://bucket/model"
 	scenarios := map[string]struct {
 		sa       *corev1.ServiceAccount
 		secret   *corev1.Secret
 		original *corev1.Pod
 		expected *corev1.Pod
 	}{
-		"Test s3 secrets injection": {
+		"Test temporary S3 credentials injection": {
 			sa: &corev1.ServiceAccount{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "default",
@@ -1409,15 +1411,16 @@ func TestCredentialInjection(t *testing.T) {
 				Data: map[string][]byte{
 					"awsAccessKeyID":     {},
 					"awsSecretAccessKey": {},
+					"sts-token":          []byte("test-value"),
 				},
 			},
-			original: makePod(),
+			original: s3Pod,
 			expected: &corev1.Pod{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "test",
 					Namespace: "default",
 					Annotations: map[string]string{
-						constants.StorageInitializerSourceUriInternalAnnotationKey: "gs://foo",
+						constants.StorageInitializerSourceUriInternalAnnotationKey: "s3://bucket/model",
 					},
 				},
 				Spec: corev1.PodSpec{
@@ -1437,7 +1440,7 @@ func TestCredentialInjection(t *testing.T) {
 						{
 							Name:                     "storage-initializer",
 							Image:                    constants.StorageInitializerContainerImage + ":" + constants.StorageInitializerContainerImageVersion,
-							Args:                     []string{"gs://foo", constants.DefaultModelLocalMountPath},
+							Args:                     []string{"s3://bucket/model", constants.DefaultModelLocalMountPath},
 							Resources:                resourceRequirement,
 							TerminationMessagePolicy: "FallbackToLogsOnError",
 							VolumeMounts: []corev1.VolumeMount{
@@ -1466,6 +1469,15 @@ func TestCredentialInjection(t *testing.T) {
 												Name: "s3-secret",
 											},
 											Key: "awsSecretAccessKey",
+										},
+									},
+								},
+								{
+									Name: "AWS_SESSION_TOKEN",
+									ValueFrom: &corev1.EnvVarSource{
+										SecretKeyRef: &corev1.SecretKeySelector{
+											LocalObjectReference: corev1.LocalObjectReference{Name: "s3-secret"},
+											Key:                  "sts-token",
 										},
 									},
 								},
@@ -1790,7 +1802,8 @@ func TestCredentialInjection(t *testing.T) {
 				"gcs" : {"gcsCredentialFileName": "gcloud-application-credentials.json"},
 				"s3" : {
 					"s3AccessKeyIDName": "awsAccessKeyID",
-					"s3SecretAccessKeyName": "awsSecretAccessKey"
+					"s3SecretAccessKeyName": "awsSecretAccessKey",
+					"s3SessionTokenName": "sts-token"
 				}
 			}`,
 		},

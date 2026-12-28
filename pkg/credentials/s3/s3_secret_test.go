@@ -537,3 +537,70 @@ func TestS3Secret(t *testing.T) {
 		}
 	}
 }
+
+func TestS3SessionToken(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		config  S3Config
+		keys    []string
+		wantKey string
+	}{
+		{
+			name:    "legacy key names",
+			keys:    []string{AWSAccessKeyIdName, AWSSecretAccessKeyName, AWSSessionTokenName},
+			wantKey: "awsSessionToken",
+		},
+		{
+			name: "standard AWS keys with an existing ConfigMap",
+			config: S3Config{
+				S3AccessKeyIDName:     AWSAccessKeyId,
+				S3SecretAccessKeyName: AWSSecretAccessKey,
+			},
+			keys:    []string{AWSAccessKeyId, AWSSecretAccessKey, AWSSessionToken},
+			wantKey: "AWS_SESSION_TOKEN",
+		},
+		{
+			name:    "configured names take precedence",
+			config:  S3Config{S3AccessKeyIDName: "id", S3SecretAccessKeyName: "key", S3SessionTokenName: "sts"},
+			keys:    []string{"id", "key", "sts", AWSSessionToken},
+			wantKey: "sts",
+		},
+		{
+			name:   "missing configured token does not fall back to other keys",
+			config: S3Config{S3SessionTokenName: "sts"},
+			keys:   []string{AWSAccessKeyIdName, AWSSecretAccessKeyName, AWSSessionToken, AWSSessionTokenName},
+		},
+		{name: "static credentials", keys: []string{AWSAccessKeyIdName, AWSSecretAccessKeyName}},
+		{name: "missing access key ID", keys: []string{AWSSecretAccessKeyName, AWSSessionTokenName}},
+		{name: "missing secret access key", keys: []string{AWSAccessKeyIdName, AWSSessionTokenName}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			secret := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "s3-secret"},
+				Data:       map[string][]byte{},
+			}
+			for _, key := range tc.keys {
+				secret.Data[key] = []byte("test-value")
+			}
+
+			var got, want []corev1.EnvVar
+			for _, env := range BuildSecretEnvs(secret, &tc.config) {
+				if env.Name == "AWS_SESSION_TOKEN" {
+					got = append(got, env)
+				}
+			}
+			if tc.wantKey != "" {
+				want = []corev1.EnvVar{{
+					Name: "AWS_SESSION_TOKEN",
+					ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+						LocalObjectReference: corev1.LocalObjectReference{Name: secret.Name},
+						Key:                  tc.wantKey,
+					}},
+				}}
+			}
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Errorf("unexpected session token (-want +got): %s", diff)
+			}
+		})
+	}
+}
