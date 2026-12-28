@@ -527,6 +527,46 @@ func TestInferenceServiceStatus_PropagateModelStatus(t *testing.T) {
 			expectedFailureInfo:      nil,
 			expectedReturnValue:      true,
 		},
+		"pod list is empty with matching revisions fails closed without generation": {
+			isvcStatus: &InferenceServiceStatus{
+				Status: duckv1.Status{
+					Conditions: duckv1.Conditions{
+						{
+							Type:   "Ready",
+							Status: corev1.ConditionTrue,
+						},
+					},
+				},
+				Address:     &duckv1.Addressable{},
+				URL:         &apis.URL{},
+				ModelStatus: ModelStatus{},
+			},
+			statusSpec: ComponentStatusSpec{
+				LatestReadyRevision:   "rev-1",
+				LatestCreatedRevision: "rev-1",
+			},
+			podList: &corev1.PodList{
+				Items: []corev1.Pod{},
+			},
+			rawDeployment: false,
+			serviceStatus: &knservingv1.ServiceStatus{
+				Status: duckv1.Status{
+					ObservedGeneration: 1,
+					Conditions: duckv1.Conditions{
+						{Type: knservingv1.ServiceConditionReady, Status: corev1.ConditionTrue},
+						{Type: knservingv1.ServiceConditionRoutesReady, Status: corev1.ConditionTrue},
+						{Type: knservingv1.ServiceConditionConfigurationsReady, Status: corev1.ConditionTrue},
+					},
+				},
+			},
+			expectedRevisionStates: &ModelRevisionStates{
+				ActiveModelState: "",
+				TargetModelState: Pending,
+			},
+			expectedTransitionStatus: InProgress,
+			expectedFailureInfo:      nil,
+			expectedReturnValue:      true,
+		},
 		"pod list is empty but knative has an error": {
 			isvcStatus: &InferenceServiceStatus{
 				Status: duckv1.Status{
@@ -1490,6 +1530,252 @@ func TestInferenceServiceStatus_PropagateModelStatus(t *testing.T) {
 			g.Expect(scenario.isvcStatus.ModelStatus.ModelRevisionStates).To(gomega.Equal(scenario.expectedRevisionStates))
 			g.Expect(scenario.isvcStatus.ModelStatus.TransitionStatus).To(gomega.Equal(scenario.expectedTransitionStatus))
 			g.Expect(scenario.isvcStatus.ModelStatus.LastFailureInfo).To(gomega.Equal(scenario.expectedFailureInfo))
+		})
+	}
+}
+
+func TestInferenceServiceStatus_PropagateModelStatusWithGeneration(t *testing.T) {
+	allReady := duckv1.Conditions{
+		{Type: knservingv1.ServiceConditionReady, Status: corev1.ConditionTrue},
+		{Type: knservingv1.ServiceConditionRoutesReady, Status: corev1.ConditionTrue},
+		{Type: knservingv1.ServiceConditionConfigurationsReady, Status: corev1.ConditionTrue},
+	}
+
+	scenarios := map[string]struct {
+		initialModelStatus       ModelStatus
+		isvcReady                corev1.ConditionStatus
+		latestCreated            string
+		latestReady              string
+		rawDeployment            bool
+		serviceGeneration        int64
+		observedGeneration       int64
+		serviceConditions        duckv1.Conditions
+		expectedRevisionStates   *ModelRevisionStates
+		expectedTransitionStatus TransitionStatus
+		expectedTotalCopies      int
+	}{
+		"scaled to zero with latest revision ready": {
+			isvcReady:          corev1.ConditionTrue,
+			latestCreated:      "rev-2",
+			latestReady:        "rev-2",
+			serviceGeneration:  2,
+			observedGeneration: 2,
+			serviceConditions:  allReady,
+			expectedRevisionStates: &ModelRevisionStates{
+				ActiveModelState: Loaded,
+				TargetModelState: Loaded,
+			},
+			expectedTransitionStatus: UpToDate,
+		},
+		"scaled to zero recovers from InProgress Pending": {
+			initialModelStatus: ModelStatus{
+				TransitionStatus: InProgress,
+				ModelRevisionStates: &ModelRevisionStates{
+					ActiveModelState: Loaded,
+					TargetModelState: Pending,
+				},
+			},
+			isvcReady:          corev1.ConditionTrue,
+			latestCreated:      "rev-1",
+			latestReady:        "rev-1",
+			serviceGeneration:  1,
+			observedGeneration: 1,
+			serviceConditions:  allReady,
+			expectedRevisionStates: &ModelRevisionStates{
+				ActiveModelState: Loaded,
+				TargetModelState: Loaded,
+			},
+			expectedTransitionStatus: UpToDate,
+		},
+		"scaled to zero with isvc Ready False": {
+			isvcReady:          corev1.ConditionFalse,
+			latestCreated:      "rev-1",
+			latestReady:        "rev-1",
+			serviceGeneration:  1,
+			observedGeneration: 1,
+			serviceConditions:  allReady,
+			expectedRevisionStates: &ModelRevisionStates{
+				ActiveModelState: Loaded,
+				TargetModelState: Loaded,
+			},
+			expectedTransitionStatus: UpToDate,
+		},
+		"idle scaled to zero service updated with stale ObservedGeneration": {
+			isvcReady:          corev1.ConditionTrue,
+			latestCreated:      "rev-1",
+			latestReady:        "rev-1",
+			serviceGeneration:  2,
+			observedGeneration: 1,
+			serviceConditions:  allReady,
+			expectedRevisionStates: &ModelRevisionStates{
+				TargetModelState: Pending,
+			},
+			expectedTransitionStatus: InProgress,
+		},
+		"matching revisions with ObservedGeneration 0 and serviceGeneration 1": {
+			isvcReady:          corev1.ConditionTrue,
+			latestCreated:      "rev-1",
+			latestReady:        "rev-1",
+			serviceGeneration:  1,
+			observedGeneration: 0,
+			serviceConditions: duckv1.Conditions{
+				{Type: knservingv1.ServiceConditionReady, Status: corev1.ConditionTrue},
+			},
+			expectedRevisionStates: &ModelRevisionStates{
+				TargetModelState: Pending,
+			},
+			expectedTransitionStatus: InProgress,
+		},
+		"matching revisions with serviceGeneration 0 and ObservedGeneration 0": {
+			isvcReady:          corev1.ConditionTrue,
+			latestCreated:      "rev-1",
+			latestReady:        "rev-1",
+			serviceGeneration:  0,
+			observedGeneration: 0,
+			serviceConditions: duckv1.Conditions{
+				{Type: knservingv1.ServiceConditionReady, Status: corev1.ConditionTrue},
+			},
+			expectedRevisionStates: &ModelRevisionStates{
+				TargetModelState: Pending,
+			},
+			expectedTransitionStatus: InProgress,
+		},
+		"matching revisions with Ready Unknown": {
+			isvcReady:          corev1.ConditionTrue,
+			latestCreated:      "rev-1",
+			latestReady:        "rev-1",
+			serviceGeneration:  1,
+			observedGeneration: 1,
+			serviceConditions: duckv1.Conditions{
+				{Type: knservingv1.ServiceConditionReady, Status: corev1.ConditionUnknown},
+			},
+			expectedRevisionStates: &ModelRevisionStates{
+				TargetModelState: Pending,
+			},
+			expectedTransitionStatus: InProgress,
+		},
+		"matching revisions with Ready True and RoutesReady Unknown": {
+			isvcReady:          corev1.ConditionTrue,
+			latestCreated:      "rev-1",
+			latestReady:        "rev-1",
+			serviceGeneration:  1,
+			observedGeneration: 1,
+			serviceConditions: duckv1.Conditions{
+				{Type: knservingv1.ServiceConditionReady, Status: corev1.ConditionTrue},
+				{Type: knservingv1.ServiceConditionRoutesReady, Status: corev1.ConditionUnknown},
+			},
+			expectedRevisionStates: &ModelRevisionStates{
+				TargetModelState: Pending,
+			},
+			expectedTransitionStatus: InProgress,
+		},
+		"matching revisions with RoutesReady True and missing Ready condition": {
+			isvcReady:          corev1.ConditionTrue,
+			latestCreated:      "rev-1",
+			latestReady:        "rev-1",
+			serviceGeneration:  1,
+			observedGeneration: 1,
+			serviceConditions: duckv1.Conditions{
+				{Type: knservingv1.ServiceConditionRoutesReady, Status: corev1.ConditionTrue},
+			},
+			expectedRevisionStates: &ModelRevisionStates{
+				TargetModelState: Pending,
+			},
+			expectedTransitionStatus: InProgress,
+		},
+		"matching revisions with empty service conditions": {
+			isvcReady:          corev1.ConditionTrue,
+			latestCreated:      "rev-1",
+			latestReady:        "rev-1",
+			serviceGeneration:  1,
+			observedGeneration: 1,
+			serviceConditions:  nil,
+			expectedRevisionStates: &ModelRevisionStates{
+				TargetModelState: Pending,
+			},
+			expectedTransitionStatus: InProgress,
+		},
+		"matching revisions with RoutesReady False": {
+			isvcReady:          corev1.ConditionTrue,
+			latestCreated:      "rev-1",
+			latestReady:        "rev-1",
+			serviceGeneration:  1,
+			observedGeneration: 1,
+			serviceConditions: duckv1.Conditions{
+				{Type: knservingv1.ServiceConditionReady, Status: corev1.ConditionTrue},
+				{Type: knservingv1.ServiceConditionRoutesReady, Status: corev1.ConditionFalse},
+			},
+			expectedRevisionStates: &ModelRevisionStates{
+				TargetModelState: FailedToLoad,
+			},
+			expectedTransitionStatus: BlockedByFailedLoad,
+		},
+		"rollout in progress with LatestCreated != LatestReady": {
+			isvcReady:          corev1.ConditionTrue,
+			latestCreated:      "rev-2",
+			latestReady:        "rev-1",
+			serviceGeneration:  2,
+			observedGeneration: 2,
+			serviceConditions: duckv1.Conditions{
+				{Type: knservingv1.ServiceConditionReady, Status: corev1.ConditionTrue},
+			},
+			expectedRevisionStates: &ModelRevisionStates{
+				TargetModelState: Pending,
+			},
+			expectedTransitionStatus: InProgress,
+		},
+		"rawDeployment true with 0 pods and matching revisions": {
+			isvcReady:          corev1.ConditionTrue,
+			latestCreated:      "rev-1",
+			latestReady:        "rev-1",
+			rawDeployment:      true,
+			serviceGeneration:  1,
+			observedGeneration: 1,
+			serviceConditions: duckv1.Conditions{
+				{Type: knservingv1.ServiceConditionReady, Status: corev1.ConditionTrue},
+			},
+			expectedRevisionStates: &ModelRevisionStates{
+				TargetModelState: Pending,
+			},
+			expectedTransitionStatus: InProgress,
+		},
+	}
+
+	for name, scenario := range scenarios {
+		t.Run(name, func(t *testing.T) {
+			g := gomega.NewGomegaWithT(t)
+			isvcStatus := &InferenceServiceStatus{
+				Status: duckv1.Status{
+					Conditions: duckv1.Conditions{
+						{Type: apis.ConditionReady, Status: scenario.isvcReady},
+					},
+				},
+				ModelStatus: scenario.initialModelStatus,
+			}
+			statusSpec := ComponentStatusSpec{
+				LatestCreatedRevision: scenario.latestCreated,
+				LatestReadyRevision:   scenario.latestReady,
+			}
+			serviceStatus := &knservingv1.ServiceStatus{
+				Status: duckv1.Status{
+					ObservedGeneration: scenario.observedGeneration,
+					Conditions:         scenario.serviceConditions,
+				},
+			}
+
+			got := isvcStatus.PropagateModelStatusWithGeneration(
+				statusSpec,
+				&corev1.PodList{},
+				scenario.rawDeployment,
+				serviceStatus,
+				scenario.serviceGeneration,
+			)
+
+			g.Expect(got).To(gomega.BeTrue())
+			g.Expect(isvcStatus.ModelStatus.ModelRevisionStates).To(gomega.Equal(scenario.expectedRevisionStates))
+			g.Expect(isvcStatus.ModelStatus.TransitionStatus).To(gomega.Equal(scenario.expectedTransitionStatus))
+			g.Expect(isvcStatus.ModelStatus.ModelCopies).ToNot(gomega.BeNil())
+			g.Expect(isvcStatus.ModelStatus.ModelCopies.TotalCopies).To(gomega.Equal(scenario.expectedTotalCopies))
 		})
 	}
 }

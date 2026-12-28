@@ -243,10 +243,11 @@ func TestKsvcReconciler_Reconcile(t *testing.T) {
 	disallowedLabelList := []string{"serving.knative.dev/revision"}
 
 	tests := []struct {
-		name           string
-		existingKsvc   *knservingv1.Service
-		expectedUpdate bool
-		wantErr        bool
+		name               string
+		existingKsvc       *knservingv1.Service
+		expectedUpdate     bool
+		expectedGeneration int64
+		wantErr            bool
 	}{
 		{
 			name:           "Create a new service when it doesn't exist",
@@ -258,8 +259,9 @@ func TestKsvcReconciler_Reconcile(t *testing.T) {
 			name: "Update existing service with different configuration",
 			existingKsvc: &knservingv1.Service{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:      "test-service",
-					Namespace: "default",
+					Name:       "test-service",
+					Namespace:  "default",
+					Generation: 3,
 					Labels: map[string]string{
 						"app": "test-app-old",
 					},
@@ -288,8 +290,9 @@ func TestKsvcReconciler_Reconcile(t *testing.T) {
 					},
 				},
 			},
-			expectedUpdate: true,
-			wantErr:        false,
+			expectedUpdate:     true,
+			expectedGeneration: 3,
+			wantErr:            false,
 		},
 		{
 			name: "No update when service is identical",
@@ -391,6 +394,7 @@ func TestKsvcReconciler_Reconcile(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 				assert.NotNil(t, status)
+				assert.Equal(t, tt.expectedGeneration, reconciler.Service.Generation)
 			}
 
 			// Verify service was created/updated

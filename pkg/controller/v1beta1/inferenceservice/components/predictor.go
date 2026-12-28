@@ -246,6 +246,7 @@ func (p *Predictor) Reconcile(ctx context.Context, isvc *v1beta1.InferenceServic
 
 	// Here we allow switch between knative and vanilla deployment
 	kstatus := &knservingv1.ServiceStatus{}
+	var ksvcGeneration int64
 	if p.deploymentMode == constants.Standard {
 		rawDeployment = true
 		podLabelKey = constants.RawDeploymentAppLabel
@@ -281,7 +282,7 @@ func (p *Predictor) Reconcile(ctx context.Context, isvc *v1beta1.InferenceServic
 		var err error
 		podLabelKey = constants.RevisionLabel
 
-		if kstatus, err = p.reconcileKnativeDeployment(ctx, isvc, &objectMeta, &podSpec); err != nil {
+		if kstatus, ksvcGeneration, err = p.reconcileKnativeDeployment(ctx, isvc, &objectMeta, &podSpec); err != nil {
 			isvc.Status.PropagateRawStatusWithMessages(v1beta1.PredictorComponent, "ReconcileFailed", err.Error(), corev1.ConditionFalse)
 			return ctrl.Result{}, err
 		}
@@ -324,7 +325,7 @@ func (p *Predictor) Reconcile(ctx context.Context, isvc *v1beta1.InferenceServic
 		return ctrl.Result{}, errors.Wrapf(err, "fails to list inferenceservice pods by label")
 	}
 
-	if isvc.Status.PropagateModelStatus(statusSpec, predictorPods, rawDeployment, kstatus) {
+	if isvc.Status.PropagateModelStatusWithGeneration(statusSpec, predictorPods, rawDeployment, kstatus, ksvcGeneration) {
 		return ctrl.Result{}, nil
 	} else {
 		return ctrl.Result{RequeueAfter: time.Second}, nil
@@ -859,15 +860,15 @@ func (p *Predictor) reconcileRawDeployment(ctx context.Context, isvc *v1beta1.In
 	return r, nil
 }
 
-func (p *Predictor) reconcileKnativeDeployment(ctx context.Context, isvc *v1beta1.InferenceService, objectMeta *metav1.ObjectMeta, podSpec *corev1.PodSpec) (*knservingv1.ServiceStatus, error) {
+func (p *Predictor) reconcileKnativeDeployment(ctx context.Context, isvc *v1beta1.InferenceService, objectMeta *metav1.ObjectMeta, podSpec *corev1.PodSpec) (*knservingv1.ServiceStatus, int64, error) {
 	isvcConfigMap, err := v1beta1.GetInferenceServiceConfigMap(ctx, p.clientset)
 	if err != nil {
-		return nil, errors.Wrapf(err, "failed to get InferenceService ConfigMap")
+		return nil, 0, errors.Wrapf(err, "failed to get InferenceService ConfigMap")
 	}
 
 	storageInitializerConfig, err := v1beta1.GetStorageInitializerConfigs(isvcConfigMap)
 	if err != nil {
-		return nil, errors.Wrapf(err, "failed to get StorageInitializer config")
+		return nil, 0, errors.Wrapf(err, "failed to get StorageInitializer config")
 	}
 
 	modelStorageSpec := isvc.Spec.Predictor.GetImplementation().GetStorageSpec()
@@ -877,7 +878,7 @@ func (p *Predictor) reconcileKnativeDeployment(ctx context.Context, isvc *v1beta
 	if len(isvc.Spec.Predictor.StorageUris) > 0 {
 		storageContainerSpec, err = pod.GetStorageContainerSpec(ctx, isvc.Spec.Predictor.StorageUris[0].Uri, isvc.Spec.Predictor.StorageContainerName, p.client)
 		if err != nil {
-			return nil, errors.Wrapf(err, "failed to get storage container spec")
+			return nil, 0, errors.Wrapf(err, "failed to get storage container spec")
 		}
 	}
 
@@ -890,16 +891,16 @@ func (p *Predictor) reconcileKnativeDeployment(ctx context.Context, isvc *v1beta
 		podSpec, isvc.Status.Components[v1beta1.PredictorComponent], p.inferenceServiceConfig.ServiceLabelDisallowedList, &isvc.Spec.Predictor.StorageUris, storageInitializerConfig, storageSpec, credentialBuilder, storageContainerSpec)
 
 	if err := controllerutil.SetControllerReference(isvc, r.Service, p.scheme); err != nil {
-		return nil, errors.Wrapf(err, "fails to set owner reference for predictor")
+		return nil, 0, errors.Wrapf(err, "fails to set owner reference for predictor")
 	}
 	kstatus, err := r.Reconcile(ctx)
 	if err != nil {
-		return nil, errors.Wrapf(err, "fails to reconcile predictor")
+		return nil, 0, errors.Wrapf(err, "fails to reconcile predictor")
 	}
 	if !utils.GetForceStopRuntime(isvc) {
 		isvc.Status.PropagateStatus(v1beta1.PredictorComponent, kstatus)
 	}
-	return kstatus, nil
+	return kstatus, r.Service.Generation, nil
 }
 
 func canaryReplicaCount(isvc *v1beta1.InferenceService, canary *v1beta1.CanarySpec) int32 {

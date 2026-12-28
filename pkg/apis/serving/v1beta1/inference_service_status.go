@@ -719,6 +719,12 @@ func countReadyPods(podList *corev1.PodList) int {
 }
 
 func (ss *InferenceServiceStatus) PropagateModelStatus(statusSpec ComponentStatusSpec, podList *corev1.PodList, rawDeployment bool, serviceStatus *knservingv1.ServiceStatus) bool {
+	return ss.PropagateModelStatusWithGeneration(statusSpec, podList, rawDeployment, serviceStatus, 0)
+}
+
+// PropagateModelStatusWithGeneration updates model status from predictor pods and Knative service status.
+// podList and serviceStatus must be non-nil; serviceGeneration <= 0 disables the zero-pod Loaded transition.
+func (ss *InferenceServiceStatus) PropagateModelStatusWithGeneration(statusSpec ComponentStatusSpec, podList *corev1.PodList, rawDeployment bool, serviceStatus *knservingv1.ServiceStatus, serviceGeneration int64) bool {
 	// Check at least one pod is running for the latest revision of inferenceservice
 	readyCopies := countReadyPods(podList)
 	totalCopies := len(podList.Items)
@@ -734,6 +740,25 @@ func (ss *InferenceServiceStatus) PropagateModelStatus(statusSpec ComponentStatu
 					// If any of the knative statuses are False, the model failed
 					// Hopefully the lastFailureInfo already has the info we need, so we don't update it here
 					ss.UpdateModelRevisionStates(FailedToLoad, nil)
+					return true
+				}
+			}
+			// Guard solely on Knative readiness + ObservedGeneration; ss.IsReady() would race Predictor before Ingress reconciles.
+			if serviceGeneration > 0 &&
+				serviceStatus.ObservedGeneration == serviceGeneration &&
+				statusSpec.LatestCreatedRevision != "" &&
+				statusSpec.LatestCreatedRevision == statusSpec.LatestReadyRevision &&
+				len(serviceStatus.Conditions) > 0 {
+				readyCond := serviceStatus.GetCondition(knservingv1.ServiceConditionReady)
+				allTrue := readyCond != nil && readyCond.Status == corev1.ConditionTrue
+				for _, knativeCond := range serviceStatus.Conditions {
+					if knativeCond.Status != corev1.ConditionTrue {
+						allTrue = false
+						break
+					}
+				}
+				if allTrue {
+					ss.UpdateModelRevisionStates(Loaded, nil)
 					return true
 				}
 			}
