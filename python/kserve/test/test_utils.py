@@ -33,9 +33,8 @@ class TestGetPredictInputNullHandling:
         result = get_predict_input(
             {"instances": [["a", 1.0], [None, 2.0]]}, convert_null_to_nan=True
         )
-        # The dtype stays object for every batch: rows with strings cannot
-        # cast to float, and casting only all-number batches would make the
-        # dtype depend on the batch composition.
+        # A batch holding strings keeps object dtype, since strings cannot
+        # cast to float.
         assert result.dtype == object
         missing = result[1, 0]
         assert isinstance(missing, float)
@@ -47,13 +46,28 @@ class TestGetPredictInputNullHandling:
         assert (result != result)[1, 0]
         assert not (result != result)[0, 0]
 
-    def test_opt_in_numeric_batch_keeps_object_dtype(self):
+    def test_opt_in_leaves_null_free_numeric_batch_alone(self):
+        # Regression for https://github.com/kserve/kserve/pull/6979: with the
+        # flag on, a payload without nulls must be a no-op, so numeric
+        # transformers such as FunctionTransformer(np.log1p) keep working.
+        payload = {"instances": [[0.3, 2.0]]}
+        default = get_predict_input(payload)
+        result = get_predict_input(payload, convert_null_to_nan=True)
+        assert result.dtype == default.dtype == np.float64
+        np.testing.assert_array_equal(result, default)
+        np.log1p(result)
+
+    def test_opt_in_numeric_batch_with_null_is_float64(self):
         result = get_predict_input(
             {"instances": [[1.0, 2.0], [None, 4.0]]}, convert_null_to_nan=True
         )
-        assert result.dtype == object
+        # float64 accommodates NaN and keeps numeric sklearn transformers
+        # (for example FunctionTransformer(np.log1p)) working.
+        assert result.dtype == np.float64
         assert np.isnan(result[1, 0])
+        assert result[0, 0] == 1.0
         assert result[1, 1] == 4.0
+        assert np.isnan(np.log1p(result)[1, 0])
 
     def test_default_preserves_null_in_dict_instances(self):
         result = get_predict_input({"instances": [{"a": [1.0], "b": [None]}]})

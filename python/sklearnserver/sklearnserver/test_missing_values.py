@@ -26,7 +26,7 @@ from sklearn.compose import ColumnTransformer
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import OneHotEncoder
+from sklearn.preprocessing import FunctionTransformer, OneHotEncoder
 
 from sklearnserver import SKLearnModel
 
@@ -173,3 +173,26 @@ def test_opt_in_leaves_requests_without_null_alone(
     default = _score(model, [instance])
     monkeypatch.setenv(ENV_NULL_AS_NAN, "true")
     assert _score(model, [instance]) == default
+
+
+def test_opt_in_numeric_function_transformer_pipeline(tmp_path, monkeypatch):
+    # Regression for manpreet712's report on the PR: with NULL_AS_NAN=true a
+    # numeric pipeline using FunctionTransformer(np.log1p) failed even for the
+    # null-free payload {"instances": [[0.3, 2.0]]}, because the opt-in path
+    # forced object dtype on every batch.
+    pipeline = make_pipeline(
+        FunctionTransformer(np.log1p),
+        SimpleImputer(missing_values=np.nan, strategy="mean"),
+        LogisticRegression(),
+    ).fit(np.array(NUMERIC_ROWS, dtype=float), LABELS)
+    joblib.dump(pipeline, tmp_path / "model.joblib")
+    model = SKLearnModel("model", str(tmp_path))
+    model.load()
+
+    default = _score(model, [[0.3, 2.0]])
+    monkeypatch.setenv(ENV_NULL_AS_NAN, "true")
+    assert _score(model, [[0.3, 2.0]]) == default
+    # A null in a numeric batch arrives as NaN in a float64 array, so the
+    # transformer runs and the imputer fills the gap.
+    expected = model._model.predict_proba(np.array([[0.3, np.nan]]))[0, 1]
+    assert _score(model, [[0.3, None]])[0] == pytest.approx(expected)

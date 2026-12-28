@@ -198,6 +198,14 @@ def get_predict_input(
     columns: List = None,
     convert_null_to_nan: bool = False,
 ) -> Union[np.ndarray, pd.DataFrame, List[str]]:
+    """Build the model input from a V1 payload.
+
+    With ``convert_null_to_nan`` enabled, JSON null entries become ``np.nan``
+    and the resulting dtype depends on the payload: a null-free payload is
+    untouched (same dtype and values as the default path), an all-numeric
+    batch with nulls is float64 with NaN, and batches holding strings or
+    dicts keep object dtype, since strings cannot cast to float.
+    """
     if isinstance(payload, Dict):
         instances = payload["inputs"] if "inputs" in payload else payload["instances"]
         if len(instances) == 0:
@@ -218,10 +226,15 @@ def get_predict_input(
             if isinstance(instances[0], str):
                 return instances
             if convert_null_to_nan:
-                # Keep the object dtype for every batch: rows with strings
-                # cannot cast to float, and casting only all-number batches
-                # would make the dtype depend on the batch composition.
-                return np.array(instances, dtype=object)
+                inputs = np.array(instances)
+                if inputs.dtype.kind in "US":
+                    # The batch holds strings: without a None forcing object
+                    # dtype, np.array casts every value to str. Keep the
+                    # object dtype the default path gives such a batch.
+                    return np.array(instances, dtype=object)
+                # All-numeric batch: NaN fits in float64, so numeric
+                # transformers like FunctionTransformer(np.log1p) keep working.
+                return inputs
             return np.array(instances)
     elif isinstance(payload, InferRequest):
         content_type = ""
