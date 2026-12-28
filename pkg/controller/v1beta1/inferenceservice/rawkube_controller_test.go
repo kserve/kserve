@@ -3483,7 +3483,7 @@ var _ = Describe("v1beta1 inference service controller", func() {
 			"ingressDomain":          "example.com",
 		})
 
-		It("Should keep an annotation another client added to the HPA", func(ctx SpecContext) {
+		It("Should keep another client's annotation and still copy new ones from the InferenceService", func(ctx SpecContext) {
 			configMap := createInferenceServiceConfigMap(configs)
 			Expect(k8sClient.Create(ctx, configMap)).To(Succeed())
 			defer k8sClient.Delete(ctx, configMap)
@@ -3549,6 +3549,17 @@ var _ = Describe("v1beta1 inference service controller", func() {
 
 			Expect(k8sClient.Get(ctx, predictorKey, hpa)).To(Succeed())
 			Expect(hpa.Annotations).To(HaveKeyWithValue("example.com/owner", "team-a"))
+
+			By("annotating the InferenceService")
+			updated := &v1beta1.InferenceService{}
+			Expect(k8sClient.Get(ctx, serviceKey, updated)).To(Succeed())
+			patch = client.MergeFrom(updated.DeepCopy())
+			metav1.SetMetaDataAnnotation(&updated.ObjectMeta, "example.com/team", "b")
+			Expect(k8sClient.Patch(ctx, updated, patch)).To(Succeed())
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, predictorKey, hpa)).To(Succeed())
+				g.Expect(hpa.Annotations).To(HaveKeyWithValue("example.com/team", "b"))
+			}, timeout, interval).Should(Succeed())
 		})
 	})
 	Context("When creating inference service with raw kube predictor with domain template", func() {

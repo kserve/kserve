@@ -252,15 +252,16 @@ func semanticHPAEquals(desired, existing *autoscalingv2.HorizontalPodAutoscaler)
 		adopt = existingOwner == nil || existingOwner.UID != desiredOwner.UID
 	}
 	return equality.Semantic.DeepEqual(withHPADefaults(desired.Spec), withHPADefaults(existing.Spec)) &&
-		hasLabels(existing.Labels, desired.Labels) &&
+		containsAll(existing.Labels, desired.Labels) &&
+		containsAll(existing.Annotations, desired.Annotations) &&
 		!autoscalerClassChanged && !adopt
 }
 
-// hasLabels reports whether labels contains every key in want with the same value. Labels that
-// other clients added are ignored.
-func hasLabels(labels, want map[string]string) bool {
+// containsAll reports whether got contains every key in want with the same value. Labels and
+// annotations that other clients added are ignored.
+func containsAll(got, want map[string]string) bool {
 	for key, value := range want {
-		if got, ok := labels[key]; !ok || got != value {
+		if current, ok := got[key]; !ok || current != value {
 			return false
 		}
 	}

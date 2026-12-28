@@ -533,7 +533,7 @@ func TestSemanticHPAEquals(t *testing.T) {
 			Spec:       autoscalingv2.HorizontalPodAutoscalerSpec{MinReplicas: ptr.To(int32(3))},
 		}))
 
-	assert.True(t, semanticHPAEquals(
+	assert.False(t, semanticHPAEquals(
 		&autoscalingv2.HorizontalPodAutoscaler{
 			ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{"unrelated": "true"}},
 			Spec:       autoscalingv2.HorizontalPodAutoscalerSpec{MinReplicas: ptr.To(int32(3))},
@@ -662,6 +662,12 @@ func TestSemanticHPAEqualsStoredHPA(t *testing.T) {
 			},
 			stored: func(h *autoscalingv2.HorizontalPodAutoscaler) {
 				h.Labels["example.com/team"] = "a"
+			},
+		},
+		{
+			name: "annotation added to the inference service",
+			desired: func(h *autoscalingv2.HorizontalPodAutoscaler) {
+				h.Annotations = map[string]string{"example.com/team": "a"}
 			},
 		},
 		{
@@ -1466,7 +1472,7 @@ func TestReconcile(t *testing.T) {
 				MaxReplicas: 3,
 			},
 			expectedResult: nil,
-			expectedAction: "skip",
+			expectedAction: "update",
 		},
 		{
 			name: "adopt existing hpa without a controller reference",
