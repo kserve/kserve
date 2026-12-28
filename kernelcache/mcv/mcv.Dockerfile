@@ -38,7 +38,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 
 ARG GOTAGS=""
 # Scan what the builder stage compiles: build tags can pull in modules an untagged scan misses.
-ENV GOFLAGS="-tags=${GOTAGS}"
+ENV GOFLAGS="'-tags=${GOTAGS}'"
 COPY kernelcache/mcv/cmd/   cmd/
 COPY kernelcache/mcv/pkg/   pkg/
 COPY LICENSE LICENSE
