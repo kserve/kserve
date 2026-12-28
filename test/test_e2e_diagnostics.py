@@ -189,6 +189,8 @@ def test_captures_namespace_and_control_plane_state(kubectl):
     assert "GITHUB_RUN_ATTEMPT" in meta
 
     for name in (
+        "inferencegraphs.serving.kserve.io.yaml",
+        "llminferenceservices.serving.kserve.io.yaml",
         "revisions.serving.knative.dev.yaml",
         "podautoscalers.autoscaling.internal.knative.dev.yaml",
         "events.txt",
@@ -214,6 +216,23 @@ def test_captures_namespace_and_control_plane_state(kubectl):
         assert all("secret" not in arg for arg in cmd), cmd
         if "logs" in cmd:
             assert any(a.startswith("--limit-bytes=") for a in cmd), cmd
+
+
+@pytest.mark.parametrize("namespace", [None, "custom-kserve"])
+def test_kserve_controller_logs_use_installation_namespace(
+    kubectl, monkeypatch, namespace
+):
+    if namespace is None:
+        monkeypatch.delenv("KSERVE_NAMESPACE", raising=False)
+    else:
+        monkeypatch.setenv("KSERVE_NAMESPACE", namespace)
+    out = collect()
+
+    expected = namespace or "kserve"
+    selector = "control-plane=kserve-controller-manager"
+    commands = [c[2:7] for c in kubectl.commands if selector in c]
+    assert commands == [["logs", "-n", expected, "-l", selector]]
+    assert (out / f"controllers/{expected}.kserve-controller-manager.log").is_file()
 
 
 def test_command_errors_are_recorded_not_raised(kubectl, monkeypatch):

@@ -47,6 +47,8 @@ CONTROLLER_LOG_LIMIT_BYTES = 4 << 20
 # (no Knative in raw deployment mode).
 NAMESPACED_KINDS = (
     "inferenceservices.serving.kserve.io",
+    "inferencegraphs.serving.kserve.io",
+    "llminferenceservices.serving.kserve.io",
     "trainedmodels.serving.kserve.io",
     "services.serving.knative.dev",
     "configurations.serving.knative.dev",
@@ -54,14 +56,6 @@ NAMESPACED_KINDS = (
     "podautoscalers.autoscaling.internal.knative.dev",
     "deployments.apps",
     "replicasets.apps",
-)
-
-CONTROLLERS = (
-    ("kserve", "control-plane=kserve-controller-manager"),
-    ("knative-serving", "app=controller"),
-    ("knative-serving", "app=autoscaler"),
-    ("knative-serving", "app=activator"),
-    ("knative-serving", "app=webhook"),
 )
 
 # Kubelet reports at most 50 images per node (nodeStatusMaxImages), largest first.
@@ -218,7 +212,17 @@ class _Collector:
             "node-images.txt",
             ["get", "nodes", "-o", f"jsonpath={NODE_IMAGES_JSONPATH}"],
         )
-        for namespace, selector in CONTROLLERS:
+        controllers = (
+            (
+                os.environ.get("KSERVE_NAMESPACE", "kserve"),
+                "control-plane=kserve-controller-manager",
+            ),
+            ("knative-serving", "app=controller"),
+            ("knative-serving", "app=autoscaler"),
+            ("knative-serving", "app=activator"),
+            ("knative-serving", "app=webhook"),
+        )
+        for namespace, selector in controllers:
             self._kubectl(
                 f"controllers/{namespace}.{selector.split('=')[-1]}.log",
                 [

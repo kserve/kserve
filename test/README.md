@@ -43,12 +43,14 @@ Each failure gets `<worker>/<test node ID>-<start time>/` with:
 - `meta.json`: test node ID, worker, namespace, run ID and attempt, and the
   tested commit with its parents (CI merges the base branch after checkout, so
   this is not the PR head)
-- YAML of InferenceServices, TrainedModels, Knative Services, Configurations,
-  Revisions and PodAutoscalers, Deployments, ReplicaSets and Pods
+- YAML of InferenceServices, InferenceGraphs, LLMInferenceServices, TrainedModels,
+  Knative Services, Configurations, Revisions and PodAutoscalers, Deployments,
+  ReplicaSets and Pods
 - namespace events, `kubectl describe pods`, current logs of every container
   (init containers included) and previous logs of restarted ones
 - `kubectl describe nodes`, the node image inventory, and KServe and Knative
-  controller logs since the test started
+  controller logs since the test started. KServe logs come from
+  `KSERVE_NAMESPACE` (default `kserve`).
 - `errors.txt` for commands that failed or timed out
 
 Every command has a timeout, logs are byte-capped, and one failure has a 180 s
