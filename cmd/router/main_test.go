@@ -329,11 +329,17 @@ func TestEnsembleEarlyReturnDoesNotLeakStepGoroutines(t *testing.T) {
 								StepName:        "slow",
 								InferenceTarget: v1alpha1.InferenceTarget{ServiceURL: slow.URL},
 							},
+							// A second late step makes errChan hold more than one undelivered error.
+							{
+								StepName:        "slow-too",
+								InferenceTarget: v1alpha1.InferenceTarget{ServiceURL: slow.URL},
+							},
 						},
 					},
 				},
 			}
 
+			stepsBefore := ensembleStepGoroutines()
 			var statusCode int
 			var err error
 			returned := make(chan struct{})
@@ -344,10 +350,10 @@ func TestEnsembleEarlyReturnDoesNotLeakStepGoroutines(t *testing.T) {
 			select {
 			case <-returned:
 			case <-time.After(5 * time.Second):
-				t.Fatal("the ensemble node should return without waiting for the slow step")
+				t.Fatal("the ensemble node should return without waiting for the slow steps")
 			}
 
-			require.Positive(t, ensembleStepGoroutines(), "the slow step should still be running")
+			require.Greater(t, ensembleStepGoroutines(), stepsBefore, "the slow steps should still be running")
 			releaseSlowStep()
 
 			assert.Equal(t, tc.expectedStatus, statusCode)
@@ -357,7 +363,7 @@ func TestEnsembleEarlyReturnDoesNotLeakStepGoroutines(t *testing.T) {
 				require.NoError(t, err)
 			}
 			assert.Eventually(t, func() bool {
-				return ensembleStepGoroutines() == 0
+				return ensembleStepGoroutines() <= stepsBefore
 			}, 5*time.Second, 10*time.Millisecond, "ensemble step goroutines are still running after the node returned")
 		})
 	}
