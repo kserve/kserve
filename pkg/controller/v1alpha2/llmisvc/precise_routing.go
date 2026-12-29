@@ -311,10 +311,8 @@ func ensureServedModelNames(container *corev1.Container, modelName string) {
 	container.Args = append(container.Args, "--served-model-name", modelName)
 }
 
-// Known limitation: the workload advertises aliases beside this name (notably
-// publishers/<namespace>/models/<name>), and a request arriving under an alias
-// is looked up under a key no pod published to, so it misses. The EPP has no
-// alias normalisation to key off.
+// Engines publish under modelName only. The publisher alias is rewritten to it
+// (precise_model_rewrite.go); a request under any other alias misses.
 func ensureKVEventPublication(container *corev1.Container, modelName string) {
 	if hasContainerFlag(container, "--kv-events-config") {
 		return
