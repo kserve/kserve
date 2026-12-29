@@ -114838,6 +114838,17 @@ rules:
   - llm-d.ai
   resources:
   - inferencemodelrewrites
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - llm-d.ai
+  resources:
   - inferenceobjectives
   verbs:
   - get

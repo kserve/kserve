@@ -117,6 +117,9 @@ func (r *LLMISVCReconciler) reconcileScheduler(ctx context.Context, llmSvc *v1al
 	if err := r.reconcilePreciseNetworkPolicies(ctx, llmSvc); err != nil {
 		return nil, err
 	}
+	if err := r.reconcilePreciseModelRewrite(ctx, llmSvc); err != nil {
+		return nil, err
+	}
 
 	features, err := r.reconcileSchedulerDeployment(ctx, llmSvc)
 	if err != nil {

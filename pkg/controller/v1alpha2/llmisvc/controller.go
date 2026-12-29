@@ -169,6 +169,9 @@ type LLMISVCReconciler struct {
 	// CRD was present when SetupWithManager ran.
 	DisaggregatedSetRoleScalerAvailable bool
 
+	// modelRewriteAvailable is set when llm-d's InferenceModelRewrite API is served.
+	modelRewriteAvailable bool
+
 	// GenerateCertificateKey creates the private key of each workload serving
 	// certificate. Nil means a fresh RSA 4096 key per certificate.
 	GenerateCertificateKey func() (*rsa.PrivateKey, error)
@@ -223,6 +226,7 @@ func (r *LLMISVCReconciler) shouldReadDirect(obj client.Object) bool {
 //+kubebuilder:rbac:groups=inference.networking.k8s.io,resources=inferencepools;inferenceobjectives;inferencemodels,verbs=get;list;watch;create;update;patch;delete
 //+kubebuilder:rbac:groups=resource.k8s.io,resources=resourceclaims;resourceclaimtemplates,verbs=get;list;watch;create;update;patch;delete
 //+kubebuilder:rbac:groups=llm-d.ai,resources=inferenceobjectives;inferencemodelrewrites,verbs=get;list;watch
+//+kubebuilder:rbac:groups=llm-d.ai,resources=inferencemodelrewrites,verbs=create;update;patch;delete
 //+kubebuilder:rbac:groups=core,resources=pods,verbs=get;list;watch
 //+kubebuilder:rbac:groups=core,resources=serviceaccounts,verbs=get;list;watch;create;update;patch;delete
 //+kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings;clusterrolebindings,verbs=get;list;watch;create;update;patch;delete
@@ -609,6 +613,11 @@ func (r *LLMISVCReconciler) SetupWithManager(mgr ctrl.Manager, clientOpts client
 
 	if ok, err := utils.IsCrdAvailable(mgr.GetConfig(), lwsapi.GroupVersion.String(), "LeaderWorkerSet"); ok && err == nil {
 		b = b.Owns(&lwsapi.LeaderWorkerSet{}, builder.WithPredicates(childResourcesPredicate))
+	}
+
+	if ok, err := utils.IsCrdAvailable(mgr.GetConfig(), inferenceModelRewriteGVK.GroupVersion().String(), inferenceModelRewriteGVK.Kind); ok && err == nil {
+		r.modelRewriteAvailable = true
+		b = b.Owns(emptyModelRewrite(), builder.WithPredicates(childResourcesPredicate))
 	}
 
 	if ok, err := utils.IsCrdAvailable(mgr.GetConfig(), disaggregatedsetv1.GroupVersion.String(), "DisaggregatedSet"); ok && err == nil {
