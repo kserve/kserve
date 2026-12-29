@@ -16,6 +16,7 @@ package hpa
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
@@ -180,6 +181,11 @@ func createHPA(componentMeta metav1.ObjectMeta,
 	if maxReplicas < minReplicas {
 		maxReplicas = minReplicas
 	}
+	// kubectl apply keeps its record of the parent object in this annotation. An InferenceGraph
+	// passes it on, and it would overwrite the record of a client that applies the HPA itself.
+	// The map is shared with the Deployment and the Service, so change a copy.
+	componentMeta.Annotations = maps.Clone(componentMeta.Annotations)
+	delete(componentMeta.Annotations, corev1.LastAppliedConfigAnnotation)
 	hpa := &autoscalingv2.HorizontalPodAutoscaler{
 		ObjectMeta: componentMeta,
 		Spec: autoscalingv2.HorizontalPodAutoscalerSpec{
@@ -372,10 +378,32 @@ func isHPAEnabled(desired *autoscalingv2.HorizontalPodAutoscaler) bool {
 	return !exists || constants.AutoscalerClassType(autoscalerClass) == constants.AutoscalerClassHPA
 }
 
+// withDesiredState returns a copy of existing with the spec, owner, labels and annotations of
+// desired. Labels and annotations that only existing has are kept: another client may have added
+// them. They are dropped when the HPA was left by a deleted InferenceService of the same name.
+// The autoscaler class is ours, so it is dropped when desired has none.
+func withDesiredState(existing, desired *autoscalingv2.HorizontalPodAutoscaler) *autoscalingv2.HorizontalPodAutoscaler {
+	updated := existing.DeepCopy()
+	updated.Spec = desired.Spec
+	updated.OwnerReferences = desired.OwnerReferences
+	existingOwner, desiredOwner := metav1.GetControllerOf(existing), metav1.GetControllerOf(desired)
+	if existingOwner != nil && desiredOwner != nil && existingOwner.UID != desiredOwner.UID {
+		updated.Labels = desired.Labels
+		updated.Annotations = desired.Annotations
+		return updated
+	}
+	updated.Labels = utils.Union(existing.Labels, desired.Labels)
+	updated.Annotations = utils.Union(existing.Annotations, desired.Annotations)
+	if _, ok := desired.Annotations[constants.AutoscalerClass]; !ok {
+		delete(updated.Annotations, constants.AutoscalerClass)
+	}
+	return updated
+}
+
 // Reconcile Kubernetes HPA resource
 func (r *HPAReconciler) Reconcile(ctx context.Context) error {
 	// reconcile HorizontalPodAutoscaler
-	checkResult, _, err := r.checkHPAExist(ctx, r.client)
+	checkResult, existing, err := r.checkHPAExist(ctx, r.client)
 	log.Info("HorizontalPodAutoscaler reconcile", "checkResult", checkResult, "err", err)
 	if err != nil {
 		return err
@@ -386,7 +414,8 @@ func (r *HPAReconciler) Reconcile(ctx context.Context) error {
 	case constants.CheckResultCreate:
 		opErr = r.client.Create(ctx, r.HPA)
 	case constants.CheckResultUpdate:
-		opErr = r.client.Update(ctx, r.HPA)
+		// The HPA controller writes the status often, so an update of the whole object could conflict.
+		opErr = r.client.Patch(ctx, withDesiredState(existing, r.HPA), client.MergeFrom(existing))
 	case constants.CheckResultDelete:
 		opErr = r.client.Delete(ctx, r.HPA)
 	default:

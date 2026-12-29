@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/assert"
@@ -1253,6 +1254,12 @@ func (c *trackingClient) Update(ctx context.Context, obj client.Object, opts ...
 	return c.Client.Update(ctx, obj, opts...)
 }
 
+// Patch tracks patches as update actions
+func (c *trackingClient) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+	*c.actualAction = "update"
+	return c.Client.Patch(ctx, obj, patch, opts...)
+}
+
 // Delete tracks delete actions
 func (c *trackingClient) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
 	*c.actualAction = "delete"
@@ -1644,4 +1651,88 @@ func TestCleanupOrphans(t *testing.T) {
 	// Unrelated (different labels) should be untouched
 	err = fakeClient.Get(t.Context(), types.NamespacedName{Name: "other-isvc-predictor", Namespace: "default"}, &autoscalingv2.HorizontalPodAutoscaler{})
 	assert.NoError(t, err)
+}
+
+func TestReconcileUpdatesMetadata(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, autoscalingv2.AddToScheme(scheme))
+
+	for _, tt := range []struct {
+		name            string
+		storedOwnerUID  types.UID
+		wantLabels      map[string]string
+		wantAnnotations map[string]string
+	}{
+		{
+			name:            "labels and annotations of other clients are kept",
+			storedOwnerUID:  "12345",
+			wantLabels:      map[string]string{constants.InferenceServicePodLabelKey: "test", "changed": "new", "added": "new", "other-client": "a"},
+			wantAnnotations: map[string]string{"changed": "new", "added": "new", "other-client": "a"},
+		},
+		{
+			name:            "metadata left by a deleted inference service of the same name is dropped",
+			storedOwnerUID:  "67890",
+			wantLabels:      map[string]string{constants.InferenceServicePodLabelKey: "test", "changed": "new", "added": "new"},
+			wantAnnotations: map[string]string{"changed": "new", "added": "new"},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			stored := asStored(hpaAsSent())
+			stored.OwnerReferences[0].UID = tt.storedOwnerUID
+			stored.Labels["changed"], stored.Labels["other-client"] = "old", "a"
+			stored.Annotations = map[string]string{"changed": "old", "other-client": "a", constants.AutoscalerClass: "hpa"}
+			desired := hpaAsSent()
+			desired.Labels["changed"], desired.Labels["added"] = "new", "new"
+			desired.Annotations = map[string]string{"changed": "new", "added": "new"}
+
+			action := ""
+			c := &trackingClient{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(stored).Build(), actualAction: &action}
+			require.NoError(t, (&HPAReconciler{client: c, scheme: scheme, HPA: desired}).Reconcile(t.Context()))
+			require.Equal(t, "update", action)
+
+			got := &autoscalingv2.HorizontalPodAutoscaler{}
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(stored), got))
+			assert.Equal(t, tt.wantLabels, got.Labels)
+			assert.Equal(t, tt.wantAnnotations, got.Annotations)
+			assert.Equal(t, types.UID("12345"), got.OwnerReferences[0].UID)
+
+			action = "skip"
+			require.NoError(t, (&HPAReconciler{client: c, scheme: scheme, HPA: desired}).Reconcile(t.Context()))
+			assert.Equal(t, "skip", action, "the second reconcile has nothing to change")
+		})
+	}
+}
+
+func TestReconcileUpdatesHPAChangedSinceTheRead(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, autoscalingv2.AddToScheme(scheme))
+	stored := asStored(hpaAsSent())
+	desired := hpaAsSent()
+	desired.Spec.MaxReplicas = stored.Spec.MaxReplicas + 1
+
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(stored).Build()
+	c := interceptor.NewClient(fakeClient, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if err := c.Get(ctx, key, obj, opts...); err != nil {
+				return err
+			}
+			newer := obj.DeepCopyObject().(client.Object)
+			newer.SetAnnotations(map[string]string{"other-client": "a"})
+			return c.Update(ctx, newer)
+		},
+	})
+	require.NoError(t, (&HPAReconciler{client: c, scheme: scheme, HPA: desired}).Reconcile(t.Context()))
+
+	got := &autoscalingv2.HorizontalPodAutoscaler{}
+	require.NoError(t, fakeClient.Get(t.Context(), client.ObjectKeyFromObject(stored), got))
+	assert.Equal(t, desired.Spec.MaxReplicas, got.Spec.MaxReplicas)
+	assert.Equal(t, "a", got.Annotations["other-client"])
+}
+
+func TestCreateHPALeavesOutLastAppliedConfig(t *testing.T) {
+	annotations := map[string]string{corev1.LastAppliedConfigAnnotation: "{}", "example.com/team": "a"}
+	hpa, err := createHPA(metav1.ObjectMeta{Annotations: annotations}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"example.com/team": "a"}, hpa.Annotations)
+	assert.Contains(t, annotations, corev1.LastAppliedConfigAnnotation, "the map is shared with the Deployment and the Service")
 }

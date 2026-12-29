@@ -3560,6 +3560,7 @@ var _ = Describe("v1beta1 inference service controller", func() {
 				g.Expect(k8sClient.Get(ctx, predictorKey, hpa)).To(Succeed())
 				g.Expect(hpa.Annotations).To(HaveKeyWithValue("example.com/team", "b"))
 			}, timeout, interval).Should(Succeed())
+			Expect(hpa.Annotations).To(HaveKeyWithValue("example.com/owner", "team-a"))
 		})
 	})
 	Context("When creating inference service with raw kube predictor with domain template", func() {
