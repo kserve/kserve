@@ -67,3 +67,16 @@ def from_np_dtype(np_dtype):
     ):
         return "BYTES"
     return None
+
+
+def requires_binary_encoding(data: np.ndarray) -> bool:
+    """Return whether a BYTES tensor contains values that JSON cannot encode."""
+    if data.dtype.kind not in ("O", "S"):
+        return False
+    try:
+        for value in data.flat:
+            if isinstance(value, bytes):
+                value.decode("utf-8")
+    except UnicodeDecodeError:
+        return True
+    return False

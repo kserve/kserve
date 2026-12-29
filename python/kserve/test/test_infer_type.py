@@ -21,6 +21,7 @@ from orjson import orjson
 from kserve import InferRequest, InferInput, InferResponse, InferOutput
 from kserve.errors import InferenceError, InvalidInput
 from kserve.utils.numpy_codec import from_np_dtype
+from kserve.utils.utils import get_predict_response
 from kserve.protocol.grpc.grpc_predict_v2_pb2 import (
     ModelInferRequest,
     InferParameter,
@@ -98,7 +99,7 @@ def test_from_bytes_preserves_non_utf8_binary_bytes(message_type, values, shape)
         assert restored_tensors[2].data == [12, 34]
         payload, json_length = restored.to_rest()
         tensor_key = "inputs" if message_type is InferRequest else "outputs"
-        wire_tensors = orjson.loads(payload[:json_length])[tensor_key]
+        wire_tensors = json.loads(payload[:json_length])[tensor_key]
         assert wire_tensors[0]["data"] == [56]
         assert wire_tensors[2]["data"] == [12, 34]
         if message_type is InferResponse:
@@ -841,6 +842,27 @@ class TestInferResponse:
 
         assert decoded.outputs[0].name == "bytes"
         np.testing.assert_array_equal(decoded.outputs[0].as_numpy(), values)
+
+    @pytest.mark.parametrize("first", [b"\x80\x00", "text"])
+    def test_non_utf8_bytes_from_predict_list(self, first):
+        request = InferRequest(model_name="test_model", infer_inputs=[])
+        response = get_predict_response(
+            request, [first, b"\xff\x00"], request.model_name
+        )
+        decoded = InferResponse.from_bytes(*response.to_rest())
+
+        expected = first.encode() if isinstance(first, str) else first
+        assert decoded.outputs[0].as_numpy().tolist() == [expected, b"\xff\x00"]
+
+    def test_typed_grpc_non_utf8_bytes_to_rest(self):
+        message = ModelInferResponse(id="test", model_name="test_model")
+        output = message.outputs.add(name="bytes", shape=[1], datatype="BYTES")
+        output.contents.bytes_contents.append(b"\xff\x00")
+
+        response = InferResponse.from_grpc(message)
+        decoded = InferResponse.from_bytes(*response.to_rest())
+
+        assert decoded.outputs[0].as_numpy().tolist() == [b"\xff\x00"]
 
     @pytest.mark.parametrize("raw_first", [False, True])
     @pytest.mark.parametrize("numbers", [[1, 2], []])

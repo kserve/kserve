@@ -19,7 +19,7 @@ import uuid
 from kserve.protocol.grpc.grpc_predict_v2_pb2 import InferParameter
 from typing import Dict, Union, List
 
-from kserve.utils.numpy_codec import from_np_dtype
+from kserve.utils.numpy_codec import from_np_dtype, requires_binary_encoding
 import pandas as pd
 import numpy as np
 import psutil
@@ -219,6 +219,7 @@ def get_predict_input(
             input = payload.inputs[0]
             if (
                 input.datatype == "BYTES"
+                and input.data is not None
                 and len(input.data) > 0
                 and isinstance(input.data[0], str)
             ):
@@ -249,33 +250,29 @@ def get_predict_response(
                     shape=list(result[col].shape),
                     datatype=from_np_dtype(result[col].dtype),
                 )
+                values = result[col].to_numpy()
                 infer_output.set_data_from_numpy(
-                    result[col].to_numpy(), binary_data=payload.use_binary_outputs
+                    values,
+                    binary_data=payload.use_binary_outputs
+                    or requires_binary_encoding(values),
                 )
                 infer_outputs.append(infer_output)
-        elif (
-            isinstance(result, list) and len(result) > 0 and isinstance(result[0], str)
-        ):
-            infer_output = InferOutput(
-                name="output-0",
-                shape=[len(result)],
-                datatype="BYTES",
-            )
-            infer_output.set_data_from_numpy(
-                np.array(result, dtype=np.object_),
-                binary_data=payload.use_binary_outputs,
-            )
-            infer_outputs.append(infer_output)
         else:
             if isinstance(result, list):
-                result = np.array(result)
+                # Fixed-width NumPy byte strings lose trailing null bytes.
+                if result and isinstance(result[0], (str, bytes)):
+                    result = np.array(result, dtype=np.object_)
+                else:
+                    result = np.array(result)
             infer_output = InferOutput(
                 name="output-0",
                 shape=list(result.shape),
                 datatype=from_np_dtype(result.dtype),
             )
             infer_output.set_data_from_numpy(
-                result, binary_data=payload.use_binary_outputs
+                result,
+                binary_data=payload.use_binary_outputs
+                or requires_binary_encoding(result),
             )
             infer_outputs.append(infer_output)
         return InferResponse(

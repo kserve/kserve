@@ -30,7 +30,7 @@ from ..protocol.grpc.grpc_predict_v2_pb2 import (
     ModelInferResponse,
     InferParameter,
 )
-from ..utils.numpy_codec import to_np_dtype, from_np_dtype
+from ..utils.numpy_codec import to_np_dtype, from_np_dtype, requires_binary_encoding
 
 
 def serialize_byte_tensor(input_tensor: np.ndarray) -> np.ndarray:
@@ -112,15 +112,8 @@ def deserialize_bytes_tensor(encoded_tensor: bytes) -> np.ndarray:
 
 def _set_data_from_binary(tensor: Union["InferInput", "InferOutput"]):
     data = tensor.as_numpy()
-    if tensor.datatype == "BYTES":
-        try:
-            for value in data.flat:
-                value.decode("utf-8")
-        except UnicodeDecodeError:
-            # Arbitrary BYTES must retain their binary representation. Check
-            # before the JSON setter clears raw data and starts decoding it.
-            return
-    tensor.set_data_from_numpy(data, binary_data=False)
+    if not requires_binary_encoding(data):
+        tensor.set_data_from_numpy(data, binary_data=False)
 
 
 class InferInput:
@@ -877,7 +870,9 @@ class InferRequest:
         dfs = []
         for input in self.inputs:
             input_data = input.data
-            if input.datatype == "BYTES":
+            if input._raw_data is not None:
+                input_data = input.as_numpy().ravel()
+            elif input.datatype == "BYTES":
                 input_data = [
                     str(val, "utf-8") if isinstance(val, bytes) else val
                     for val in input.data
@@ -1375,28 +1370,21 @@ class InferResponse:
                 raise InvalidInput(
                     f"Unexpected inference output '{output.name}' for model '{self.model_name}'"
                 )
-            use_binary_data = self._use_binary_outputs
-            if self._requested_outputs and output.binary_data is not None:
-                use_binary_data = output.binary_data
-            elif (
-                not use_binary_data
-                and infer_output.datatype == "BYTES"
-                and infer_output._raw_data is not None
-            ):
-                _set_data_from_binary(infer_output)
-                use_binary_data = infer_output._raw_data is not None
             if infer_output.data is None and infer_output._raw_data is None:
                 raise InvalidInput(
                     f"'data' field is missing for output '{infer_output.name}' for model '{self.model_name}'"
                 )
-            if isinstance(infer_output.data, np.ndarray):
-                infer_output.set_data_from_numpy(
-                    infer_output.data, binary_data=use_binary_data
-                )
-            elif infer_output.data is not None or infer_output._raw_data is not None:
-                infer_output.set_data_from_numpy(
-                    infer_output.as_numpy(), binary_data=use_binary_data
-                )
+            data = (
+                infer_output.data
+                if isinstance(infer_output.data, np.ndarray)
+                else infer_output.as_numpy()
+            )
+            use_binary_data = self._use_binary_outputs
+            if self._requested_outputs and output.binary_data is not None:
+                use_binary_data = output.binary_data
+            elif not use_binary_data:
+                use_binary_data = requires_binary_encoding(data)
+            infer_output.set_data_from_numpy(data, binary_data=use_binary_data)
             if infer_output.datatype == "FP16" and infer_output.data:
                 raise InvalidInput(
                     f"Sending FP16 data via JSON is not supported. Please use the binary data format for output {infer_output.name}"
