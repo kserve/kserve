@@ -209,17 +209,16 @@ class OpenAIChatAdapterModel(OpenAIGenerativeModel):
             request, chat_prompt.prompt
         )
 
+        result = await self.create_completion(completion_params, raw_request)
+        if isinstance(result, ErrorResponse):
+            return result
+
         if not request.stream:
-            completion = cast(
-                Completion, await self.create_completion(completion_params, raw_request)
-            )
             return self.completion_to_chat_completion(
-                completion, chat_prompt.response_role
+                cast(Completion, result), chat_prompt.response_role
             )
         else:
-            completion_iterator = await self.create_completion(
-                completion_params, raw_request
-            )
+            completion_iterator = cast(AsyncGenerator[str, None], result)
 
             def mapper(completion_str: str) -> ChatCompletionChunk:
                 chunk = completion_str.removeprefix("data: ")
