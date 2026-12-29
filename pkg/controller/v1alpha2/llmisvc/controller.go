@@ -440,8 +440,12 @@ func (r *LLMISVCReconciler) finalize(ctx context.Context, llmSvc *v1alpha2.LLMIn
 	if err := r.finalizePlatformResources(ctx, llmSvc); err != nil {
 		return false, err
 	}
-	if err := r.finalizePVCEvictors(ctx, llmSvc); err != nil {
+	evictorsDone, err := r.finalizePVCEvictors(ctx, llmSvc)
+	if err != nil {
 		return false, fmt.Errorf("failed to finalize PVC evictors: %w", err)
+	}
+	if !evictorsDone {
+		return false, nil
 	}
 
 	if err := r.reconcileSchedulerServiceAccount(ctx, llmSvc); err != nil {
