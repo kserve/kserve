@@ -396,12 +396,13 @@ class KServeClient(object):
         :return:
         """
         if watch:
-            isvc_watch(
+            if isvc_watch(
                 name=name,
                 namespace=namespace,
                 timeout_seconds=timeout_seconds,
                 generation=expected_generation or 0,
-            )
+            ):
+                return
         else:
             for _ in range(round(timeout_seconds / polling_interval)):
                 time.sleep(polling_interval)
@@ -413,20 +414,20 @@ class KServeClient(object):
                 ):
                     return
 
-            current_isvc = self.get(name, namespace=namespace, version=version)
-            if expected_generation is None:
-                raise RuntimeError(
-                    "Timeout to start the InferenceService {}. \
-                               The InferenceService is as following: {}".format(
-                        name, current_isvc
-                    )
-                )
+        current_isvc = self.get(name, namespace=namespace, version=version)
+        if expected_generation is None:
             raise RuntimeError(
-                "Timeout to start the InferenceService {} for expected generation {}. \
+                "Timeout to start the InferenceService {}. \
                                The InferenceService is as following: {}".format(
-                    name, expected_generation, current_isvc
+                    name, current_isvc
                 )
             )
+        raise RuntimeError(
+            "Timeout to start the InferenceService {} for expected generation {}. \
+                               The InferenceService is as following: {}".format(
+                name, expected_generation, current_isvc
+            )
+        )
 
     def create_trained_model(self, trainedmodel, namespace):
         """
