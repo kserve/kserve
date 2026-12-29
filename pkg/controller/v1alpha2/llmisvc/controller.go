@@ -24,6 +24,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"k8s.io/client-go/kubernetes"
@@ -175,6 +176,9 @@ type LLMISVCReconciler struct {
 
 	// FinalizationRequeueAfter overrides DefaultFinalizationRequeueAfter when set.
 	FinalizationRequeueAfter *time.Duration
+
+	// sentWarnings maps a warningKey to the last message warnOnChange sent for it.
+	sentWarnings sync.Map
 }
 
 func (r *LLMISVCReconciler) finalizationRequeueAfter() time.Duration {
@@ -268,6 +272,7 @@ func (r *LLMISVCReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	} else {
 		// Resource is being deleted, perform cleanup
 		logger.Info("Marked for deletion, finalizing resources")
+		r.forgetWarnings(original.UID)
 		if controllerutil.ContainsFinalizer(original, finalizerName) {
 			done, cleanupErr := r.finalize(ctx, original)
 			if cleanupErr != nil {
@@ -374,9 +379,17 @@ func (r *LLMISVCReconciler) reconcile(ctx context.Context, llmSvc *v1alpha2.LLMI
 			llmSvc.DetermineWorkloadReadiness()
 			return reconcile.TerminalError(fmt.Errorf("invalid PVC evictor configuration: %w", err))
 		}
+		r.warnOnChange(llmSvc, "TracingNotSupported", rustFrontendTracingWarning(llmSvc.Spec))
 	}
 
 	RecordAcceleratorAnnotation(llmSvc)
+
+	// Bind CacheRequired workloads that are waiting without a cache (e.g. the
+	// matching cache was created after the workload) before reconciling the
+	// workload, so the same pass continues from the selected binding.
+	if err := r.ensureLocalModelCacheBinding(ctx, llmSvc); err != nil {
+		return err
+	}
 
 	if err := r.reconcileWorkload(ctx, llmSvc, config); err != nil {
 		return fmt.Errorf("failed to reconcile workload: %w", err)
@@ -629,6 +642,20 @@ func (r *LLMISVCReconciler) SetupWithManager(mgr ctrl.Manager, clientOpts client
 		b = b.Watches(&v1alpha1.ServingRuntime{},
 			handler.EnqueueRequestsFromMapFunc(r.enqueueOnServingRuntimeChange(logger)),
 			builder.WithPredicates(servingRuntimeSpecChangedPredicate()))
+	}
+
+	// Watch local model caches so LLMInferenceServices waiting for a cache
+	// import (fail closed, see resolveBaseModelCachePVC) resume as soon as the
+	// cache becomes Ready instead of on the next requeue backoff.
+	if ok, err := utils.IsCrdAvailable(mgr.GetConfig(), v1alpha1.SchemeGroupVersion.String(), "LocalModelNamespaceCache"); ok && err == nil {
+		b = b.Watches(&v1alpha1.LocalModelNamespaceCache{},
+			handler.EnqueueRequestsFromMapFunc(r.enqueueOnLocalModelCacheChange(logger)),
+			builder.WithPredicates(localModelCacheReadinessChangePredicate()))
+	}
+	if ok, err := utils.IsCrdAvailable(mgr.GetConfig(), v1alpha1.SchemeGroupVersion.String(), "LocalModelCache"); ok && err == nil {
+		b = b.Watches(&v1alpha1.LocalModelCache{},
+			handler.EnqueueRequestsFromMapFunc(r.enqueueOnLocalModelCacheChange(logger)),
+			builder.WithPredicates(localModelCacheReadinessChangePredicate()))
 	}
 
 	return b.Complete(r)
