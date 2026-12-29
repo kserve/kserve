@@ -554,6 +554,8 @@ func (r *LLMISVCReconciler) SetupWithManager(mgr ctrl.Manager, clientOpts client
 		Watches(&v1alpha2.LLMInferenceServiceConfig{}, r.enqueueOnLLMInferenceServiceConfigChange(logger)).
 		Owns(&netv1.Ingress{}, builder.WithPredicates(childResourcesPredicate)).
 		Owns(&netv1.NetworkPolicy{}, builder.WithPredicates(childResourcesPredicate)).
+		Watches(&netv1.NetworkPolicy{}, handler.EnqueueRequestsFromMapFunc(r.enqueueOnNetworkPolicyChange),
+			builder.WithPredicates(predicate.Not(childResourcesPredicate))).
 		Owns(&appsv1.Deployment{}, builder.WithPredicates(childResourcesPredicate)).
 		Watches(&appsv1.Deployment{}, r.enqueueOnPVCEvictorResourceChange(), builder.WithPredicates(pvcEvictorDeploymentPredicate())).
 		Watches(&corev1.ServiceAccount{}, r.enqueueOnPVCEvictorResourceChange(), builder.WithPredicates(pvcEvictorServiceAccountPredicate())).

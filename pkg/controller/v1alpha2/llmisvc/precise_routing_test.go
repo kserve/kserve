@@ -28,6 +28,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	netv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -273,7 +274,8 @@ func TestPreciseNetworkPolicies(t *testing.T) {
 	assert.Equal(t, SchedulerLabels(svc), pool.Spec.Ingress[0].From[0].PodSelector.MatchLabels)
 	assert.Equal(t, int32(tokenizerServicePort), pool.Spec.Ingress[0].Ports[0].Port.IntVal)
 
-	model := r.expectedPreciseModelServerNetworkPolicy(svc)
+	model, err := policyReconciler(t).expectedPreciseModelServerNetworkPolicy(t.Context(), svc)
+	require.NoError(t, err)
 	assert.Equal(t, constants.KServeComponentWorkload, model.Spec.PodSelector.MatchLabels[constants.KServeComponentLabelKey])
 	require.Len(t, model.Spec.Ingress, 2)
 	assert.Equal(t, int32(kvEventsSocketPort), model.Spec.Ingress[1].Ports[0].Port.IntVal)
@@ -415,9 +417,9 @@ func TestTokenizerAssetsPendingBeforePodsExist(t *testing.T) {
 // served before must still be listed or it silently stops working.
 func TestModelServerPolicyPreservesAllProtocols(t *testing.T) {
 	svc := &v1alpha2.LLMInferenceService{ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: "ns"}}
-	r := &LLMISVCReconciler{}
 
-	policy := r.expectedPreciseModelServerNetworkPolicy(svc)
+	policy, err := policyReconciler(t).expectedPreciseModelServerNetworkPolicy(t.Context(), svc)
+	require.NoError(t, err)
 	require.Len(t, policy.Spec.Ingress, 2)
 
 	seen := map[corev1.Protocol]int{}
@@ -425,9 +427,203 @@ func TestModelServerPolicyPreservesAllProtocols(t *testing.T) {
 		require.NotNil(t, port.Protocol)
 		seen[*port.Protocol]++
 	}
-	for _, protocol := range []corev1.Protocol{corev1.ProtocolTCP, corev1.ProtocolUDP, corev1.ProtocolSCTP} {
-		assert.Equal(t, 2, seen[protocol], "%s must keep the ranges on both sides of the KV-event port", protocol)
+	// ZMQ is TCP-only: TCP keeps the ranges either side of the KV-event port,
+	// UDP and SCTP keep their whole range.
+	assert.Equal(t, 2, seen[corev1.ProtocolTCP])
+	assert.Equal(t, 1, seen[corev1.ProtocolUDP])
+	assert.Equal(t, 1, seen[corev1.ProtocolSCTP])
+}
+
+// vLLM offsets each engine's KV-event port by its global data-parallel rank
+// (vllm/distributed/kv_events.py offset_endpoint_port at v0.31.0), and the EPP
+// dials the same offsets (llm-d-router SubscriberEndpoints at v1.1.0). Neither
+// can be imported here: recheck both when bumping either pin.
+func TestKVEventPortsFollowDataParallelRank(t *testing.T) {
+	spec := v1alpha2.LLMInferenceServiceSpec{
+		WorkloadSpec: v1alpha2.WorkloadSpec{
+			Parallelism: &v1alpha2.ParallelismSpec{Data: ptr.To[int32](4), DataLocal: ptr.To[int32](2)},
+			Template:    &corev1.PodSpec{Containers: []corev1.Container{{Name: mainContainerName}}},
+		},
+		Prefill: &v1alpha2.WorkloadSpec{
+			Parallelism: &v1alpha2.ParallelismSpec{Data: ptr.To[int32](2)},
+			Template: &corev1.PodSpec{Containers: []corev1.Container{{
+				Name: mainContainerName,
+				Args: []string{"--kv-events-config", `{"endpoint":"tcp://*:6000"}`},
+			}}},
+		},
 	}
+
+	// Global Data, not DataLocal: the pod hosting ranks 2-3 binds 5559-5560.
+	assert.Equal(t, []kvEventsPortRange{{first: 5557, last: 5560}, {first: 6000, last: 6001}}, kvEventsPortRanges(spec))
+}
+
+func TestModelServerPolicyCoversDataParallelRanks(t *testing.T) {
+	svc := &v1alpha2.LLMInferenceService{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: "ns"},
+		Spec: v1alpha2.LLMInferenceServiceSpec{WorkloadSpec: v1alpha2.WorkloadSpec{
+			Parallelism: &v1alpha2.ParallelismSpec{Data: ptr.To[int32](4)},
+		}},
+	}
+
+	policy, err := policyReconciler(t).expectedPreciseModelServerNetworkPolicy(t.Context(), svc)
+	require.NoError(t, err)
+	require.Len(t, policy.Spec.Ingress, 2)
+
+	epp := policy.Spec.Ingress[1].Ports
+	require.Len(t, epp, 1)
+	assert.Equal(t, int32(5557), epp[0].Port.IntVal)
+	assert.Equal(t, ptr.To[int32](5560), epp[0].EndPort)
+
+	for _, port := range policy.Spec.Ingress[0].Ports {
+		if *port.Protocol != corev1.ProtocolTCP {
+			continue
+		}
+		last := port.Port.IntVal
+		if port.EndPort != nil {
+			last = *port.EndPort
+		}
+		assert.False(t, port.Port.IntVal <= 5560 && last >= 5557,
+			"any-source TCP range %d-%d overlaps the KV-event ports", port.Port.IntVal, last)
+	}
+}
+
+// A namespace default-deny already isolates the model servers. Opening every
+// other port to any source would then widen access past the user's policy, so
+// only the EPP rule is kept.
+func TestModelServerPolicyYieldsToExistingIsolation(t *testing.T) {
+	svc := &v1alpha2.LLMInferenceService{ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: "ns", UID: "uid"}}
+	ingress := []netv1.PolicyType{netv1.PolicyTypeIngress}
+	foreign := func(name string, selector metav1.LabelSelector, types []netv1.PolicyType) *netv1.NetworkPolicy {
+		return &netv1.NetworkPolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "ns"},
+			Spec:       netv1.NetworkPolicySpec{PodSelector: selector, PolicyTypes: types},
+		}
+	}
+	own := (&LLMISVCReconciler{}).preciseModelServerNetworkPolicyMeta(svc)
+	own.Spec = netv1.NetworkPolicySpec{PolicyTypes: ingress}
+
+	tests := []struct {
+		name     string
+		existing []client.Object
+		rules    int
+	}{
+		{name: "no other policy", rules: 2},
+		{name: "namespace default-deny", existing: []client.Object{foreign("deny-all", metav1.LabelSelector{}, ingress)}, rules: 1},
+		{name: "unset policyTypes means ingress", existing: []client.Object{foreign("deny-all", metav1.LabelSelector{}, nil)}, rules: 1},
+		{name: "egress-only policy", existing: []client.Object{foreign("egress", metav1.LabelSelector{}, []netv1.PolicyType{netv1.PolicyTypeEgress})}, rules: 2},
+		{name: "policy for other pods", existing: []client.Object{foreign("other", metav1.LabelSelector{MatchLabels: map[string]string{"app": "other"}}, ingress)}, rules: 2},
+		// Our own policy must not count, or creating it would remove rule 1 on
+		// the next reconcile and restoring it on the one after.
+		{name: "only our own policy", existing: []client.Object{own}, rules: 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			policy, err := policyReconciler(t, tt.existing...).expectedPreciseModelServerNetworkPolicy(t.Context(), svc)
+			require.NoError(t, err)
+			require.Len(t, policy.Spec.Ingress, tt.rules)
+			assert.NotEmpty(t, policy.Spec.Ingress[len(policy.Spec.Ingress)-1].From, "the EPP rule is always kept")
+		})
+	}
+}
+
+// DeepDerivative treats a shorter expected slice as equal, which would leave a
+// dropped any-source rule in place forever.
+func TestModelServerPolicyCanShrink(t *testing.T) {
+	svc := &v1alpha2.LLMInferenceService{ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: "ns"}}
+	open, err := policyReconciler(t).expectedPreciseModelServerNetworkPolicy(t.Context(), svc)
+	require.NoError(t, err)
+
+	isolated := open.DeepCopy()
+	isolated.Spec.Ingress = isolated.Spec.Ingress[1:]
+
+	assert.False(t, semanticNetworkPolicyIsEqual(isolated, open))
+}
+
+// Engines, EPP and policy must agree on the KV-event port. A user override on
+// the engines moves all three.
+func TestKVEventsPortsAgree(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		args []string
+		port int32
+	}{
+		{name: "injected", port: kvEventsSocketPort},
+		{name: "user override", args: []string{"--kv-events-config", `{"endpoint":"tcp://*:6000"}`}, port: 6000},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := &v1alpha2.LLMInferenceServiceConfig{
+				ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: "ns"},
+				Spec: v1alpha2.LLMInferenceServiceSpec{
+					Model: v1alpha2.LLMModelSpec{Name: ptr.To("org/model")},
+					WorkloadSpec: v1alpha2.WorkloadSpec{Template: &corev1.PodSpec{Containers: []corev1.Container{{
+						Name: mainContainerName, Args: tt.args,
+					}}}},
+					Router: &v1alpha2.RouterSpec{Scheduler: &v1alpha2.SchedulerSpec{
+						TokenizerPool: &v1alpha2.TokenizerPoolSpec{},
+						Config: &v1alpha2.SchedulerConfigSpec{Inline: &runtime.RawExtension{Raw: []byte(
+							"apiVersion: llm-d.ai/v1\nkind: EndpointPickerConfig\nplugins:\n- type: approx-prefix-cache-producer\n")}},
+					}},
+				},
+			}
+			applyPreciseMatchingParameters(&cfg.Spec, "org/model")
+			require.NoError(t, applyGeneratedPreciseSchedulerConfig(cfg, true))
+
+			engine, ok := v1alpha2.KVEventsPort(utils.GetContainerWithName(cfg.Spec.Template, mainContainerName))
+			require.True(t, ok)
+			assert.Equal(t, tt.port, engine)
+
+			socketPort, ok := eppKVEventsSocketPort(cfg.Spec)
+			require.True(t, ok)
+			assert.Equal(t, tt.port, socketPort)
+
+			svc := &v1alpha2.LLMInferenceService{ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: "ns"}, Spec: cfg.Spec}
+			policy, err := policyReconciler(t).expectedPreciseModelServerNetworkPolicy(t.Context(), svc)
+			require.NoError(t, err)
+			assert.Equal(t, tt.port, policy.Spec.Ingress[1].Ports[0].Port.IntVal)
+		})
+	}
+}
+
+// A user-supplied EndpointPickerConfig is never rewritten, so a socketPort that
+// disagrees with the engines would leave the index silently empty.
+func TestEPPSocketPortMismatchReported(t *testing.T) {
+	svc := &v1alpha2.LLMInferenceService{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: "ns"},
+		Spec: v1alpha2.LLMInferenceServiceSpec{
+			WorkloadSpec: v1alpha2.WorkloadSpec{Template: &corev1.PodSpec{Containers: []corev1.Container{{Name: mainContainerName}}}},
+			Router: &v1alpha2.RouterSpec{Scheduler: &v1alpha2.SchedulerSpec{
+				TokenizerPool: &v1alpha2.TokenizerPoolSpec{},
+				Config: &v1alpha2.SchedulerConfigSpec{Inline: &runtime.RawExtension{Raw: []byte(`
+apiVersion: llm-d.ai/v1
+kind: EndpointPickerConfig
+plugins:
+- type: precise-prefix-cache-producer
+  parameters:
+    kvEventsConfig:
+      podDiscoveryConfig:
+        socketPort: 7000
+`)}},
+			}},
+		},
+	}
+	r := &LLMISVCReconciler{EventRecorder: record.NewFakeRecorder(10)}
+
+	r.updatePreciseRoutingStatus(svc)
+
+	cond := svc.Status.GetCondition(v1alpha2.PreciseRoutingParametersValid)
+	require.NotNil(t, cond)
+	assert.Equal(t, corev1.ConditionFalse, cond.Status)
+	assert.Contains(t, cond.Message, "7000")
+}
+
+func policyReconciler(t *testing.T, objects ...client.Object) *LLMISVCReconciler {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, netv1.AddToScheme(scheme))
+	require.NoError(t, v1alpha2.AddToScheme(scheme))
+
+	return &LLMISVCReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()}
 }
 
 // A pool preset that does not declare the injection contract keeps its argv:
@@ -461,4 +657,42 @@ func TestPoolFlagsNeedDeclaredCapability(t *testing.T) {
 	pool = declared.Router.Scheduler.Tokenizer.Template.Containers[0]
 	assert.Contains(t, pool.Args, "--trust-remote-code")
 	assert.Contains(t, pool.Args, "--served-model-name")
+}
+
+// A tokenizer stanza without a template carries nothing to configure; it must
+// not crash the reconciler.
+func TestApplyPreciseMatchingParametersToleratesTemplatelessTokenizer(t *testing.T) {
+	spec := v1alpha2.LLMInferenceServiceSpec{
+		Router: &v1alpha2.RouterSpec{Scheduler: &v1alpha2.SchedulerSpec{
+			TokenizerPool: &v1alpha2.TokenizerPoolSpec{},
+			Tokenizer:     &v1alpha2.TokenizerSpec{},
+		}},
+	}
+
+	assert.NotPanics(t, func() { applyPreciseMatchingParameters(&spec, "org/model") })
+	assert.Nil(t, spec.Router.Scheduler.Tokenizer.Template)
+}
+
+// A default-deny added or removed after the service exists changes whether
+// rule 1 belongs in the model-server policy, so it must trigger a reconcile.
+func TestForeignNetworkPolicyEnqueuesPreciseServices(t *testing.T) {
+	service := func(name, namespace string, precise bool) *v1alpha2.LLMInferenceService {
+		svc := &v1alpha2.LLMInferenceService{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}}
+		if precise {
+			svc.Spec.Router = &v1alpha2.RouterSpec{Scheduler: &v1alpha2.SchedulerSpec{TokenizerPool: &v1alpha2.TokenizerPoolSpec{}}}
+		}
+		return svc
+	}
+	r := policyReconciler(t,
+		service("precise", "ns", true),
+		service("approximate", "ns", false),
+		service("elsewhere", "other", true),
+	)
+	denyAll := &netv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "deny-all", Namespace: "ns"}}
+
+	requests := r.enqueueOnNetworkPolicyChange(t.Context(), denyAll)
+
+	require.Len(t, requests, 1)
+	assert.Equal(t, "precise", requests[0].Name)
+	assert.Equal(t, "ns", requests[0].Namespace)
 }

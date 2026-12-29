@@ -17,7 +17,9 @@ limitations under the License.
 package v1alpha2
 
 import (
+	"encoding/json"
 	"fmt"
+	"net"
 	"regexp"
 	"sort"
 	"strconv"
@@ -96,8 +98,11 @@ type PreciseRoutingParameters struct {
 	TrustRemoteCode  bool
 	// Image is the decode workload's image, so an unpinned pool runs the same
 	// vLLM release and hashes blocks the same way.
-	Image      string
-	Mismatches []string
+	Image string
+	// KVEventsPort is the port the engines publish KV events on, or zero when
+	// no role sets one. The EPP subscribes on this port for every pod.
+	KVEventsPort int32
+	Mismatches   []string
 }
 
 // ResolvePreciseRoutingParameters derives one matching-parameter set from all
@@ -120,6 +125,11 @@ func ResolvePreciseRoutingParameters(spec LLMInferenceServiceSpec) PreciseRoutin
 	if value := firstValue(values["served model name"]); value != "" {
 		params.ServedModelNames = strings.Split(value, ",")
 	}
+	if value := firstValue(values[kvEventsPortParameter]); value != "" {
+		if port, err := strconv.ParseInt(value, 10, 32); err == nil {
+			params.KVEventsPort = int32(port)
+		}
+	}
 	images := workloadImages(spec)
 	for _, role := range []string{"decode", "prefill", "worker", "prefill worker"} {
 		if image, ok := images[role]; ok {
@@ -137,6 +147,67 @@ func ResolvePreciseRoutingParameters(spec LLMInferenceServiceSpec) PreciseRoutin
 		}
 	}
 	return params
+}
+
+const kvEventsPortParameter = "KV-event port"
+
+var envRefPattern = regexp.MustCompile(`\$\(([A-Za-z_][A-Za-z0-9_]*)\)`)
+
+// KVEventsPort returns the TCP port a vLLM container binds to publish KV
+// events, read from the endpoint in its --kv-events-config. $(VAR) references
+// are resolved from the container env, as the kubelet resolves them.
+func KVEventsPort(container *corev1.Container) (int32, bool) {
+	values := ContainerFlagValues(container, "--kv-events-config")
+	if len(values) == 0 {
+		return 0, false
+	}
+
+	raw, ok := expandEnvRefs(container, values[0])
+	if !ok {
+		return 0, false
+	}
+	var config struct {
+		Endpoint string `json:"endpoint"`
+	}
+	if err := json.Unmarshal([]byte(raw), &config); err != nil {
+		return 0, false
+	}
+
+	return tcpEndpointPort(config.Endpoint)
+}
+
+// expandEnvRefs replaces $(VAR) references with values from the container
+// env, failing when one has no literal value to resolve to.
+func expandEnvRefs(container *corev1.Container, value string) (string, bool) {
+	resolved := true
+	expanded := envRefPattern.ReplaceAllStringFunc(value, func(ref string) string {
+		name := envRefPattern.FindStringSubmatch(ref)[1]
+		v, ok := envValue(container, name)
+		if !ok {
+			resolved = false
+		}
+		return v
+	})
+
+	return expanded, resolved
+}
+
+// tcpEndpointPort extracts the port of a ZMQ tcp endpoint such as tcp://*:5557.
+func tcpEndpointPort(endpoint string) (int32, bool) {
+	address, found := strings.CutPrefix(endpoint, "tcp://")
+	if !found {
+		return 0, false
+	}
+	_, portText, err := net.SplitHostPort(address)
+	if err != nil {
+		return 0, false
+	}
+	port, err := strconv.ParseUint(portText, 10, 16)
+	if err != nil || port == 0 {
+		return 0, false
+	}
+
+	return int32(port), true
 }
 
 // vllmReleasePattern matches the vLLM release at the head of an image tag:
@@ -219,7 +290,7 @@ func PreciseRoutingParameterMismatches(spec LLMInferenceServiceSpec) []string {
 	}
 	values := matchingParameterValues(spec)
 	var mismatches []string
-	for _, name := range []string{"block size", "hash seed", "cache format", "served model name"} {
+	for _, name := range []string{"block size", "hash seed", "cache format", "served model name", kvEventsPortParameter} {
 		byRole := values[name]
 		distinct := make(map[string]struct{}, len(byRole))
 		for _, value := range byRole {
@@ -281,10 +352,11 @@ func matchingParameterValues(spec LLMInferenceServiceSpec) map[string]map[string
 	workloads := workloadRoles(spec)
 
 	valuesByParameter := map[string]map[string]string{
-		"block size":        {},
-		"hash seed":         {},
-		"cache format":      {},
-		"served model name": {},
+		"block size":          {},
+		"hash seed":           {},
+		"cache format":        {},
+		"served model name":   {},
+		kvEventsPortParameter: {},
 	}
 	for _, workload := range workloads {
 		if workload.spec == nil {
@@ -305,6 +377,9 @@ func matchingParameterValues(spec LLMInferenceServiceSpec) map[string]map[string
 		}
 		if values := ContainerFlagValues(container, "--served-model-name"); len(values) > 0 {
 			valuesByParameter["served model name"][workload.name] = strings.Join(values, ",")
+		}
+		if port, ok := KVEventsPort(container); ok {
+			valuesByParameter[kvEventsPortParameter][workload.name] = strconv.Itoa(int(port))
 		}
 	}
 	return valuesByParameter

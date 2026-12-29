@@ -19,6 +19,7 @@ package llmisvc
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -156,7 +157,7 @@ func setPreciseProducerParameters(plugin map[string]interface{}, params v1alpha2
 	kvEvents["topicFilter"] = "kv@"
 	kvEvents["discoverPods"] = true
 	podDiscovery := childMap(kvEvents, "podDiscoveryConfig")
-	podDiscovery["socketPort"] = int32(kvEventsSocketPort)
+	podDiscovery["socketPort"] = effectiveKVEventsPort(params)
 	kvEvents["podDiscoveryConfig"] = podDiscovery
 	parameters["kvEventsConfig"] = kvEvents
 
@@ -246,7 +247,7 @@ func applyPreciseMatchingParameters(spec *v1alpha2.LLMInferenceServiceSpec, mode
 	}
 
 	pool := tokenizerPoolSpec(*spec)
-	if pool == nil || spec.Router.Scheduler.Tokenizer == nil {
+	if pool == nil || spec.Router.Scheduler.Tokenizer == nil || spec.Router.Scheduler.Tokenizer.Template == nil {
 		return
 	}
 	tokenizer := utils.GetContainerWithName(spec.Router.Scheduler.Tokenizer.Template, tokenizerDeploymentContainerName)
@@ -405,6 +406,9 @@ func (r *LLMISVCReconciler) updatePreciseRoutingStatus(llmSvc *v1alpha2.LLMInfer
 
 	mismatches := v1alpha2.PreciseRoutingParameterMismatches(llmSvc.Spec)
 	mismatches = append(mismatches, v1alpha2.PreciseRoutingPoolMismatches(llmSvc.Spec)...)
+	if mismatch := eppKVEventsPortMismatch(llmSvc.Spec); mismatch != "" {
+		mismatches = append(mismatches, mismatch)
+	}
 	if len(mismatches) > 0 {
 		llmSvc.MarkPreciseRoutingParametersInvalid(v1alpha2.ParameterMismatchReason, "%s", strings.Join(mismatches, "; "))
 	} else {
@@ -474,4 +478,130 @@ func withTokenizerPoolTokenProducerConfig(llmSvc *v1alpha2.LLMInferenceService, 
 		}
 		return nil
 	}
+}
+
+// effectiveKVEventsPort is the port the engines publish KV events on: a
+// user-set endpoint when there is one, else the port the controller injects.
+func effectiveKVEventsPort(params v1alpha2.PreciseRoutingParameters) int32 {
+	if params.KVEventsPort > 0 {
+		return params.KVEventsPort
+	}
+
+	return kvEventsSocketPort
+}
+
+// kvEventsPortRange is an inclusive range of TCP ports.
+type kvEventsPortRange struct {
+	first, last int32
+}
+
+// kvEventsPortRanges lists the ports each workload role's engines bind for KV
+// events, sorted and merged. vLLM offsets the configured port by each engine's
+// global data-parallel rank, so a role with data parallelism 4 binds four
+// consecutive ports across its pods.
+func kvEventsPortRanges(spec v1alpha2.LLMInferenceServiceSpec) []kvEventsPortRange {
+	roles := []*v1alpha2.WorkloadSpec{&spec.WorkloadSpec}
+	if spec.Prefill != nil {
+		roles = append(roles, spec.Prefill)
+	}
+
+	var ranges []kvEventsPortRange
+	for _, role := range roles {
+		ranks := int32(1)
+		if role.Parallelism != nil && role.Parallelism.Data != nil && *role.Parallelism.Data > 1 {
+			ranks = *role.Parallelism.Data
+		}
+		for _, port := range roleKVEventsPorts(role) {
+			ranges = append(ranges, kvEventsPortRange{first: port, last: port + ranks - 1})
+		}
+	}
+
+	return mergePortRanges(ranges)
+}
+
+// roleKVEventsPorts returns the base KV-event ports of a role's leader and
+// worker pods, falling back to the injected port when neither sets one.
+func roleKVEventsPorts(role *v1alpha2.WorkloadSpec) []int32 {
+	var ports []int32
+	for _, template := range []*corev1.PodSpec{role.Template, role.Worker} {
+		if template == nil {
+			continue
+		}
+		container := utils.GetContainerWithName(template, mainContainerName)
+		if container == nil {
+			continue
+		}
+		if port, ok := v1alpha2.KVEventsPort(container); ok {
+			ports = append(ports, port)
+		}
+	}
+	if len(ports) == 0 {
+		ports = append(ports, kvEventsSocketPort)
+	}
+
+	return ports
+}
+
+func mergePortRanges(ranges []kvEventsPortRange) []kvEventsPortRange {
+	slices.SortFunc(ranges, func(a, b kvEventsPortRange) int {
+		return int(a.first - b.first)
+	})
+
+	merged := make([]kvEventsPortRange, 0, len(ranges))
+	for _, r := range ranges {
+		last := len(merged) - 1
+		if last >= 0 && r.first <= merged[last].last+1 {
+			merged[last].last = max(merged[last].last, r.last)
+			continue
+		}
+		merged = append(merged, r)
+	}
+
+	return merged
+}
+
+// eppKVEventsSocketPort reads the port the precise producer subscribes on from
+// the effective EndpointPickerConfig.
+func eppKVEventsSocketPort(spec v1alpha2.LLMInferenceServiceSpec) (int32, bool) {
+	raw, ok := inlineSchedulerConfigBytes(spec)
+	if !ok {
+		return 0, false
+	}
+	epp := map[string]interface{}{}
+	if err := yaml.Unmarshal(raw, &epp); err != nil {
+		return 0, false
+	}
+
+	plugins, _ := epp["plugins"].([]interface{})
+	for _, entry := range plugins {
+		plugin, _ := entry.(map[string]interface{})
+		if plugin["type"] != precisePrefixCacheProducerPlugin && plugin["type"] != precisePrefixCacheScorerPlugin {
+			continue
+		}
+		port, found, err := unstructured.NestedFieldNoCopy(plugin, "parameters", "kvEventsConfig", "podDiscoveryConfig", "socketPort")
+		if err != nil || !found {
+			continue
+		}
+		if value, ok := port.(float64); ok {
+			return int32(value), true
+		}
+	}
+
+	return 0, false
+}
+
+// eppKVEventsPortMismatch reports an EndpointPickerConfig subscribing on a
+// port the engines do not publish on. Generated configs always agree; this
+// catches a user-supplied one, which the controller never rewrites.
+func eppKVEventsPortMismatch(spec v1alpha2.LLMInferenceServiceSpec) string {
+	subscribed, ok := eppKVEventsSocketPort(spec)
+	if !ok {
+		return ""
+	}
+	published := effectiveKVEventsPort(v1alpha2.ResolvePreciseRoutingParameters(spec))
+	if subscribed == published {
+		return ""
+	}
+
+	return fmt.Sprintf("the EndpointPickerConfig subscribes to KV events on port %d but the engines publish on port %d", subscribed, published)
 }

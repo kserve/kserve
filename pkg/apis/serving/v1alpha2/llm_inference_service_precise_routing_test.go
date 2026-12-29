@@ -245,3 +245,66 @@ func TestPreciseReplicaGuardDoesNotWedgeExistingConfig(t *testing.T) {
 	_, err = validator.ValidateCreate(t.Context(), violating())
 	require.Error(t, err, "creating a new violating config must still be rejected")
 }
+
+func TestKVEventsPort(t *testing.T) {
+	tests := []struct {
+		name      string
+		container corev1.Container
+		want      int32
+		wantOK    bool
+	}{
+		{
+			name:      "separate value",
+			container: corev1.Container{Args: []string{"--kv-events-config", `{"endpoint":"tcp://*:6000"}`}},
+			want:      6000, wantOK: true,
+		},
+		{
+			name:      "equals form",
+			container: corev1.Container{Args: []string{`--kv-events-config={"endpoint":"tcp://*:6001"}`}},
+			want:      6001, wantOK: true,
+		},
+		{
+			// The controller injects the config this way; the kubelet expands it.
+			name: "env reference",
+			container: corev1.Container{
+				Args: []string{"--kv-events-config", "$(KV_EVENTS_CONFIG)"},
+				Env:  []corev1.EnvVar{{Name: "KV_EVENTS_CONFIG", Value: `{"endpoint":"tcp://*:5557"}`}},
+			},
+			want: 5557, wantOK: true,
+		},
+		{name: "not configured", container: corev1.Container{}},
+		{
+			name:      "non-tcp endpoint",
+			container: corev1.Container{Args: []string{"--kv-events-config", `{"endpoint":"inproc://cache"}`}},
+		},
+		{
+			name:      "unresolvable env reference",
+			container: corev1.Container{Args: []string{"--kv-events-config", "$(MISSING)"}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := KVEventsPort(&tt.container)
+			assert.Equal(t, tt.wantOK, ok)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// The EPP subscribes on one port for every pod, so roles publishing on
+// different ports cannot all be reached.
+func TestKVEventsPortMismatchAcrossRoles(t *testing.T) {
+	spec := preciseSpec()
+	spec.Template = &corev1.PodSpec{Containers: []corev1.Container{{
+		Name: "main",
+		Args: []string{"--kv-events-config", `{"endpoint":"tcp://*:5557"}`},
+	}}}
+	spec.Prefill = &WorkloadSpec{Template: &corev1.PodSpec{Containers: []corev1.Container{{
+		Name: "main",
+		Args: []string{"--kv-events-config", `{"endpoint":"tcp://*:6000"}`},
+	}}}}
+
+	mismatches := PreciseRoutingParameterMismatches(spec)
+	require.Len(t, mismatches, 1)
+	assert.Contains(t, mismatches[0], "KV-event port")
+}
