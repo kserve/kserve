@@ -86,7 +86,7 @@ Apply it:
 kubectl apply -f shared-pvc.yaml
 ```
 
-For an Azure Files configuration, see the [AKS sample](shared-pvc-azure-files.yaml).
+If you're using AKS and want to use Azure Files for shared model storage, see the [Azure Files sample](shared-pvc-azure-files.yaml).
 
 ## Import and retry lifecycle
 
