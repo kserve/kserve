@@ -24,6 +24,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"k8s.io/client-go/kubernetes"
@@ -175,6 +176,9 @@ type LLMISVCReconciler struct {
 
 	// FinalizationRequeueAfter overrides DefaultFinalizationRequeueAfter when set.
 	FinalizationRequeueAfter *time.Duration
+
+	// sentWarnings maps a warningKey to the last message warnOnChange sent for it.
+	sentWarnings sync.Map
 }
 
 func (r *LLMISVCReconciler) finalizationRequeueAfter() time.Duration {
@@ -268,6 +272,7 @@ func (r *LLMISVCReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	} else {
 		// Resource is being deleted, perform cleanup
 		logger.Info("Marked for deletion, finalizing resources")
+		r.forgetWarnings(original.UID)
 		if controllerutil.ContainsFinalizer(original, finalizerName) {
 			done, cleanupErr := r.finalize(ctx, original)
 			if cleanupErr != nil {
@@ -374,6 +379,7 @@ func (r *LLMISVCReconciler) reconcile(ctx context.Context, llmSvc *v1alpha2.LLMI
 			llmSvc.DetermineWorkloadReadiness()
 			return reconcile.TerminalError(fmt.Errorf("invalid PVC evictor configuration: %w", err))
 		}
+		r.warnOnChange(llmSvc, "TracingNotSupported", rustFrontendTracingWarning(llmSvc.Spec))
 	}
 
 	RecordAcceleratorAnnotation(llmSvc)

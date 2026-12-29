@@ -144,6 +144,9 @@ type LLMInferenceServiceSpec struct {
 	// The controller propagates this configuration to every managed component (inference server and scheduler),
 	// automatically adjusting the service name per component (e.g. "-decode"/"-prefill" suffix for inference servers,
 	// "inference-scheduler" for the scheduler).
+	// An inference server container that forces the vLLM Rust frontend with VLLM_USE_RUST_FRONTEND sends no traces,
+	// because that frontend does not support tracing (https://github.com/vllm-project/vllm/issues/44757).
+	// Set the variable to 0 to get them.
 	// +optional
 	Tracing *TracingSpec `json:"tracing,omitempty"`
 
