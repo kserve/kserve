@@ -55,8 +55,7 @@ def _capture_managed_resources(namespace: str, capture_uid: str) -> list[str]:
             if any(
                 owner.uid == capture_uid
                 and owner.kind == "KernelCacheCapture"
-                and owner.api_version
-                == f"{KSERVE_GROUP}/{KSERVE_V1ALPHA1_VERSION}"
+                and owner.api_version == f"{KSERVE_GROUP}/{KSERVE_V1ALPHA1_VERSION}"
                 for owner in owner_references
             ):
                 resources.append(f"{kind}/{resource.metadata.name}")
