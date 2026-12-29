@@ -88,10 +88,8 @@ func ValidatePreciseRouting(prev, spec *LLMInferenceServiceSpec, path *field.Pat
 // PreciseRoutingParameters is the single matching-parameter set derived from
 // the workload and injected into vLLM, the tokenizer pool, and the EPP.
 type PreciseRoutingParameters struct {
-	// BlockSize is the vLLM block size a workload pins, or zero when none
-	// does. Zero means the engines keep their own default and the EPP learns
-	// the size from their KV events: both default to the same value, and
-	// pinning one would suppress vLLM's per-backend block-size negotiation.
+	// BlockSize is the EPP's canonical block size: the greatest common divisor
+	// of the block sizes workloads pin, or zero when none does.
 	BlockSize        int32
 	HashSeed         string
 	ServedModelNames []string
@@ -146,6 +144,17 @@ func ResolvePreciseRoutingParameters(spec LLMInferenceServiceSpec) PreciseRoutin
 }
 
 const kvEventsPortParameter = "KV-event port"
+
+// renderingFlags change how vLLM turns a request into tokens. The pool and
+// every engine must agree on them, or the EPP looks up blocks no engine wrote.
+var renderingFlags = []struct {
+	flag      string
+	parameter string
+}{
+	{flag: "--tokenizer", parameter: "tokenizer"},
+	{flag: "--tokenizer-mode", parameter: "tokenizer mode"},
+	{flag: "--chat-template", parameter: "chat template"},
+}
 
 var envRefPattern = regexp.MustCompile(`\$\(([A-Za-z_][A-Za-z0-9_]*)\)`)
 
@@ -243,12 +252,14 @@ func PreciseRoutingPoolMismatches(spec LLMInferenceServiceSpec) []string {
 	if pool == nil {
 		return nil
 	}
+
+	mismatches := poolRenderingMismatches(spec, pool)
 	poolRelease, ok := VLLMRelease(pool.Image)
 	if !ok {
-		return nil
+		sort.Strings(mismatches)
+		return mismatches
 	}
 
-	var mismatches []string
 	for role, image := range workloadImages(spec) {
 		release, ok := VLLMRelease(image)
 		if !ok || release == poolRelease {
@@ -259,6 +270,31 @@ func PreciseRoutingPoolMismatches(spec LLMInferenceServiceSpec) []string {
 			poolRelease, role, release))
 	}
 	sort.Strings(mismatches)
+	return mismatches
+}
+
+// poolRenderingMismatches reports rendering flags the pool pins to a value a
+// workload role does not use. An unpinned pool mirrors the roles.
+func poolRenderingMismatches(spec LLMInferenceServiceSpec, pool *corev1.Container) []string {
+	values := matchingParameterValues(spec)
+
+	var mismatches []string
+	for _, rendering := range renderingFlags {
+		poolValues := ContainerFlagValues(pool, rendering.flag)
+		if len(poolValues) == 0 {
+			continue
+		}
+
+		for role, value := range values[rendering.parameter] {
+			if value == poolValues[0] {
+				continue
+			}
+			mismatches = append(mismatches, fmt.Sprintf(
+				"%s differs between the tokenizer pool (%s) and the %s workload (%s)",
+				rendering.parameter, poolValues[0], role, value))
+		}
+	}
+
 	return mismatches
 }
 
@@ -285,8 +321,13 @@ func PreciseRoutingParameterMismatches(spec LLMInferenceServiceSpec) []string {
 		return nil
 	}
 	values := matchingParameterValues(spec)
+	names := []string{"hash seed", "served model name", kvEventsPortParameter}
+	for _, rendering := range renderingFlags {
+		names = append(names, rendering.parameter)
+	}
+
 	var mismatches []string
-	for _, name := range []string{"hash seed", "served model name", kvEventsPortParameter} {
+	for _, name := range names {
 		byRole := values[name]
 		distinct := make(map[string]struct{}, len(byRole))
 		for _, value := range byRole {
@@ -377,6 +418,9 @@ func matchingParameterValues(spec LLMInferenceServiceSpec) map[string]map[string
 		"served model name":   {},
 		kvEventsPortParameter: {},
 	}
+	for _, rendering := range renderingFlags {
+		valuesByParameter[rendering.parameter] = map[string]string{}
+	}
 	for _, workload := range workloads {
 		if workload.spec == nil {
 			continue
@@ -396,6 +440,11 @@ func matchingParameterValues(spec LLMInferenceServiceSpec) map[string]map[string
 		}
 		if port, ok := KVEventsPort(container); ok {
 			valuesByParameter[kvEventsPortParameter][workload.name] = strconv.Itoa(int(port))
+		}
+		for _, rendering := range renderingFlags {
+			if values := ContainerFlagValues(container, rendering.flag); len(values) > 0 {
+				valuesByParameter[rendering.parameter][workload.name] = values[0]
+			}
 		}
 	}
 	return valuesByParameter

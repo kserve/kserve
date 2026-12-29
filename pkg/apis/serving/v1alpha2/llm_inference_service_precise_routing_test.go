@@ -171,6 +171,58 @@ func TestEngineBlockGeometryAcrossRoles(t *testing.T) {
 	}
 }
 
+// The pool renders prompts for the EPP while each engine renders its own, so
+// both must tokenize alike or the EPP looks up blocks no engine wrote.
+func TestRenderingFlagMismatches(t *testing.T) {
+	tests := []struct {
+		name         string
+		decode       []string
+		prefill      []string
+		pool         []string
+		wantRole     string
+		wantPool     string
+		wantNoChange bool
+	}{
+		{name: "nothing pinned", wantNoChange: true},
+		{name: "roles agree", decode: []string{"--chat-template=a.jinja"}, prefill: []string{"--chat-template=a.jinja"}, wantNoChange: true},
+		{name: "one role pins", decode: []string{"--tokenizer-mode", "mistral"}, wantNoChange: true},
+		{name: "chat template differs", decode: []string{"--chat-template=a.jinja"}, prefill: []string{"--chat-template=b.jinja"}, wantRole: "chat template"},
+		{name: "tokenizer differs", decode: []string{"--tokenizer", "org/a"}, prefill: []string{"--tokenizer", "org/b"}, wantRole: "tokenizer"},
+		{name: "tokenizer mode differs", decode: []string{"--tokenizer-mode=auto"}, prefill: []string{"--tokenizer-mode=mistral"}, wantRole: "tokenizer mode"},
+		{name: "pool agrees", decode: []string{"--chat-template=a.jinja"}, pool: []string{"--chat-template=a.jinja"}, wantNoChange: true},
+		{name: "pool pins alone", pool: []string{"--chat-template=a.jinja"}, wantNoChange: true},
+		{name: "pool differs", decode: []string{"--chat-template=a.jinja"}, pool: []string{"--chat-template=b.jinja"}, wantPool: "chat template"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			spec := preciseSpec()
+			spec.Template = &corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Args: tt.decode}}}
+			spec.Prefill = &WorkloadSpec{Template: &corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Args: tt.prefill}}}}
+			spec.Router.Scheduler.Tokenizer = &TokenizerSpec{Template: &corev1.PodSpec{
+				Containers: []corev1.Container{{Name: "main", Args: tt.pool}},
+			}}
+
+			roles := PreciseRoutingParameterMismatches(spec)
+			pool := PreciseRoutingPoolMismatches(spec)
+
+			if tt.wantNoChange {
+				assert.Empty(t, roles)
+				assert.Empty(t, pool)
+				return
+			}
+			if tt.wantRole != "" {
+				require.Len(t, roles, 1)
+				assert.True(t, strings.HasPrefix(roles[0], tt.wantRole+" differs"), roles[0])
+			}
+			if tt.wantPool != "" {
+				require.Len(t, pool, 1)
+				assert.Contains(t, pool[0], tt.wantPool)
+				assert.Empty(t, ValidatePreciseRouting(nil, &spec, field.NewPath("spec")))
+			}
+		})
+	}
+}
+
 func TestTokenizerPoolResourcesRoundTrip(t *testing.T) {
 	spec := preciseSpec()
 	spec.Router.Scheduler.TokenizerPool.Replicas = ptr.To[int32](2)
