@@ -28,6 +28,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-containerregistry/pkg/name"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -1398,6 +1399,53 @@ func TestPresetRenderingInvariants(t *testing.T) {
 	}
 }
 
+// A bump that misses a preset leaves its main container on the old tag.
+func TestPresetMainContainersShareImageTag(t *testing.T) {
+	presetsDir := filepath.Join(kservetesting.ProjectRoot(), "config", "llmisvcconfig")
+	entries, err := os.ReadDir(presetsDir)
+	if err != nil {
+		t.Fatalf("read presets dir: %v", err)
+	}
+
+	// Repository, then tag, then the containers pinning it.
+	pins := map[string]map[string][]string{}
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), "config-") || !strings.HasSuffix(entry.Name(), ".yaml") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Clean(filepath.Join(presetsDir, entry.Name())))
+		if err != nil {
+			t.Fatalf("read %s: %v", entry.Name(), err)
+		}
+		for path, pod := range podSpecs(loadConfig(t, data, entry.Name())) {
+			for _, container := range pod.Containers {
+				if container.Name != "main" || container.Image == "" {
+					continue
+				}
+				ref, err := name.ParseReference(container.Image)
+				if err != nil {
+					t.Errorf("%s %s: %v", entry.Name(), path, err)
+					continue
+				}
+				repo, tag := ref.Context().Name(), ref.Identifier()
+				if pins[repo] == nil {
+					pins[repo] = map[string][]string{}
+				}
+				pins[repo][tag] = append(pins[repo][tag], entry.Name()+" "+path)
+			}
+		}
+	}
+
+	if len(pins) == 0 {
+		t.Fatal("no preset main containers checked")
+	}
+	for repo, tags := range pins {
+		if len(tags) > 1 {
+			t.Errorf("preset main containers pin %s at %d tags: %v", repo, len(tags), tags)
+		}
+	}
+}
+
 func TestSchedulerPresetRendersGOMEMLIMITFromMemoryLimit(t *testing.T) {
 	filePath := filepath.Join(
 		kservetesting.ProjectRoot(),
@@ -1517,6 +1565,9 @@ func podSpecs(config *v1alpha2.LLMInferenceServiceConfig) map[string]*corev1.Pod
 	}
 	if r := config.Spec.Router; r != nil && r.Scheduler != nil {
 		add("spec.router.scheduler.template", r.Scheduler.Template)
+		if r.Scheduler.Tokenizer != nil {
+			add("spec.router.scheduler.tokenizer.template", r.Scheduler.Tokenizer.Template)
+		}
 	}
 	return out
 }

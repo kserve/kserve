@@ -51,8 +51,9 @@
 # the "unrecognized arguments" line names every flag it does not know.
 #
 # A shell entrypoint is replayed through the command its script launches, read
-# statically: the exec line, with the variables the script sets expanded and a
-# stand-in value where a template or an unset variable decides one.
+# statically: the exec line, with the variables the script or the container env
+# sets expanded and a stand-in value where a template or an unset variable
+# decides one.
 #
 # Out of scope: images pinned across split image/tag chart values.
 #
@@ -209,11 +210,13 @@ strip_template() {
 # losing every flag from a container with args but no command. A multi-line
 # element travels base64-encoded, in place, since a shell script needs the
 # arguments around it; for any other entrypoint it is a config blob, dropped.
+# The env values a shell launch can expand come along.
 contexts_for() {
-    local repo=$1 file line kind value
+    local repo=$1 file line kind value text
     shift
     for file in "$@"; do
         local -a cmd=() args=()
+        local -A container_env=()
         while IFS= read -r line; do
             kind=${line:0:1}
             value=${line:1}
@@ -229,6 +232,12 @@ contexts_for() {
                     args+=("${value%x}")
                 fi
                 ;;
+            F) container_env[$value]=$TPL ;;
+            V)
+                value=$(base64 -d <<<"$value")
+                text=$(kube_expand "$(mark_templates "${value#*=}")")
+                container_env[${value%%=*}]=${text//$'\n'/ }
+                ;;
             E)
                 # Flagless overlays otherwise disappear when grouped with a tokenizer.
                 ((${#cmd[@]})) || echo '!INHERITED'
@@ -239,12 +248,15 @@ contexts_for() {
                 emit_context "${#cmd[@]}" "${cmd[@]+"${cmd[@]}"}" -- "${args[@]+"${args[@]}"}"
                 cmd=()
                 args=()
+                container_env=()
                 ;;
             esac
         done < <(git show "${HEAD_REF}:${file}" 2>/dev/null | "$YQ" -N -r '
             .. | select(has("image")) | select(.image == "'"$repo"':*") as $c
             | ( ($c.command // [] | map((select(test("\n")) | "c" + @base64) // "C" + .))
               + ($c.args    // [] | map((select(test("\n")) | "a" + @base64) // "A" + .))
+              + ($c.env | select(tag == "!!seq") // [] | map(select(tag == "!!map" and (.name // "") != "")
+                | (select(has("valueFrom")) | "F" + .name) // ("V" + (.name + "=" + (.value // "" | tostring) | @base64))))
               + ["E"] )[]
         ' - 2>/dev/null || true)
     done | sort -u
@@ -316,6 +328,24 @@ emit_context() {
     printf '!ARGV\t%s\t%s\n' "$joined" "${rest[*]-}"
 }
 
+# Expands $(NAME) in an env value from the earlier entries in container_env,
+# and $$ to $, as the kubelet does. A name no earlier entry sets stays as written.
+kube_expand() {
+    local left=$1 out="" re='\$(\$|\(([^)]+)\))'
+    while [[ $left =~ $re ]]; do
+        out+=${left%%"${BASH_REMATCH[0]}"*}
+        left=${left#*"${BASH_REMATCH[0]}"}
+        if [[ ${BASH_REMATCH[1]} == '$' ]]; then
+            out+='$'
+        elif [[ -n ${container_env[${BASH_REMATCH[2]}]+set} ]]; then
+            out+=${container_env[${BASH_REMATCH[2]}]}
+        else
+            out+=${BASH_REMATCH[0]}
+        fi
+    done
+    printf '%s' "$out$left"
+}
+
 # --------------------------------------------------------------------------
 # Inline shell launches
 # --------------------------------------------------------------------------
@@ -325,6 +355,9 @@ emit_context() {
 TPL=$'\x01'
 # What sh_resolve prints for a variable nothing in the manifest sets.
 UNSET=$'\x02'
+# The env of the container contexts_for is reading, by name, after Kubernetes
+# expands $(NAME) in it. TPL stands for a valueFrom only the pod knows.
+declare -A container_env=()
 # A word that is one variable reference, with an optional default.
 RE_VAR='^\$\{?([A-Za-z_][A-Za-z0-9_]*|[@*])(:?-([^}]*))?\}?$'
 
@@ -567,21 +600,23 @@ stand_in_word() {
 # The words with variables expanded through sh_resolve. A variable nothing sets
 # disappears, unless it is the value of the flag before it, which gets 1.
 sh_expand() {
-    local depth=$1 word prev="" name
+    local depth=$1 word prev="" name flagval
     local re_valued='^(--[A-Za-z][A-Za-z0-9._-]*=)\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$'
     local re_inner='\$\{[^}]*\}|\$[A-Za-z_@*][A-Za-z0-9_]*'
     local -a vals=()
     shift
     for word; do
+        flagval=0
+        [[ $prev =~ ^--[A-Za-z][A-Za-z0-9._-]*$ ]] && flagval=1
         if [[ $word =~ $RE_VAR ]]; then
-            mapfile -t vals < <(sh_resolve "$depth" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}")
+            mapfile -t vals < <(sh_resolve "$depth" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" "$flagval")
             if [[ ${vals[0]:-} == "$UNSET" ]]; then
-                [[ $prev =~ ^--[A-Za-z][A-Za-z0-9._-]*$ ]] || continue
+                ((flagval)) || continue
                 vals=(1)
             fi
         elif [[ $word =~ $re_valued ]]; then
             name=${BASH_REMATCH[1]}
-            mapfile -t vals < <(sh_resolve "$depth" "${BASH_REMATCH[2]}" "" "")
+            mapfile -t vals < <(sh_resolve "$depth" "${BASH_REMATCH[2]}" "" "" 1)
             [[ -z ${vals[0]:-} || ${vals[0]} == "$UNSET" ]] && vals=(1)
             vals=("${name}${vals[0]}")
         else
@@ -612,9 +647,11 @@ sh_command() {
 
 # The words variable $2 expands to, or UNSET. A script sets a variable in
 # branches the static read cannot pick between, so values carrying flags are
-# all replayed, and for a plain value the first one stands in.
+# all replayed, and for a plain value the first one stands in. One the script
+# leaves undecided comes from the container env, and $5 is 1 when it is a flag's
+# value.
 sh_resolve() {
-    local depth=$1 name=$2 hasdef=$3 def=$4 value joined flagged=0
+    local depth=$1 name=$2 hasdef=$3 def=$4 flagval=${5:-0} value joined flagged=0
     local -a words=() vals=() alts=()
     local -A seen=()
     if [[ $name == [@*] ]]; then
@@ -636,7 +673,19 @@ sh_resolve() {
         done <<<"${sh_assigned[$name]}"
     fi
     if ((${#alts[@]} == 0)); then
-        if [[ -n $hasdef ]]; then
+        value=${container_env[$name]:-}
+        if [[ -n $value && $value != "$TPL" ]]; then
+            # The quotes are gone by now: a flag's value is read as quoted, one
+            # word, and anything else as unquoted, split at blanks.
+            if ((flagval)); then
+                words=("$value")
+            else
+                IFS=$' \t' read -r -a words <<<"$value"
+            fi
+            for value in "${words[@]+"${words[@]}"}"; do
+                stand_in_word "$value"
+            done
+        elif [[ -n $hasdef ]]; then
             mapfile -t words < <(shell_words "$def")
             sh_expand $((depth + 1)) "${words[@]+"${words[@]}"}"
         else
@@ -1035,7 +1084,7 @@ check_image() {
         local p
         while IFS= read -r p; do
             [[ -n $p ]] && echo "- \`${p}\` runs from an inline shell script: its flags were read from the" \
-                "launch line and the variables the script sets, with a stand-in value where a template or an unset variable decides one"
+                "launch line and the variables the script or its env sets, with a stand-in value where a template or an unset variable decides one"
         done < <(sort -u <<<"$via_shell")
         # Flags a script names off its launch line, say in a version probe or a
         # guard, and that no launch passes.

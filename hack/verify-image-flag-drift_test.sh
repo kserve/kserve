@@ -483,6 +483,40 @@ app serve	--plain
 EOF
 )" "$got"
 
+# A launch expands the container env after Kubernetes expands $(NAME) in it,
+# from the entries before. A flag's value stays one word, any other splits at
+# blanks, and a valueFrom stays unset.
+envtree=$work/envtree
+git init -q "$envtree"
+mkdir -p "$envtree/config"
+cat >"$envtree/config/env.yaml" <<'EOF'
+containers:
+  - image: example.com/app:v2
+    command: ["/bin/sh", "-c"]
+    args: ['app serve $POD_IP --kv-events-config "$KV" --kv-copy=$KV --port ${PORT} $EXTRA']
+    env:
+      - name: POD_IP
+        valueFrom:
+          fieldRef:
+            fieldPath: status.podIP
+      - name: PORT
+        value: "8000"
+      - name: KV
+        value: |
+          {"topic": "kv@$(POD_IP)@{{ .Name }}",
+          "port": "$(PORT)", "raw": "$$(PORT)", "later": "$(EXTRA)"}
+      - name: EXTRA
+        value: --max-len 4096
+  - image: example.com/app:v2
+    command: ["/bin/sh", "-c"]
+    args: ['app serve --kv-events-config "$KV"']
+EOF
+git -C "$envtree" add -A
+got=$(cd "$envtree" && HEAD_REF=$(git write-tree) contexts_for example.com/app config/env.yaml | tr '\037' '|')
+kv='{"topic": "kv@x@x", "port": "8000", "raw": "$(PORT)", "later": "$(EXTRA)"}'
+check_lines "contexts_for: values from the container env" \
+    "!ARGV	app serve	--kv-events-config|${kv}|--kv-copy=${kv}|--port|8000|--max-len|4096"$'\n'"!ARGV	app serve	--kv-events-config|1" "$got"
+
 # --- check_image: a shell launch replayed like a direct one ---------------------
 
 fake_reset
@@ -506,7 +540,7 @@ check "check_image: shell launch" "$(
 `not referenced before` -> `v2`
 
 - **SKIPPED**: the manifests launch this image through an inline shell script, so the container entrypoint is a shell rather than the binary and its 2 flag(s) were not replayed
-- `app serve` runs from an inline shell script: its flags were read from the launch line and the variables the script sets, with a stand-in value where a template or an unset variable decides one
+- `app serve` runs from an inline shell script: its flags were read from the launch line and the variables the script or its env sets, with a stand-in value where a template or an unset variable decides one
 - note: the scripts also mention `--version` outside a launch, so those were not replayed
 - `app serve`: replayed 7 flag(s) in 3 run(s): 6 ok, 1 rejected
 - **REJECTED** `--max-len` - `app serve` does not know this flag, so the container will not start with the arguments we render
