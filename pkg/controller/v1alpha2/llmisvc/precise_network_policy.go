@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	netv1 "k8s.io/api/networking/v1"
@@ -70,6 +71,23 @@ func (r *LLMISVCReconciler) reconcilePreciseNetworkPolicies(ctx context.Context,
 	if err := Reconcile(ctx, r, llmSvc, &netv1.NetworkPolicy{}, modelPolicy, semanticNetworkPolicyIsEqual); err != nil {
 		return fmt.Errorf("failed to reconcile model-server NetworkPolicy %s/%s: %w", modelPolicy.Namespace, modelPolicy.Name, err)
 	}
+
+	return r.updateKVEventsIsolation(ctx, llmSvc)
+}
+
+// updateKVEventsIsolation reports foreign policies that admit the KV-event
+// port beyond the EPP: policies are additive, so ours cannot revoke them.
+func (r *LLMISVCReconciler) updateKVEventsIsolation(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService) error {
+	exposing, err := r.kvEventsExposingPolicies(ctx, llmSvc)
+	if err != nil {
+		return err
+	}
+	if len(exposing) > 0 {
+		llmSvc.MarkKVEventsPortExposed("NetworkPolicies %s admit the KV-event port from beyond the EPP", strings.Join(exposing, ", "))
+		return nil
+	}
+	llmSvc.MarkKVEventsPortIsolated()
+
 	return nil
 }
 
@@ -169,15 +187,102 @@ func (r *LLMISVCReconciler) expectedPreciseModelServerNetworkPolicy(ctx context.
 // Known limitation: cluster-scoped policies (AdminNetworkPolicy, CNI-specific
 // kinds) are not visible here.
 func (r *LLMISVCReconciler) modelServersIsolated(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService) (bool, error) {
+	policies, err := r.foreignModelServerPolicies(ctx, llmSvc)
+
+	return len(policies) > 0, err
+}
+
+// kvEventsExposingPolicies names the foreign ingress policies on the model
+// servers that admit a KV-event port from a peer other than the EPP.
+func (r *LLMISVCReconciler) kvEventsExposingPolicies(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService) ([]string, error) {
+	policies, err := r.foreignModelServerPolicies(ctx, llmSvc)
+	if err != nil {
+		return nil, err
+	}
+
+	ranges := kvEventsPortRanges(llmSvc.Spec)
+	eppLabels := SchedulerLabels(llmSvc)
+	var names []string
+	for _, policy := range policies {
+		if slices.ContainsFunc(policy.Spec.Ingress, func(rule netv1.NetworkPolicyIngressRule) bool {
+			return admitsKVEvents(rule, ranges, eppLabels)
+		}) {
+			names = append(names, policy.Name)
+		}
+	}
+
+	return names, nil
+}
+
+// admitsKVEvents reports whether a rule opens a KV-event port to a peer other
+// than the EPP. An empty From or Ports means any source or any port.
+func admitsKVEvents(rule netv1.NetworkPolicyIngressRule, ranges []kvEventsPortRange, eppLabels map[string]string) bool {
+	if len(rule.From) > 0 && !slices.ContainsFunc(rule.From, func(peer netv1.NetworkPolicyPeer) bool {
+		return !isEPPPeer(peer, eppLabels)
+	}) {
+		return false
+	}
+	if len(rule.Ports) == 0 {
+		return true
+	}
+
+	return slices.ContainsFunc(rule.Ports, func(port netv1.NetworkPolicyPort) bool {
+		return coversKVEvents(port, ranges)
+	})
+}
+
+// isEPPPeer reports whether a peer selects only this service's EPP pods, in
+// the policy's own namespace.
+func isEPPPeer(peer netv1.NetworkPolicyPeer, eppLabels map[string]string) bool {
+	if peer.PodSelector == nil || peer.NamespaceSelector != nil || peer.IPBlock != nil {
+		return false
+	}
+	for key, value := range eppLabels {
+		if peer.PodSelector.MatchLabels[key] != value {
+			return false
+		}
+	}
+
+	return true
+}
+
+// coversKVEvents reports whether a policy port includes a KV-event port. A
+// named port resolves to a declared container port, and engines do not
+// declare the KV-event one, so it never matches.
+func coversKVEvents(port netv1.NetworkPolicyPort, ranges []kvEventsPortRange) bool {
+	if port.Protocol != nil && *port.Protocol != corev1.ProtocolTCP {
+		return false
+	}
+	if port.Port == nil {
+		return true
+	}
+	if port.Port.Type != intstr.Int {
+		return false
+	}
+
+	first := port.Port.IntVal
+	last := first
+	if port.EndPort != nil {
+		last = *port.EndPort
+	}
+
+	return slices.ContainsFunc(ranges, func(r kvEventsPortRange) bool {
+		return first <= r.last && r.first <= last
+	})
+}
+
+// foreignModelServerPolicies lists the ingress NetworkPolicies this service
+// does not own that select its model-server pods.
+func (r *LLMISVCReconciler) foreignModelServerPolicies(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService) ([]*netv1.NetworkPolicy, error) {
 	policies := &netv1.NetworkPolicyList{}
 	if err := r.List(ctx, policies, client.InNamespace(llmSvc.Namespace)); err != nil {
-		return false, fmt.Errorf("failed to list NetworkPolicies in %s: %w", llmSvc.Namespace, err)
+		return nil, fmt.Errorf("failed to list NetworkPolicies in %s: %w", llmSvc.Namespace, err)
 	}
 
 	selector := GetWorkloadLabelSelector(llmSvc.ObjectMeta, &llmSvc.Spec)
 	pods := &corev1.PodList{}
 	if err := r.List(ctx, pods, client.InNamespace(llmSvc.Namespace), client.MatchingLabels(selector)); err != nil {
-		return false, fmt.Errorf("failed to list model-server pods in %s: %w", llmSvc.Namespace, err)
+		return nil, fmt.Errorf("failed to list model-server pods in %s: %w", llmSvc.Namespace, err)
 	}
 
 	predicted := labels.Merge(selector, llmSvc.Spec.Labels)
@@ -186,6 +291,7 @@ func (r *LLMISVCReconciler) modelServersIsolated(ctx context.Context, llmSvc *v1
 		labelSets = append(labelSets, pods.Items[i].Labels)
 	}
 
+	var foreign []*netv1.NetworkPolicy
 	for i := range policies.Items {
 		policy := &policies.Items[i]
 		if metav1.IsControlledBy(policy, llmSvc) || policy.Name == preciseModelServerNetworkPolicyName(llmSvc) || !appliesToIngress(policy) {
@@ -195,14 +301,12 @@ func (r *LLMISVCReconciler) modelServersIsolated(ctx context.Context, llmSvc *v1
 		if err != nil {
 			continue
 		}
-		for _, set := range labelSets {
-			if podSelector.Matches(set) {
-				return true, nil
-			}
+		if slices.ContainsFunc(labelSets, func(set labels.Set) bool { return podSelector.Matches(set) }) {
+			foreign = append(foreign, policy)
 		}
 	}
 
-	return false, nil
+	return foreign, nil
 }
 
 // enqueueOnNetworkPolicyChange maps any NetworkPolicy event to the services in

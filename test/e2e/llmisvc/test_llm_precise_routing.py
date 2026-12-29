@@ -122,6 +122,7 @@ def assert_precise_conditions(kserve_client: KServeClient, name: str, namespace:
         ("PreciseRoutingMode", "Precise"),
         ("PreciseRoutingParametersValid", None),
         ("TokenizerAssetsReady", None),
+        ("KVEventsPortIsolated", None),
     ):
         condition = conditions.get(condition_type)
         assert condition is not None, f"{condition_type} missing: {list(conditions)}"

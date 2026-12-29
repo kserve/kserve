@@ -396,6 +396,7 @@ func (r *LLMISVCReconciler) updatePreciseRoutingStatus(llmSvc *v1alpha2.LLMInfer
 	if !precise {
 		llmSvc.MarkPreciseRoutingParametersValidUnset()
 		llmSvc.MarkTokenizerAssetsUnset()
+		llmSvc.MarkKVEventsPortIsolatedUnset()
 		if mode != nil && mode.Reason != v1alpha2.PreciseRoutingModeOptedOutReason {
 			llmSvc.MarkPreciseRoutingMode(v1alpha2.PreciseRoutingModeOptedOutReason, "Precise prefix cache-aware routing is disabled; approximate routing is active")
 			r.Eventf(llmSvc, corev1.EventTypeNormal, "PreciseRoutingOptedOut",

@@ -779,3 +779,102 @@ func TestTokenizerAssetsReadyNeedsAFinishedDownload(t *testing.T) {
 		})
 	}
 }
+
+// NetworkPolicies are additive: another policy that admits the KV-event port
+// from beyond the EPP cannot be revoked, and KV events carry token IDs, so it
+// is reported instead.
+func TestKVEventsExposingPolicies(t *testing.T) {
+	svc := &v1alpha2.LLMInferenceService{ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: "ns", UID: "uid"}}
+	tcp, udp := corev1.ProtocolTCP, corev1.ProtocolUDP
+	port := func(protocol *corev1.Protocol, first, last int32) netv1.NetworkPolicyPort {
+		p := netv1.NetworkPolicyPort{Protocol: protocol, Port: portPtr(first)}
+		if last > first {
+			p.EndPort = endPortPtr(last)
+		}
+		return p
+	}
+	policy := func(selector metav1.LabelSelector, rules ...netv1.NetworkPolicyIngressRule) *netv1.NetworkPolicy {
+		return &netv1.NetworkPolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: "foreign", Namespace: "ns"},
+			Spec:       netv1.NetworkPolicySpec{PodSelector: selector, Ingress: rules},
+		}
+	}
+	all := metav1.LabelSelector{}
+	epp := netv1.NetworkPolicyPeer{PodSelector: &metav1.LabelSelector{MatchLabels: SchedulerLabels(svc)}}
+	anyNamespace := netv1.NetworkPolicyPeer{NamespaceSelector: &metav1.LabelSelector{}}
+	cidr := netv1.NetworkPolicyPeer{IPBlock: &netv1.IPBlock{CIDR: "10.0.0.0/8"}}
+	own := (&LLMISVCReconciler{}).preciseModelServerNetworkPolicyMeta(svc)
+	own.Spec.Ingress = []netv1.NetworkPolicyIngressRule{{}}
+
+	tests := []struct {
+		name     string
+		existing []client.Object
+		exposed  bool
+	}{
+		{name: "no other policy"},
+		{name: "default-deny", existing: []client.Object{policy(all)}},
+		{name: "allow-all rule", existing: []client.Object{policy(all, netv1.NetworkPolicyIngressRule{})}, exposed: true},
+		{name: "any namespace, every port", existing: []client.Object{policy(all, netv1.NetworkPolicyIngressRule{From: []netv1.NetworkPolicyPeer{anyNamespace}})}, exposed: true},
+		{name: "CIDR over a range spanning the port", existing: []client.Object{policy(all, netv1.NetworkPolicyIngressRule{
+			From: []netv1.NetworkPolicyPeer{cidr}, Ports: []netv1.NetworkPolicyPort{port(&tcp, 5000, 6000)},
+		})}, exposed: true},
+		{name: "unset protocol means TCP", existing: []client.Object{policy(all, netv1.NetworkPolicyIngressRule{
+			Ports: []netv1.NetworkPolicyPort{port(nil, 5557, 5557)},
+		})}, exposed: true},
+		{name: "other port only", existing: []client.Object{policy(all, netv1.NetworkPolicyIngressRule{
+			From: []netv1.NetworkPolicyPeer{anyNamespace}, Ports: []netv1.NetworkPolicyPort{port(&tcp, 8000, 8000)},
+		})}},
+		{name: "UDP only", existing: []client.Object{policy(all, netv1.NetworkPolicyIngressRule{
+			Ports: []netv1.NetworkPolicyPort{port(&udp, 5557, 5557)},
+		})}},
+		{name: "EPP only", existing: []client.Object{policy(all, netv1.NetworkPolicyIngressRule{
+			From: []netv1.NetworkPolicyPeer{epp}, Ports: []netv1.NetworkPolicyPort{port(&tcp, 5557, 5557)},
+		})}},
+		{name: "policy for other pods", existing: []client.Object{policy(metav1.LabelSelector{MatchLabels: map[string]string{"app": "other"}}, netv1.NetworkPolicyIngressRule{})}},
+		{name: "only our own policy", existing: []client.Object{own}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			exposing, err := policyReconciler(t, tt.existing...).kvEventsExposingPolicies(t.Context(), svc)
+
+			require.NoError(t, err)
+			if tt.exposed {
+				assert.Equal(t, []string{"foreign"}, exposing)
+				return
+			}
+			assert.Empty(t, exposing)
+		})
+	}
+}
+
+func TestKVEventsPortExposureCondition(t *testing.T) {
+	svc := &v1alpha2.LLMInferenceService{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: "ns", UID: "uid"},
+		Spec: v1alpha2.LLMInferenceServiceSpec{Router: &v1alpha2.RouterSpec{Scheduler: &v1alpha2.SchedulerSpec{
+			TokenizerPool: &v1alpha2.TokenizerPoolSpec{},
+		}}},
+	}
+	allowAll := &netv1.NetworkPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "allow-all", Namespace: "ns"},
+		Spec:       netv1.NetworkPolicySpec{Ingress: []netv1.NetworkPolicyIngressRule{{}}},
+	}
+
+	r := policyReconciler(t, svc, allowAll)
+	r.EventRecorder = record.NewFakeRecorder(10)
+	require.NoError(t, r.updateKVEventsIsolation(t.Context(), svc))
+
+	cond := svc.Status.GetCondition(v1alpha2.KVEventsPortIsolated)
+	require.NotNil(t, cond)
+	assert.Equal(t, corev1.ConditionFalse, cond.Status)
+	assert.Equal(t, v1alpha2.KVEventsPortExposedReason, cond.Reason)
+	assert.Contains(t, cond.Message, "allow-all")
+	assert.Empty(t, GetFailConditions(svc), "an exposed port is not an outage")
+
+	require.NoError(t, r.Delete(t.Context(), allowAll))
+	require.NoError(t, r.updateKVEventsIsolation(t.Context(), svc))
+	assert.True(t, svc.Status.GetCondition(v1alpha2.KVEventsPortIsolated).IsTrue())
+
+	svc.Spec.Router.Scheduler.TokenizerPool = nil
+	r.updatePreciseRoutingStatus(svc)
+	assert.Nil(t, svc.Status.GetCondition(v1alpha2.KVEventsPortIsolated))
+}

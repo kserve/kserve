@@ -127,6 +127,11 @@ const (
 	// TokenizerAssetsReady is True when the tokenizer pool has the local
 	// tokenizer, template, and config assets it needs to render prompts.
 	TokenizerAssetsReady apis.ConditionType = "TokenizerAssetsReady"
+
+	// KVEventsPortIsolated is False when a NetworkPolicy the service does not
+	// own admits the KV-event port from beyond the EPP. KV events carry token
+	// IDs, and policies are additive, so the controller cannot revoke it.
+	KVEventsPortIsolated apis.ConditionType = "KVEventsPortIsolated"
 )
 
 // Reasons of the precise-routing conditions. They are part of the API contract.
@@ -138,6 +143,8 @@ const (
 	PreciseRoutingModeNotConfiguredReason = "PreciseNotConfigured"
 
 	ParameterMismatchReason = "ParameterMismatch"
+
+	KVEventsPortExposedReason = "KVEventsPortExposed"
 
 	StorageInitializerDisabledReason = "StorageInitializerDisabled"
 	TokenizerAssetsUnavailableReason = "TokenizerAssetsUnavailable"
@@ -446,6 +453,18 @@ func (in *LLMInferenceService) MarkPreciseRoutingParametersInvalid(reason, messa
 
 func (in *LLMInferenceService) MarkPreciseRoutingParametersValidUnset() {
 	_ = in.GetConditionSet().Manage(in.GetStatus()).ClearCondition(PreciseRoutingParametersValid)
+}
+
+func (in *LLMInferenceService) MarkKVEventsPortIsolated() {
+	in.GetConditionSet().Manage(in.GetStatus()).MarkTrue(KVEventsPortIsolated)
+}
+
+func (in *LLMInferenceService) MarkKVEventsPortExposed(messageFormat string, messageA ...interface{}) {
+	in.GetConditionSet().Manage(in.GetStatus()).MarkFalse(KVEventsPortIsolated, KVEventsPortExposedReason, messageFormat, messageA...)
+}
+
+func (in *LLMInferenceService) MarkKVEventsPortIsolatedUnset() {
+	_ = in.GetConditionSet().Manage(in.GetStatus()).ClearCondition(KVEventsPortIsolated)
 }
 
 func (in *LLMInferenceService) MarkTokenizerAssetsReady() {
