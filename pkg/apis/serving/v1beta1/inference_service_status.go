@@ -357,23 +357,32 @@ func (ss *InferenceServiceStatus) PropagateRawStatusWithMessages(
 	ss.Components[component] = statusSpec
 }
 
+type rawStatusOptions struct {
+	podReason, podMessage string
+}
+
+// RawStatusOption adjusts how PropagateRawStatus derives the component ready condition.
+type RawStatusOption func(*rawStatusOptions)
+
+// WithBlockedPod makes a non-empty pod failure reason and message replace the Deployment's
+// while the component is not ready, because the Deployment's name no root cause.
+func WithBlockedPod(reason, message string) RawStatusOption {
+	return func(o *rawStatusOptions) {
+		o.podReason = reason
+		o.podMessage = message
+	}
+}
+
 func (ss *InferenceServiceStatus) PropagateRawStatus(
 	component ComponentType,
 	deploymentList []*appsv1.Deployment,
 	url *apis.URL,
+	opts ...RawStatusOption,
 ) {
-	ss.PropagateRawStatusWithPodFailure(component, deploymentList, url, "", "")
-}
-
-// PropagateRawStatusWithPodFailure works like PropagateRawStatus, but while the
-// component is not ready a non-empty podReason and podMessage replace the
-// Deployment's reason and message, which name no root cause.
-func (ss *InferenceServiceStatus) PropagateRawStatusWithPodFailure(
-	component ComponentType,
-	deploymentList []*appsv1.Deployment,
-	url *apis.URL,
-	podReason, podMessage string,
-) {
+	options := rawStatusOptions{}
+	for _, opt := range opts {
+		opt(&options)
+	}
 	if len(ss.Components) == 0 {
 		ss.Components = make(map[ComponentType]ComponentStatusSpec)
 	}
@@ -461,12 +470,12 @@ func (ss *InferenceServiceStatus) PropagateRawStatusWithPodFailure(
 			Message: replicaFailureCondition.Message,
 		}
 	}
-	if podReason != "" && componentReadyCondition.Status != corev1.ConditionTrue {
+	if options.podReason != "" && componentReadyCondition.Status != corev1.ConditionTrue {
 		componentReadyCondition = &apis.Condition{
 			Type:    readyCondition,
 			Status:  corev1.ConditionFalse,
-			Reason:  podReason,
-			Message: podMessage,
+			Reason:  options.podReason,
+			Message: options.podMessage,
 		}
 	}
 	if componentReadyCondition != nil && componentReadyCondition.Status == corev1.ConditionTrue {

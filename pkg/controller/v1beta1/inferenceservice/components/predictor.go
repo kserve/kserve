@@ -32,7 +32,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/kubernetes"
@@ -859,56 +858,57 @@ func (p *Predictor) reconcileRawDeployment(ctx context.Context, isvc *v1beta1.In
 		if err != nil {
 			return nil, errors.Wrapf(err, "fails to read predictor pod status")
 		}
-		isvc.Status.PropagateRawStatusWithPodFailure(v1beta1.PredictorComponent, deploymentList, r.URL, podReason, podMessage)
+		isvc.Status.PropagateRawStatus(v1beta1.PredictorComponent, deploymentList, r.URL, v1beta1.WithBlockedPod(podReason, podMessage))
 	}
 
 	return r, nil
 }
 
 // blockedPodReason returns the scheduling or container startup failure of the
-// first pod, by name, of an unavailable predictor Deployment.
+// first pod, by name, of a predictor Deployment that is unavailable or whose rollout failed.
 func (p *Predictor) blockedPodReason(ctx context.Context, isvc *v1beta1.InferenceService, deployments []*appsv1.Deployment) (string, string, error) {
-	var selectors []labels.Selector
+	var candidates []corev1.Pod
 	for _, deployment := range deployments {
-		if deployment == nil || deployment.Spec.Selector == nil || isDeploymentAvailable(deployment) {
+		if deployment == nil || deployment.Spec.Selector == nil || !isDeploymentFailing(deployment) {
 			continue
 		}
 		selector, err := metav1.LabelSelectorAsSelector(deployment.Spec.Selector)
 		if err != nil {
 			return "", "", err
 		}
-		selectors = append(selectors, selector)
-	}
-	if len(selectors) == 0 {
-		return "", "", nil
-	}
-
-	pods := &corev1.PodList{}
-	if err := p.client.List(ctx, pods, client.InNamespace(isvc.Namespace),
-		client.MatchingLabels{constants.InferenceServicePodLabelKey: isvc.Name}); err != nil {
-		return "", "", err
+		pods := &corev1.PodList{}
+		if err := p.client.List(ctx, pods, client.InNamespace(isvc.Namespace),
+			client.MatchingLabelsSelector{Selector: selector}); err != nil {
+			return "", "", err
+		}
+		candidates = append(candidates, pods.Items...)
 	}
 	// List order is not guaranteed; a stable pick avoids status churn.
-	slices.SortFunc(pods.Items, func(a, b corev1.Pod) int { return strings.Compare(a.Name, b.Name) })
-	for i := range pods.Items {
-		candidate := &pods.Items[i]
-		if !slices.ContainsFunc(selectors, func(s labels.Selector) bool { return s.Matches(labels.Set(candidate.Labels)) }) {
-			continue
-		}
-		if reason, message := utils.PodBlockedReason(candidate); reason != "" {
+	slices.SortFunc(candidates, func(a, b corev1.Pod) int { return strings.Compare(a.Name, b.Name) })
+	for i := range candidates {
+		if reason, message := utils.PodBlockedReason(&candidates[i]); reason != "" {
 			return reason, message, nil
 		}
 	}
 	return "", "", nil
 }
 
-func isDeploymentAvailable(deployment *appsv1.Deployment) bool {
+// isDeploymentFailing reports whether the Deployment is unavailable or its rollout failed.
+// During a rollout the old ReplicaSet keeps Available=True, so only Progressing=False reveals
+// a new pod that cannot start.
+func isDeploymentFailing(deployment *appsv1.Deployment) bool {
+	available := false
 	for _, condition := range deployment.Status.Conditions {
-		if condition.Type == appsv1.DeploymentAvailable {
-			return condition.Status == corev1.ConditionTrue
+		switch condition.Type {
+		case appsv1.DeploymentAvailable:
+			available = condition.Status == corev1.ConditionTrue
+		case appsv1.DeploymentProgressing:
+			if condition.Status == corev1.ConditionFalse {
+				return true
+			}
 		}
 	}
-	return false
+	return !available
 }
 
 func (p *Predictor) reconcileKnativeDeployment(ctx context.Context, isvc *v1beta1.InferenceService, objectMeta *metav1.ObjectMeta, podSpec *corev1.PodSpec) (*knservingv1.ServiceStatus, error) {

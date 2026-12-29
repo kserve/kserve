@@ -2286,7 +2286,7 @@ func deploymentWithConditions(conditions ...appsv1.DeploymentCondition) []*appsv
 	}}
 }
 
-func TestPropagateRawStatusWithPodFailure(t *testing.T) {
+func TestPropagateRawStatusWithBlockedPod(t *testing.T) {
 	unavailable := appsv1.DeploymentCondition{
 		Type: appsv1.DeploymentAvailable, Status: corev1.ConditionFalse,
 		Reason: minimumReplicasUnavailable, Message: noMinimumAvailability,
@@ -2330,6 +2330,11 @@ func TestPropagateRawStatusWithPodFailure(t *testing.T) {
 			podReason:  "ImagePullBackOff", podMessage: `Back-off pulling image "example.com/model:missing"`,
 			wantStatus: corev1.ConditionFalse, wantReason: "ImagePullBackOff", wantMessage: `Back-off pulling image "example.com/model:missing"`,
 		},
+		"pod failure replaces a failed rollout of an available Deployment": {
+			conditions: []appsv1.DeploymentCondition{available, deadlineExceeded},
+			podReason:  "ImagePullBackOff", podMessage: `Back-off pulling image "example.com/model:missing"`,
+			wantStatus: corev1.ConditionFalse, wantReason: "ImagePullBackOff", wantMessage: `Back-off pulling image "example.com/model:missing"`,
+		},
 		"pod failure replaces an ongoing rollout": {
 			conditions: []appsv1.DeploymentCondition{rolling},
 			podReason:  corev1.PodReasonUnschedulable, podMessage: unschedulableMessage,
@@ -2346,7 +2351,7 @@ func TestPropagateRawStatusWithPodFailure(t *testing.T) {
 			g := gomega.NewGomegaWithT(t)
 			status := &InferenceServiceStatus{}
 			status.InitializeConditions()
-			status.PropagateRawStatusWithPodFailure(PredictorComponent, deploymentWithConditions(scenario.conditions...), nil, scenario.podReason, scenario.podMessage)
+			status.PropagateRawStatus(PredictorComponent, deploymentWithConditions(scenario.conditions...), nil, WithBlockedPod(scenario.podReason, scenario.podMessage))
 
 			conditionTypes := []apis.ConditionType{PredictorReady}
 			if scenario.wantStatus == corev1.ConditionFalse {
@@ -2363,17 +2368,17 @@ func TestPropagateRawStatusWithPodFailure(t *testing.T) {
 	}
 }
 
-func TestPropagateRawStatusWithPodFailureIsStable(t *testing.T) {
+func TestPropagateRawStatusWithBlockedPodIsStable(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
 	deployments := deploymentWithConditions(appsv1.DeploymentCondition{
 		Type: appsv1.DeploymentProgressing, Status: corev1.ConditionTrue, Reason: "ReplicaSetUpdated",
 	})
 	status := &InferenceServiceStatus{}
 	status.InitializeConditions()
-	status.PropagateRawStatusWithPodFailure(PredictorComponent, deployments, nil, corev1.PodReasonUnschedulable, unschedulableMessage)
+	status.PropagateRawStatus(PredictorComponent, deployments, nil, WithBlockedPod(corev1.PodReasonUnschedulable, unschedulableMessage))
 	want := status.DeepCopy()
 
-	status.PropagateRawStatusWithPodFailure(PredictorComponent, deployments, nil, corev1.PodReasonUnschedulable, unschedulableMessage)
+	status.PropagateRawStatus(PredictorComponent, deployments, nil, WithBlockedPod(corev1.PodReasonUnschedulable, unschedulableMessage))
 	g.Expect(status).To(gomega.Equal(want))
 }
 
@@ -2382,7 +2387,7 @@ func TestMarkIngressNotReady(t *testing.T) {
 		g := gomega.NewGomegaWithT(t)
 		status := &InferenceServiceStatus{}
 		status.InitializeConditions()
-		status.PropagateRawStatusWithPodFailure(PredictorComponent, deploymentWithConditions(), nil, corev1.PodReasonUnschedulable, unschedulableMessage)
+		status.PropagateRawStatus(PredictorComponent, deploymentWithConditions(), nil, WithBlockedPod(corev1.PodReasonUnschedulable, unschedulableMessage))
 
 		status.MarkIngressNotReady("Predictor ingress not created", "")
 		for _, conditionType := range []apis.ConditionType{PredictorReady, apis.ConditionReady} {

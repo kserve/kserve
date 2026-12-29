@@ -4213,7 +4213,7 @@ func TestHTTPRouteKeepsFailedPredictorReasonOnReady(t *testing.T) {
 	newISVC := func() *v1beta1.InferenceService {
 		isvc := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Name: "blocked", Namespace: "default"}}
 		isvc.Status.InitializeConditions()
-		isvc.Status.PropagateRawStatusWithPodFailure(v1beta1.PredictorComponent, nil, nil, corev1.PodReasonUnschedulable, podMessage)
+		isvc.Status.PropagateRawStatus(v1beta1.PredictorComponent, nil, nil, v1beta1.WithBlockedPod(corev1.PodReasonUnschedulable, podMessage))
 		return isvc
 	}
 	expectConditions := func(g *WithT, isvc *v1beta1.InferenceService, ingressReason, ingressMessage string) {

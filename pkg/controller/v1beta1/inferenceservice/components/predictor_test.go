@@ -294,6 +294,17 @@ func TestBlockedPodReason(t *testing.T) {
 			}}},
 		}
 	}
+	// An old ReplicaSet keeps the Deployment available while the new one rolls out.
+	rollingOut := func(app string, progressing corev1.ConditionStatus) *appsv1.Deployment {
+		d := deployment(app, corev1.ConditionTrue)
+		d.Status.Conditions = append(d.Status.Conditions, appsv1.DeploymentCondition{
+			Type: appsv1.DeploymentProgressing, Status: progressing, Reason: "ProgressDeadlineExceeded",
+		})
+		return d
+	}
+	runningPod := pod("a-pod", "test", predictorApp, nil)
+	otherNamespace := pod("a-pod", "test", predictorApp, unschedulable)
+	otherNamespace.Namespace = "other"
 	imagePullBackOff := pod("a-pod", "test", predictorApp, nil)
 	imagePullBackOff.Status.ContainerStatuses = []corev1.ContainerStatus{{State: corev1.ContainerState{
 		Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff", Message: "pull failed"},
@@ -338,16 +349,25 @@ func TestBlockedPodReason(t *testing.T) {
 			pods:        []*corev1.Pod{pod("a-pod", "test", "isvc.other-predictor", unschedulable)},
 			deployments: []*appsv1.Deployment{deployment(predictorApp, corev1.ConditionFalse)},
 		},
-		"pod of another InferenceService is ignored": {
-			pods:        []*corev1.Pod{pod("a-pod", "other", predictorApp, unschedulable)},
+		"pod in another namespace is ignored": {
+			pods:        []*corev1.Pod{otherNamespace},
 			deployments: []*appsv1.Deployment{deployment(predictorApp, corev1.ConditionFalse)},
+		},
+		"blocked new pod of an available Deployment whose rollout failed": {
+			pods:        []*corev1.Pod{runningPod, func() *corev1.Pod { p := imagePullBackOff.DeepCopy(); p.Name = "b-pod"; return p }()},
+			deployments: []*appsv1.Deployment{rollingOut(predictorApp, corev1.ConditionFalse)},
+			wantReason:  "ImagePullBackOff", wantMessage: "pull failed",
+		},
+		"blocked new pod of an available Deployment still rolling out is not inspected": {
+			pods:        []*corev1.Pod{runningPod, func() *corev1.Pod { p := imagePullBackOff.DeepCopy(); p.Name = "b-pod"; return p }()},
+			deployments: []*appsv1.Deployment{rollingOut(predictorApp, corev1.ConditionTrue)},
 		},
 		"deleting pod is ignored": {
 			pods:        []*corev1.Pod{deleting},
 			deployments: []*appsv1.Deployment{deployment(predictorApp, corev1.ConditionFalse)},
 		},
 		"running pod reports nothing": {
-			pods:        []*corev1.Pod{pod("a-pod", "test", predictorApp, nil)},
+			pods:        []*corev1.Pod{runningPod},
 			deployments: []*appsv1.Deployment{deployment(predictorApp, corev1.ConditionFalse)},
 		},
 	}
