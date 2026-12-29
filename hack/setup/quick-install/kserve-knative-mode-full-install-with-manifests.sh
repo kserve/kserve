@@ -2673,7 +2673,7 @@ spec:
     serving.kserve.io/llmisvc-revision: placeholder
   template:
     containers:
-    - image: ghcr.io/llm-d-incubation/kv-cache-evictor:main
+    - image: ghcr.io/llm-d-incubation/kv-cache-evictor@sha256:39e105fa642d1734a0c0cbffada177841dd8585356fbfc6059ac003cdd111bdd
       imagePullPolicy: IfNotPresent
       name: pvc-evictor
       resources:
@@ -3095,7 +3095,7 @@ spec:
     serving.kserve.io/llmisvc-revision: placeholder
   template:
     containers:
-    - image: ghcr.io/llm-d-incubation/kv-cache-evictor:main
+    - image: ghcr.io/llm-d-incubation/kv-cache-evictor@sha256:39e105fa642d1734a0c0cbffada177841dd8585356fbfc6059ac003cdd111bdd
       imagePullPolicy: IfNotPresent
       name: pvc-evictor
       resources:
@@ -3886,7 +3886,7 @@ spec:
     serving.kserve.io/llmisvc-revision: placeholder
   template:
     containers:
-    - image: ghcr.io/llm-d-incubation/kv-cache-evictor:main
+    - image: ghcr.io/llm-d-incubation/kv-cache-evictor@sha256:39e105fa642d1734a0c0cbffada177841dd8585356fbfc6059ac003cdd111bdd
       imagePullPolicy: IfNotPresent
       name: pvc-evictor
       resources:
@@ -7428,7 +7428,7 @@ spec:
     serving.kserve.io/model-based-routing-enabled: "true"
   template:
     containers:
-    - image: ghcr.io/llm-d-incubation/kv-cache-evictor:main
+    - image: ghcr.io/llm-d-incubation/kv-cache-evictor@sha256:39e105fa642d1734a0c0cbffada177841dd8585356fbfc6059ac003cdd111bdd
       imagePullPolicy: IfNotPresent
       name: pvc-evictor
       resources:
@@ -7875,7 +7875,7 @@ spec:
     serving.kserve.io/model-based-routing-enabled: "true"
   template:
     containers:
-    - image: ghcr.io/llm-d-incubation/kv-cache-evictor:main
+    - image: ghcr.io/llm-d-incubation/kv-cache-evictor@sha256:39e105fa642d1734a0c0cbffada177841dd8585356fbfc6059ac003cdd111bdd
       imagePullPolicy: IfNotPresent
       name: pvc-evictor
       resources:

@@ -29,10 +29,12 @@ import (
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
 	"knative.dev/pkg/apis"
@@ -811,6 +813,44 @@ var _ = Describe("LLMInferenceService Controller - KV Cache secondary tiers", fu
 					g.Expect(envTest.List(ctx, evictors, client.InNamespace(testNs.Name), evictorLabels)).To(Succeed())
 					g.Expect(evictors.Items).To(HaveLen(1))
 					g.Expect(envTest.Get(ctx, types.NamespacedName{Name: "kserve-llm-isvc-kv-pvc-evictor", Namespace: testNs.Name}, &corev1.ServiceAccount{})).To(Succeed())
+
+					policies := &networkingv1.NetworkPolicyList{}
+					g.Expect(envTest.List(ctx, policies, client.InNamespace(testNs.Name), evictorLabels)).To(Succeed())
+					g.Expect(policies.Items).To(HaveLen(1))
+					policy := policies.Items[0]
+					g.Expect(policy.Spec.PodSelector.MatchLabels).To(Equal(map[string]string{
+						"serving.kserve.io/pvc-evictor":     "true",
+						"serving.kserve.io/pvc-evictor-key": evictors.Items[0].Labels["serving.kserve.io/pvc-evictor-key"],
+					}))
+					g.Expect(policy.Spec.PolicyTypes).To(ConsistOf(networkingv1.PolicyTypeIngress))
+					g.Expect(policy.Spec.Ingress).To(HaveLen(1))
+					g.Expect(policy.Spec.Ingress[0].From).To(HaveLen(1))
+					g.Expect(policy.Spec.Ingress[0].From[0].PodSelector).To(Equal(&metav1.LabelSelector{
+						MatchLabels: map[string]string{
+							"app.kubernetes.io/component": "llminferenceservice-router-scheduler",
+						},
+					}))
+					g.Expect(policy.Spec.Ingress[0].Ports).To(ConsistOf(networkingv1.NetworkPolicyPort{
+						Protocol: ptr.To(corev1.ProtocolTCP),
+						Port:     ptr.To(intstr.FromInt32(5570)),
+					}))
+				}).WithContext(ctx).Should(Succeed())
+
+				policies := &networkingv1.NetworkPolicyList{}
+				Expect(envTest.List(ctx, policies, client.InNamespace(testNs.Name), evictorLabels)).To(Succeed())
+				Expect(policies.Items).To(HaveLen(1))
+				policy := policies.Items[0].DeepCopy()
+				patch := client.MergeFrom(policy.DeepCopy())
+				policy.Spec.Ingress = []networkingv1.NetworkPolicyIngressRule{}
+				Expect(envTest.Patch(ctx, policy, patch)).To(Succeed())
+				Eventually(func(g Gomega, ctx context.Context) {
+					repaired := &networkingv1.NetworkPolicy{}
+					g.Expect(envTest.Get(ctx, client.ObjectKeyFromObject(policy), repaired)).To(Succeed())
+					g.Expect(repaired.Spec.Ingress).To(HaveLen(1))
+					g.Expect(repaired.Spec.Ingress[0].Ports).To(ConsistOf(networkingv1.NetworkPolicyPort{
+						Protocol: ptr.To(corev1.ProtocolTCP),
+						Port:     ptr.To(intstr.FromInt32(5570)),
+					}))
 				}).WithContext(ctx).Should(Succeed())
 			})
 		})
