@@ -7631,6 +7631,8 @@ spec:
               value: "1"
             - name: KSERVE_PULL_SECRETS_CONFIG_VERSION
               value: "1"
+            - name: KSERVE_PRECISE_ROUTING_CONFIG_VERSION
+              value: "1"
             - name: HF_HOME
               value: /tmp/hf
             - name: DO_NOT_TRACK
