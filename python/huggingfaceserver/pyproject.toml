@@ -37,7 +37,7 @@ override-dependencies = [
     "cbor2>=5.9.0", # CVE-2025-68131
     "sentencepiece>=0.2.1", # CVE-2026-26209, CVE-2026-1260
     "jaraco.context>=6.1.0", # CVE-2026-23949
-    "black>=26.3.1", # CVE-2026-32274
+    "black>=26.10.1", # CVE-2026-32274, CVE-2026-114134
 ]
 
 [dependency-groups]
@@ -51,5 +51,5 @@ test = [
     "openai>=2.0.0",
 ]
 dev = [
-    "black[colorama]>=26.3.1,<27", # CVE-2026-32274
+    "black[colorama]>=26.10.1,<27", # CVE-2026-32274, CVE-2026-114134
 ]
