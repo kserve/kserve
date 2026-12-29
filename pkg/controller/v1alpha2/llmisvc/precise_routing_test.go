@@ -21,6 +21,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -695,4 +696,41 @@ func TestForeignNetworkPolicyEnqueuesPreciseServices(t *testing.T) {
 	require.Len(t, requests, 1)
 	assert.Equal(t, "precise", requests[0].Name)
 	assert.Equal(t, "ns", requests[0].Namespace)
+}
+
+// The pool renders prompts for every engine preset. A one-sided bump makes
+// every default precise deployment report ParameterMismatch, and a release
+// that tokenizes differently silently empties the index.
+func TestTokenizerPoolPresetMatchesEngineRelease(t *testing.T) {
+	presets, err := filepath.Glob(filepath.Join("..", "..", "..", "..", "config", "llmisvcconfig", "config-llm-*.yaml"))
+	require.NoError(t, err)
+	engineImage := regexp.MustCompile(`image:\s*(\S*vllm/vllm-openai(?:-cpu)?:\S+)`)
+
+	releaseOf := func(path string) map[string]string {
+		raw, err := os.ReadFile(filepath.Clean(path))
+		require.NoError(t, err)
+		releases := map[string]string{}
+		for _, match := range engineImage.FindAllStringSubmatch(string(raw), -1) {
+			release, ok := v1alpha2.VLLMRelease(match[1])
+			require.True(t, ok, "cannot read the vLLM release of %s in %s", match[1], path)
+			releases[release] = match[1]
+		}
+		return releases
+	}
+
+	pool := releaseOf(filepath.Join("..", "..", "..", "..", "config", "llmisvcconfig", "config-llm-tokenizer.yaml"))
+	require.Len(t, pool, 1)
+	var poolRelease string
+	for release := range pool {
+		poolRelease = release
+	}
+
+	for _, preset := range presets {
+		if strings.HasSuffix(preset, "config-llm-tokenizer.yaml") {
+			continue
+		}
+		for release, image := range releaseOf(preset) {
+			assert.Equal(t, poolRelease, release, "%s ships %s but the tokenizer pool preset ships vLLM %s", filepath.Base(preset), image, poolRelease)
+		}
+	}
 }

@@ -7613,7 +7613,7 @@ spec:
               value: /tmp/hf
             - name: DO_NOT_TRACK
               value: "1"
-            image: docker.io/vllm/vllm-openai-cpu:v0.31.0
+            image: docker.io/vllm/vllm-openai-cpu:v0.34.0
             imagePullPolicy: IfNotPresent
             name: main
             ports:
