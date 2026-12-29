@@ -1643,6 +1643,20 @@ LLMINFERENCESERVICE_CONFIGS = {
     # refuses metrics TLS without auth: args follow the preset's command and
     # the last --metrics-cert-dir wins, so the empty one turns off the metrics
     # TLS the preset enables with enableLLMInferenceServiceTLS.
+    # Precise prefix cache routing with a tokenizer pool. The pool runs the
+    # engine's vLLM release: a different one reports a parameter mismatch.
+    "scheduler-precise-tokenizer-pool": {
+        "router": {
+            "scheduler": {
+                "tokenizerPool": {"replicas": 2},
+                "tokenizer": {
+                    "template": {
+                        "containers": [{"name": "main", "image": VLLM_CPU_IMAGE}],
+                    },
+                },
+            },
+        },
+    },
     "scheduler-prometheus-scrape": {
         "router": {
             "scheduler": {
