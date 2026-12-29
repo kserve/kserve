@@ -734,3 +734,48 @@ func TestTokenizerPoolPresetMatchesEngineRelease(t *testing.T) {
 		}
 	}
 }
+
+// Assets are ready only once a download has finished: pods existing, or a
+// download in progress, proves nothing about whether the assets can be fetched.
+func TestTokenizerAssetsReadyNeedsAFinishedDownload(t *testing.T) {
+	modelURI, err := apis.ParseURL("hf://org/model")
+	require.NoError(t, err)
+	svc := &v1alpha2.LLMInferenceService{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: "ns"},
+		Spec: v1alpha2.LLMInferenceServiceSpec{
+			Model:  v1alpha2.LLMModelSpec{URI: *modelURI},
+			Router: &v1alpha2.RouterSpec{Scheduler: &v1alpha2.SchedulerSpec{TokenizerPool: &v1alpha2.TokenizerPoolSpec{}}},
+		},
+	}
+	pod := func(name string, state corev1.ContainerState) *corev1.Pod {
+		return &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "ns", Labels: TokenizerLabels(svc)},
+			Status: corev1.PodStatus{InitContainerStatuses: []corev1.ContainerStatus{
+				{Name: constants.StorageInitializerContainerName, State: state},
+			}},
+		}
+	}
+	running := corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
+	finished := corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0}}
+
+	tests := []struct {
+		name   string
+		pods   []client.Object
+		status corev1.ConditionStatus
+		reason string
+	}{
+		{name: "downloads in progress", pods: []client.Object{pod("a", running), pod("b", running)}, status: corev1.ConditionFalse, reason: v1alpha2.TokenizerAssetsPendingReason},
+		{name: "one download finished", pods: []client.Object{pod("a", finished), pod("b", running)}, status: corev1.ConditionTrue},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc := svc.DeepCopy()
+			policyReconciler(t, tt.pods...).updateTokenizerAssetsStatus(t.Context(), svc)
+
+			cond := svc.Status.GetCondition(v1alpha2.TokenizerAssetsReady)
+			require.NotNil(t, cond)
+			assert.Equal(t, tt.status, cond.Status)
+			assert.Equal(t, tt.reason, cond.Reason)
+		})
+	}
+}

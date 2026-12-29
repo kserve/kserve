@@ -271,9 +271,14 @@ func (r *LLMISVCReconciler) updateTokenizerAssetsStatus(ctx context.Context, llm
 			"Unable to list tokenizer pool pods: %s", err)
 		return
 	}
+	downloaded := false
 	for _, pod := range pods.Items {
 		for _, status := range pod.Status.InitContainerStatuses {
 			if status.Name != constants.StorageInitializerContainerName {
+				continue
+			}
+			if terminated := status.State.Terminated; terminated != nil && terminated.ExitCode == 0 {
+				downloaded = true
 				continue
 			}
 			if terminated := status.State.Terminated; terminated != nil && terminated.ExitCode != 0 {
@@ -289,9 +294,9 @@ func (r *LLMISVCReconciler) updateTokenizerAssetsStatus(ctx context.Context, llm
 		}
 	}
 
-	if len(pods.Items) == 0 {
+	if !downloaded {
 		llmSvc.MarkTokenizerAssetsNotReady(v1alpha2.TokenizerAssetsPendingReason,
-			"Waiting for the tokenizer pool pods to report their asset download")
+			"Waiting for a tokenizer pool pod to finish downloading the tokenizer assets")
 		return
 	}
 
