@@ -17,6 +17,7 @@ limitations under the License.
 package storage
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -74,11 +75,22 @@ func TestGCSDownloadModelFolderPlaceholder(t *testing.T) {
 				return
 			}
 			g.Expect(err).NotTo(gomega.HaveOccurred())
-			for _, file := range scenario.expected {
-				data, err := os.ReadFile(filepath.Clean(filepath.Join(modelDir, "bert", file)))
-				g.Expect(err).NotTo(gomega.HaveOccurred())
+			files := []string{}
+			root := filepath.Join(modelDir, "bert")
+			g.Expect(filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+				if err != nil || entry.IsDir() {
+					return err
+				}
+				data, err := os.ReadFile(filepath.Clean(path))
+				if err != nil {
+					return err
+				}
 				g.Expect(string(data)).To(gomega.Equal(contents))
-			}
+				file, err := filepath.Rel(root, path)
+				files = append(files, filepath.ToSlash(file))
+				return err
+			})).To(gomega.Succeed())
+			g.Expect(files).To(gomega.ConsistOf(scenario.expected))
 		})
 	}
 }
