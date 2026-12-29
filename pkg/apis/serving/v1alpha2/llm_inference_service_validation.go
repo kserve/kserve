@@ -101,7 +101,7 @@ func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMIn
 		kservevalidation.ValidateLocalModelCachePolicyAnnotation(llmSvc.Annotations, field.NewPath("metadata", "annotations")),
 		l.validateDisaggregatedSetAnnotation(llmSvc),
 		l.validateImmutable(prev, llmSvc),
-		validatePreciseRoutingForService(prev, llmSvc),
+		l.validatePreciseRouting(prev, llmSvc),
 		confidentialErrs,
 	)
 
@@ -392,7 +392,7 @@ func (l *LLMInferenceServiceValidator) validateImmutableParallelism(basePath *fi
 	return allErrs
 }
 
-func validatePreciseRoutingForService(prev, svc *LLMInferenceService) field.ErrorList {
+func (l *LLMInferenceServiceValidator) validatePreciseRouting(prev, svc *LLMInferenceService) field.ErrorList {
 	var prevSpec *LLMInferenceServiceSpec
 	if prev != nil {
 		prevSpec = &prev.Spec

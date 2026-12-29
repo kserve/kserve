@@ -92,6 +92,7 @@ func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMIn
 		kservevalidation.ValidateDisaggregatedSetAnnotation(llmSvc.Spec.Annotations, field.NewPath("spec", "annotations")),
 		kservevalidation.ValidateLocalModelCachePolicyAnnotation(llmSvc.Annotations, field.NewPath("metadata", "annotations")),
 		l.validateImmutable(prev, llmSvc),
+		l.validatePreciseRouting(prev, llmSvc),
 	)
 
 	if len(allErrs) == 0 {
@@ -553,4 +554,18 @@ func (l *LLMInferenceServiceValidator) validateTrafficFields(
 	}
 
 	return allErrs
+}
+
+// validatePreciseRouting runs the hub validation on the converted spec, so a
+// service posted as v1alpha1 is held to the same precise-routing rules as one
+// posted as v1alpha2.
+func (l *LLMInferenceServiceValidator) validatePreciseRouting(prev, svc *LLMInferenceService) field.ErrorList {
+	var prevSpec *v1alpha2.LLMInferenceServiceSpec
+	if prev != nil {
+		converted := convertSpecToV1Alpha2(&prev.Spec)
+		prevSpec = &converted
+	}
+	hubSpec := convertSpecToV1Alpha2(&svc.Spec)
+
+	return v1alpha2.ValidatePreciseRouting(prevSpec, &hubSpec, field.NewPath("spec"))
 }

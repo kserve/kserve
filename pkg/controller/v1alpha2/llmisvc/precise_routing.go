@@ -19,7 +19,6 @@ package llmisvc
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -35,6 +34,8 @@ import (
 const (
 	tokenizerCACertPath        = "/var/run/kserve/tls/ca.crt" //nolint:gosec // path to a CA bundle, not a credential
 	kvEventsSocketPort         = 5557
+	pythonHashSeedEnvVar       = "PYTHONHASHSEED"
+	preciseConfigVersionEnvVar = "KSERVE_PRECISE_ROUTING_CONFIG_VERSION"
 	preciseProfileScorerWeight = 3
 )
 
@@ -73,6 +74,12 @@ func applyGeneratedPreciseSchedulerConfig(cfg *v1alpha2.LLMInferenceServiceConfi
 	}
 
 	params := v1alpha2.ResolvePreciseRoutingParameters(cfg.Spec)
+	if len(params.Mismatches) > 0 {
+		// applyPreciseMatchingParameters left the workloads alone, so there is no
+		// single parameter set to configure the EPP with. Staying on the
+		// approximate plugins keeps routing correct; the status condition says why.
+		return nil
+	}
 	plugins := pluginList(epp)
 	var tokenProducer, preciseProducer, prefixScorer map[string]interface{}
 	plugins, tokenProducer = ensurePlugin(plugins, tokenProducerPlugin)
@@ -139,7 +146,9 @@ func setTokenProducerParameters(plugin map[string]interface{}, cfg *v1alpha2.LLM
 func setPreciseProducerParameters(plugin map[string]interface{}, params v1alpha2.PreciseRoutingParameters) {
 	parameters := childMap(plugin, "parameters")
 	tokenProcessor := childMap(parameters, "tokenProcessorConfig")
-	tokenProcessor["blockSizeTokens"] = params.BlockSize
+	if params.BlockSize > 0 {
+		tokenProcessor["blockSizeTokens"] = params.BlockSize
+	}
 	tokenProcessor["hashSeed"] = params.HashSeed
 	parameters["tokenProcessorConfig"] = tokenProcessor
 
@@ -189,7 +198,9 @@ func addScorerToProfiles(epp map[string]interface{}) {
 		}
 		profile["plugins"] = refs
 	}
-	epp["schedulingProfiles"] = profiles
+	if len(profiles) > 0 {
+		epp["schedulingProfiles"] = profiles
+	}
 }
 
 func childMap(parent map[string]interface{}, key string) map[string]interface{} {
@@ -215,7 +226,7 @@ func tokenizerPoolTimeout(spec v1alpha2.LLMInferenceServiceSpec) time.Duration {
 // applyPreciseMatchingParameters injects the centrally derived matching set
 // into every workload role and the tokenizer pool. If explicit values conflict
 // it leaves the workloads untouched and lets status report the mismatch.
-func applyPreciseMatchingParameters(spec *v1alpha2.LLMInferenceServiceSpec) {
+func applyPreciseMatchingParameters(spec *v1alpha2.LLMInferenceServiceSpec, modelName string) {
 	if spec == nil || !isPreciseRoutingEnabled(*spec) {
 		return
 	}
@@ -225,26 +236,18 @@ func applyPreciseMatchingParameters(spec *v1alpha2.LLMInferenceServiceSpec) {
 	}
 
 	for _, container := range workloadMainContainers(spec) {
-		ensureContainerFlag(container, "--block-size", strconv.Itoa(int(params.BlockSize)))
-		ensureContainerFlag(container, "--prefix-caching-hash-algo", params.CacheFormat)
-		utils.AddOrReplaceEnv(container, "PYTHONHASHSEED", params.HashSeed)
+		utils.AddOrReplaceEnv(container, pythonHashSeedEnvVar, params.HashSeed)
 		if len(params.ServedModelNames) == 0 {
-			ensureServedModelNames(container, spec)
+			ensureServedModelNames(container, modelName)
 		} else {
 			ensureContainerFlagValues(container, "--served-model-name", params.ServedModelNames)
 		}
-		ensureKVEventPublication(container, spec)
+		ensureKVEventPublication(container, modelName)
 	}
 
 	pool := tokenizerPoolSpec(*spec)
-	if pool == nil {
+	if pool == nil || spec.Router.Scheduler.Tokenizer == nil {
 		return
-	}
-	if spec.Router.Scheduler.Tokenizer == nil {
-		spec.Router.Scheduler.Tokenizer = &v1alpha2.TokenizerSpec{}
-	}
-	if spec.Router.Scheduler.Tokenizer.Template == nil {
-		spec.Router.Scheduler.Tokenizer.Template = &corev1.PodSpec{}
 	}
 	tokenizer := utils.GetContainerWithName(spec.Router.Scheduler.Tokenizer.Template, tokenizerDeploymentContainerName)
 	if tokenizer == nil {
@@ -255,13 +258,16 @@ func applyPreciseMatchingParameters(spec *v1alpha2.LLMInferenceServiceSpec) {
 	if tokenizer.Image == "" {
 		tokenizer.Image = params.Image
 	}
-	ensureContainerFlag(tokenizer, "--block-size", strconv.Itoa(int(params.BlockSize)))
-	ensureContainerFlag(tokenizer, "--prefix-caching-hash-algo", params.CacheFormat)
-	utils.AddOrReplaceEnv(tokenizer, "PYTHONHASHSEED", params.HashSeed)
+	utils.AddOrReplaceEnv(tokenizer, pythonHashSeedEnvVar, params.HashSeed)
+
+	if !supportsPreciseFlagInjection(tokenizer) {
+		return
+	}
+
 	if !hasContainerFlag(tokenizer, "--served-model-name") {
 		names := params.ServedModelNames
-		if len(names) == 0 && spec.Model.Name != nil {
-			names = []string{*spec.Model.Name}
+		if len(names) == 0 && modelName != "" {
+			names = []string{modelName}
 		}
 		if len(names) > 0 {
 			ensureContainerFlagValues(tokenizer, "--served-model-name", names)
@@ -296,27 +302,21 @@ func workloadMainContainers(spec *v1alpha2.LLMInferenceServiceSpec) []*corev1.Co
 	return containers
 }
 
-func ensureServedModelNames(container *corev1.Container, spec *v1alpha2.LLMInferenceServiceSpec) {
-	if hasContainerFlag(container, "--served-model-name") {
+func ensureServedModelNames(container *corev1.Container, modelName string) {
+	if hasContainerFlag(container, "--served-model-name") || modelName == "" {
 		return
 	}
-	name := ""
-	if spec.Model.Name != nil {
-		name = *spec.Model.Name
-	}
-	if name == "" {
-		return
-	}
-	container.Args = append(container.Args, "--served-model-name", name)
+
+	container.Args = append(container.Args, "--served-model-name", modelName)
 }
 
-func ensureKVEventPublication(container *corev1.Container, spec *v1alpha2.LLMInferenceServiceSpec) {
+// Known limitation: the workload advertises aliases beside this name (notably
+// publishers/<namespace>/models/<name>), and a request arriving under an alias
+// is looked up under a key no pod published to, so it misses. The EPP has no
+// alias normalisation to key off.
+func ensureKVEventPublication(container *corev1.Container, modelName string) {
 	if hasContainerFlag(container, "--kv-events-config") {
 		return
-	}
-	modelName := ""
-	if spec.Model.Name != nil {
-		modelName = *spec.Model.Name
 	}
 	kvConfig := fmt.Sprintf(`{"enable_kv_cache_events":true,"publisher":"zmq","endpoint":"tcp://*:%d","topic":"kv@$(POD_IP)@%s"}`, kvEventsSocketPort, modelName)
 	utils.AddEnvVars(container, []corev1.EnvVar{
@@ -329,6 +329,16 @@ func ensureKVEventPublication(container *corev1.Container, spec *v1alpha2.LLMInf
 		{Name: "KV_EVENTS_CONFIG", Value: kvConfig},
 	})
 	container.Args = append(container.Args, "--kv-events-config", "$(KV_EVENTS_CONFIG)")
+}
+
+// New pool presets opt in to flag injection, so a controller upgrade leaves an
+// old or hand-written Pod template's argv alone. The flags only take effect if
+// the preset's command forwards "$@" to vllm; a different contract needs a new
+// version. Mirrors supportsComponentTracing.
+func supportsPreciseFlagInjection(container *corev1.Container) bool {
+	version, _ := utils.GetEnvVarValue(container.Env, preciseConfigVersionEnvVar)
+
+	return version == "1"
 }
 
 func mirrorRenderingFlags(tokenizer *corev1.Container, workloads []*corev1.Container) {
@@ -401,10 +411,17 @@ func (r *LLMISVCReconciler) updatePreciseRoutingStatus(llmSvc *v1alpha2.LLMInfer
 		llmSvc.MarkPreciseRoutingParametersValid()
 	}
 
-	if mode == nil || mode.Reason != v1alpha2.PreciseRoutingModePreciseReason {
-		llmSvc.MarkPreciseRoutingMode(v1alpha2.PreciseRoutingModePreciseReason, "Precise prefix cache-aware routing is enabled")
-		r.Eventf(llmSvc, corev1.EventTypeNormal, "PreciseRoutingOptedIn",
-			"LLMInferenceService %q switched to precise prefix cache-aware routing", llmSvc.Name)
+	reason := v1alpha2.PreciseRoutingModePreciseReason
+	message := "Precise prefix cache-aware routing is enabled"
+	if !hasPreciseProducerPlugin(llmSvc.Spec) {
+		reason = v1alpha2.PreciseRoutingModeNotConfiguredReason
+		message = "The tokenizer pool is reconciled, but the EndpointPickerConfig in spec.router.scheduler.config has no precise producer, so the scheduler still routes approximately"
+	}
+
+	if mode == nil || mode.Reason != reason {
+		llmSvc.MarkPreciseRoutingMode(reason, "%s", message)
+		r.Eventf(llmSvc, corev1.EventTypeNormal, "PreciseRoutingModeChanged",
+			"LLMInferenceService %q precise routing mode is now %s", llmSvc.Name, reason)
 	}
 }
 

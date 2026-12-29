@@ -1605,3 +1605,22 @@ func TestLLMInferenceServiceConversion_SuspendFromHub(t *testing.T) {
 	require.NotNil(t, roundtripped.Spec.Suspend)
 	assert.True(t, *roundtripped.Spec.Suspend)
 }
+
+// The precise-routing guards must hold on both served versions: v1alpha1 is a
+// spoke, so a service posted there reaches the same controller.
+func TestV1Alpha1ServiceValidatesPreciseRouting(t *testing.T) {
+	svc := &LLMInferenceService{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: "ns"},
+		Spec: LLMInferenceServiceSpec{
+			Router: &RouterSpec{Scheduler: &SchedulerSpec{
+				Replicas:      ptr.To[int32](3),
+				TokenizerPool: &TokenizerPoolSpec{},
+			}},
+		},
+	}
+
+	validator := &LLMInferenceServiceValidator{}
+	_, err := validator.ValidateCreate(t.Context(), svc)
+	require.Error(t, err, "v1alpha1 must reject the same replicas>1 violation v1alpha2 rejects")
+	assert.Contains(t, err.Error(), "exactly one EPP replica")
+}

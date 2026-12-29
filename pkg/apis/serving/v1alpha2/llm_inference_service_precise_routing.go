@@ -30,14 +30,11 @@ import (
 )
 
 const (
-	// DefaultPreciseRoutingBlockSize is used when the workload does not pin a
-	// vLLM block size. It matches the llm-d precise-routing examples.
-	DefaultPreciseRoutingBlockSize int32 = 64
-	// DefaultPreciseRoutingHashSeed aligns vLLM and the EPP token processor.
+	// DefaultPreciseRoutingHashSeed seeds vLLM's block hash chain and the EPP
+	// token processor's. The engines agree with the EPP only if every one of
+	// them carries the same seed, and llm-d leaves aligning them to the
+	// deployer, so the controller picks one rather than leaving it unset.
 	DefaultPreciseRoutingHashSeed = "42"
-	// DefaultPreciseRoutingCacheFormat is the cross-language vLLM block hash
-	// format understood by the EPP token processor.
-	DefaultPreciseRoutingCacheFormat = "sha256_cbor"
 
 	// vllmAdditionalArgsEnvVar carries extra vLLM arguments that presets append
 	// to the launch command, so matching parameters can hide there too.
@@ -89,9 +86,12 @@ func ValidatePreciseRouting(prev, spec *LLMInferenceServiceSpec, path *field.Pat
 // PreciseRoutingParameters is the single matching-parameter set derived from
 // the workload and injected into vLLM, the tokenizer pool, and the EPP.
 type PreciseRoutingParameters struct {
+	// BlockSize is the vLLM block size a workload pins, or zero when none
+	// does. Zero means the engines keep their own default and the EPP learns
+	// the size from their KV events: both default to the same value, and
+	// pinning one would suppress vLLM's per-backend block-size negotiation.
 	BlockSize        int32
 	HashSeed         string
-	CacheFormat      string
 	ServedModelNames []string
 	TrustRemoteCode  bool
 	// Image is the decode workload's image, so an unpinned pool runs the same
@@ -105,10 +105,8 @@ type PreciseRoutingParameters struct {
 // values are reported in Mismatches.
 func ResolvePreciseRoutingParameters(spec LLMInferenceServiceSpec) PreciseRoutingParameters {
 	params := PreciseRoutingParameters{
-		BlockSize:   DefaultPreciseRoutingBlockSize,
-		HashSeed:    DefaultPreciseRoutingHashSeed,
-		CacheFormat: DefaultPreciseRoutingCacheFormat,
-		Mismatches:  PreciseRoutingParameterMismatches(spec),
+		HashSeed:   DefaultPreciseRoutingHashSeed,
+		Mismatches: PreciseRoutingParameterMismatches(spec),
 	}
 	values := matchingParameterValues(spec)
 	if value := firstValue(values["block size"]); value != "" {
@@ -118,9 +116,6 @@ func ResolvePreciseRoutingParameters(spec LLMInferenceServiceSpec) PreciseRoutin
 	}
 	if value := firstValue(values["hash seed"]); value != "" {
 		params.HashSeed = value
-	}
-	if value := firstValue(values["cache format"]); value != "" {
-		params.CacheFormat = value
 	}
 	if value := firstValue(values["served model name"]); value != "" {
 		params.ServedModelNames = strings.Split(value, ",")

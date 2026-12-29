@@ -180,6 +180,24 @@ func hasTokenProducerPlugin(spec v1alpha2.LLMInferenceServiceSpec) bool {
 
 // hasPrecisePrefixCachePlugin checks if the scheduler config contains the legacy
 // precise-prefix-cache-scorer plugin (migration trigger).
+// hasPreciseProducerPlugin reports whether the effective EndpointPickerConfig
+// actually carries the precise producer. A user-supplied scheduler config is
+// never rewritten, so opting in through the pool stanza does not by itself put
+// the precise plugins in front of the EPP.
+func hasPreciseProducerPlugin(spec v1alpha2.LLMInferenceServiceSpec) bool {
+	raw, ok := inlineSchedulerConfigBytes(spec)
+	if !ok {
+		return false
+	}
+	u := unstructured.Unstructured{}
+	if err := yaml.Unmarshal(raw, &u.Object); err != nil {
+		return false
+	}
+
+	return hasPluginType(u.Object, precisePrefixCacheProducerPlugin) ||
+		hasPluginType(u.Object, precisePrefixCacheScorerPlugin)
+}
+
 func hasPrecisePrefixCachePlugin(spec v1alpha2.LLMInferenceServiceSpec) bool {
 	raw, ok := inlineSchedulerConfigBytes(spec)
 	if !ok {
@@ -269,6 +287,12 @@ func (r *LLMISVCReconciler) updateTokenizerAssetsStatus(ctx context.Context, llm
 				return
 			}
 		}
+	}
+
+	if len(pods.Items) == 0 {
+		llmSvc.MarkTokenizerAssetsNotReady(v1alpha2.TokenizerAssetsPendingReason,
+			"Waiting for the tokenizer pool pods to report their asset download")
+		return
 	}
 
 	llmSvc.MarkTokenizerAssetsReady()
@@ -426,7 +450,9 @@ func (r *LLMISVCReconciler) expectedTokenizerDeployment(ctx context.Context, llm
 	init := utils.GetInitContainerWithName(&d.Spec.Template.Spec, constants.StorageInitializerContainerName)
 	if init != nil {
 		if pool != nil {
-			utils.AddOrReplaceEnv(init, tokenizerPoolAssetPatterns.Name, tokenizerPoolAssetPatterns.Value)
+			// AddEnvVars keeps an explicit value: a user who widened the
+			// patterns to pull an extra asset must not lose it on reconcile.
+			utils.AddEnvVars(init, []corev1.EnvVar{*tokenizerPoolAssetPatterns.DeepCopy()})
 		} else if len(init.Args) > 0 && strings.HasPrefix(init.Args[0], constants.MsURIPrefix) {
 			utils.AddEnvVars(init, []corev1.EnvVar{*tokenizerOnlyDownload.DeepCopy()})
 		}

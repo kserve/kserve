@@ -913,7 +913,7 @@ func (r *LLMISVCReconciler) combineBaseRefsConfig(ctx context.Context, llmSvc *v
 
 	// Derive one matching-parameter set and inject it into every workload role
 	// and the tokenizer pool before the EPP config is generated from it.
-	applyPreciseMatchingParameters(&llmSvcCfg.Spec)
+	applyPreciseMatchingParameters(&llmSvcCfg.Spec, resolveModelName(llmSvc))
 
 	// The tokenizer-pool stanza is the opt-in for precise routing. Generate the
 	// precise EndpointPickerConfig from the default topology config; the

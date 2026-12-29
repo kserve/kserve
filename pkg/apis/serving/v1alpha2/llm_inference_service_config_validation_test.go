@@ -54,18 +54,18 @@ func TestValidateLoRAAdaptersFromConfig(t *testing.T) {
 		t.Parallel()
 		config := makeConfig(nil)
 		config.Spec.Model.LoRA = nil
-		require.NoError(t, validator.validate(t.Context(), config))
+		require.NoError(t, validator.validate(t.Context(), nil, config))
 	})
 
 	t.Run("valid adapters", func(t *testing.T) {
 		t.Parallel()
-		require.NoError(t, validator.validate(t.Context(),
+		require.NoError(t, validator.validate(t.Context(), nil,
 			makeConfig(nil, adapter("adapter-1", "a1"), adapter("adapter-2", "a2"))))
 	})
 
 	t.Run("duplicate adapter names", func(t *testing.T) {
 		t.Parallel()
-		err := validator.validate(t.Context(),
+		err := validator.validate(t.Context(), nil,
 			makeConfig(nil, adapter("dup", "a1"), adapter("dup", "a2")))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "spec.model.lora.adapters[1].name")
@@ -73,7 +73,7 @@ func TestValidateLoRAAdaptersFromConfig(t *testing.T) {
 
 	t.Run("adapter name missing", func(t *testing.T) {
 		t.Parallel()
-		err := validator.validate(t.Context(),
+		err := validator.validate(t.Context(), nil,
 			makeConfig(nil, LLMModelSpec{URI: apis.URL{Scheme: "hf", Host: "a1"}}))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "spec.model.lora.adapters[0].name")
@@ -81,7 +81,7 @@ func TestValidateLoRAAdaptersFromConfig(t *testing.T) {
 
 	t.Run("adapter name is path traversal", func(t *testing.T) {
 		t.Parallel()
-		err := validator.validate(t.Context(), makeConfig(nil, adapter("..", "a1")))
+		err := validator.validate(t.Context(), nil, makeConfig(nil, adapter("..", "a1")))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "spec.model.lora.adapters[0].name")
 	})
@@ -90,7 +90,7 @@ func TestValidateLoRAAdaptersFromConfig(t *testing.T) {
 		t.Parallel()
 		config := makeConfig(nil, adapter("adapter-1", "a1"))
 		config.Spec.Model.LoRA.MaxRank = ptr.To(int32(0))
-		err := validator.validate(t.Context(), config)
+		err := validator.validate(t.Context(), nil, config)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "spec.model.lora.maxRank")
 	})
@@ -100,12 +100,12 @@ func TestValidateLoRAAdaptersFromConfig(t *testing.T) {
 	// legitimately named after the preset would be rejected.
 	t.Run("adapter named after the config object is allowed", func(t *testing.T) {
 		t.Parallel()
-		require.NoError(t, validator.validate(t.Context(), makeConfig(nil, adapter("preset", "a1"))))
+		require.NoError(t, validator.validate(t.Context(), nil, makeConfig(nil, adapter("preset", "a1"))))
 	})
 
 	t.Run("adapter colliding with an explicit base model name is rejected", func(t *testing.T) {
 		t.Parallel()
-		err := validator.validate(t.Context(), makeConfig(ptr.To("base"), adapter("base", "a1")))
+		err := validator.validate(t.Context(), nil, makeConfig(ptr.To("base"), adapter("base", "a1")))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "spec.model.lora.adapters[0].name")
 	})

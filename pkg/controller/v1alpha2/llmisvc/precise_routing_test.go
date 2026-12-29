@@ -18,6 +18,9 @@ package llmisvc
 
 import (
 	"encoding/json"
+	"os"
+	"path"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -86,7 +89,9 @@ schedulingProfiles:
 	precise := findPlugin(t, plugins, precisePrefixCacheProducerPlugin)
 	preciseParams := precise["parameters"].(map[string]interface{})
 	tokenProcessor := preciseParams["tokenProcessorConfig"].(map[string]interface{})
-	assert.Equal(t, float64(v1alpha2.DefaultPreciseRoutingBlockSize), tokenProcessor["blockSizeTokens"])
+	// No role pins a block size, so the EPP keeps its own default and learns the
+	// engines' geometry from their KV events.
+	assert.NotContains(t, tokenProcessor, "blockSizeTokens")
 	assert.Equal(t, v1alpha2.DefaultPreciseRoutingHashSeed, tokenProcessor["hashSeed"])
 	kvEvents := preciseParams["kvEventsConfig"].(map[string]interface{})
 	assert.Equal(t, true, kvEvents["discoverPods"])
@@ -151,18 +156,21 @@ func TestApplyPreciseMatchingParameters(t *testing.T) {
 		Router: &v1alpha2.RouterSpec{Scheduler: &v1alpha2.SchedulerSpec{
 			TokenizerPool: &v1alpha2.TokenizerPoolSpec{},
 			Tokenizer: &v1alpha2.TokenizerSpec{Template: &corev1.PodSpec{
-				Containers: []corev1.Container{{Name: "main"}},
+				Containers: []corev1.Container{{
+					Name: "main",
+					Env:  []corev1.EnvVar{{Name: preciseConfigVersionEnvVar, Value: "1"}},
+				}},
 			}},
 		}},
 	}
 
-	applyPreciseMatchingParameters(&spec)
+	applyPreciseMatchingParameters(&spec, "org/model")
 
 	main := spec.Template.Containers[0]
-	assert.Contains(t, main.Args, "--block-size")
-	assert.Contains(t, main.Args, "64")
-	assert.Contains(t, main.Args, "--prefix-caching-hash-algo")
-	assert.Contains(t, main.Args, "sha256_cbor")
+	// The engines keep their own cache geometry: pinning it would suppress
+	// vLLM's per-backend block-size negotiation for no routing gain.
+	assert.NotContains(t, main.Args, "--block-size")
+	assert.NotContains(t, main.Args, "--prefix-caching-hash-algo")
 	assert.Contains(t, main.Args, "--kv-events-config")
 	assert.Contains(t, main.Args, "$(KV_EVENTS_CONFIG)")
 	assert.Contains(t, envToMap(main.Env), "PYTHONHASHSEED")
@@ -193,7 +201,7 @@ func TestApplyPreciseMatchingParametersSkipsConflicts(t *testing.T) {
 		}},
 	}
 
-	applyPreciseMatchingParameters(&spec)
+	applyPreciseMatchingParameters(&spec, "org/model")
 	assert.NotContains(t, envToMap(spec.Template.Containers[0].Env), "PYTHONHASHSEED")
 	assert.Empty(t, spec.Router.Scheduler.Tokenizer.Template.Containers[0].Args)
 }
@@ -292,7 +300,9 @@ func TestUpdatePreciseRoutingStatus(t *testing.T) {
 	r.updatePreciseRoutingStatus(svc)
 	mode := svc.Status.GetCondition(v1alpha2.PreciseRoutingMode)
 	require.NotNil(t, mode)
-	assert.Equal(t, "Precise", mode.Reason)
+	// No EndpointPickerConfig has been generated for this bare spec, so the
+	// pool is reconciled while the scheduler still routes approximately.
+	assert.Equal(t, v1alpha2.PreciseRoutingModeNotConfiguredReason, mode.Reason)
 	params := svc.Status.GetCondition(v1alpha2.PreciseRoutingParametersValid)
 	require.NotNil(t, params)
 	assert.Equal(t, corev1.ConditionFalse, params.Status)
@@ -354,11 +364,101 @@ func TestCombineBaseRefsConfigGeneratesPreciseConfig(t *testing.T) {
 
 	tokenizer := utils.GetContainerWithName(combined.Config.Spec.Router.Scheduler.Tokenizer.Template, tokenizerDeploymentContainerName)
 	require.NotNil(t, tokenizer)
-	assert.Contains(t, tokenizer.Args, "--block-size")
+	assert.NotContains(t, tokenizer.Args, "--block-size", "the pool holds no KV cache")
 	assert.Contains(t, strings.Join(tokenizer.Command, "\n"), "--served-model-name")
 
 	workload := utils.GetContainerWithName(combined.Config.Spec.Template, "main")
 	require.NotNil(t, workload)
 	assert.Contains(t, workload.Args, "--kv-events-config")
 	assert.Equal(t, "42", envToMap(workload.Env)["PYTHONHASHSEED"])
+}
+
+// The EPP reads the CA from a path the preset mounts. Nothing links the Go
+// constant to the YAML, so assert they agree.
+func TestTokenizerCACertPathMatchesPresetMount(t *testing.T) {
+	preset, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "config", "llmisvcconfig", "config-llm-scheduler.yaml"))
+	require.NoError(t, err)
+
+	mountDir := path.Dir(tokenizerCACertPath)
+	assert.Contains(t, string(preset), "mountPath: "+mountDir,
+		"the scheduler preset must mount the TLS secret where tokenizerCACertPath expects the CA")
+}
+
+// A pool pod that has not reported yet must not be called ready: a user gating
+// on the condition would see ready before a single asset was downloaded.
+func TestTokenizerAssetsPendingBeforePodsExist(t *testing.T) {
+	modelURI, err := apis.ParseURL("hf://org/model")
+	require.NoError(t, err)
+	svc := &v1alpha2.LLMInferenceService{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: "ns"},
+		Spec: v1alpha2.LLMInferenceServiceSpec{
+			Model: v1alpha2.LLMModelSpec{URI: *modelURI, Name: ptr.To("org/model")},
+			Router: &v1alpha2.RouterSpec{Scheduler: &v1alpha2.SchedulerSpec{
+				TokenizerPool: &v1alpha2.TokenizerPoolSpec{},
+			}},
+		},
+	}
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, v1alpha2.AddToScheme(scheme))
+	r := &LLMISVCReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).Build()}
+
+	r.updateTokenizerAssetsStatus(t.Context(), svc)
+
+	cond := svc.Status.GetCondition(v1alpha2.TokenizerAssetsReady)
+	require.NotNil(t, cond)
+	assert.Equal(t, corev1.ConditionFalse, cond.Status)
+	assert.Equal(t, v1alpha2.TokenizerAssetsPendingReason, cond.Reason)
+}
+
+// The model servers get their first NetworkPolicy here, so every protocol they
+// served before must still be listed or it silently stops working.
+func TestModelServerPolicyPreservesAllProtocols(t *testing.T) {
+	svc := &v1alpha2.LLMInferenceService{ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: "ns"}}
+	r := &LLMISVCReconciler{}
+
+	policy := r.expectedPreciseModelServerNetworkPolicy(svc)
+	require.Len(t, policy.Spec.Ingress, 2)
+
+	seen := map[corev1.Protocol]int{}
+	for _, port := range policy.Spec.Ingress[0].Ports {
+		require.NotNil(t, port.Protocol)
+		seen[*port.Protocol]++
+	}
+	for _, protocol := range []corev1.Protocol{corev1.ProtocolTCP, corev1.ProtocolUDP, corev1.ProtocolSCTP} {
+		assert.Equal(t, 2, seen[protocol], "%s must keep the ranges on both sides of the KV-event port", protocol)
+	}
+}
+
+// A pool preset that does not declare the injection contract keeps its argv:
+// the flags only work if the command forwards "$@", which an older or custom
+// preset need not do. Mirrors supportsComponentTracing's handshake.
+func TestPoolFlagsNeedDeclaredCapability(t *testing.T) {
+	newSpec := func(env []corev1.EnvVar) v1alpha2.LLMInferenceServiceSpec {
+		return v1alpha2.LLMInferenceServiceSpec{
+			Model: v1alpha2.LLMModelSpec{Name: ptr.To("org/model")},
+			Template: &corev1.PodSpec{Containers: []corev1.Container{{
+				Name: "main",
+				Args: []string{"--trust-remote-code", "--tokenizer-mode=auto"},
+			}}},
+			Router: &v1alpha2.RouterSpec{Scheduler: &v1alpha2.SchedulerSpec{
+				TokenizerPool: &v1alpha2.TokenizerPoolSpec{},
+				Tokenizer: &v1alpha2.TokenizerSpec{Template: &corev1.PodSpec{
+					Containers: []corev1.Container{{Name: tokenizerDeploymentContainerName, Env: env}},
+				}},
+			}},
+		}
+	}
+
+	undeclared := newSpec(nil)
+	applyPreciseMatchingParameters(&undeclared, "org/model")
+	pool := undeclared.Router.Scheduler.Tokenizer.Template.Containers[0]
+	assert.Empty(t, pool.Args, "a preset that does not declare the contract must keep its argv")
+	assert.Contains(t, envToMap(pool.Env), pythonHashSeedEnvVar, "the seed is env, not argv, so it still applies")
+
+	declared := newSpec([]corev1.EnvVar{{Name: preciseConfigVersionEnvVar, Value: "1"}})
+	applyPreciseMatchingParameters(&declared, "org/model")
+	pool = declared.Router.Scheduler.Tokenizer.Template.Containers[0]
+	assert.Contains(t, pool.Args, "--trust-remote-code")
+	assert.Contains(t, pool.Args, "--served-model-name")
 }

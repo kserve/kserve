@@ -132,12 +132,16 @@ const (
 const (
 	PreciseRoutingModePreciseReason  = "Precise"
 	PreciseRoutingModeOptedOutReason = "OptedOut"
+	// PreciseRoutingModeNotConfiguredReason marks a service that opted in while
+	// supplying its own EndpointPickerConfig without the precise plugins.
+	PreciseRoutingModeNotConfiguredReason = "PreciseNotConfigured"
 
 	ParameterMismatchReason = "ParameterMismatch"
 
 	StorageInitializerDisabledReason = "StorageInitializerDisabled"
 	TokenizerAssetsUnavailableReason = "TokenizerAssetsUnavailable"
 	TokenizerAssetsUnknownReason     = "TokenizerAssetsUnknown"
+	TokenizerAssetsPendingReason     = "TokenizerAssetsPending"
 )
 
 const (

@@ -221,3 +221,27 @@ func TestPreciseRoutingPoolMismatches(t *testing.T) {
 		assert.Empty(t, ValidatePreciseRouting(nil, &spec, field.NewPath("spec")))
 	})
 }
+
+// An existing object that already violates the single-replica rule stays
+// editable: the guard fires on new violations only.
+func TestPreciseReplicaGuardDoesNotWedgeExistingConfig(t *testing.T) {
+	violating := func() *LLMInferenceServiceConfig {
+		spec := preciseSpec()
+		spec.Router.Scheduler.Replicas = ptr.To[int32](2)
+		return &LLMInferenceServiceConfig{
+			ObjectMeta: metav1.ObjectMeta{Name: "cfg", Namespace: "ns"},
+			Spec:       spec,
+		}
+	}
+
+	validator := &LLMInferenceServiceConfigValidator{}
+	prev := violating()
+	next := violating()
+	next.Spec.Router.Scheduler.TokenizerPool.TokenizationTimeout = &metav1.Duration{Duration: time.Second}
+
+	_, err := validator.ValidateUpdate(t.Context(), prev, next)
+	require.NoError(t, err, "editing a config that already had replicas>1 must not be rejected")
+
+	_, err = validator.ValidateCreate(t.Context(), violating())
+	require.Error(t, err, "creating a new violating config must still be rejected")
+}
