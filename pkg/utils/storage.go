@@ -552,49 +552,67 @@ func ModelcarNames(ociIndex int) (sidecarName, initName, volumeName string) {
 		constants.StorageInitializerVolumeName + suffix
 }
 
-// ValidateOCIMountPaths checks that the given OCI mount paths will not cause volume
-// mount collisions when injected. The collision rules differ by mode:
+// ValidateUniqueOCIMountPaths returns an error if any mount path appears more than once.
+// It applies across all OCI modes, since every mode derives volume names from the path.
+func ValidateUniqueOCIMountPaths(mountPaths []string) error {
+	seen := make(map[string]struct{}, len(mountPaths))
+	for _, mp := range mountPaths {
+		if _, exists := seen[mp]; exists {
+			return fmt.Errorf(
+				"OCI mount path %q is specified more than once; each OCI source must have a unique mount path",
+				mp,
+			)
+		}
+		seen[mp] = struct{}{}
+	}
+	return nil
+}
+
+// OCIMountSource is an OCI source's effective mode and requested mount path.
+type OCIMountSource struct {
+	Mode      string
+	MountPath string
+}
+
+// ValidateOCIMountPaths checks that the OCI sources will not cause volume mount
+// collisions when injected. Mount paths must be unique, and so must the directories
+// actually mounted, which depend on the mode:
 //
-//   - OciModelModeNative: the container runtime mounts OCI images directly at the
-//     requested path, so only exact-path duplicates are invalid; siblings under the
-//     same parent directory are perfectly fine.
+//   - OciModelModeNative, OciModelModeCsi and OciModelModeFetch: the runtime, CSI driver or
+//     fetch init container mounts the artifact directly at the requested path, so siblings
+//     under the same parent directory are fine.
 //
 //   - OciModelModeModelcar (and any other/empty mode, defensively): each modelcar
 //     sidecar mounts an emptyDir at the *parent directory* of its modelPath (via
-//     GetParentDirectory). Two URIs sharing a parent would mount volumes at the same
-//     path on the target container, causing the last mount to shadow all previous ones.
+//     GetParentDirectory). A second mount at that directory, from another modelcar or
+//     from another mode, would shadow or collide with it.
 //
 // Returns an error if a collision is detected.
-func ValidateOCIMountPaths(mountPaths []string, mode string) error {
-	if len(mountPaths) <= 1 {
+func ValidateOCIMountPaths(sources []OCIMountSource) error {
+	if len(sources) <= 1 {
 		return nil
 	}
-	if mode == types.OciModelModeNative {
-		// Native mode: only exact-path duplicates are invalid.
-		seen := make(map[string]struct{}, len(mountPaths))
-		for _, mp := range mountPaths {
-			if _, exists := seen[mp]; exists {
-				return fmt.Errorf(
-					"OCI mount path %q is specified more than once; each native ImageVolume must have a unique mount path",
-					mp,
-				)
-			}
-			seen[mp] = struct{}{}
+	mountPaths := make([]string, len(sources))
+	for i, src := range sources {
+		mountPaths[i] = src.MountPath
+	}
+	if err := ValidateUniqueOCIMountPaths(mountPaths); err != nil {
+		return err
+	}
+	mountDirSeen := make(map[string]string, len(sources)) // mounted dir -> first modelPath that used it
+	for _, src := range sources {
+		mountDir := src.MountPath
+		if src.Mode != types.OciModelModeNative && src.Mode != types.OciModelModeCsi && src.Mode != types.OciModelModeFetch {
+			mountDir = GetParentDirectory(src.MountPath)
 		}
-		return nil
-	}
-	// Modelcar mode (and defensive default): parent-directory collision check.
-	parentDirSeen := make(map[string]string, len(mountPaths)) // parentDir -> first modelPath that used it
-	for _, mp := range mountPaths {
-		parentDir := GetParentDirectory(mp)
-		if prev, exists := parentDirSeen[parentDir]; exists {
+		if prev, exists := mountDirSeen[mountDir]; exists {
 			return fmt.Errorf(
-				"OCI mount paths %q and %q share parent directory %q, which would cause volume mount shadowing; "+
-					"use mount paths with distinct parent directories",
-				prev, mp, parentDir,
+				"OCI mount paths %q and %q both mount a volume at %q, which would cause volume mount shadowing; "+
+					"use mount paths with distinct mount directories",
+				prev, src.MountPath, mountDir,
 			)
 		}
-		parentDirSeen[parentDir] = mp
+		mountDirSeen[mountDir] = src.MountPath
 	}
 	return nil
 }
@@ -678,6 +696,7 @@ func ConfigureModelcarToContainer(modelUri string, podSpec *corev1.PodSpec, targ
 // whether it is an OCI URI at all.
 //
 //   - "oci+native://reg/img:tag" → ("native", "oci://reg/img:tag", true)
+//   - "oci+csi://reg/img:tag"    → ("csi",    "oci://reg/img:tag", true)
 //   - "oci+modelcar://reg/img:tag" → ("modelcar", "oci://reg/img:tag", true)
 //   - "oci+fetch://reg/img:tag"   → ("fetch",    "oci://reg/img:tag", true)
 //   - "oci://reg/img:tag"         → ("",         "oci://reg/img:tag", true)  // mode resolved later
@@ -758,5 +777,101 @@ func ConfigureOciNativeToContainer(modelUri string, podSpec *corev1.PodSpec, tar
 	// subPath="models" matches the modelcar OCI image layout convention (/models/ inside the image).
 	AddVolumeMountIfNotPresentWithSubPath(targetContainer, volName, modelPath, "models", true)
 
+	return nil
+}
+
+// ConfigureOciCsiToContainer mounts the model directory served by the ModelPack model CSI
+// driver as a read-only inline CSI volume on targetContainerName at modelPath. modelUri is the
+// normalized oci:// URI. The driver mounts the model directory itself, so unlike modelcar no
+// subPath is used.
+// The driver name is config.OciCsiDriverName, or constants.OciCsiDriverName when empty; the
+// reference attribute key is part of the ModelPack contract, so it stays fixed under any driver
+// name.
+//
+// Volume naming and mount-collision rules match ConfigureOciNativeToContainer.
+func ConfigureOciCsiToContainer(modelUri string, podSpec *corev1.PodSpec, targetContainerName, modelPath string, config *types.StorageInitializerConfig) error {
+	targetContainer := GetContainerWithName(podSpec, targetContainerName)
+	if targetContainer == nil {
+		return fmt.Errorf("no container found with name %s", targetContainerName)
+	}
+
+	driverName := constants.OciCsiDriverName
+	if config != nil && config.OciCsiDriverName != "" {
+		driverName = config.OciCsiDriverName
+	}
+
+	reference := strings.TrimPrefix(modelUri, constants.OciURIPrefix)
+
+	// Derived from the mount path so the same source mounted into the transformer reuses one volume.
+	volName := GetVolumeNameFromPath(modelPath)
+	if volName == "" {
+		volName = "oci-model"
+	}
+	// "/a-b" and "/a/b" map to one name; a name held by another path gets a path hash instead.
+	if csiVolumeNameTaken(podSpec, volName, modelPath) {
+		volName = SafeObjectName(modelPath)
+	}
+
+	// Kubernetes rejects two mounts at one path; fail here with a clearer error.
+	for _, m := range targetContainer.VolumeMounts {
+		if m.MountPath == modelPath && m.Name != volName {
+			return fmt.Errorf("mountPath %q already used by volume %q", modelPath, m.Name)
+		}
+	}
+
+	volumeExists := false
+	for _, v := range podSpec.Volumes {
+		if v.Name == volName {
+			volumeExists = true
+			break
+		}
+	}
+	if !volumeExists {
+		podSpec.Volumes = append(podSpec.Volumes, corev1.Volume{
+			Name: volName,
+			VolumeSource: corev1.VolumeSource{
+				CSI: &corev1.CSIVolumeSource{
+					Driver:   driverName,
+					ReadOnly: ptr.To(true),
+					VolumeAttributes: map[string]string{
+						constants.OciCsiReferenceAttribute: reference,
+					},
+				},
+			},
+		})
+	}
+
+	AddVolumeMountIfNotPresent(targetContainer, volName, modelPath, true)
+
+	return nil
+}
+
+// csiVolumeNameTaken reports whether volName already serves a path other than modelPath,
+// either as a non-CSI volume or through a mount at a different path.
+func csiVolumeNameTaken(podSpec *corev1.PodSpec, volName, modelPath string) bool {
+	for _, v := range podSpec.Volumes {
+		if v.Name == volName && v.CSI == nil {
+			return true
+		}
+	}
+	for _, containers := range [][]corev1.Container{podSpec.InitContainers, podSpec.Containers} {
+		for _, c := range containers {
+			for _, m := range c.VolumeMounts {
+				if m.Name == volName && m.MountPath != modelPath {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// ValidateLocalModelSourceUri rejects oci+csi:// sources. A local model cache downloads
+// the source into a PVC with the storage initializer, while csi mode hands the artifact to
+// the node's CSI driver, so there is nothing for the cache to download.
+func ValidateLocalModelSourceUri(sourceModelUri string) error {
+	if mode, _, isOci := ParseOciScheme(sourceModelUri); isOci && mode == types.OciModelModeCsi {
+		return fmt.Errorf("sourceModelUri %q: %s is not supported for local model caches; the model CSI driver already shares the model on each node", sourceModelUri, constants.OciCsiURIPrefix)
+	}
 	return nil
 }

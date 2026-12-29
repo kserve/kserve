@@ -369,6 +369,22 @@ class DateTimeModel(Model):
         return {"predictions": [datetime.datetime.now(tz=datetime.timezone.utc)]}
 
 
+class NumpyModel(Model):
+    def __init__(self, name):
+        super().__init__(name)
+        self.ready = True
+
+    async def predict(self, payload, headers=None):
+        return {
+            "predictions": {
+                1: np.array([0.1, np.nan], dtype=np.float32),
+                2: np.array([2, 3], dtype=np.int32),
+            }
+        }
+
+    explain = predict
+
+
 @pytest.fixture(scope="module")
 def http_server_client():
     return TestClient(kserve_app, headers={"content-type": "application/json"})
@@ -421,9 +437,11 @@ class TestV1Endpoints:
         datetime_model = DateTimeModel("DateTimeModel")
         datetime_model.load()
         server.register_model(datetime_model)
+        server.register_model(NumpyModel("NumpyModel"))
         yield kserve_app
         await server.model_repository_extension.unload("TestModel")
         await server.model_repository_extension.unload("DateTimeModel")
+        await server.model_repository_extension.unload("NumpyModel")
 
     def test_liveness_v1(self, http_server_client):
         resp = http_server_client.get("/")
@@ -442,7 +460,7 @@ class TestV1Endpoints:
     def test_list_models_v1(self, http_server_client):
         resp = http_server_client.get("/v1/models")
         assert resp.status_code == 200
-        assert resp.json() == {"models": ["TestModel", "DateTimeModel"]}
+        assert resp.json() == {"models": ["TestModel", "DateTimeModel", "NumpyModel"]}
 
     def test_predict_v1(self, http_server_client):
         resp = http_server_client.post(
@@ -451,6 +469,24 @@ class TestV1Endpoints:
         assert resp.status_code == 200
         assert resp.content == b'{"predictions":[[1,2]]}'
         assert resp.headers["content-type"] == "application/json"
+
+    @pytest.mark.parametrize("verb", ["predict", "explain"])
+    def test_numpy_response_v1_without_orjson(
+        self, http_server_client, monkeypatch, verb
+    ):
+        # vLLM installs orjson here, runtime images without vLLM lack it.
+        monkeypatch.setattr("fastapi.responses.orjson", None, raising=False)
+        resp = http_server_client.post(
+            f"/v1/models/NumpyModel:{verb}", content=b'{"instances":[1]}'
+        )
+        assert resp.status_code == 200
+        assert resp.content == b'{"predictions":{"1":[0.1,null],"2":[2,3]}}'
+
+    @pytest.mark.parametrize("body", [b"", b'{"instances":[1', b'{"instances":[NaN]}'])
+    def test_predict_v1_malformed_json(self, http_server_client, body):
+        resp = http_server_client.post("/v1/models/TestModel:predict", content=body)
+        assert resp.status_code == 400
+        assert resp.json()["error"].startswith("Unrecognized request format")
 
     def test_trace_id_header_absent_when_tracing_is_not_configured(
         self, http_server_client
