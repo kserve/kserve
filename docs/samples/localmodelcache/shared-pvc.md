@@ -86,7 +86,54 @@ Apply it:
 kubectl apply -f shared-pvc.yaml
 ```
 
-For an Azure Kubernetes Service (AKS) example using **Azure Files SSD Provisioned v2 (NFS 4.1)** (`file.csi.azure.com`), see `shared-pvc-azure-files.yaml` in this directory.
+### Azure Files on AKS
+
+The [Azure Files sample](shared-pvc-azure-files.yaml) uses SSD Provisioned v2
+(NFS 4.1) through AKS's `file.csi.azure.com` CSI driver. It creates the PVC and
+`LocalModelNamespaceCache` in `default`; keep them and their consumers in the same
+namespace if you adapt the example.
+
+The sample provisions 10 TiB, 20,000 IOPS, and 5,120 MiB/s. This capacity supports
+the requested performance, not just the model size. Throughput and IOPS are
+configured independently, but each is capped at five times its recommended value
+for the provisioned capacity, subject to per-share limits. See
+[Azure Files provisioning and billing](https://learn.microsoft.com/azure/storage/files/understanding-billing).
+Provisioned capacity and performance remain billable even when no replicas run.
+
+Apply the sample and wait for import readiness before deploying a consumer:
+
+```bash
+kubectl apply -f shared-pvc-azure-files.yaml &&
+kubectl -n default wait --for=condition=Ready \
+  localmodelnamespacecache.serving.kserve.io/qwen25-32b --timeout=30m
+```
+
+If the wait fails, stop and inspect the cache status and import Job; use the
+[condition contract](#condition-contract) and [retry lifecycle](#import-and-retry-lifecycle)
+below. Before the cache is Ready, consumers fall back to their original source.
+After readiness, deploy an InferenceService or LLMInferenceService with the matching
+model source, following [readiness ordering](#readiness-ordering-and-resulting-uri).
+Each replica still loads weights into its own GPU memory and initializes its runtime.
+
+Check the claims mounted by the resulting pods:
+
+```bash
+kubectl -n default get pods \
+  -o custom-columns='POD:.metadata.name,CLAIMS:.spec.volumes[*].persistentVolumeClaim.claimName'
+```
+
+Confirm that the serving pods, not just the import Job, reference
+`shared-models-azurefiles`. Inspect a serving pod with `kubectl -n default describe pod <pod-name>`
+and confirm the model mount is read-only. A faster startup alone does not prove cache reuse.
+
+For cleanup, first remove consumers and wait for their pods to terminate, then remove
+the cache and wait for its import Job and pods to terminate. The PVC is user-owned,
+as described in [PVC requirements](#requirements-for-the-referenced-pvc).
+Record the PVC's bound PV and backing Azure file share before deleting the PVC.
+This sample uses `reclaimPolicy: Retain`: deleting the PVC does not delete the PV or
+share. Only after confirming no workloads need the data, remove the released PV and
+delete the Azure share to stop storage charges. Remove the sample StorageClass only
+if no other claims need it.
 
 ## Import and retry lifecycle
 

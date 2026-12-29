@@ -2,13 +2,17 @@
 # using Azure Files SSD Provisioned v2 (NFS 4.1) via the built-in file.csi.azure.com CSI driver.
 #
 # The model is imported once onto the RWX PVC by KServe's deterministic import Job
-# (<cacheName>-import) and mounted read-only by all serving replicas (pvc://<pvcRef>/models/<key>)
+# (<cacheName>-import) and, once the cache is Ready, mounted read-only by serving replicas
+# (pvc://<pvcRef>/models/<key>)
 # with no storage-initializer initContainer and no per-node hostPath fan-out.
 #
-# Sizing note: Azure Files Provisioned v2 decouples throughput from capacity (up to 5x the
-# recommended throughput for the provisioned size):
-#   - 4Ti  supports up to 2,548 MiB/s (e.g., provisionedBandwidth: "2048")
-#   - 10Ti supports up to 5,625 MiB/s (e.g., provisionedBandwidth: "5120")
+# Provisioned v2 configures throughput and IOPS separately, each capped at 5x its
+# recommended value for the provisioned capacity, subject to per-share limits.
+#   - 4Ti  supports up to 2,550 MiB/s (e.g., provisionedBandwidth: "2048")
+#   - 10Ti supports up to 5,620 MiB/s (e.g., provisionedBandwidth: "5120")
+# See https://learn.microsoft.com/azure/storage/files/understanding-billing
+# Provisioned storage and performance remain billable when replicas stop.
+# Retain leaves the backing share for explicit cleanup after PVC deletion.
 apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
