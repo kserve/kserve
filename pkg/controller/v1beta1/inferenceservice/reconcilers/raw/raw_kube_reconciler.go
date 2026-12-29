@@ -101,17 +101,16 @@ func NewRawKubeReconciler(ctx context.Context,
 		}
 	}
 
+	// Without an autoScaling spec, a ScaledObject would be invalid because it has no triggers.
+	// Override the annotation to "none", so that the Deployment owns its replica count and an
+	// HPA left from an earlier class is deleted.
+	if componentMeta.Annotations[constants.AutoscalerClass] == string(constants.AutoscalerClassKeda) &&
+		(componentExt == nil || componentExt.AutoScaling == nil) {
+		componentMeta.Annotations[constants.AutoscalerClass] = string(constants.AutoscalerClassNone)
+	}
 	as, err := autoscaler.NewAutoscalerReconciler(client, scheme, componentMeta, componentExt, isvcConfigMap)
 	if err != nil {
 		return nil, err
-	}
-	// When KEDA is selected but the component has no autoScaling spec, the
-	// autoscaler reconciler returns a NoOpAutoscaler (no ScaledObject). Override
-	// the annotation to "none" so the deployment reconciler lets the Deployment
-	// own its own replica count instead of deferring to a non-existent scaler.
-	if _, isNoOp := as.Autoscaler.(*autoscaler.NoOpAutoscaler); isNoOp &&
-		componentMeta.Annotations[constants.AutoscalerClass] == string(constants.AutoscalerClassKeda) {
-		componentMeta.Annotations[constants.AutoscalerClass] = string(constants.AutoscalerClassNone)
 	}
 	ingressConfig, err := v1beta1.NewIngressConfig(isvcConfigMap)
 	if err != nil {

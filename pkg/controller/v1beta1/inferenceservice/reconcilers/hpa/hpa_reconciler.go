@@ -331,17 +331,11 @@ func withScalingRulesDefaults(rules *autoscalingv2.HPAScalingRules, defaults aut
 }
 
 func shouldDeleteHPA(existing *autoscalingv2.HorizontalPodAutoscaler, desired *autoscalingv2.HorizontalPodAutoscaler) bool {
-	// Check if the HPA is owned by an InferenceService
-	isOwnedByKServe := false
-	for _, ownerRef := range existing.OwnerReferences {
-		if strings.HasPrefix(ownerRef.APIVersion, "serving.kserve.io") && ownerRef.Kind == "InferenceService" {
-			isOwnedByKServe = true
-			break
-		}
-	}
-
-	// If not owned by an InferenceService, do not delete
-	if !isOwnedByKServe {
+	// Only delete an HPA that KServe controls. InferenceGraphs in Standard mode use this
+	// reconciler as well.
+	owner := metav1.GetControllerOf(existing)
+	if owner == nil || !strings.HasPrefix(owner.APIVersion, "serving.kserve.io") ||
+		(owner.Kind != "InferenceService" && owner.Kind != "InferenceGraph") {
 		return false
 	}
 
