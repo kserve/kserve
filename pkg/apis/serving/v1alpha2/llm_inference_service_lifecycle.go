@@ -120,7 +120,7 @@ const (
 	PreciseRoutingMode apis.ConditionType = "PreciseRoutingMode"
 
 	// PreciseRoutingParametersValid is True when all workload roles share the
-	// derived block size, hash seed, cache format and served model names.
+	// hash seed, served model names and KV-event port.
 	PreciseRoutingParametersValid apis.ConditionType = "PreciseRoutingParametersValid"
 
 	// TokenizerAssetsReady is True when the tokenizer pool has the local

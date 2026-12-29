@@ -189,11 +189,11 @@ func TestApplyPreciseMatchingParametersSkipsConflicts(t *testing.T) {
 	spec := v1alpha2.LLMInferenceServiceSpec{
 		Template: &corev1.PodSpec{Containers: []corev1.Container{{
 			Name: "main",
-			Args: []string{"--block-size=64"},
+			Args: []string{"--served-model-name=a"},
 		}}},
 		Prefill: &v1alpha2.WorkloadSpec{Template: &corev1.PodSpec{Containers: []corev1.Container{{
 			Name: "main",
-			Args: []string{"--block-size=128"},
+			Args: []string{"--served-model-name=b"},
 		}}}},
 		Router: &v1alpha2.RouterSpec{Scheduler: &v1alpha2.SchedulerSpec{
 			TokenizerPool: &v1alpha2.TokenizerPoolSpec{},
@@ -289,10 +289,10 @@ func TestUpdatePreciseRoutingStatus(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: "ns"},
 		Spec: v1alpha2.LLMInferenceServiceSpec{
 			Template: &corev1.PodSpec{Containers: []corev1.Container{{
-				Name: "main", Args: []string{"--block-size=64"},
+				Name: "main", Args: []string{"--served-model-name=a"},
 			}}},
 			Prefill: &v1alpha2.WorkloadSpec{Template: &corev1.PodSpec{Containers: []corev1.Container{{
-				Name: "main", Args: []string{"--block-size=128"},
+				Name: "main", Args: []string{"--served-model-name=b"},
 			}}}},
 			Router: &v1alpha2.RouterSpec{Scheduler: &v1alpha2.SchedulerSpec{
 				TokenizerPool: &v1alpha2.TokenizerPoolSpec{},

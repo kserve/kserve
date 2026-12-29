@@ -114,11 +114,7 @@ func ResolvePreciseRoutingParameters(spec LLMInferenceServiceSpec) PreciseRoutin
 		Mismatches: PreciseRoutingParameterMismatches(spec),
 	}
 	values := matchingParameterValues(spec)
-	if value := firstValue(values["block size"]); value != "" {
-		if parsed, ok := ParsePreciseBlockSize(value); ok {
-			params.BlockSize = parsed
-		}
-	}
+	params.BlockSize = canonicalBlockSize(values["block size"])
 	if value := firstValue(values["hash seed"]); value != "" {
 		params.HashSeed = value
 	}
@@ -290,7 +286,7 @@ func PreciseRoutingParameterMismatches(spec LLMInferenceServiceSpec) []string {
 	}
 	values := matchingParameterValues(spec)
 	var mismatches []string
-	for _, name := range []string{"block size", "hash seed", "cache format", "served model name", kvEventsPortParameter} {
+	for _, name := range []string{"hash seed", "served model name", kvEventsPortParameter} {
 		byRole := values[name]
 		distinct := make(map[string]struct{}, len(byRole))
 		for _, value := range byRole {
@@ -307,6 +303,30 @@ func PreciseRoutingParameterMismatches(spec LLMInferenceServiceSpec) []string {
 		mismatches = append(mismatches, fmt.Sprintf("%s differs across workload roles (%s)", name, strings.Join(parts, ", ")))
 	}
 	return mismatches
+}
+
+// canonicalBlockSize is the EPP block size that divides every pinned engine
+// block size, so the EPP can re-chunk each role's blocks exactly. Zero when no
+// role pins one: the EPP default then applies.
+func canonicalBlockSize(byRole map[string]string) int32 {
+	var size int32
+	for _, value := range byRole {
+		parsed, ok := ParsePreciseBlockSize(value)
+		if !ok {
+			continue
+		}
+		size = gcd(size, parsed)
+	}
+
+	return size
+}
+
+func gcd(a, b int32) int32 {
+	for b != 0 {
+		a, b = b, a%b
+	}
+
+	return a
 }
 
 func firstValue(values map[string]string) string {
@@ -354,7 +374,6 @@ func matchingParameterValues(spec LLMInferenceServiceSpec) map[string]map[string
 	valuesByParameter := map[string]map[string]string{
 		"block size":          {},
 		"hash seed":           {},
-		"cache format":        {},
 		"served model name":   {},
 		kvEventsPortParameter: {},
 	}
@@ -371,9 +390,6 @@ func matchingParameterValues(spec LLMInferenceServiceSpec) map[string]map[string
 		}
 		if value, ok := envValue(container, "PYTHONHASHSEED"); ok {
 			valuesByParameter["hash seed"][workload.name] = value
-		}
-		if values := ContainerFlagValues(container, "--prefix-caching-hash-algo"); len(values) > 0 {
-			valuesByParameter["cache format"][workload.name] = values[0]
 		}
 		if values := ContainerFlagValues(container, "--served-model-name"); len(values) > 0 {
 			valuesByParameter["served model name"][workload.name] = strings.Join(values, ",")

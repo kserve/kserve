@@ -123,18 +123,52 @@ func TestPreciseRoutingParameterMismatches(t *testing.T) {
 	spec := preciseSpec()
 	spec.Template = &corev1.PodSpec{Containers: []corev1.Container{{
 		Name: "main",
-		Args: []string{"--block-size=64", "--prefix-caching-hash-algo=sha256_cbor"},
 		Env:  []corev1.EnvVar{{Name: "PYTHONHASHSEED", Value: "42"}},
 	}}}
 	spec.Prefill = &WorkloadSpec{Template: &corev1.PodSpec{Containers: []corev1.Container{{
 		Name: "main",
-		Args: []string{"--block-size=128", "--prefix-caching-hash-algo=sha256_cbor"},
-		Env:  []corev1.EnvVar{{Name: "PYTHONHASHSEED", Value: "42"}},
+		Env:  []corev1.EnvVar{{Name: "PYTHONHASHSEED", Value: "7"}},
 	}}}}
 
 	mismatches := PreciseRoutingParameterMismatches(spec)
 	require.Len(t, mismatches, 1)
-	assert.Contains(t, mismatches[0], "block size")
+	assert.Contains(t, mismatches[0], "hash seed")
+}
+
+// The EPP recomputes its keys from the tokens of each KV event, in canonical
+// blocks of blockSizeTokens. Engine blocks that are a multiple of it are
+// re-chunked, so roles may differ in block size as long as the canonical size
+// divides them all; vLLM's hash algorithm never reaches the EPP's keys.
+// See pkg/kvevents/pool.go in llm-d-router v1.1.0.
+func TestEngineBlockGeometryAcrossRoles(t *testing.T) {
+	tests := []struct {
+		name          string
+		decode        []string
+		prefill       []string
+		wantBlockSize int32
+	}{
+		{name: "nothing pinned", wantBlockSize: 0},
+		{name: "one role pinned", decode: []string{"--block-size=64"}, wantBlockSize: 64},
+		{name: "multiples", decode: []string{"--block-size=64"}, prefill: []string{"--block-size=128"}, wantBlockSize: 64},
+		{name: "neither divides the other", decode: []string{"--block-size=24"}, prefill: []string{"--block-size=64"}, wantBlockSize: 8},
+		{
+			name:    "hash algorithms differ",
+			decode:  []string{"--prefix-caching-hash-algo=sha256"},
+			prefill: []string{"--prefix-caching-hash-algo=sha256_cbor"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			spec := preciseSpec()
+			spec.Template = &corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Args: tt.decode}}}
+			spec.Prefill = &WorkloadSpec{Template: &corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Args: tt.prefill}}}}
+
+			params := ResolvePreciseRoutingParameters(spec)
+
+			assert.Empty(t, params.Mismatches)
+			assert.Equal(t, tt.wantBlockSize, params.BlockSize)
+		})
+	}
 }
 
 func TestTokenizerPoolResourcesRoundTrip(t *testing.T) {
