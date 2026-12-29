@@ -17,7 +17,6 @@ limitations under the License.
 package v1alpha1
 
 import (
-	"cmp"
 	"testing"
 
 	kedav1alpha1 "github.com/kedacore/keda/v2/apis/keda/v1alpha1"
@@ -854,8 +853,6 @@ func TestLLMInferenceServiceConversion_RouterStatus(t *testing.T) {
 		name  string
 		hub   *v1alpha2.RouterStatus
 		spoke *RouterStatus
-		// restored is the hub status after the round trip, when v1alpha1 cannot hold all of it.
-		restored *v1alpha2.RouterStatus
 	}{
 		{name: "no router status"},
 		{name: "empty router status", hub: &v1alpha2.RouterStatus{}, spoke: &RouterStatus{}},
@@ -876,13 +873,15 @@ func TestLLMInferenceServiceConversion_RouterStatus(t *testing.T) {
 			spoke: &RouterStatus{Scheduler: &ObservedSchedulerStatus{InferencePool: pool}},
 		},
 		{
-			name: "fields v1alpha1 does not have",
+			name: "scheduler features and routing group",
 			hub: &v1alpha2.RouterStatus{
 				Scheduler: &v1alpha2.ObservedSchedulerStatus{Service: epp, Features: &v1alpha2.SchedulerFeatures{FlowControl: v1alpha2.FlowControlEnabled}},
 				Group:     &v1alpha2.GroupStatus{Name: "group"},
 			},
-			spoke:    &RouterStatus{Scheduler: &ObservedSchedulerStatus{Service: epp}},
-			restored: &v1alpha2.RouterStatus{Scheduler: &v1alpha2.ObservedSchedulerStatus{Service: epp}},
+			spoke: &RouterStatus{
+				Scheduler: &ObservedSchedulerStatus{Service: epp, Features: &SchedulerFeatures{FlowControl: FlowControlEnabled}},
+				Group:     &GroupStatus{Name: "group"},
+			},
 		},
 	}
 	for _, tt := range tests {
@@ -893,7 +892,7 @@ func TestLLMInferenceServiceConversion_RouterStatus(t *testing.T) {
 
 			restored := &v1alpha2.LLMInferenceService{}
 			require.NoError(t, (&LLMInferenceService{Status: LLMInferenceServiceStatus{Router: tt.spoke}}).ConvertTo(restored))
-			assert.Equal(t, cmp.Or(tt.restored, tt.hub), restored.Status.Router)
+			assert.Equal(t, tt.hub, restored.Status.Router)
 		})
 	}
 }
@@ -1483,4 +1482,93 @@ func TestLLMInferenceServiceConversion_NilConfidentialPreserved(t *testing.T) {
 	restored := &LLMInferenceService{}
 	require.NoError(t, restored.ConvertFrom(hub))
 	assert.Nil(t, restored.Spec.Model.Confidential)
+}
+
+func TestLLMInferenceServiceConversion_PreservesSuspend(t *testing.T) {
+	tests := []struct {
+		name    string
+		suspend *bool
+	}{
+		{name: "suspended", suspend: ptr.To(true)},
+		{name: "explicitly not suspended", suspend: ptr.To(false)},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			src := &LLMInferenceService{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-llm-suspend",
+					Namespace: "default",
+				},
+				Spec: LLMInferenceServiceSpec{
+					Suspend: tt.suspend,
+					Model: LLMModelSpec{
+						URI: apis.URL{Scheme: "hf", Host: "Qwen/Qwen2.5-7B-Instruct"},
+					},
+				},
+			}
+
+			// v1alpha1 -> v1alpha2
+			hub := &v1alpha2.LLMInferenceService{}
+			require.NoError(t, src.ConvertTo(hub))
+			require.NotNil(t, hub.Spec.Suspend)
+			assert.Equal(t, *tt.suspend, *hub.Spec.Suspend)
+
+			// v1alpha2 -> v1alpha1 (roundtrip)
+			restored := &LLMInferenceService{}
+			require.NoError(t, restored.ConvertFrom(hub))
+			require.NotNil(t, restored.Spec.Suspend)
+			assert.Equal(t, *tt.suspend, *restored.Spec.Suspend)
+		})
+	}
+}
+
+func TestLLMInferenceServiceConversion_SuspendNilPreserved(t *testing.T) {
+	src := &LLMInferenceService{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-llm-no-suspend",
+			Namespace: "default",
+		},
+		Spec: LLMInferenceServiceSpec{
+			Model: LLMModelSpec{
+				URI: apis.URL{Scheme: "hf", Host: "Qwen/Qwen2.5-7B-Instruct"},
+			},
+		},
+	}
+
+	// An unset suspend must stay unset in both directions: defaulting it to false
+	// would make the field part of every strategic merge patch built from the spec.
+	hub := &v1alpha2.LLMInferenceService{}
+	require.NoError(t, src.ConvertTo(hub))
+	assert.Nil(t, hub.Spec.Suspend)
+
+	restored := &LLMInferenceService{}
+	require.NoError(t, restored.ConvertFrom(hub))
+	assert.Nil(t, restored.Spec.Suspend)
+}
+
+func TestLLMInferenceServiceConversion_SuspendFromHub(t *testing.T) {
+	// v1alpha2 -> v1alpha1 -> v1alpha2, to cover a service authored against the hub version.
+	hub := &v1alpha2.LLMInferenceService{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-llm-suspend-hub",
+			Namespace: "default",
+		},
+		Spec: v1alpha2.LLMInferenceServiceSpec{
+			Suspend: ptr.To(true),
+			Model: v1alpha2.LLMModelSpec{
+				URI: apis.URL{Scheme: "hf", Host: "Qwen/Qwen2.5-7B-Instruct"},
+			},
+		},
+	}
+
+	spoke := &LLMInferenceService{}
+	require.NoError(t, spoke.ConvertFrom(hub))
+	require.NotNil(t, spoke.Spec.Suspend)
+	assert.True(t, *spoke.Spec.Suspend)
+
+	roundtripped := &v1alpha2.LLMInferenceService{}
+	require.NoError(t, spoke.ConvertTo(roundtripped))
+	require.NotNil(t, roundtripped.Spec.Suspend)
+	assert.True(t, *roundtripped.Spec.Suspend)
 }

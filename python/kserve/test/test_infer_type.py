@@ -16,7 +16,6 @@ import json
 
 import numpy as np
 import pytest
-from orjson import orjson
 
 from kserve import InferRequest, InferInput, InferResponse, InferOutput
 from kserve.errors import InvalidInput
@@ -35,6 +34,17 @@ from kserve.protocol.rest.v2_datamodels import (
     RequestInput,
     RequestOutput,
 )
+
+
+@pytest.mark.parametrize("tensor_cls", [InferInput, InferOutput])
+def test_json_tensor_preserves_row_order_and_precision(tensor_cls):
+    values = np.array([[0.1, 2, 3], [4, 5, 6]], dtype=np.float32).T
+    tensor = tensor_cls("x", list(values.shape), "FP32")
+
+    tensor.set_data_from_numpy(values, binary_data=False)
+
+    assert tensor.data == [float(np.float32(0.1)), 4.0, 2.0, 5.0, 3.0, 6.0]
+    assert all(isinstance(value, float) for value in tensor.data)
 
 
 class TestInferRequest:
@@ -409,7 +419,7 @@ class TestInferRequest:
         infer_request_bytes, json_length = infer_request.to_rest()
         assert infer_request_bytes is not None
         assert json_length > 0
-        infer_request_dict = orjson.loads(infer_request_bytes[:json_length])
+        infer_request_dict = json.loads(infer_request_bytes[:json_length])
         assert infer_request_dict["parameters"]["request_param1"] == "request_value1"
         assert infer_request_dict["inputs"][0]["parameters"]["param1"] == "value1"
 
@@ -1048,6 +1058,10 @@ class TestInferResponse:
         assert infer_response.outputs[0].shape == [4]
         assert infer_response.outputs[0].datatype == "BYTES"
         assert infer_response.outputs[0].data == ["cat", "dog", "bird", "fish"]
+
+    def test_infer_response_from_bytes_invalid_json(self):
+        with pytest.raises(InvalidInput, match="Unrecognized request format"):
+            InferResponse.from_bytes(b'{"id": "1"', 10)
 
     def test_infer_response_from_bytes_with_missing_data(self):
         response_bytes = b'{"id": "1", "model_name": "test_model", "outputs": [{"name": "output1", "shape": [1], "datatype": "INT32"}]}'

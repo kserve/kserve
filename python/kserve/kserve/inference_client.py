@@ -21,7 +21,7 @@ from typing import Union, List, Tuple, Any, Optional, Sequence, Mapping, Dict
 
 import grpc
 import httpx
-from orjson import orjson
+import meteorjson
 from opentelemetry import propagate, trace
 
 from .constants.constants import PredictorProtocol, INFERENCE_CONTENT_LENGTH_HEADER
@@ -118,24 +118,28 @@ class InferenceGRPCClient:
         if ":" not in url:
             port = 443 if use_ssl else 80
             url = f"{url}:{port}"
-        # Default retry config
-        service_config_json = json.dumps(
-            {
-                "methodConfig": [
-                    {
-                        # Apply retry to all methods
-                        "name": [{}],
-                        "retryPolicy": {
-                            "maxAttempts": retries,
-                            "initialBackoff": "0.1s",
-                            "maxBackoff": "1s",
-                            "backoffMultiplier": 2,
-                            "retryableStatusCodes": ["UNAVAILABLE"],
-                        },
-                    }
-                ]
-            }
-        )
+        # Default retry config. gRPC rejects a retry policy with maxAttempts
+        # below 2, so it is built only when at least one retry is requested.
+        service_config_json = None
+        if retries is not None and retries > 0:
+            service_config_json = json.dumps(
+                {
+                    "methodConfig": [
+                        {
+                            # Apply retry to all methods
+                            "name": [{}],
+                            "retryPolicy": {
+                                # maxAttempts counts the first call too.
+                                "maxAttempts": retries + 1,
+                                "initialBackoff": "0.1s",
+                                "maxBackoff": "1s",
+                                "backoffMultiplier": 2,
+                                "retryableStatusCodes": ["UNAVAILABLE"],
+                            },
+                        }
+                    ]
+                }
+            )
         # Explicitly check "is not None" here to support passing an empty
         # list to specify setting no channel arguments.
         if channel_args is not None:
@@ -148,7 +152,7 @@ class InferenceGRPCClient:
                         break
                 if ("grpc.enable_retries", 1) not in channel_opt:
                     channel_opt.append(("grpc.enable_retries", 1))
-                if not is_exist and retries > 0:
+                if not is_exist and service_config_json is not None:
                     channel_opt.append(("grpc.service_config", service_config_json))
         else:
             # To specify custom channel_opt, see the channel_args parameter.
@@ -156,7 +160,7 @@ class InferenceGRPCClient:
                 ("grpc.max_send_message_length", -1),
                 ("grpc.max_receive_message_length", -1),
             ]
-            if retries > 0:
+            if service_config_json is not None:
                 channel_opt.append(("grpc.enable_retries", 1))
                 channel_opt.append(("grpc.service_config", service_config_json))
 
@@ -572,7 +576,7 @@ class InferenceRESTClient:
                 headers[INFERENCE_CONTENT_LENGTH_HEADER] = str(json_length)
                 headers["content-type"] = "application/octet-stream"
         if isinstance(data, dict):
-            data = orjson.dumps(data)
+            data = meteorjson.dumps(data)
             if not any(k.lower() == "content-type" for k in headers):
                 headers["content-type"] = "application/json"
         if trace.get_current_span().get_span_context().is_valid:
@@ -598,7 +602,7 @@ class InferenceRESTClient:
             response_headers.update(response.headers)
         # If inference graph result, return it as dict
         if is_graph_endpoint:
-            output = orjson.loads(response.content)
+            output = meteorjson.loads(response.content)
         elif is_v2(self._config.protocol):
             json_length = response.headers.get(
                 INFERENCE_CONTENT_LENGTH_HEADER, len(response.content)
@@ -606,7 +610,7 @@ class InferenceRESTClient:
             output = InferResponse.from_bytes(response.content, int(json_length))
         # Should be v1 protocol result, return it as dict
         else:
-            output = orjson.loads(response.content)
+            output = meteorjson.loads(response.content)
         return output
 
     async def explain(
@@ -639,7 +643,7 @@ class InferenceRESTClient:
         if self._config.verbose:
             logger.info("url: %s", url)
             logger.info("request data: %s", data)
-        data = orjson.dumps(data)
+        data = meteorjson.dumps(data)
         headers = dict(headers) if headers else {}
         if not any(k.lower() == "content-type" for k in headers):
             headers["content-type"] = "application/json"
@@ -652,7 +656,7 @@ class InferenceRESTClient:
             )
         if not response.is_success:
             raise self._construct_http_status_error(response)
-        return orjson.loads(response.content)
+        return meteorjson.loads(response.content)
 
     async def is_server_ready(
         self,

@@ -32,6 +32,7 @@ import (
 	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
 	"github.com/kserve/kserve/pkg/constants"
 	"github.com/kserve/kserve/pkg/localmodelcache"
+	"github.com/kserve/kserve/pkg/utils"
 )
 
 // logger for the validation webhook.
@@ -55,6 +56,9 @@ var _ admission.Validator[*v1alpha1.LocalModelNamespaceCache] = &LocalModelNames
 func (v *LocalModelNamespaceCacheValidator) ValidateCreate(ctx context.Context, localModelNamespaceCache *v1alpha1.LocalModelNamespaceCache) (admission.Warnings, error) {
 	localModelNamespaceCacheValidatorLogger.Info("validate create", "name", localModelNamespaceCache.Name, "namespace", localModelNamespaceCache.Namespace)
 
+	if err := utils.ValidateLocalModelSourceUri(localModelNamespaceCache.Spec.SourceModelUri); err != nil {
+		return nil, err
+	}
 	if err := validateStorageMode(localModelNamespaceCache); err != nil {
 		return nil, err
 	}
@@ -80,6 +84,9 @@ func (v *LocalModelNamespaceCacheValidator) ValidateUpdate(ctx context.Context, 
 	}
 	localModelNamespaceCacheValidatorLogger.Info("validate update", "name", localModelNamespaceCache.Name, "namespace", localModelNamespaceCache.Namespace)
 
+	if err := utils.ValidateLocalModelSourceUri(localModelNamespaceCache.Spec.SourceModelUri); err != nil {
+		return nil, err
+	}
 	if err := validateStorageMode(localModelNamespaceCache); err != nil {
 		return nil, err
 	}

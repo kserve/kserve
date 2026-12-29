@@ -83,6 +83,20 @@ type LLMInferenceServiceConfigStatus struct {
 
 // LLMInferenceServiceSpec defines the desired state of LLMInferenceService.
 type LLMInferenceServiceSpec struct {
+	// Suspend controls whether KServe creates serving workloads for this LLMInferenceService.
+	// When true, the controller does not create the decode, prefill, scheduler or tokenizer
+	// workloads and removes any that already exist. When false or unset, the service reconciles
+	// normally.
+	//
+	// This field is the suspension point used by external queueing systems (for example Kueue)
+	// that admit an LLMInferenceService against a quota. Suspension is all-or-nothing: a single
+	// value covers every workload the service manages, including the prefill workload in a
+	// disaggregated setup.
+	//
+	// Not part of the `LLMInferenceServiceConfig` schema.
+	// +optional
+	Suspend *bool `json:"suspend,omitempty"`
+
 	// Model specification, including its URI, potential LoRA adapters, and storage details.
 	// It's optional for `LLMInferenceServiceConfig` kind.
 	// +optional
@@ -130,6 +144,9 @@ type LLMInferenceServiceSpec struct {
 	// The controller propagates this configuration to every managed component (inference server and scheduler),
 	// automatically adjusting the service name per component (e.g. "-decode"/"-prefill" suffix for inference servers,
 	// "inference-scheduler" for the scheduler).
+	// An inference server container that forces the vLLM Rust frontend with VLLM_USE_RUST_FRONTEND sends no traces,
+	// because that frontend does not support tracing (https://github.com/vllm-project/vllm/issues/44757).
+	// Set the variable to 0 to get them.
 	// +optional
 	Tracing *TracingSpec `json:"tracing,omitempty"`
 
