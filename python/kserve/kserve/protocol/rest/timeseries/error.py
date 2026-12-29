@@ -56,7 +56,6 @@ async def time_series_error_handler(_, exc: TimeSeriesError):
         else create_error_response(
             message=str(exc),
             err_type=type(exc).__name__,
-            param=exc.response.error.param if exc.response.error.param else "",
             status_code=HTTPStatus.BAD_REQUEST,
         )
     )
