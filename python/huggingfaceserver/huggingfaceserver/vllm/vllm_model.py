@@ -165,6 +165,7 @@ class VLLMModel(OpenAIEncoderModel, OpenAIGenerativeModel):  # pylint:disable=c-
                 model_config=vllm_config.model_config,
                 renderer=self.engine_client.renderer,
                 request_logger=self.request_logger,
+                enable_prompt_token_ids=self.args.enable_prompt_token_ids,
                 enable_auto_tools=self.args.enable_auto_tool_choice,
                 exclude_tools_when_tool_choice_none=self.args.exclude_tools_when_tool_choice_none,
                 tool_parser=self.args.tool_call_parser,
