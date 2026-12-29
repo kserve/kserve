@@ -234,6 +234,7 @@ func (r *LLMISVCReconciler) reconcileSchedulerDeployment(ctx context.Context, ll
 	if err := Reconcile(ctx, r, llmSvc, &appsv1.Deployment{}, scheduler, semanticDeploymentIsEqual, PreserveDeploymentReplicas(), PreserveDeploymentSelector()); err != nil {
 		return nil, fmt.Errorf("failed to reconcile scheduler deployment %s/%s: %w", scheduler.GetNamespace(), scheduler.GetName(), err)
 	}
+	r.warnPreciseEPPReplicas(llmSvc, scheduler)
 	features := &v1alpha2.SchedulerFeatures{
 		FlowControl: schedulerFlowControlState(scheduler.Spec.Template.Spec.Containers),
 	}

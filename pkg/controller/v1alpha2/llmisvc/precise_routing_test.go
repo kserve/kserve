@@ -28,6 +28,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	netv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -877,4 +878,43 @@ func TestKVEventsPortExposureCondition(t *testing.T) {
 	svc.Spec.Router.Scheduler.TokenizerPool = nil
 	r.updatePreciseRoutingStatus(svc)
 	assert.Nil(t, svc.Status.GetCondition(v1alpha2.KVEventsPortIsolated))
+}
+
+// Precise routing supports one EPP replica. Admission only sees
+// scheduler.replicas; an HPA or kubectl scale on the Deployment is caught here.
+func TestWarnPreciseEPPReplicas(t *testing.T) {
+	tests := []struct {
+		name     string
+		precise  bool
+		replicas *int32
+		warn     bool
+	}{
+		{name: "one replica", precise: true, replicas: ptr.To[int32](1)},
+		{name: "replicas unset", precise: true},
+		{name: "scaled out", precise: true, replicas: ptr.To[int32](2), warn: true},
+		{name: "approximate routing", replicas: ptr.To[int32](2)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc := &v1alpha2.LLMInferenceService{ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: "ns"}}
+			svc.Spec.Router = &v1alpha2.RouterSpec{Scheduler: &v1alpha2.SchedulerSpec{}}
+			if tt.precise {
+				svc.Spec.Router.Scheduler.TokenizerPool = &v1alpha2.TokenizerPoolSpec{}
+			}
+			scheduler := &appsv1.Deployment{Spec: appsv1.DeploymentSpec{Replicas: tt.replicas}}
+			recorder := record.NewFakeRecorder(1)
+			r := &LLMISVCReconciler{EventRecorder: recorder}
+
+			r.warnPreciseEPPReplicas(svc, scheduler)
+
+			if !tt.warn {
+				assert.Empty(t, recorder.Events)
+				return
+			}
+			require.Len(t, recorder.Events, 1)
+			event := <-recorder.Events
+			assert.Contains(t, event, "Warning PreciseMultipleEPPReplicas")
+			assert.Contains(t, event, "2")
+		})
+	}
 }

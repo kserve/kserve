@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -426,6 +427,19 @@ func (r *LLMISVCReconciler) updatePreciseRoutingStatus(llmSvc *v1alpha2.LLMInfer
 		r.Eventf(llmSvc, corev1.EventTypeNormal, "PreciseRoutingModeChanged",
 			"LLMInferenceService %q precise routing mode is now %s", llmSvc.Name, reason)
 	}
+}
+
+// warnPreciseEPPReplicas warns when a precise EPP runs more than one replica.
+// Admission only sees scheduler.replicas, not an HPA or kubectl scale on the
+// Deployment, which Reconcile preserves when scheduler.replicas is unset.
+func (r *LLMISVCReconciler) warnPreciseEPPReplicas(llmSvc *v1alpha2.LLMInferenceService, scheduler *appsv1.Deployment) {
+	if !isPreciseRoutingEnabled(llmSvc.Spec) || scheduler.Spec.Replicas == nil || *scheduler.Spec.Replicas <= 1 {
+		return
+	}
+
+	r.Eventf(llmSvc, corev1.EventTypeWarning, "PreciseMultipleEPPReplicas",
+		"Precise routing supports one EPP replica, but the scheduler Deployment has %d",
+		*scheduler.Spec.Replicas)
 }
 
 // withTokenizerPoolTokenProducerConfig fills the tokenizer-pool timeout and CA
