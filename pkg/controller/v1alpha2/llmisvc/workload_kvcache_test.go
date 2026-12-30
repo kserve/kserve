@@ -838,6 +838,65 @@ func TestApplyKVCacheShmSizing(t *testing.T) {
 		}
 	})
 
+	t.Run("grows shared memory when an explicit OffloadingConnector wins", func(t *testing.T) {
+		podSpec := shmPod(ptr.To(resource.MustParse("1Gi")), corev1.StorageMediumMemory)
+		podSpec.Containers[0].Env = []corev1.EnvVar{{
+			Name:  "VLLM_ADDITIONAL_ARGS",
+			Value: `--kv-transfer-config '{"kv_connector":"OffloadingConnector"}'`,
+		}}
+		cfg := cfgWith(podSpec, "10Gi")
+		cfg.Spec.KVCacheOffloading.Secondary = []v1alpha2.SecondaryTierSpec{{
+			FileSystem: &v1alpha2.FileSystemTierSpec{
+				EmptyDir: &v1alpha2.EmptyDirTierSpec{Size: resource.MustParse("100Gi")},
+			},
+		}}
+
+		sizeAsPreset(cfg, 120)
+
+		if got := sizeLimitOf(podSpec).String(); got != "13Gi" {
+			t.Errorf("sizeLimit = %s, want 13Gi", got)
+		}
+	})
+
+	t.Run("grows shared memory when an explicit connector arg wins", func(t *testing.T) {
+		podSpec := shmPod(ptr.To(resource.MustParse("1Gi")), corev1.StorageMediumMemory)
+		podSpec.Containers[0].Args = []string{
+			`--kv-transfer-config '{"kv_connector":"OffloadingConnector"}'`,
+		}
+		cfg := cfgWith(podSpec, "10Gi")
+		cfg.Spec.KVCacheOffloading.Secondary = []v1alpha2.SecondaryTierSpec{{
+			FileSystem: &v1alpha2.FileSystemTierSpec{
+				EmptyDir: &v1alpha2.EmptyDirTierSpec{Size: resource.MustParse("100Gi")},
+			},
+		}}
+
+		sizeAsPreset(cfg, 120)
+
+		if got := sizeLimitOf(podSpec).String(); got != "13Gi" {
+			t.Errorf("sizeLimit = %s, want 13Gi", got)
+		}
+	})
+
+	t.Run("keeps shared memory unchanged for an explicit SimpleCPU connector", func(t *testing.T) {
+		podSpec := shmPod(ptr.To(resource.MustParse("1Gi")), corev1.StorageMediumMemory)
+		podSpec.Containers[0].Env = []corev1.EnvVar{{
+			Name:  "VLLM_ADDITIONAL_ARGS",
+			Value: `--kv-transfer-config '{"kv_connector":"SimpleCPUOffloadConnector"}'`,
+		}}
+		cfg := cfgWith(podSpec, "10Gi")
+		cfg.Spec.KVCacheOffloading.Secondary = []v1alpha2.SecondaryTierSpec{{
+			FileSystem: &v1alpha2.FileSystemTierSpec{
+				EmptyDir: &v1alpha2.EmptyDirTierSpec{Size: resource.MustParse("100Gi")},
+			},
+		}}
+
+		sizeAsPreset(cfg, 120)
+
+		if got := sizeLimitOf(podSpec).String(); got != "1Gi" {
+			t.Errorf("sizeLimit = %s, want 1Gi", got)
+		}
+	})
+
 	t.Run("still grows shared memory for a PVC tier", func(t *testing.T) {
 		podSpec := shmPod(ptr.To(resource.MustParse("1Gi")), corev1.StorageMediumMemory)
 		cfg := cfgWith(podSpec, "10Gi")

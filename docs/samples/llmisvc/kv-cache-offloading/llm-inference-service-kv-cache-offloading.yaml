@@ -11,13 +11,12 @@ spec:
     route: {}
     gateway: {}
   template:
-    # /dev/shm is grown from kvCacheOffloading.cpu below, so no volume override
-    # is needed here.
+    # /dev/shm stays at the preset's NCCL baseline in SimpleCPU disk mode.
     containers:
       - name: main
         resources:
-          # /dev/shm is RAM-backed, so the 10Gi CPU tier below is charged to this
-          # container's memory cgroup on top of the model and its activations.
+          # kvCacheOffloading.cpu is ignored in SimpleCPU disk mode; size the
+          # container for the model, activations, and runtime headroom.
           limits:
             cpu: '8'
             memory: 74Gi

@@ -22,6 +22,7 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -256,6 +257,47 @@ func singleLocalEmptyDirSecondary(kv *v1alpha2.KVCacheOffloadingSpec) *v1alpha2.
 	return fs.EmptyDir
 }
 
+// usesSimpleCPUDiskMode reports whether KServe's generated connector argument
+// is the one the workload will run. A user-provided VLLM_ADDITIONAL_ARGS
+// connector wins at runtime, so it must be inspected before /dev/shm sizing.
+func usesSimpleCPUDiskMode(podSpec *corev1.PodSpec, kv *v1alpha2.KVCacheOffloadingSpec) bool {
+	if singleLocalEmptyDirSecondary(kv) == nil {
+		return false
+	}
+	c := utils.GetContainerWithName(podSpec, mainContainerName)
+	if c == nil {
+		return true
+	}
+	explicit := false
+	simpleCPU := false
+	for _, env := range c.Env {
+		if env.Name != "VLLM_ADDITIONAL_ARGS" {
+			continue
+		}
+		if env.ValueFrom != nil {
+			explicit = true
+			simpleCPU = false
+			continue
+		}
+		if strings.Contains(env.Value, "--kv-transfer-config") || strings.Contains(env.Value, "--kv_transfer_config") {
+			explicit = true
+			simpleCPU = strings.Contains(env.Value, connectorSimpleCPUOffload)
+			break
+		}
+	}
+	for _, arg := range c.Args {
+		if strings.Contains(arg, "--kv-transfer-config") || strings.Contains(arg, "--kv_transfer_config") {
+			explicit = true
+			simpleCPU = strings.Contains(arg, connectorSimpleCPUOffload)
+			break
+		}
+	}
+	if explicit {
+		return simpleCPU
+	}
+	return true
+}
+
 // sharedMemoryMountPath is the mount the presets back with a memory-medium
 // emptyDir, used for NCCL and for the KV cache offload file.
 const sharedMemoryMountPath = "/dev/shm"
@@ -340,7 +382,7 @@ func applyKVCacheShmSizing(cfg *v1alpha2.LLMInferenceServiceConfig, sizing kvCac
 			declared = append(declared, fmt.Sprintf("%s (declared by %s)", t.name, policy.declaredBy))
 			continue
 		}
-		if singleLocalEmptyDirSecondary(t.kv) != nil {
+		if usesSimpleCPUDiskMode(t.podSpec, t.kv) {
 			// Disk mode stages through pinned host memory, not /dev/shm. Keep the
 			// preset's baseline for NCCL instead of adding the CPU tier.
 			continue
