@@ -121,6 +121,77 @@ def test_inferenceservice_client_delete():
         )
 
 
+@pytest.mark.parametrize("initial_status", [None, {}])
+def test_isvc_watch_processes_ready_update_without_sleep(initial_status):
+    initial = {"metadata": {"name": "flower-sample"}}
+    if initial_status is not None:
+        initial["status"] = initial_status
+    events = [
+        {"object": initial},
+        {"object": _ready_isvc()},
+    ]
+    with (
+        patch("kserve.api.watch.k8s_watch.Watch") as mock_watch,
+        patch("kserve.api.watch.client.CustomObjectsApi"),
+        patch("time.sleep") as mock_sleep,
+    ):
+        mock_watch.return_value.stream.return_value = iter(events)
+        assert isvc_watch(name="flower-sample", namespace="kubeflow") is True
+        mock_sleep.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "traffic",
+    [
+        {"revisionName": "flower-sample-predictor-00001", "percent": 100},
+        {
+            "revisionName": "flower-sample-predictor-00001",
+            "latestRevision": False,
+            "percent": 100,
+        },
+        {
+            "revisionName": "flower-sample-predictor-00001",
+            "latestRevision": True,
+            "percent": 100,
+        },
+    ],
+)
+def test_isvc_watch_accepts_optional_latest_revision(traffic):
+    service = _ready_isvc()
+    service["status"]["components"] = {"predictor": {"traffic": [traffic]}}
+    with (
+        patch("kserve.api.watch.k8s_watch.Watch") as mock_watch,
+        patch("kserve.api.watch.client.CustomObjectsApi"),
+    ):
+        mock_watch.return_value.stream.return_value = iter([{"object": service}])
+        assert isvc_watch(name="flower-sample", namespace="kubeflow") is True
+
+
+def test_wait_isvc_ready_zero_budget_does_not_start_watch():
+    clock = FakeClock()
+
+    def watch_side_effect(**kwargs):
+        clock.now += kwargs["timeout_seconds"]
+        return False
+
+    with (
+        patch("kserve.api.kserve_client.time", clock),
+        patch(
+            "kserve.api.kserve_client.isvc_watch", side_effect=watch_side_effect
+        ) as mock_watch,
+        patch(
+            "kserve.api.kserve_client.KServeClient.get",
+            return_value=_not_ready_isvc(),
+        ),
+    ):
+        with pytest.raises(RuntimeError, match="Timeout"):
+            kserve_client.wait_isvc_ready(
+                "flower-sample", namespace="kubeflow", watch=True, timeout_seconds=0
+            )
+        mock_watch.assert_not_called()
+        assert clock.now == 1000.0
+
+
 class FakeClock:
     """Deterministic stand-in for the ``time`` module used by the client."""
 

@@ -408,7 +408,7 @@ class KServeClient(object):
             # the watch with the remaining time while there is any left.
             deadline = time.monotonic() + timeout_seconds
             remaining = timeout_seconds
-            while True:
+            while remaining > 0:
                 if isvc_watch(
                     name=name,
                     namespace=namespace,

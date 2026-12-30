@@ -12,7 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import time
 
 from kubernetes import client
 from kubernetes import watch as k8s_watch
@@ -60,7 +59,7 @@ def isvc_watch(name=None, namespace=None, timeout_seconds=600, generation=0):
                     isvc["status"].get(constants.OBSERVED_GENERATION) or 0
                 )
                 for t in traffic:
-                    if t["latestRevision"]:
+                    if t.get("latestRevision", False):
                         traffic_percent = t["percent"]
 
                 if generation != 0 and observed_generation < generation:
@@ -94,8 +93,6 @@ def isvc_watch(name=None, namespace=None, timeout_seconds=600, generation=0):
                         tablefmt=table_fmt,
                     )
                 )
-                # Sleep 2 to avoid status section is not generated within a very short time.
-                time.sleep(2)
                 continue
 
     return False
