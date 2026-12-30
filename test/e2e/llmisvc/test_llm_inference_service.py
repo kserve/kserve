@@ -21,6 +21,7 @@ import requests
 from dataclasses import dataclass, field
 from kserve import KServeClient, V1alpha1LLMInferenceService, constants
 from kubernetes import client
+from kubernetes.stream import stream as k8s_stream
 from typing import Any, Callable, Dict, List, Optional
 
 from .diagnostic import collect_diagnostics
@@ -238,6 +239,8 @@ class TestCase:
     # Assert the EPP indexes the workload's KV events. Needs EPP metrics without
     # auth, as scheduler-prometheus-scrape sets.
     expect_kv_events: bool = False
+    # Assert decode received KV over NIXL (needs VLLM_NIXL_CPU_IMAGE).
+    expect_kv_transfer: bool = False
     namespace: Optional[str] = None
     before_test: List[Callable[..., Any]] = field(default_factory=list)
     after_test: List[Callable[..., Any]] = field(default_factory=list)
@@ -912,6 +915,24 @@ def chat_completions_payload(test_case: TestCase) -> Dict[str, Any]:
             TestCase(
                 base_refs=[
                     "router-managed",
+                    "workload-pd-cpu-nixl",
+                    "model-pvc",
+                ],
+                prompt="KServe is a",
+                response_assertion=assert_200_with_choices,
+                expect_kv_transfer=True,
+                before_test=[lambda tc: ensure_pvc_with_model(namespace=tc.namespace)],
+            ),
+            marks=[
+                pytest.mark.cluster_cpu,
+                pytest.mark.cluster_single_node,
+                pytest.mark.pvc_storage,
+            ],
+        ),
+        pytest.param(
+            TestCase(
+                base_refs=[
+                    "router-managed",
                     "workload-simulated-dp-ep-cpu",
                     "model-pvc",
                 ],
@@ -982,6 +1003,8 @@ def test_llm_inference_service(test_case: TestCase):  # noqa: F811
             )
         if test_case.expect_kv_events:
             assert_kv_events_indexed(kserve_client, test_case)
+        if test_case.expect_kv_transfer:
+            assert_kv_transfer(kserve_client, test_case)
     except Exception as e:
         test_failed = True
         logger.error(
@@ -1235,6 +1258,89 @@ def assert_kv_events_indexed(
         logger.info(f"EPP indexed {admitted:g} KV blocks from {received:g} messages")
 
     wait_for(indexed, timeout=timeout_seconds, interval=5.0)
+
+
+
+VLLM_KV_TRANSFER_COUNTER = "vllm:prompt_tokens_by_source_total"
+VLLM_NIXL_FAILED_COUNTER = "vllm:nixl_num_failed_transfers_total"
+VLLM_CONTAINER = "main"
+DECODE_VLLM_PORT = 8001
+
+_READ_VLLM_METRICS_DECODE = f"""
+import ssl, urllib.request
+ctx = ssl._create_unverified_context()
+for scheme in ("https", "http"):
+    try:
+        with urllib.request.urlopen(scheme + "://localhost:{DECODE_VLLM_PORT}/metrics", context=ctx, timeout=10) as resp:
+            print(resp.read().decode())
+        break
+    except Exception as e:
+        print(scheme, "failed:", e)
+"""
+
+
+def _sum_counter(metrics_text: str, name: str) -> float:
+    total = 0.0
+    for line in metrics_text.splitlines():
+        if line.startswith(name + "{"):
+            total += float(line.rsplit("}", 1)[1].split()[0])
+        elif line.startswith(name + " "):
+            total += float(line.split()[1])
+    return total
+
+
+def _sum_counter_with_filter(metrics_text: str, name: str, filt: str) -> float:
+    total = 0.0
+    for line in metrics_text.splitlines():
+        if line.startswith(name + "{") and filt in line:
+            total += float(line.rsplit("}", 1)[1].split()[0])
+    return total
+
+
+def decode_kv_metrics(service_name: str, namespace: str):
+    core_v1 = client.CoreV1Api()
+    pods = core_v1.list_namespaced_pod(
+        namespace,
+        label_selector=(
+            f"app.kubernetes.io/name={service_name},"
+            "app.kubernetes.io/component=llminferenceservice-workload"
+        ),
+    )
+    live = [p for p in pods.items if p.metadata.deletion_timestamp is None]
+    assert live, f"No decode pods found for {service_name}"
+    total_kv = 0.0
+    total_failed = 0.0
+    for pod in live:
+        out = k8s_stream(
+            core_v1.connect_get_namespaced_pod_exec,
+            pod.metadata.name,
+            namespace,
+            container=VLLM_CONTAINER,
+            command=["python3", "-c", _READ_VLLM_METRICS_DECODE],
+            stderr=True, stdout=True, stdin=False, tty=False,
+        )
+        assert "# TYPE vllm:" in out, f"Could not read /metrics from {pod.metadata.name}: {out[:500]}"
+        total_kv += _sum_counter_with_filter(out, VLLM_KV_TRANSFER_COUNTER, 'source="external_kv_transfer"')
+        total_failed += _sum_counter(out, VLLM_NIXL_FAILED_COUNTER)
+    return total_kv, total_failed
+
+
+def assert_kv_transfer(kserve_client: KServeClient, test_case):
+    service_name = test_case.llm_service.metadata.name
+    namespace = test_case.llm_service.metadata.namespace
+    before_kv, _ = decode_kv_metrics(service_name, namespace)
+    wait_for_model_response(kserve_client, test_case, 120, extra_headers=test_case.extra_headers)
+
+    def assert_went_up():
+        after_kv, after_failed = decode_kv_metrics(service_name, namespace)
+        assert after_kv > before_kv, (
+            f"Decode of {service_name} did not receive KV over NIXL: "
+            f"{VLLM_KV_TRANSFER_COUNTER}{{source=\"external_kv_transfer\"}} stayed at {after_kv}"
+        )
+        assert after_failed == 0, f"NIXL failed transfers: {after_failed}"
+
+    wait_for(assert_went_up, timeout=30, interval=2.0)
+    logger.info(f"Decode of {service_name} received KV over NIXL")
 
 
 @log_execution

@@ -34,6 +34,7 @@ env:
   KO_DOCKER_REPO: "kserve"
   ENABLE_LLMISVC: "true"
   VLLM_CPU_IMAGE: "vllm/vllm-openai-cpu:v0.31.0"
+  VLLM_NIXL_CPU_IMAGE: "vllm/vllm-openai-cpu-nixl:0.10.1"
 
 jobs:
 
@@ -187,6 +188,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
       - name: Pull and save vLLM CPU image
         run: |
           docker pull --platform linux/amd64 ${{ env.VLLM_CPU_IMAGE }}
@@ -197,6 +200,20 @@ jobs:
         with:
           name: vllm-cpu-image-${{ env.TAG }}
           path: /tmp/vllm-cpu.tar
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Build and save vLLM NIXL CPU image
+        run: |
+          printf 'FROM ${{ env.VLLM_CPU_IMAGE }}\nRUN pip install --no-cache-dir nixl==0.10.1\n' > /tmp/Dockerfile.nixl
+          docker build -f /tmp/Dockerfile.nixl -t ${{ env.VLLM_NIXL_CPU_IMAGE }} .
+          docker save ${{ env.VLLM_NIXL_CPU_IMAGE }} -o /tmp/vllm-nixl-cpu.tar
+
+      - name: Upload vLLM NIXL CPU image artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: vllm-nixl-cpu-image-${{ env.TAG }}
+          path: /tmp/vllm-nixl-cpu.tar
           compression-level: 0
           if-no-files-found: error
 
@@ -278,6 +295,15 @@ jobs:
 
       - name: Load vLLM CPU image into minikube
         run: minikube image load ./tmp/vllm-cpu.tar
+
+      - name: Download vLLM NIXL CPU image artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: vllm-nixl-cpu-image-${{ env.TAG }}
+          path: ./tmp
+
+      - name: Load vLLM NIXL CPU image into minikube
+        run: minikube image load ./tmp/vllm-nixl-cpu.tar
 
       - name: KServe dependency setup
         uses: ./.github/actions/kserve-dep-setup
