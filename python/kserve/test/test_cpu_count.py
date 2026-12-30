@@ -117,3 +117,15 @@ def test_cpu_affinity_is_still_respected(fake_files):
     with mock.patch.object(utils.psutil, "Process") as process:
         process.return_value.cpu_affinity.return_value = [0, 1, 2]
         assert utils.cpu_count() == 3
+
+
+def test_cgroup_v2_limit_below_one_cpu_counts_as_one(fake_files):
+    """A limit under one CPU (e.g. 500m) is still a limit, not "no limit"."""
+    fake_files[ROOT_CPU_MAX] = "50000 100000\n"
+    assert utils.cpu_count() == 1
+
+
+def test_cgroup_v1_limit_below_one_cpu_counts_as_one(fake_files):
+    fake_files[V1_QUOTA] = "25000\n"
+    fake_files[V1_PERIOD] = "100000\n"
+    assert utils.cpu_count() == 1
