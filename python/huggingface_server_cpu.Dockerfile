@@ -41,7 +41,7 @@ ENV PATH="$VIRTUAL_ENV/bin:$PATH"
 # python/kserve/pyproject.toml.
 # The x86 build contains both AVX2 and AVX512 kernels and selects them at runtime, so the image does
 # not depend on the CPU of the build machine.
-ARG VLLM_VERSION=0.34.0
+ARG VLLM_VERSION=0.36.0
 RUN git clone --depth 1 --branch v${VLLM_VERSION} https://github.com/vllm-project/vllm.git
 
 # vLLM's own requirement files pin torch (CPU build), torchvision and torchaudio to matching versions,

@@ -34,6 +34,7 @@ from vllm.entrypoints.common.cli_args import (
 )
 from vllm.renderers.chat_utils import ChatTemplateConfig, load_chat_template
 from vllm.renderers.online_renderer import OnlineRenderer
+from vllm.renderers.types import MultiModalRequestPolicy
 from vllm.entrypoints.serve.engine.protocol import ErrorResponse as engineError
 from vllm.reasoning import ReasoningParserManager
 
@@ -136,13 +137,21 @@ class VLLMModel(OpenAIEncoderModel, OpenAIGenerativeModel):  # pylint:disable=c-
 
             resolved_chat_template = load_chat_template(self.args.chat_template)
             default_chat_template_kwargs = resolve_default_chat_template_kwargs(
-                self.args
+                self.args, tokenizer_mode=self.model_config.tokenizer_mode
             )
             chat_template_config = ChatTemplateConfig(
                 chat_template=resolved_chat_template,
                 chat_template_content_format=self.args.chat_template_content_format,
                 trust_request_chat_template=self.args.trust_request_chat_template,
-                trust_request_mm_kwargs=self.args.trust_request_mm_kwargs,
+                default_chat_template_kwargs=default_chat_template_kwargs,
+                reasoning_effort_map=self.args.reasoning_effort_map,
+            )
+            # Chat template and multimodal request settings live on the renderer all servings share.
+            self.engine_client.renderer.set_chat_template_config(chat_template_config)
+            self.engine_client.renderer.set_mm_request_policy(
+                MultiModalRequestPolicy(
+                    trust_request_mm_kwargs=self.args.trust_request_mm_kwargs
+                )
             )
 
             self.openai_serving_models = OpenAIServingModels(
@@ -156,17 +165,12 @@ class VLLMModel(OpenAIEncoderModel, OpenAIGenerativeModel):  # pylint:disable=c-
                 model_config=vllm_config.model_config,
                 renderer=self.engine_client.renderer,
                 request_logger=self.request_logger,
-                chat_template=resolved_chat_template,
-                chat_template_content_format=self.args.chat_template_content_format,
-                trust_request_chat_template=self.args.trust_request_chat_template,
-                trust_request_mm_kwargs=self.args.trust_request_mm_kwargs,
+                enable_prompt_token_ids=self.args.enable_prompt_token_ids,
                 enable_auto_tools=self.args.enable_auto_tool_choice,
                 exclude_tools_when_tool_choice_none=self.args.exclude_tools_when_tool_choice_none,
                 tool_parser=self.args.tool_call_parser,
                 tool_strict_level=self.args.tool_strict_level,
                 reasoning_parser=self.args.structured_outputs_config.reasoning_parser,
-                default_chat_template_kwargs=default_chat_template_kwargs,
-                reasoning_effort_map=self.args.reasoning_effort_map,
                 log_error_stack=self.args.log_error_stack,
             )
             # Compiles the chat template and warms up multimodal processing now, not on the first request.
@@ -179,10 +183,6 @@ class VLLMModel(OpenAIEncoderModel, OpenAIGenerativeModel):  # pylint:disable=c-
                     self.args.response_role,
                     online_renderer=online_renderer,
                     request_logger=self.request_logger,
-                    chat_template=resolved_chat_template,
-                    chat_template_content_format=self.args.chat_template_content_format,
-                    default_chat_template_kwargs=default_chat_template_kwargs,
-                    trust_request_chat_template=self.args.trust_request_chat_template,
                     return_tokens_as_token_ids=self.args.return_tokens_as_token_ids,
                     enable_auto_tools=self.args.enable_auto_tool_choice,
                     exclude_tools_when_tool_choice_none=self.args.exclude_tools_when_tool_choice_none,
