@@ -1364,7 +1364,8 @@ class InferResponse:
                 infer_output.set_data_from_numpy(
                     infer_output.data, binary_data=use_binary_data
                 )
-            elif infer_output.data or infer_output._raw_data:
+            else:
+                # An empty data list still needs raw bytes for a binary output.
                 infer_output.set_data_from_numpy(
                     infer_output.as_numpy(), binary_data=use_binary_data
                 )
