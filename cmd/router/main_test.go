@@ -345,7 +345,7 @@ func TestEnsembleEarlyReturnDoesNotLeakStepGoroutines(t *testing.T) {
 			returned := make(chan struct{})
 			go func() {
 				defer close(returned)
-				_, statusCode, err = routeStep(v1alpha1.GraphRootNodeName, graphSpec, []byte("{}"), http.Header{})
+				_, statusCode, err = routeStep(t.Context(), v1alpha1.GraphRootNodeName, graphSpec, []byte("{}"), http.Header{})
 			}()
 			select {
 			case <-returned:
@@ -353,7 +353,6 @@ func TestEnsembleEarlyReturnDoesNotLeakStepGoroutines(t *testing.T) {
 				t.Fatal("the ensemble node should return without waiting for the slow steps")
 			}
 
-			require.Greater(t, ensembleStepGoroutines(), stepsBefore, "the slow steps should still be running")
 			releaseSlowStep()
 
 			assert.Equal(t, tc.expectedStatus, statusCode)

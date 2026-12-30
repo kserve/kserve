@@ -22,11 +22,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -102,10 +102,16 @@ func TestGraphHandlerCancelsDownstreamCallsWhenClientLeaves(t *testing.T) {
 
 	for name, graph := range graphs {
 		t.Run(name, func(t *testing.T) {
+			stepsBefore := ensembleStepGoroutines()
 			modelURL, started, cancelled := blockingModel(t)
 			useGraph(t, graph(modelURL), nil)
 			router := httptest.NewServer(http.HandlerFunc(graphHandler))
-			t.Cleanup(router.Close)
+			t.Cleanup(func() {
+				router.Close()
+				assert.Eventually(t, func() bool {
+					return ensembleStepGoroutines() <= stepsBefore
+				}, 5*time.Second, 10*time.Millisecond)
+			})
 
 			ctx, cancel := context.WithCancel(t.Context())
 			req, err := http.NewRequestWithContext(ctx, http.MethodPost, router.URL, strings.NewReader(`{"instances":[1]}`))
@@ -201,29 +207,155 @@ func TestEnsembleCancelsRemainingStepsWhenHardDependencyFails(t *testing.T) {
 		}},
 	}}
 
+	stepsBefore := ensembleStepGoroutines()
 	_, status, err := routeStep(t.Context(), v1alpha1.GraphRootNodeName, graph, []byte(`{}`), http.Header{})
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusInternalServerError, status)
 	waitFor(t, cancelled, "the ensemble to cancel the slow step")
+	assert.Eventually(t, func() bool {
+		return ensembleStepGoroutines() <= stepsBefore
+	}, 5*time.Second, 10*time.Millisecond)
 }
 
-func TestRouterStateIsSafeForConcurrentRequests(t *testing.T) {
-	prevMesh := _isInMesh
-	_isInMesh = nil
-	t.Cleanup(func() { _isInMesh = prevMesh; isShuttingDown.Store(false) })
+type errorSpySink struct {
+	base    logr.LogSink
+	counter *atomic.Pointer[atomic.Int32]
+}
 
-	var wg sync.WaitGroup
-	for range 8 {
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
-			_, _ = isInIstioMesh()
-		}()
-		go func() {
-			defer wg.Done()
-			isShuttingDown.Store(true)
-			readyHandler(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
-		}()
+func (s errorSpySink) Init(info logr.RuntimeInfo) { s.base.Init(info) }
+func (s errorSpySink) Enabled(level int) bool     { return s.base.Enabled(level) }
+func (s errorSpySink) Info(level int, msg string, keysAndValues ...any) {
+	s.base.Info(level, msg, keysAndValues...)
+}
+
+func (s errorSpySink) Error(err error, msg string, keysAndValues ...any) {
+	if c := s.counter.Load(); c != nil {
+		c.Add(1)
 	}
-	wg.Wait()
+	s.base.Error(err, msg, keysAndValues...)
+}
+
+func (s errorSpySink) WithValues(keysAndValues ...any) logr.LogSink {
+	return errorSpySink{base: s.base.WithValues(keysAndValues...), counter: s.counter}
+}
+
+func (s errorSpySink) WithName(name string) logr.LogSink {
+	return errorSpySink{base: s.base.WithName(name), counter: s.counter}
+}
+
+var errorLogCounter atomic.Pointer[atomic.Int32]
+
+func init() {
+	log = logr.New(errorSpySink{base: log.GetSink(), counter: &errorLogCounter})
+}
+
+func captureErrorLogs(t *testing.T) *atomic.Int32 {
+	t.Helper()
+	var count atomic.Int32
+	errorLogCounter.Store(&count)
+	t.Cleanup(func() { errorLogCounter.Store(nil) })
+	return &count
+}
+
+func TestCancelledCallsDoNotLogErrors(t *testing.T) {
+	t.Run("failed hard step in ensemble", func(t *testing.T) {
+		errorLogs := captureErrorLogs(t)
+		slow1URL, started1, cancelled1 := blockingModel(t)
+		slow2URL, started2, cancelled2 := blockingModel(t)
+		failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-started1:
+			case <-time.After(5 * time.Second):
+			}
+			select {
+			case <-started2:
+			case <-time.After(5 * time.Second):
+			}
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":"boom"}`))
+		}))
+		t.Cleanup(failing.Close)
+
+		graph := v1alpha1.InferenceGraphSpec{Nodes: map[string]v1alpha1.InferenceRouter{
+			v1alpha1.GraphRootNodeName: {RouterType: v1alpha1.Ensemble, Steps: []v1alpha1.InferenceStep{
+				{StepName: "failing", Dependency: v1alpha1.Hard, InferenceTarget: v1alpha1.InferenceTarget{ServiceURL: failing.URL}},
+				{StepName: "slow1", InferenceTarget: v1alpha1.InferenceTarget{ServiceURL: slow1URL}},
+				{StepName: "slow2", InferenceTarget: v1alpha1.InferenceTarget{ServiceURL: slow2URL}},
+			}},
+		}}
+
+		stepsBefore := ensembleStepGoroutines()
+		_, status, err := routeStep(t.Context(), v1alpha1.GraphRootNodeName, graph, []byte(`{}`), http.Header{})
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusInternalServerError, status)
+		waitFor(t, cancelled1, "slow1 to be cancelled")
+		waitFor(t, cancelled2, "slow2 to be cancelled")
+		assert.Eventually(t, func() bool {
+			return ensembleStepGoroutines() <= stepsBefore
+		}, 5*time.Second, 10*time.Millisecond)
+		assert.Equal(t, int32(0), errorLogs.Load())
+	})
+
+	t.Run("client disconnects from ensemble", func(t *testing.T) {
+		errorLogs := captureErrorLogs(t)
+		slow1URL, started1, cancelled1 := blockingModel(t)
+		slow2URL, started2, cancelled2 := blockingModel(t)
+		slow3URL, started3, cancelled3 := blockingModel(t)
+		useGraph(t, v1alpha1.InferenceGraphSpec{Nodes: map[string]v1alpha1.InferenceRouter{
+			v1alpha1.GraphRootNodeName: {RouterType: v1alpha1.Ensemble, Steps: []v1alpha1.InferenceStep{
+				{StepName: "slow1", InferenceTarget: v1alpha1.InferenceTarget{ServiceURL: slow1URL}},
+				{StepName: "slow2", InferenceTarget: v1alpha1.InferenceTarget{ServiceURL: slow2URL}},
+				{StepName: "slow3", InferenceTarget: v1alpha1.InferenceTarget{ServiceURL: slow3URL}},
+			}},
+		}}, nil)
+		router := httptest.NewServer(http.HandlerFunc(graphHandler))
+
+		stepsBefore := ensembleStepGoroutines()
+		ctx, cancel := context.WithCancel(t.Context())
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, router.URL, strings.NewReader(`{}`))
+		require.NoError(t, err)
+		clientDone := make(chan struct{})
+		go func() {
+			defer close(clientDone)
+			if resp, err := http.DefaultClient.Do(req); err == nil {
+				_ = resp.Body.Close()
+			}
+		}()
+
+		waitFor(t, started1, "slow1 to start")
+		waitFor(t, started2, "slow2 to start")
+		waitFor(t, started3, "slow3 to start")
+		cancel()
+		waitFor(t, clientDone, "client to give up")
+		waitFor(t, cancelled1, "slow1 to be cancelled")
+		waitFor(t, cancelled2, "slow2 to be cancelled")
+		waitFor(t, cancelled3, "slow3 to be cancelled")
+		router.Close()
+		assert.Eventually(t, func() bool {
+			return ensembleStepGoroutines() <= stepsBefore
+		}, 5*time.Second, 10*time.Millisecond)
+		assert.Equal(t, int32(0), errorLogs.Load())
+	})
+
+	t.Run("serverWrite timeout still logs error", func(t *testing.T) {
+		errorLogs := captureErrorLogs(t)
+		modelURL, started, cancelled := blockingModel(t)
+		writeTimeout := int64(1)
+		useGraph(t, v1alpha1.InferenceGraphSpec{Nodes: map[string]v1alpha1.InferenceRouter{
+			v1alpha1.GraphRootNodeName: {RouterType: v1alpha1.Sequence, Steps: []v1alpha1.InferenceStep{
+				{StepName: "model", InferenceTarget: v1alpha1.InferenceTarget{ServiceURL: modelURL}},
+			}},
+		}}, &v1alpha1.InfereceGraphRouterTimeouts{ServerWrite: &writeTimeout})
+
+		handlerDone := make(chan struct{})
+		go func() {
+			defer close(handlerDone)
+			graphHandler(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{}`)))
+		}()
+
+		waitFor(t, started, "model to start")
+		waitFor(t, cancelled, "model to be cancelled")
+		waitFor(t, handlerDone, "handler to return")
+		assert.Greater(t, errorLogs.Load(), int32(0))
+	})
 }

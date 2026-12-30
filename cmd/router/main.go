@@ -33,7 +33,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -49,12 +48,8 @@ import (
 	kservetls "github.com/kserve/kserve/pkg/tls"
 )
 
-// _isInMesh is an auxiliary global variable for isInIstioMesh function,
-// guarded by _isInMeshMu because concurrent requests can reach the check.
-var (
-	_isInMesh   *bool
-	_isInMeshMu sync.Mutex
-)
+// _isInMesh is an auxiliary global variable for isInIstioMesh function.
+var _isInMesh atomic.Pointer[bool]
 
 // isInIstioMesh checks if the InferenceGraph pod belongs to the mesh by
 // checking the presence of the sidecar. It is known that when the sidecar
@@ -72,10 +67,8 @@ var (
 // Reference:
 // - https://istio.io/latest/docs/ops/deployment/application-requirements/#ports-used-by-istio)
 func isInIstioMesh() (bool, error) {
-	_isInMeshMu.Lock()
-	defer _isInMeshMu.Unlock()
-	if _isInMesh != nil {
-		return *_isInMesh, nil
+	if cached := _isInMesh.Load(); cached != nil {
+		return *cached, nil
 	}
 
 	isInMesh := false
@@ -97,8 +90,8 @@ func isInIstioMesh() (bool, error) {
 		err = response.Body.Close()
 	}
 
-	_isInMesh = &isInMesh
-	return *_isInMesh, err
+	_isInMesh.Store(&isInMesh)
+	return isInMesh, err
 }
 
 func callService(ctx context.Context, serviceUrl string, input []byte, headers http.Header) ([]byte, int, error) {
@@ -166,7 +159,9 @@ func callService(ctx context.Context, serviceUrl string, input []byte, headers h
 	}
 	resp, err := client.Do(req) //nolint:gosec // G704: URL is a step's ServiceURL from the InferenceGraph spec
 	if err != nil {
-		log.Error(err, "An error has occurred while calling service", "service", serviceUrl)
+		if !errors.Is(ctx.Err(), context.Canceled) {
+			log.Error(err, "An error has occurred while calling service", "service", serviceUrl)
+		}
 		return nil, 500, err
 	}
 
@@ -180,7 +175,7 @@ func callService(ctx context.Context, serviceUrl string, input []byte, headers h
 	}()
 
 	body, err := io.ReadAll(resp.Body)
-	if err != nil {
+	if err != nil && !errors.Is(ctx.Err(), context.Canceled) {
 		log.Error(err, "Error while reading the response")
 	}
 	return body, resp.StatusCode, err
@@ -431,6 +426,9 @@ func graphHandler(w http.ResponseWriter, req *http.Request) {
 	}
 	inputBytes, _ := io.ReadAll(req.Body)
 	if response, statusCode, err := routeStep(ctx, v1alpha1.GraphRootNodeName, *inferenceGraph, inputBytes, req.Header); err != nil {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return
+		}
 		log.Error(err, "failed to process request")
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(statusCode)
