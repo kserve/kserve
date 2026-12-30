@@ -668,6 +668,8 @@ func (ss *InferenceServiceStatus) UpdateModelRevisionStates(modelState ModelStat
 	case Loaded:
 		ss.ModelStatus.TransitionStatus = UpToDate
 		ss.ModelStatus.ModelRevisionStates.ActiveModelState = Loaded
+		// The model is loaded, so an earlier failure no longer applies to it.
+		ss.ModelStatus.LastFailureInfo = nil
 	case FailedToLoad:
 		ss.ModelStatus.TransitionStatus = BlockedByFailedLoad
 	}
@@ -699,6 +701,21 @@ func (ss *InferenceServiceStatus) SetModelFailureInfo(info *FailureInfo) bool {
 	return true
 }
 
+// excludeTerminatingPods returns the pods of podList that are not being deleted, in the same order.
+func excludeTerminatingPods(podList *corev1.PodList) *corev1.PodList {
+	live := &corev1.PodList{}
+	if podList == nil {
+		return live
+	}
+	live.Items = make([]corev1.Pod, 0, len(podList.Items))
+	for _, pod := range podList.Items {
+		if pod.DeletionTimestamp == nil {
+			live.Items = append(live.Items, pod)
+		}
+	}
+	return live
+}
+
 // countReadyPods counts the number of pods that are in Ready state and can serve inference requests
 func countReadyPods(podList *corev1.PodList) int {
 	if podList == nil {
@@ -719,6 +736,10 @@ func countReadyPods(podList *corev1.PodList) int {
 }
 
 func (ss *InferenceServiceStatus) PropagateModelStatus(statusSpec ComponentStatusSpec, podList *corev1.PodList, rawDeployment bool, serviceStatus *knservingv1.ServiceStatus) bool {
+	// A terminating pod is on its way out: it may belong to a deleted InferenceService
+	// with the same name, and its containers exit on SIGTERM. Only live pods tell the
+	// state of the model.
+	podList = excludeTerminatingPods(podList)
 	// Check at least one pod is running for the latest revision of inferenceservice
 	readyCopies := countReadyPods(podList)
 	totalCopies := len(podList.Items)

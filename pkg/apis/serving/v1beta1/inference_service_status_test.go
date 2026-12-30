@@ -2272,3 +2272,88 @@ func TestInferenceServiceStatus_ClearCondition(t *testing.T) {
 	// Try clearing a condition that was never set
 	status.ClearCondition(TransformerReady)
 }
+
+// A pod that is already terminating, for example the predictor pod of a deleted
+// InferenceService with the same name, must not decide the model state of the
+// current one: its kserve-container exits 143 on SIGTERM.
+func TestPropagateModelStatus_IgnoresTerminatingPods(t *testing.T) {
+	now := metav1.Now()
+	terminatingPod := corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "old-predictor", DeletionTimestamp: &now},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodRunning,
+			ContainerStatuses: []corev1.ContainerStatus{{
+				Name: constants.InferenceServiceContainerName,
+				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+					Reason:   constants.StateReasonError,
+					ExitCode: 143,
+				}},
+			}},
+		},
+	}
+	creatingPod := corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "new-predictor"},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodPending,
+			ContainerStatuses: []corev1.ContainerStatus{{
+				Name: constants.InferenceServiceContainerName,
+				State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{
+					Reason: "ContainerCreating",
+				}},
+			}},
+		},
+	}
+
+	scenarios := map[string]struct {
+		pods []corev1.Pod
+	}{
+		"only a terminating pod": {
+			pods: []corev1.Pod{terminatingPod},
+		},
+		"terminating pod listed before the new pod": {
+			pods: []corev1.Pod{terminatingPod, creatingPod},
+		},
+	}
+
+	for name, scenario := range scenarios {
+		t.Run(name, func(t *testing.T) {
+			g := gomega.NewGomegaWithT(t)
+			status := &InferenceServiceStatus{}
+			podList := &corev1.PodList{Items: scenario.pods}
+
+			g.Expect(status.PropagateModelStatus(ComponentStatusSpec{}, podList, true, &knservingv1.ServiceStatus{})).To(gomega.BeTrue())
+
+			g.Expect(status.ModelStatus.ModelRevisionStates).To(gomega.Equal(&ModelRevisionStates{TargetModelState: Pending}))
+			g.Expect(status.ModelStatus.TransitionStatus).To(gomega.Equal(InProgress))
+			g.Expect(status.ModelStatus.LastFailureInfo).To(gomega.BeNil())
+		})
+	}
+}
+
+// Once the model loads, a failure recorded earlier no longer describes the
+// target model and must not stay in the status.
+func TestPropagateModelStatus_ClearsFailureInfoWhenLoaded(t *testing.T) {
+	g := gomega.NewGomegaWithT(t)
+
+	status := &InferenceServiceStatus{
+		Status: duckv1.Status{Conditions: duckv1.Conditions{{Type: "Ready", Status: corev1.ConditionTrue}}},
+		ModelStatus: ModelStatus{
+			TransitionStatus:    BlockedByFailedLoad,
+			ModelRevisionStates: &ModelRevisionStates{TargetModelState: FailedToLoad},
+			LastFailureInfo:     &FailureInfo{Reason: ModelLoadFailed, ExitCode: 143},
+		},
+	}
+	podList := &corev1.PodList{Items: []corev1.Pod{{
+		ObjectMeta: metav1.ObjectMeta{Name: "predictor"},
+		Status: corev1.PodStatus{
+			Phase:      corev1.PodRunning,
+			Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+		},
+	}}}
+
+	g.Expect(status.PropagateModelStatus(ComponentStatusSpec{}, podList, true, &knservingv1.ServiceStatus{})).To(gomega.BeTrue())
+
+	g.Expect(status.ModelStatus.ModelRevisionStates).To(gomega.Equal(&ModelRevisionStates{TargetModelState: Loaded, ActiveModelState: Loaded}))
+	g.Expect(status.ModelStatus.TransitionStatus).To(gomega.Equal(UpToDate))
+	g.Expect(status.ModelStatus.LastFailureInfo).To(gomega.BeNil())
+}
