@@ -59,6 +59,19 @@ class TestInferenceRESTClient:
         await client.close()
 
     @pytest.mark.parametrize(
+        "endpoint, check",
+        [
+            ("ready", InferenceRESTClient.is_server_ready),
+            ("live", InferenceRESTClient.is_server_live),
+        ],
+    )
+    async def test_v2_server_health_empty_body(self, httpx_mock, endpoint, check):
+        base_url = "http://predictor"
+        httpx_mock.add_response(url=f"{base_url}/v2/health/{endpoint}", status_code=200)
+        async with InferenceRESTClient(config=RESTConfig(protocol="v2")) as client:
+            assert await check(client, base_url) is True
+
+    @pytest.mark.parametrize(
         "rest_client, protocol", [("v1", "v1"), ("v2", "v2")], indirect=["rest_client"]
     )
     async def test_is_server_ready(self, rest_client, protocol):
