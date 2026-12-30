@@ -24,7 +24,7 @@ from unittest.mock import Mock
 
 import avro.io
 import avro.schema
-import httpx
+import httpx2
 import numpy as np
 import pandas as pd
 import pytest
@@ -132,7 +132,7 @@ class TestStreamPredict:
         with http_server_client.stream(
             "POST", "/v1/models/TestModel:predict", content=b'{"instances":[[1,2]]}'
         ) as response:
-            response: httpx.Response
+            response: httpx2.Response
             all_data = []
             for value in response.iter_bytes():
                 data = value.decode()
@@ -1339,17 +1339,17 @@ class TestMutiProcessServer:
             # Constantly poll to check if the port is open
             for _ in range(30):
                 try:
-                    resp = httpx.get("http://localhost:8080/")
+                    resp = httpx2.get("http://localhost:8080/")
                     if resp.status_code == 200:
                         break
-                except httpx.RequestError:
+                except httpx2.RequestError:
                     await asyncio.sleep(1)
             else:
                 raise RuntimeError("Server did not start in time")
 
             # Send predict request
             input_data = b'{"inputs": [{"name": "input-0","shape": [1, 2],"datatype": "INT32","data": [[1,2]]}]}'
-            resp = httpx.post(
+            resp = httpx2.post(
                 "http://localhost:8080/v2/models/TestModel/infer",
                 content=input_data,
                 headers={"content-type": "application/json"},

@@ -17,8 +17,7 @@ import os
 
 import pytest
 import pytest_asyncio
-from httpx_retries import Retry, RetryTransport
-import httpx
+import httpx2
 import kserve
 from kubernetes import client
 from kserve import KServeClient, InferenceRESTClient, RESTConfig
@@ -61,26 +60,62 @@ def event_loop():
         loop.close()
 
 
+class _RetryTransport(httpx2.AsyncBaseTransport):
+    """Async transport that retries transient HTTP statuses and network errors."""
+
+    def __init__(
+        self,
+        transport: httpx2.AsyncBaseTransport,
+        *,
+        total: int = DEFAULT_RETRY_TOTAL,
+        backoff_factor: float = DEFAULT_RETRY_BACKOFF_FACTOR,
+        allowed_methods: tuple[str, ...] = ("GET", "POST"),
+        status_forcelist: frozenset[int] = frozenset(DEFAULT_RETRY_STATUS_CODES),
+        retry_on_exceptions: tuple[type[BaseException], ...] = (
+            httpx2.TimeoutException,
+            httpx2.NetworkError,
+            httpx2.RemoteProtocolError,
+        ),
+    ):
+        self._transport = transport
+        self._total = total
+        self._backoff_factor = backoff_factor
+        self._allowed_methods = {m.upper() for m in allowed_methods}
+        self._status_forcelist = status_forcelist
+        self._retry_on_exceptions = retry_on_exceptions
+
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        if request.method.upper() not in self._allowed_methods:
+            return await self._transport.handle_async_request(request)
+
+        attempt = 0
+        while True:
+            try:
+                response = await self._transport.handle_async_request(request)
+            except self._retry_on_exceptions:
+                if attempt >= self._total:
+                    raise
+            else:
+                if (
+                    response.status_code not in self._status_forcelist
+                    or attempt >= self._total
+                ):
+                    return response
+                await response.aclose()
+
+            await asyncio.sleep(self._backoff_factor * (2**attempt))
+            attempt += 1
+
+    async def aclose(self) -> None:
+        await self._transport.aclose()
+
+
 def _build_retry_transport():
-    """Build an httpx transport with retry logic and optional CA cert verification."""
+    """Build an httpx2 transport with retry logic and optional CA cert verification."""
     ca_cert_path = os.environ.get("REQUESTS_CA_BUNDLE")
     verify = ca_cert_path if ca_cert_path else True
-    http_transport = httpx.AsyncHTTPTransport(verify=verify)
-    return RetryTransport(
-        transport=http_transport,
-        retry=Retry(
-            total=DEFAULT_RETRY_TOTAL,
-            backoff_factor=DEFAULT_RETRY_BACKOFF_FACTOR,
-            backoff_jitter=0.0,
-            allowed_methods=["GET", "POST"],
-            status_forcelist=list(DEFAULT_RETRY_STATUS_CODES),
-            retry_on_exceptions=[
-                httpx.TimeoutException,
-                httpx.NetworkError,
-                httpx.RemoteProtocolError,
-            ],
-        ),
-    )
+    http_transport = httpx2.AsyncHTTPTransport(verify=verify)
+    return _RetryTransport(http_transport)
 
 
 @pytest_asyncio.fixture(scope="session")

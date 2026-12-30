@@ -35,7 +35,7 @@ from kserve.logging import trace_logger as logger
 from kubernetes import client, config
 from kubernetes.client import V1Container
 from kubernetes.client import V1ResourceRequirements
-from httpx import HTTPStatusError
+from httpx2 import HTTPStatusError
 
 from ..common.utils import predict_ig
 

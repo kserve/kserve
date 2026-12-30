@@ -17,7 +17,7 @@ from http import HTTPStatus
 from typing import Any, Dict, AsyncGenerator, Optional, Union
 from fastapi import Request
 
-import httpx
+import httpx2
 import meteorjson
 from pydantic import ValidationError
 
@@ -47,7 +47,7 @@ def error_handler(f):
         try:
             res = await f(*args, **kwargs)
             return res
-        except httpx.HTTPStatusError as e:
+        except httpx2.HTTPStatusError as e:
             try:
                 # Try to parse upstream error as an ErrorResponse object
                 response = ErrorResponse.model_validate_json(e.response.content)
@@ -62,7 +62,7 @@ def error_handler(f):
                 )
             raise OpenAIError(response=response)
 
-        except httpx.TimeoutException as e:
+        except httpx2.TimeoutException as e:
             raise OpenAIError(
                 response=create_error_response(
                     f"Timed out when communicating with upstream: {e}",
@@ -70,7 +70,7 @@ def error_handler(f):
                     status_code=HTTPStatus.GATEWAY_TIMEOUT,
                 )
             )
-        except httpx.NetworkError as e:
+        except httpx2.NetworkError as e:
             raise OpenAIError(
                 response=create_error_response(
                     f"Failed to communicate with upstream: {e}",
@@ -78,7 +78,7 @@ def error_handler(f):
                     status_code=HTTPStatus.SERVICE_UNAVAILABLE,
                 )
             )
-        except httpx.HTTPError as e:
+        except httpx2.HTTPError as e:
             raise OpenAIError(
                 response=create_error_response(
                     f"Upstream request failed: {e}",
@@ -110,15 +110,15 @@ class OpenAIProxyModel(OpenAIGenerativeModel):
         predictor_url (str):
             The url of the model server to send requests to. Should be fully qualified with scheme, host, and port.
             e.g. `http://my-backend:9000`
-        http_client (httpx.AsyncClient|None):
-            An optional instance of httpx.AsyncClient to use for sending requests to the upstream server.
+        http_client (httpx2.AsyncClient|None):
+            An optional instance of httpx2.AsyncClient to use for sending requests to the upstream server.
         health_endpoint: The default /health endpoint is for TGI and vLLM, use /openai/v1/models/{model_name}
             for KServe OpenAI protocol.
     """
 
     predictor_url: str
     skip_upstream_validation: bool
-    _http_client: httpx.AsyncClient
+    _http_client: httpx2.AsyncClient
     _completions_endpoint: str
     _chat_completions_endpoint: str
     _health_endpoint: Optional[str] = None
@@ -127,7 +127,7 @@ class OpenAIProxyModel(OpenAIGenerativeModel):
         self,
         name: str,
         predictor_url: str,
-        http_client: Optional[httpx.AsyncClient] = None,
+        http_client: Optional[httpx2.AsyncClient] = None,
         skip_upstream_validation: bool = False,
         health_endpoint: Optional[str] = "/health",
     ):
@@ -136,7 +136,7 @@ class OpenAIProxyModel(OpenAIGenerativeModel):
         self._http_client = (
             http_client
             if http_client is not None
-            else httpx.AsyncClient(timeout=httpx.Timeout(timeout=5.0, read=30.0))
+            else httpx2.AsyncClient(timeout=httpx2.Timeout(timeout=5.0, read=30.0))
         )
         self._completions_endpoint = (
             f"{self.predictor_url.rstrip('/')}{COMPLETIONS_ENDPOINT}"
@@ -257,11 +257,11 @@ class OpenAIProxyModel(OpenAIGenerativeModel):
         endpoint: str,
         request: CompletionRequest,
         raw_request: Optional[Request] = None,
-    ) -> httpx.Request:
+    ) -> httpx2.Request:
         if raw_request and "upstream_headers" in raw_request:
-            headers = httpx.Headers(raw_request["upstream_headers"])
+            headers = httpx2.Headers(raw_request["upstream_headers"])
         else:
-            headers = httpx.Headers()
+            headers = httpx2.Headers()
 
         headers["Content-type"] = "application/json"
 
@@ -365,4 +365,4 @@ class OpenAIProxyModel(OpenAIGenerativeModel):
             self._health_endpoint,
         )
         response = await self._http_client.send(req)
-        return response.status_code == httpx.codes.OK
+        return response.status_code == httpx2.codes.OK

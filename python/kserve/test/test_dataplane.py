@@ -22,7 +22,7 @@ from unittest.mock import patch
 
 import avro
 import grpc
-import httpx
+import httpx2
 import pytest
 import tomlkit
 from cloudevents.conversion import to_binary, to_structured
@@ -456,10 +456,10 @@ class TestDataPlaneOpenAI:
 
 @pytest.mark.asyncio
 class TestDataplaneTransformer:
-    async def test_dataplane_rest_with_ssl_enabled(self, httpx_mock):
+    async def test_dataplane_rest_with_ssl_enabled(self, httpx2_mock):
         # scenario: getting a 2xx response from predictor with ssl enabled
         predictor_host = "ready.host"
-        httpx_mock.add_response(
+        httpx2_mock.add_response(
             url=re.compile(f"https://{predictor_host}/*"), json={"status": "alive"}
         )
         predictor_config = PredictorConfig(
@@ -496,10 +496,10 @@ class TestDataplaneTransformer:
             url=predictor_host, timeout=5, retries=2, use_ssl=True
         )
 
-    async def test_server_readiness_v1(self, httpx_mock):
+    async def test_server_readiness_v1(self, httpx2_mock):
         # scenario: getting a 2xx response from predictor
         predictor_host = "ready.host"
-        httpx_mock.add_response(
+        httpx2_mock.add_response(
             url=re.compile(f"http://{predictor_host}/*"), json={"status": "alive"}
         )
         predictor_config = PredictorConfig(
@@ -515,7 +515,7 @@ class TestDataplaneTransformer:
 
         # scenario: not a 2xx response from predictor
         predictor_host = "not-ready.host"
-        httpx_mock.add_response(
+        httpx2_mock.add_response(
             url=re.compile(f"http://{predictor_host}/*"), status_code=500
         )
         predictor_config = PredictorConfig(
@@ -527,13 +527,13 @@ class TestDataplaneTransformer:
         )
         kserve_context.set_predictor_config(predictor_config)
         dataplane = DataPlane(model_registry=ModelRepository())
-        with pytest.raises(httpx.HTTPStatusError):
+        with pytest.raises(httpx2.HTTPStatusError):
             await dataplane.ready()
 
-    async def test_server_readiness_v2(self, httpx_mock):
+    async def test_server_readiness_v2(self, httpx2_mock):
         # scenario: getting a 2xx response from predictor
         predictor_host = "ready.host"
-        httpx_mock.add_response(
+        httpx2_mock.add_response(
             url=re.compile(f"http://{predictor_host}/v2/*"), json={"ready": True}
         )
         predictor_config = PredictorConfig(
@@ -549,7 +549,7 @@ class TestDataplaneTransformer:
 
         # scenario: getting a 2xx response from predictor and server not ready
         predictor_host = "not-ready.host"
-        httpx_mock.add_response(
+        httpx2_mock.add_response(
             url=re.compile(f"http://{predictor_host}/v2/*"), json={"ready": False}
         )
         predictor_config = PredictorConfig(
@@ -565,7 +565,7 @@ class TestDataplaneTransformer:
 
         # scenario: not a 2xx response from predictor
         predictor_host = "not-ready.host"
-        httpx_mock.add_response(
+        httpx2_mock.add_response(
             url=re.compile(f"http://{predictor_host}/v2/*"), status_code=500
         )
         predictor_config = PredictorConfig(
@@ -577,7 +577,7 @@ class TestDataplaneTransformer:
         )
         kserve_context.set_predictor_config(predictor_config)
         dataplane = DataPlane(model_registry=ModelRepository())
-        with pytest.raises(httpx.HTTPStatusError):
+        with pytest.raises(httpx2.HTTPStatusError):
             await dataplane.ready()
 
     @patch("kserve.protocol.dataplane.InferenceClientFactory.get_grpc_client")
@@ -618,10 +618,10 @@ class TestDataplaneTransformer:
             url=predictor_host, timeout=5, retries=2, use_ssl=False
         )
 
-    async def test_model_readiness_v1(self, httpx_mock):
+    async def test_model_readiness_v1(self, httpx2_mock):
         # scenario: getting a 2xx response from predictor
         predictor_host = "ready.host"
-        httpx_mock.add_response(
+        httpx2_mock.add_response(
             url=re.compile(f"http://{predictor_host}/v1/*"), json={"ready": True}
         )
         predictor_config = PredictorConfig(
@@ -640,7 +640,7 @@ class TestDataplaneTransformer:
 
         # scenario: getting a 2xx response from predictor and model not ready
         predictor_host = "ready.host"
-        httpx_mock.add_response(
+        httpx2_mock.add_response(
             url=re.compile(f"http://{predictor_host}/v1/*"), json={"ready": False}
         )
         predictor_config = PredictorConfig(
@@ -659,7 +659,7 @@ class TestDataplaneTransformer:
 
         # scenario: not a 2xx response from predictor
         predictor_host = "not-ready.host"
-        httpx_mock.add_response(
+        httpx2_mock.add_response(
             url=re.compile(f"http://{predictor_host}/v1/*"), status_code=503
         )
         predictor_config = PredictorConfig(
@@ -676,10 +676,10 @@ class TestDataplaneTransformer:
         dataplane._model_registry.update(not_ready_model)
         assert await dataplane.model_ready(not_ready_model.name) is False
 
-    async def test_model_readiness_v2(self, httpx_mock):
+    async def test_model_readiness_v2(self, httpx2_mock):
         # scenario: getting a 2xx response from predictor
         predictor_host = "ready.host"
-        httpx_mock.add_response(url=re.compile(f"http://{predictor_host}/v2/*"))
+        httpx2_mock.add_response(url=re.compile(f"http://{predictor_host}/v2/*"))
         predictor_config = PredictorConfig(
             predictor_host=predictor_host,
             predictor_protocol=PredictorProtocol.REST_V2.value,
@@ -697,7 +697,7 @@ class TestDataplaneTransformer:
         # scenario: getting a 400 response from predictor and model not ready
         predictor_host = "triton-not-ready.host"
         # Triton returns a non-200 response if model is not ready
-        httpx_mock.add_response(
+        httpx2_mock.add_response(
             url=re.compile(f"http://{predictor_host}/v2/*"), status_code=400
         )
         predictor_config = PredictorConfig(
@@ -719,7 +719,7 @@ class TestDataplaneTransformer:
         # The HTTP response body should be empty.
         # However, KServe returns 503 when not ready
         predictor_host = "not-ready.host"
-        httpx_mock.add_response(
+        httpx2_mock.add_response(
             url=re.compile(f"http://{predictor_host}/v2/*"), status_code=503
         )
         predictor_config = PredictorConfig(
@@ -750,9 +750,10 @@ class TestDataplaneTransformer:
         # Transformer model is not ready
         not_ready_model = DummyModel("NotReadyModel")
         dataplane._model_registry.update(not_ready_model)
-        httpx_mock.add_exception(
+        httpx2_mock.add_exception(
             url=re.compile(f"http://{predictor_host}/v2/*"),
-            exception=httpx.ConnectError("All connection attempts failed"),
+            exception=httpx2.ConnectError("All connection attempts failed"),
+            is_reusable=True,
         )
         assert (await dataplane.model_ready(not_ready_model.name)) is False
 

@@ -28,7 +28,7 @@ import requests
 from kubernetes import client as k8s_client
 from kubernetes.stream import stream as k8s_stream
 
-from httpx import HTTPStatusError
+from httpx2 import HTTPStatusError
 
 from kserve import KServeClient, InferResponse, InferRequest
 from kserve import constants

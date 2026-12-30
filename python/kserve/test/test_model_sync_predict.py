@@ -26,7 +26,7 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock
 
 import pytest
-import httpx
+import httpx2
 from fastapi import FastAPI
 
 from kserve import Model
@@ -366,8 +366,8 @@ async def test_http_prediction_and_readiness_respond_during_long_predict(monkeyp
     )
     app = FastAPI()
     server._register_endpoints(app)
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=app), base_url="http://test"
     ) as client:
         path = "/v1/models/http-model"
         slow = asyncio.create_task(
