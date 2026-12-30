@@ -30,7 +30,7 @@ from ..protocol.grpc.grpc_predict_v2_pb2 import (
     ModelInferResponse,
     InferParameter,
 )
-from ..utils.numpy_codec import to_np_dtype, from_np_dtype
+from ..utils.numpy_codec import to_np_dtype, from_np_dtype, requires_binary_encoding
 
 
 def serialize_byte_tensor(input_tensor: np.ndarray) -> np.ndarray:
@@ -108,6 +108,12 @@ def deserialize_bytes_tensor(encoded_tensor: bytes) -> np.ndarray:
         offset += length
         strs.append(sb)
     return np.array(strs, dtype=np.object_)
+
+
+def _set_data_from_binary(tensor: Union["InferInput", "InferOutput"]):
+    data = tensor.as_numpy()
+    if not requires_binary_encoding(data):
+        tensor.set_data_from_numpy(data, binary_data=False)
 
 
 class InferInput:
@@ -638,9 +644,7 @@ class InferRequest:
                     )
                 end_index = start_index + binary_data_size
                 infer_input._raw_data = req_bytes[start_index:end_index]
-                infer_input.set_data_from_numpy(
-                    infer_input.as_numpy(), binary_data=False
-                )
+                _set_data_from_binary(infer_input)
                 start_index = end_index
             else:
                 raise InvalidInput(
@@ -796,9 +800,20 @@ class InferRequest:
         """
         infer_inputs = []
         raw_input_contents = []
+        # The gRPC protocol requires raw contents for every input, in input order,
+        # whenever raw_input_contents is used.
+        use_raw_inputs = any(
+            infer_input._raw_data is not None
+            or isinstance(infer_input.data, np.ndarray)
+            for infer_input in self.inputs
+        )
         for infer_input in self.inputs:
             if isinstance(infer_input.data, np.ndarray):
                 infer_input.set_data_from_numpy(infer_input.data, binary_data=True)
+            if use_raw_inputs and infer_input._raw_data is None:
+                infer_input.set_data_from_numpy(
+                    infer_input.as_numpy(), binary_data=True
+                )
             infer_input_dict = {
                 "name": infer_input.name,
                 "shape": infer_input.shape,
@@ -855,7 +870,9 @@ class InferRequest:
         dfs = []
         for input in self.inputs:
             input_data = input.data
-            if input.datatype == "BYTES":
+            if input._raw_data is not None:
+                input_data = input.as_numpy().ravel()
+            elif input.datatype == "BYTES":
                 input_data = [
                     str(val, "utf-8") if isinstance(val, bytes) else val
                     for val in input.data
@@ -1221,7 +1238,9 @@ class InferResponse:
                 shape=list(output.shape),
                 datatype=output.datatype,
                 data=get_content(output.datatype, output.contents),
-                parameters=output.parameters,
+                parameters=(
+                    to_http_parameters(output.parameters) if output.parameters else None
+                ),
             )
             for output in response.outputs
         ]
@@ -1307,9 +1326,7 @@ class InferResponse:
                 binary_data_size = parameters.get("binary_data_size")
                 end_index = start_index + binary_data_size
                 infer_output._raw_data = res_bytes[start_index:end_index]
-                infer_output.set_data_from_numpy(
-                    infer_output.as_numpy(), binary_data=False
-                )
+                _set_data_from_binary(infer_output)
                 start_index = end_index
             else:
                 infer_output_data = output.get("data", None)
@@ -1341,7 +1358,6 @@ class InferResponse:
         """
         infer_outputs = []
         raw_outputs = []
-        use_binary_data = self._use_binary_outputs
         outputs = self._requested_outputs if self._requested_outputs else self.outputs
 
         for output in outputs:
@@ -1350,8 +1366,6 @@ class InferResponse:
                 if self._requested_outputs
                 else output
             )
-            if self._requested_outputs:
-                use_binary_data = output.binary_data
             if infer_output is None:
                 raise InvalidInput(
                     f"Unexpected inference output '{output.name}' for model '{self.model_name}'"
@@ -1360,14 +1374,17 @@ class InferResponse:
                 raise InvalidInput(
                     f"'data' field is missing for output '{infer_output.name}' for model '{self.model_name}'"
                 )
-            if isinstance(infer_output.data, np.ndarray):
-                infer_output.set_data_from_numpy(
-                    infer_output.data, binary_data=use_binary_data
-                )
-            elif infer_output.data or infer_output._raw_data:
-                infer_output.set_data_from_numpy(
-                    infer_output.as_numpy(), binary_data=use_binary_data
-                )
+            data = (
+                infer_output.data
+                if isinstance(infer_output.data, np.ndarray)
+                else infer_output.as_numpy()
+            )
+            use_binary_data = self._use_binary_outputs
+            if self._requested_outputs and output.binary_data is not None:
+                use_binary_data = output.binary_data
+            elif not use_binary_data:
+                use_binary_data = requires_binary_encoding(data)
+            infer_output.set_data_from_numpy(data, binary_data=use_binary_data)
             if infer_output.datatype == "FP16" and infer_output.data:
                 raise InvalidInput(
                     f"Sending FP16 data via JSON is not supported. Please use the binary data format for output {infer_output.name}"
@@ -1415,20 +1432,21 @@ class InferResponse:
         """
         infer_outputs = []
         raw_output_contents = []
-        use_raw_outputs = self._use_binary_outputs
-        if not self._use_binary_outputs:
-            # If FP16 datatype is present in the outputs use raw outputs.
-            if _contains_fp16_datatype(self):
-                use_raw_outputs = True
+        use_raw_outputs = (
+            self._use_binary_outputs
+            or _contains_fp16_datatype(self)
+            or any(
+                output._raw_data is not None or isinstance(output.data, np.ndarray)
+                for output in self.outputs
+            )
+        )
         for infer_output in self.outputs:
-            if (
-                use_raw_outputs
-                and infer_output.data
-                and isinstance(infer_output.data, list)
-            ):
-                infer_output.data = infer_output.as_numpy()
             if isinstance(infer_output.data, np.ndarray):
                 infer_output.set_data_from_numpy(infer_output.data, binary_data=True)
+            if use_raw_outputs and infer_output._raw_data is None:
+                infer_output.set_data_from_numpy(
+                    infer_output.as_numpy(), binary_data=True
+                )
             infer_output_dict = {
                 "name": infer_output.name,
                 "shape": infer_output.shape,
