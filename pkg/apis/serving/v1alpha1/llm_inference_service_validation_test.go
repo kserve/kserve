@@ -296,7 +296,7 @@ func TestValidateInferencePoolExtensionRef(t *testing.T) {
 		{name: "create with an extensionRef without a name", create: true, current: nameless, rejected: true},
 		{name: "create with a pool reference", create: true, current: poolRef},
 		{name: "pool spec added to no router", current: pool("opt", 8000, ""), rejected: true},
-		{name: "pool spec added to an empty pool", old: emptyPool, current: pool("opt", 8000, ""), rejected: true},
+		{name: "ignored pool spec that the defaulting webhook didn't remove", old: emptyPool, current: pool("opt", 8000, ""), rejected: true},
 		{name: "pool reference replaced", old: poolRef, current: pool("opt", 8000, ""), rejected: true},
 		{name: "extensionRef removed", old: pool("opt", 8000, "epp"), current: pool("opt", 8000, ""), rejected: true},
 		{name: "extensionRef missing before", old: pool("opt", 8000, ""), current: pool("opt", 8000, "")},

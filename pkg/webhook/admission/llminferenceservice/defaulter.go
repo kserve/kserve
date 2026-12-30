@@ -18,10 +18,13 @@ package llminferenceservice
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
+	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -45,6 +48,26 @@ var defaulterLogger = logf.Log.WithName("llminferenceservice-defaulter")
 type LLMInferenceServiceDefaulterV1Alpha1 struct {
 	Client    client.Client
 	Clientset kubernetes.Interface
+	// APIReader reads the stored service past every cache.
+	APIReader client.Reader
+}
+
+// SetupWithManager registers the webhook. The builder isn't used because its defaulters can't return warnings.
+func (d *LLMInferenceServiceDefaulterV1Alpha1) SetupWithManager(mgr ctrl.Manager) error {
+	if d.APIReader == nil {
+		return errors.New("the v1alpha1 LLMInferenceService defaulter needs an APIReader")
+	}
+	gvk := v1alpha1.LLMInferenceServiceGVK
+	mgr.GetWebhookServer().Register("/mutate-serving-kserve-io-v1alpha1-llminferenceservice", &admission.Webhook{
+		Handler: admission.MultiMutatingHandler(
+			admission.WithDefaulter(mgr.GetScheme(), d).Handler,
+			&ignoredPoolSpecHandler{reader: d.APIReader, decoder: admission.NewDecoder(mgr.GetScheme())},
+		),
+		LogConstructor: func(base logr.Logger, req *admission.Request) logr.Logger {
+			return admission.DefaultLogConstructor(base.WithValues("webhookGroup", gvk.Group, "webhookKind", gvk.Kind), req)
+		},
+	})
+	return nil
 }
 
 var _ admission.Defaulter[*v1alpha1.LLMInferenceService] = &LLMInferenceServiceDefaulterV1Alpha1{}

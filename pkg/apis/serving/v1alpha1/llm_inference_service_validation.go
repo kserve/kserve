@@ -152,7 +152,7 @@ func (l *LLMInferenceServiceValidator) validateInferencePool(prev, llmSvc *LLMIn
 // validateInferencePoolExtensionRef rejects a write that leaves an inline pool without an extensionRef.
 // A pool written through v1alpha2 can already lack it, and such an object stays writable.
 func validateInferencePoolExtensionRef(prev, curr *RouterSpec) field.ErrorList {
-	if !lacksExtensionRef(curr) || lacksExtensionRef(prev) {
+	if !curr.PoolLacksExtensionRef() || prev.PoolLacksExtensionRef() {
 		return nil
 	}
 	return field.ErrorList{field.Required(
@@ -162,9 +162,10 @@ func validateInferencePoolExtensionRef(prev, curr *RouterSpec) field.ErrorList {
 	)}
 }
 
-func lacksExtensionRef(router *RouterSpec) bool {
-	return router != nil && router.Scheduler != nil && router.Scheduler.Pool != nil && router.Scheduler.Pool.Spec != nil &&
-		router.Scheduler.Pool.Spec.ExtensionRef.Name == ""
+// PoolLacksExtensionRef reports whether the inline pool has no endpoint picker. It is false without an inline pool.
+func (r *RouterSpec) PoolLacksExtensionRef() bool {
+	return r != nil && r.Scheduler != nil && r.Scheduler.Pool != nil && r.Scheduler.Pool.Spec != nil &&
+		r.Scheduler.Pool.Spec.ExtensionRef.Name == ""
 }
 
 func workloadSpec(spec *LLMInferenceServiceSpec) *WorkloadSpec {

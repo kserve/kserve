@@ -18,17 +18,25 @@ package llmisvc_test
 
 import (
 	"context"
+	"maps"
 	"path/filepath"
+	"sync/atomic"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
 	"knative.dev/pkg/apis"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/conversion"
 	igwapi "sigs.k8s.io/gateway-api-inference-extension/api/v1"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
@@ -39,9 +47,36 @@ import (
 	. "github.com/kserve/kserve/pkg/testing"
 )
 
+// previousReleaseConverter converts like the types do. While enabled, a v1alpha1 read shows a pool without a
+// picker as an empty pool, as it did before v1alpha1 had an optional extensionRef.
+type previousReleaseConverter struct {
+	enabled atomic.Bool
+}
+
+func (c *previousReleaseConverter) ConvertObject(_ context.Context, src, dst runtime.Object) error {
+	hub, ok := src.(conversion.Hub)
+	if !ok {
+		return src.(conversion.Convertible).ConvertTo(dst.(conversion.Hub))
+	}
+	if err := dst.(conversion.Convertible).ConvertFrom(hub); err != nil {
+		return err
+	}
+	if c.enabled.Load() {
+		dst.(*v1alpha1.LLMInferenceService).Spec.Router.Scheduler.Pool.Spec = nil
+	}
+	return nil
+}
+
+type warningRecorder []string
+
+func (r *warningRecorder) HandleWarningHeader(_ int, _ string, text string) {
+	*r = append(*r, text)
+}
+
 var _ = Describe("LLMInferenceService through v1alpha1", Ordered, ContinueOnFailure, func() {
 	var (
-		webhooksOnly *Client
+		webhooksOnly    *Client
+		previousRelease = &previousReleaseConverter{}
 
 		gateway = gwapiv1.ObjectReference{Group: "gateway.networking.k8s.io", Kind: "Gateway", Namespace: new(gwapiv1.Namespace("gateways")), Name: "public"}
 		route   = gwapiv1.ObjectReference{Group: "gateway.networking.k8s.io", Kind: "HTTPRoute", Namespace: new(gwapiv1.Namespace("models")), Name: "opt-route"}
@@ -72,7 +107,12 @@ var _ = Describe("LLMInferenceService through v1alpha1", Ordered, ContinueOnFail
 	BeforeAll(func(ctx SpecContext) {
 		webhooksOnly = NewEnvTest(WithWebhookManifests(
 			filepath.Join(ProjectRoot(), "config", "webhook", "llmisvc", "manifests.yaml"))).
-			WithWebhooks(SetupWebhooks).
+			WithWebhooks(func(cfg *rest.Config, mgr ctrl.Manager) error {
+				if err := mgr.GetConverterRegistry().RegisterConverter(v1alpha1.LLMInferenceServiceGVK.GroupKind(), previousRelease); err != nil {
+					return err
+				}
+				return SetupWebhooks(cfg, mgr)
+			}).
 			Start(context.Background())
 		RequiredResources(ctx, webhooksOnly.Client, constants.KServeNamespace)
 	})
@@ -271,16 +311,129 @@ var _ = Describe("LLMInferenceService through v1alpha1", Ordered, ContinueOnFail
 		Entry("of a config", "LLMInferenceServiceConfig"),
 	)
 
-	// Before the webhook had this check, the conversion dropped such a pool spec and stored pool: {}.
-	It("should reject a pool spec without an extensionRef that was dropped before", func(ctx SpecContext) {
-		dropped := &v1alpha2.RouterSpec{Scheduler: &v1alpha2.SchedulerSpec{Pool: &v1alpha2.InferencePoolSpec{}}}
-		old := readInlinePool(ctx, dropped.DeepCopy())
-		key := client.ObjectKeyFromObject(old)
+	It("should reject a pool spec without an extensionRef that is added later", func(ctx SpecContext) {
+		key := client.ObjectKeyFromObject(readInlinePool(ctx, nil))
 		Expect(apply(ctx, manifest("v1alpha1", key, "1", poolV1Alpha1))).To(extensionRefRequired)
+		Expect(stored(ctx, key).Spec.Router).To(BeNil())
+	})
 
+	// The API server passes the webhooks an old object from its watch cache, converted when it was cached.
+	// After an upgrade that is the conversion of the previous release until the object changes.
+	It("should not lose a pool spec that the previous release showed as an empty pool", func(ctx SpecContext) {
+		DeferCleanup(func() { previousRelease.enabled.Store(false) })
+		previousRelease.enabled.Store(true)
+		old := readInlinePool(ctx, inlinePool())
+		key := client.ObjectKeyFromObject(old)
+		Eventually(func(g Gomega) {
+			cached := &v1alpha1.LLMInferenceServiceList{}
+			g.Expect(webhooksOnly.List(ctx, cached, client.InNamespace(key.Namespace),
+				&client.ListOptions{Raw: &metav1.ListOptions{ResourceVersion: "0"}})).To(Succeed())
+			g.Expect(cached.Items).To(HaveExactElements(
+				HaveField("Spec.Router.Scheduler.Pool", HaveValue(Equal(v1alpha1.InferencePoolSpec{})))))
+		}).WithContext(ctx).Should(Succeed())
+		previousRelease.enabled.Store(false)
+
+		Expect(webhooksOnly.Get(ctx, key, old)).To(Succeed())
 		metav1.SetMetaDataLabel(&old.ObjectMeta, "revision", "2")
-		Expect(webhooksOnly.Update(ctx, old)).To(Succeed())
-		Expect(stored(ctx, key).Spec.Router).To(Equal(dropped))
+		Expect(webhooksOnly.Update(ctx, old)).To(extensionRefRequired, "an update")
+		Expect(webhooksOnly.Patch(ctx, old, client.RawPatch(types.MergePatchType,
+			[]byte(`{"spec":{"router":{"scheduler":{"pool":{"spec":{"targetPortNumber":9000}}}}}}`)))).To(extensionRefRequired, "a patch of the port")
+		Expect(apply(ctx, manifest("v1alpha1", key, "2", poolV1Alpha1))).To(extensionRefRequired, "a server-side apply")
+		Expect(stored(ctx, key).Spec.Router).To(Equal(inlinePool()))
+	})
+
+	// What earlier releases stored for a v1alpha1 pool spec without an extensionRef.
+	ignoredPool := func() *v1alpha2.RouterSpec {
+		return &v1alpha2.RouterSpec{Scheduler: &v1alpha2.SchedulerSpec{Pool: &v1alpha2.InferencePoolSpec{}}}
+	}
+
+	DescribeTable("should keep ignoring a pool spec that was ignored before",
+		func(ctx SpecContext, write func(ctx context.Context, c client.Client, svc *unstructured.Unstructured) error) {
+			key := client.ObjectKeyFromObject(readInlinePool(ctx, ignoredPool()))
+			svc := manifest("v1alpha1", key, "1", poolV1Alpha1)
+			warnings := &warningRecorder{}
+			cfg := rest.CopyConfig(webhooksOnly.Config)
+			cfg.WarningHandler = warnings
+			c, err := client.New(cfg, client.Options{Scheme: webhooksOnly.Client.Scheme()})
+			Expect(err).NotTo(HaveOccurred())
+
+			// The first write stores the label and the field owner. The API server sorts managedFields by time,
+			// so the second one can still reorder them.
+			Eventually(func(g Gomega) {
+				before, after := &v1alpha2.LLMInferenceService{}, &v1alpha2.LLMInferenceService{}
+				g.Expect(c.Get(ctx, key, before)).To(Succeed())
+				*warnings = nil
+				g.Expect(write(ctx, c, svc.DeepCopy())).To(Succeed())
+				g.Expect(*warnings).To(HaveExactElements(ContainSubstring("spec.router.scheduler.pool.spec is ignored")))
+				g.Expect(c.Get(ctx, key, after)).To(Succeed())
+				g.Expect(after.Spec.Router).To(Equal(ignoredPool()))
+				g.Expect(after).To(Equal(before))
+			}).WithContext(ctx).Should(Succeed())
+		},
+		Entry("on a client-side apply", func(ctx context.Context, c client.Client, svc *unstructured.Unstructured) error {
+			body, err := svc.MarshalJSON()
+			if err != nil {
+				return err
+			}
+			return c.Patch(ctx, svc, client.RawPatch(types.MergePatchType, body))
+		}),
+		Entry("on an update", func(ctx context.Context, c client.Client, svc *unstructured.Unstructured) error {
+			current := svc.DeepCopy()
+			if err := c.Get(ctx, client.ObjectKeyFromObject(svc), current); err != nil {
+				return err
+			}
+			svc.SetResourceVersion(current.GetResourceVersion())
+			return c.Update(ctx, svc)
+		}),
+		Entry("on a server-side apply", func(ctx context.Context, c client.Client, svc *unstructured.Unstructured) error {
+			return c.Apply(ctx, client.ApplyConfigurationFromUnstructured(svc), client.FieldOwner("gitops"))
+		}),
+	)
+
+	It("should leave the child resources alone until an ignored pool spec gets an extensionRef", func(ctx SpecContext) {
+		testNs := NewTestNamespace(ctx, envTest)
+		llmSvc := LLMInferenceService("opt", InNamespace[*v1alpha2.LLMInferenceService](testNs.Name), WithModelURI("hf://facebook/opt-125m"))
+		llmSvc.Spec.Router = ignoredPool()
+		key := client.ObjectKeyFromObject(llmSvc)
+		Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
+
+		generations := func(g Gomega) map[string]int64 {
+			pools, deployments := &igwapi.InferencePoolList{}, &appsv1.DeploymentList{}
+			g.Expect(envTest.List(ctx, pools, client.InNamespace(testNs.Name))).To(Succeed())
+			g.Expect(envTest.List(ctx, deployments, client.InNamespace(testNs.Name))).To(Succeed())
+			found := map[string]int64{}
+			for _, pool := range pools.Items {
+				found["InferencePool "+pool.Name] = pool.Generation
+			}
+			for _, deployment := range deployments.Items {
+				found["Deployment "+deployment.Name] = deployment.Generation
+			}
+			return found
+		}
+		Eventually(generations).WithContext(ctx).Should(HaveLen(3), "the pool, the workload and the scheduler")
+		waitForReconcilesToSettle(ctx)
+		children, events := generations(Default), serviceEvents(ctx, envTest.Client, llmSvc)
+
+		applyTo := func(pool map[string]any) error {
+			return envTest.Apply(ctx, client.ApplyConfigurationFromUnstructured(manifest("v1alpha1", key, "1", pool)), client.FieldOwner("gitops"))
+		}
+		Expect(applyTo(poolV1Alpha1)).To(Succeed())
+		Expect(applyTo(poolV1Alpha1)).To(Succeed())
+		Consistently(func(g Gomega) {
+			g.Expect(generations(g)).To(Equal(children))
+			g.Expect(serviceEvents(ctx, envTest.Client, llmSvc)).To(Equal(events))
+		}).WithContext(ctx).WithTimeout(time.Second).Should(Succeed())
+
+		withExtensionRef := map[string]any{"extensionRef": extensionRef}
+		maps.Copy(withExtensionRef, poolV1Alpha1)
+		Expect(applyTo(withExtensionRef)).To(Succeed())
+		Eventually(func(g Gomega) {
+			created := &igwapi.InferencePool{}
+			g.Expect(envTest.Get(ctx, client.ObjectKey{Name: "opt-inference-pool", Namespace: testNs.Name}, created)).To(Succeed())
+			g.Expect(created.Spec.Selector.MatchLabels).To(HaveKeyWithValue(igwapi.LabelKey("app"), igwapi.LabelValue("opt")))
+			g.Expect(created.Spec.EndpointPickerRef).To(HaveValue(HaveField("Name", igwapi.ObjectName("my-epp"))))
+		}).WithContext(ctx).Should(Succeed())
+		testNs.DeleteAndWait(ctx, llmSvc)
 	})
 
 	It("should drop the protocol a v1alpha2 server-side apply stops sending", func(ctx SpecContext) {
