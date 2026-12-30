@@ -26,6 +26,7 @@ from kserve import Model
 
 MODEL_EXTENSIONS = (".joblib", ".pkl", ".pickle")
 ENV_PREDICT_PROBA = "PREDICT_PROBA"
+ENV_NULL_AS_NAN = "NULL_AS_NAN"
 
 
 class SKLearnModel(Model):  # pylint:disable=c-extension-no-member
@@ -57,7 +58,11 @@ class SKLearnModel(Model):  # pylint:disable=c-extension-no-member
         self, payload: Union[Dict, InferRequest], headers: Dict[str, str] = None
     ) -> Union[Dict, InferResponse]:
         try:
-            instances = get_predict_input(payload)
+            instances = get_predict_input(
+                payload,
+                convert_null_to_nan=os.environ.get(ENV_NULL_AS_NAN, "false").lower()
+                == "true",
+            )
             if os.environ.get(ENV_PREDICT_PROBA, "false").lower() == "true" and hasattr(
                 self._model, "predict_proba"
             ):

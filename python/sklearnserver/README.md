@@ -19,6 +19,24 @@ __main__.py: error: the following arguments are required: --model_dir
 
 You can now point to your `joblib` or `pkl` model file and use the server to load the model and test for prediction. Models can be on local filesystem, S3 compatible object storage, Azure Blob Storage, or Google Cloud Storage. If both joblib and pickle formats are presented, joblib model will get loaded. Please follow [this sample](https://github.com/kserve/kserve/tree/master/docs/samples/v1beta1/sklearn/v1) to test your server by generating your own model.
 
+## Environment Variables
+
+- `PREDICT_PROBA` (default `false`): when `true`, predictions are made with `predict_proba` if the model supports it.
+- `NULL_AS_NAN` (default `false`): when `true`, V1 JSON `null` entries in `instances` are converted to NumPy `NaN` before the model is called. JSON `null` otherwise arrives as Python `None`, which scikit-learn's NaN-based missing value detection (for example `SimpleImputer` with `missing_values=np.nan`) does not treat as missing. The input is built exactly as with the flag disabled and `None` is then replaced with `NaN` in place, so requests without nulls are unchanged. Requests with nulls keep object dtype with `NaN` in the null positions, so a numeric transformer placed before an imputer (for example `FunctionTransformer(np.log1p)`) fails on those requests, exactly as it does with the flag disabled. Enable this only when the model expects NaN-encoded missing values. Leave it disabled for models configured with `missing_values=None`, since converting `None` to `NaN` changes what those models see as missing.
+
+Set the variable on the InferenceService container to enable it:
+
+```yaml
+spec:
+  predictor:
+    model:
+      modelFormat:
+        name: sklearn
+      env:
+        - name: NULL_AS_NAN
+          value: "true"
+```
+
 ## Development
 
 Install the development dependencies with:
