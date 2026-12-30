@@ -98,7 +98,7 @@ func (g *GCSObjectDownloader) Download(ctx context.Context, client stiface.Clien
 		if err != nil {
 			return fmt.Errorf("an error occurred while iterating: %w", err)
 		}
-		objectValue := strings.TrimPrefix(attrs.Name, g.Item)
+		objectValue := relativeObjectPath(attrs.Name, g.Item)
 		fileName := filepath.Join(g.ModelDir, g.ModelName, objectValue)
 
 		foundObject = true
