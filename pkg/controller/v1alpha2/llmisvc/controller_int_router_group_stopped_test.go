@@ -90,12 +90,10 @@ var _ = Describe("Stopped routing group member", func() {
 		return HaveField("Router.Group.Members", ConsistOf(matchers...))
 	}
 	degraded := HaveCondition(string(v1alpha2.GroupDegraded), "True")
-	divergenceEvents := func(g Gomega, ctx context.Context, svc *v1alpha2.LLMInferenceService) []corev1.Event {
+	divergenceEvents := func(ctx context.Context) ([]corev1.Event, error) {
 		events := &corev1.EventList{}
-		g.Expect(envTest.List(ctx, events, client.InNamespace(ns.Name), client.MatchingFields{
-			"involvedObject.name": svc.Name, "reason": "MemberDivergence",
-		})).To(Succeed())
-		return events.Items
+		err := envTest.List(ctx, events, client.InNamespace(ns.Name), client.MatchingFields{"reason": "MemberDivergence"})
+		return events.Items, err
 	}
 
 	It("stays in the peer's group status when its model name comes from a baseRef", func(ctx SpecContext) {
@@ -132,7 +130,7 @@ var _ = Describe("Stopped routing group member", func() {
 			route := peerRoute(g, ctx)
 			g.Expect(groupRoutingBackendRefs(route, b)).To(ConsistOf(inferencePoolBackendRef(b.Name, 20)))
 			g.Expect(route.Generation).To(Equal(before.Generation+1), "the stop should take one route write")
-			g.Expect(divergenceEvents(g, ctx, b)).To(BeEmpty())
+			g.Expect(divergenceEvents(ctx)).To(BeEmpty())
 		}).WithContext(ctx).WithTimeout(time.Second).Should(Succeed())
 
 		// when
@@ -143,18 +141,25 @@ var _ = Describe("Stopped routing group member", func() {
 		Eventually(llmSvcStatus).WithContext(ctx).WithArguments(b).Should(SatisfyAll(
 			members(groupMember(a.Name, 80, false), groupMember(b.Name, 20, false)), Not(degraded)))
 		Expect(groupRoutingBackendRefs(peerRoute(Default, ctx), b)).To(both)
+		expectNextPass(ctx, a, members(groupMember(a.Name, 80, false), groupMember(b.Name, 20, false)), Not(degraded))
+		Expect(divergenceEvents(ctx)).To(BeEmpty())
 	})
 
 	It("is not reported as divergent when it was created stopped", func(ctx SpecContext) {
+		// given
 		config := createConfig(ctx, "shared-model", "opt")
-		b := createMember(ctx, "model-b", 20, config.Name)
-		ensureRouterManagedResourcesAreReady(ctx, envTest.Client, b)
-
 		a := createMember(ctx, "model-a", 80, config.Name, stop)
 		expectStopped(ctx, a)
 
-		expectNextPass(ctx, b, members(groupMember(a.Name, 80, true), groupMember(b.Name, 20, false)), Not(degraded))
-		Expect(divergenceEvents(Default, ctx, b)).To(BeEmpty())
+		// when
+		b := createMember(ctx, "model-b", 20, config.Name)
+		ensureRouterManagedResourcesAreReady(ctx, envTest.Client, b)
+		c := createMember(ctx, "model-c", 10, config.Name, stop)
+		expectStopped(ctx, c)
+
+		// then
+		expectNextPass(ctx, b, members(groupMember(a.Name, 80, true), groupMember(b.Name, 20, false), groupMember(c.Name, 10, true)), Not(degraded))
+		Expect(divergenceEvents(ctx)).To(BeEmpty())
 	})
 
 	It("follows the model name of its config while stopped", func(ctx SpecContext) {

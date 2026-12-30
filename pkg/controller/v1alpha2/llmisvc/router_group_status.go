@@ -17,10 +17,9 @@ limitations under the License.
 package llmisvc
 
 import (
+	"fmt"
 	"slices"
 	"strings"
-
-	corev1 "k8s.io/api/core/v1"
 
 	v1alpha2 "github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 )
@@ -36,11 +35,11 @@ func (r *LLMISVCReconciler) applyGroupStatus(llmSvc *v1alpha2.LLMInferenceServic
 	if len(divergent) > 0 {
 		msg := divergenceMessage(divergent)
 		llmSvc.MarkGroupDegraded(reasonMemberDivergence, msg)
-		r.Eventf(llmSvc, corev1.EventTypeWarning, reasonMemberDivergence,
-			"Group %q has members with divergent model.name or LoRA adapter sets",
-			*llmSvc.Spec.Router.Route.Group)
+		r.warnOnChange(llmSvc, reasonMemberDivergence,
+			fmt.Sprintf("Group %q has members with divergent model.name or LoRA adapter sets", *llmSvc.Spec.Router.Route.Group))
 	} else {
 		llmSvc.MarkGroupNotDegraded()
+		r.warnOnChange(llmSvc, reasonMemberDivergence, "")
 	}
 }
 

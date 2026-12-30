@@ -563,7 +563,7 @@ const (
 	LLMAcceleratorAnnotationKey = "serving.kserve.io/accelerator-type"
 
 	// LLMStoppedModelNameAnnotationKey is the Status.Annotations key where a
-	// stopped routing group member keeps the model name merged from its baseRefs.
+	// stopped routing group member with baseRefs keeps its model name for its peers.
 	LLMStoppedModelNameAnnotationKey = "internal." + KServeAPIGroupName + "/stopped-model-name"
 
 	// WellKnownConfigPinAnnotationPrefix is the key prefix shared by all
