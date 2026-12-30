@@ -620,14 +620,14 @@ func (r *LLMISVCReconciler) enqueueOnPVCEvictorPVCChange() handler.EventHandler 
 				continue
 			}
 
-			combined, err := r.combineBaseRefsConfig(ctx, service, config)
+			combined, err := r.specResolver().Resolve(ctx, service, config)
 			if err != nil {
 				// Enqueue unresolved services conservatively: a baseRef may be the
 				// source of the PVC reference that this event needs to refresh.
 				addRequest(client.ObjectKeyFromObject(service))
 				continue
 			}
-			service.Spec = combined.Config.Spec
+			service.Spec = combined.Spec
 			if serviceReferencesPVCEvictorPVC(service, pvc.Name) {
 				addRequest(client.ObjectKeyFromObject(service))
 			}
@@ -765,12 +765,12 @@ func (r *LLMISVCReconciler) finalizePVCEvictors(ctx context.Context, llmSvc *v1a
 			log.FromContext(ctx).Info("Skipping PVC evictor cleanup during finalization because configuration could not be loaded", "error", err)
 			return nil
 		}
-		combined, err := r.combineBaseRefsConfig(ctx, resolved, config)
+		combined, err := r.specResolver().Resolve(ctx, resolved, config)
 		if err != nil {
 			log.FromContext(ctx).Info("Skipping PVC evictor cleanup during finalization because references could not be resolved", "error", err)
 			return nil
 		}
-		resolved.Spec = combined.Config.Spec
+		resolved.Spec = combined.Spec
 	}
 	if !llmSvcReferencesPVCEvictors(resolved) {
 		return nil
@@ -1231,13 +1231,13 @@ func (r *LLMISVCReconciler) desiredPVCEvictorTemplateAgreements(ctx context.Cont
 		if service.Name == llmSvc.Name {
 			service = llmSvc.DeepCopy()
 		} else {
-			combined, err := r.combineBaseRefsConfig(ctx, service, config)
+			combined, err := r.specResolver().Resolve(ctx, service, config)
 			if err != nil {
 				logger.Error(err, "Could not resolve PVC evictor templates; preserving existing shared evictors", "llmSvc", client.ObjectKeyFromObject(service))
 				unresolved = true
 				continue
 			}
-			service.Spec = combined.Config.Spec
+			service.Spec = combined.Spec
 		}
 		for _, target := range collectPVCEvictorTargets(service) {
 			identity := pvcEvictorIdentity(target.claimName, target.subPath)
@@ -1538,13 +1538,13 @@ func (r *LLMISVCReconciler) referencedPVCEvictorIdentities(ctx context.Context, 
 		if currentService != nil && service.Name == currentService.Name {
 			service = currentService.DeepCopy()
 		} else {
-			combined, err := r.combineBaseRefsConfig(ctx, service, config)
+			combined, err := r.specResolver().Resolve(ctx, service, config)
 			if err != nil {
 				cleanupSafe = false
 				logger.Error(err, "Could not resolve PVC evictor references; preserving existing evictors", "llmSvc", client.ObjectKeyFromObject(service))
 				continue
 			}
-			service.Spec = combined.Config.Spec
+			service.Spec = combined.Spec
 		}
 		if utils.GetForceStopRuntime(service) {
 			continue

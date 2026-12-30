@@ -156,8 +156,12 @@ func (r *LLMISVCReconciler) reconcileModelExpress(ctx context.Context, llmSvc *v
 		return nil
 	}
 
-	loraURIs := make([]string, 0, len(config.ResolvedLoRAAdapters))
-	for _, a := range config.ResolvedLoRAAdapters {
+	adapters, err := enumerateLoRAAdapters(llmSvc.Spec)
+	if err != nil {
+		return fail("UnsupportedModelSource", err)
+	}
+	loraURIs := make([]string, 0, len(adapters))
+	for _, a := range adapters {
 		loraURIs = append(loraURIs, a.uri)
 	}
 	modelURI := llmSvc.Spec.Model.URI.String()
