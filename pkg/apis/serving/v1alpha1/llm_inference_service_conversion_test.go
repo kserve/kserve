@@ -17,6 +17,7 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"strings"
 	"testing"
 
 	kedav1alpha1 "github.com/kedacore/keda/v2/apis/keda/v1alpha1"
@@ -24,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	apivalidation "k8s.io/apimachinery/pkg/api/validation"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -344,6 +346,179 @@ func TestLLMInferenceServiceConversion_PreservesInferencePoolSpec(t *testing.T) 
 	assert.Equal(t, int32(8000), v1a2Spec.TargetPortNumber)
 	assert.Equal(t, igwapiv1alpha2.LabelValue("vllm"), v1a2Spec.Selector["app"])
 	assert.Equal(t, igwapiv1alpha2.ObjectName("my-epp"), v1a2Spec.ExtensionRef.Name)
+}
+
+func TestLLMInferenceServiceConversion_InferencePoolSpecEdits(t *testing.T) {
+	stored := igwapiv1.InferencePoolSpec{
+		Selector:    igwapiv1.LabelSelector{MatchLabels: map[igwapiv1.LabelKey]igwapiv1.LabelValue{"app": "vllm"}},
+		TargetPorts: []igwapiv1.Port{{Number: 8000}, {Number: 8001}},
+		AppProtocol: igwapiv1.AppProtocolH2C,
+	}
+	with := func(change func(*igwapiv1.InferencePoolSpec)) *v1alpha2.InferencePoolSpec {
+		spec := stored.DeepCopy()
+		change(spec)
+		return &v1alpha2.InferencePoolSpec{Spec: spec}
+	}
+	broken := map[string]string{InferencePoolTargetPortsAnnotationKey: "{"}
+
+	tests := []struct {
+		name    string
+		edit    func(obj *LLMInferenceService, pool *InferencePoolSpec)
+		want    *v1alpha2.InferencePoolSpec
+		wantErr string
+	}{
+		{
+			name: "label",
+			edit: func(obj *LLMInferenceService, _ *InferencePoolSpec) { obj.Labels = map[string]string{"a": "b"} },
+			want: with(func(*igwapiv1.InferencePoolSpec) {}),
+		},
+		{
+			name: "selector",
+			edit: func(_ *LLMInferenceService, pool *InferencePoolSpec) { pool.Spec.Selector["app"] = "other" },
+			want: with(func(s *igwapiv1.InferencePoolSpec) { s.Selector.MatchLabels["app"] = "other" }),
+		},
+		{
+			name: "a new port is the only port",
+			edit: func(_ *LLMInferenceService, pool *InferencePoolSpec) { pool.Spec.TargetPortNumber = 9000 },
+			want: with(func(s *igwapiv1.InferencePoolSpec) { s.TargetPorts = []igwapiv1.Port{{Number: 9000}} }),
+		},
+		{
+			name: "a picker",
+			edit: func(_ *LLMInferenceService, pool *InferencePoolSpec) {
+				pool.Spec.ExtensionRef = igwapiv1alpha2.Extension{Name: "my-epp", FailureMode: ptr.To(igwapiv1alpha2.FailOpen)}
+			},
+			want: with(func(s *igwapiv1.InferencePoolSpec) {
+				s.EndpointPickerRef = &igwapiv1.EndpointPickerRef{
+					Kind: "Service", Name: "my-epp", Port: &igwapiv1.Port{Number: 9002}, FailureMode: igwapiv1.EndpointPickerFailOpen,
+				}
+			}),
+		},
+		{
+			name: "a reference instead of the spec",
+			edit: func(_ *LLMInferenceService, pool *InferencePoolSpec) {
+				*pool = InferencePoolSpec{Ref: &corev1.LocalObjectReference{Name: "external"}}
+			},
+			want: &v1alpha2.InferencePoolSpec{Ref: &corev1.LocalObjectReference{Name: "external"}},
+		},
+		{
+			name: "no pool",
+			edit: func(obj *LLMInferenceService, _ *InferencePoolSpec) { obj.Spec.Router.Scheduler.Pool = nil },
+		},
+		{
+			name: "a full replace without the annotations keeps what v1alpha1 can express",
+			edit: func(obj *LLMInferenceService, _ *InferencePoolSpec) { obj.Annotations = nil },
+			want: with(func(s *igwapiv1.InferencePoolSpec) {
+				s.TargetPorts = s.TargetPorts[:1]
+				s.AppProtocol = ""
+			}),
+		},
+		{
+			name: "an empty port list",
+			edit: func(obj *LLMInferenceService, _ *InferencePoolSpec) {
+				obj.Annotations[InferencePoolTargetPortsAnnotationKey] = "[]"
+			},
+			want: with(func(s *igwapiv1.InferencePoolSpec) { s.TargetPorts = s.TargetPorts[:1] }),
+		},
+		{
+			name:    "a broken annotation",
+			edit:    func(obj *LLMInferenceService, _ *InferencePoolSpec) { obj.Annotations = broken },
+			wantErr: InferencePoolTargetPortsAnnotationKey,
+		},
+		{
+			name: "a broken annotation and no pool",
+			edit: func(obj *LLMInferenceService, _ *InferencePoolSpec) {
+				obj.Annotations = broken
+				obj.Spec.Router.Scheduler.Pool = nil
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			hub := &v1alpha2.LLMInferenceService{}
+			hub.Spec.Router = &v1alpha2.RouterSpec{Scheduler: &v1alpha2.SchedulerSpec{Pool: &v1alpha2.InferencePoolSpec{Spec: stored.DeepCopy()}}}
+			obj := &LLMInferenceService{}
+			require.NoError(t, obj.ConvertFrom(hub))
+			tt.edit(obj, obj.Spec.Router.Scheduler.Pool)
+
+			got := &v1alpha2.LLMInferenceService{}
+			err := obj.ConvertTo(got)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got.Spec.Router.Scheduler.Pool)
+			assert.Empty(t, got.Annotations)
+		})
+	}
+}
+
+func TestLLMInferenceServiceConversion_InferencePoolSpecAnnotations(t *testing.T) {
+	tests := []struct {
+		name     string
+		ports    []igwapiv1.Port
+		protocol igwapiv1.AppProtocol
+		want     map[string]string
+	}{
+		{
+			name:  "one http port",
+			ports: []igwapiv1.Port{{Number: 8000}}, protocol: igwapiv1.AppProtocolHTTP,
+			want: map[string]string{"kept": "yes"},
+		},
+		{
+			name:  "several ports",
+			ports: []igwapiv1.Port{{Number: 8000}, {Number: 9000}},
+			want:  map[string]string{"kept": "yes", InferencePoolTargetPortsAnnotationKey: `[{"number":8000},{"number":9000}]`},
+		},
+		{
+			name:  "h2c",
+			ports: []igwapiv1.Port{{Number: 8000}}, protocol: igwapiv1.AppProtocolH2C,
+			want: map[string]string{"kept": "yes", InferencePoolAppProtocolAnnotationKey: "kubernetes.io/h2c"},
+		},
+		{
+			name: "no pool",
+			want: map[string]string{"kept": "yes"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// A v1alpha2 client can store annotations it copied from a v1alpha1 read.
+			hub := &v1alpha2.LLMInferenceService{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
+				"kept":                                "yes",
+				InferencePoolTargetPortsAnnotationKey: "{",
+				InferencePoolAppProtocolAnnotationKey: "stale",
+			}}}
+			if tt.ports != nil {
+				hub.Spec.Router = &v1alpha2.RouterSpec{Scheduler: &v1alpha2.SchedulerSpec{Pool: &v1alpha2.InferencePoolSpec{
+					Spec: &igwapiv1.InferencePoolSpec{TargetPorts: tt.ports, AppProtocol: tt.protocol},
+				}}}
+			}
+			before := hub.DeepCopy()
+
+			obj := &LLMInferenceService{}
+			require.NoError(t, obj.ConvertFrom(hub))
+			assert.Equal(t, tt.want, obj.Annotations)
+			assert.Equal(t, before, hub)
+		})
+	}
+}
+
+func TestLLMInferenceServiceConversion_InferencePoolAnnotationsFitSizeLimit(t *testing.T) {
+	annotations := map[string]string{"big": strings.Repeat("x", apivalidation.TotalAnnotationSizeLimitB-len("big"))}
+	hub := &v1alpha2.LLMInferenceService{ObjectMeta: metav1.ObjectMeta{Annotations: annotations}}
+	hub.Spec.Router = &v1alpha2.RouterSpec{Scheduler: &v1alpha2.SchedulerSpec{Pool: &v1alpha2.InferencePoolSpec{
+		Spec: &igwapiv1.InferencePoolSpec{TargetPorts: []igwapiv1.Port{{Number: 8000}, {Number: 8001}}, AppProtocol: igwapiv1.AppProtocolH2C},
+	}}}
+
+	obj := &LLMInferenceService{}
+	require.NoError(t, obj.ConvertFrom(hub))
+	assert.Equal(t, annotations, obj.Annotations)
+}
+
+func TestLLMInferenceServiceConfigConversion_BrokenInferencePoolAnnotation(t *testing.T) {
+	obj := &LLMInferenceServiceConfig{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{InferencePoolTargetPortsAnnotationKey: "{"}}}
+	obj.Spec.Router = &RouterSpec{Scheduler: &SchedulerSpec{Pool: &InferencePoolSpec{Spec: &igwapiv1alpha2.InferencePoolSpec{TargetPortNumber: 8000}}}}
+	require.ErrorContains(t, obj.ConvertTo(&v1alpha2.LLMInferenceServiceConfig{}), InferencePoolTargetPortsAnnotationKey)
 }
 
 func TestLLMInferenceServiceConversion_PreservesPoolRef(t *testing.T) {

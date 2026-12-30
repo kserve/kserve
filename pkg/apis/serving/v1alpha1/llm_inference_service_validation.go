@@ -79,6 +79,7 @@ func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMIn
 		l.validateTrafficFields(llmSvc),
 		l.validateParallelismConstraints(llmSvc),
 		l.validateSchedulerConfig(llmSvc),
+		l.validateInferencePool(prev, llmSvc),
 		l.validateWVAConfig(prev, llmSvc),
 		l.validateScaling(llmSvc),
 		l.validateKVCacheOffloading(llmSvc),
@@ -138,6 +139,32 @@ func (l *LLMInferenceServiceValidator) validateWVAConfig(prev, llmSvc *LLMInfere
 	newPrefill = llmSvc.Spec.Prefill
 	validateWorkload(field.NewPath("spec", "prefill"), oldPrefill, newPrefill)
 	return allErrs
+}
+
+func (l *LLMInferenceServiceValidator) validateInferencePool(prev, llmSvc *LLMInferenceService) field.ErrorList {
+	var prevRouter *RouterSpec
+	if prev != nil {
+		prevRouter = prev.Spec.Router
+	}
+	return validateInferencePoolExtensionRef(prevRouter, llmSvc.Spec.Router)
+}
+
+// validateInferencePoolExtensionRef rejects a write that leaves an inline pool without an extensionRef.
+// A pool written through v1alpha2 can already lack it, and such an object stays writable.
+func validateInferencePoolExtensionRef(prev, curr *RouterSpec) field.ErrorList {
+	if !lacksExtensionRef(curr) || lacksExtensionRef(prev) {
+		return nil
+	}
+	return field.ErrorList{field.Required(
+		field.NewPath("spec", "router", "scheduler", "pool", "spec", "extensionRef"),
+		"must be set in v1alpha1. Use "+v1alpha2.SchemeGroupVersion.String()+" to let KServe set the endpoint picker, "+
+			"or remove pool.spec to use the default pool",
+	)}
+}
+
+func lacksExtensionRef(router *RouterSpec) bool {
+	return router != nil && router.Scheduler != nil && router.Scheduler.Pool != nil && router.Scheduler.Pool.Spec != nil &&
+		router.Scheduler.Pool.Spec.ExtensionRef.Name == ""
 }
 
 func workloadSpec(spec *LLMInferenceServiceSpec) *WorkloadSpec {

@@ -57,7 +57,7 @@ func (l *LLMInferenceServiceConfigValidator) SetupWithManager(mgr ctrl.Manager) 
 
 func (l *LLMInferenceServiceConfigValidator) ValidateCreate(ctx context.Context, config *LLMInferenceServiceConfig) (admission.Warnings, error) {
 	warnings := admission.Warnings{}
-	return warnings, l.validate(ctx, config)
+	return warnings, l.validate(ctx, nil, config)
 }
 
 func (l *LLMInferenceServiceConfigValidator) ValidateUpdate(ctx context.Context, oldConfig, newConfig *LLMInferenceServiceConfig) (admission.Warnings, error) {
@@ -77,7 +77,7 @@ func (l *LLMInferenceServiceConfigValidator) ValidateUpdate(ctx context.Context,
 		warnings = append(warnings, warning)
 	}
 
-	return warnings, l.validate(ctx, newConfig)
+	return warnings, l.validate(ctx, oldConfig, newConfig)
 }
 
 func (l *LLMInferenceServiceConfigValidator) ValidateDelete(ctx context.Context, config *LLMInferenceServiceConfig) (admission.Warnings, error) {
@@ -97,7 +97,7 @@ func (l *LLMInferenceServiceConfigValidator) ValidateDelete(ctx context.Context,
 	return warnings, nil
 }
 
-func (l *LLMInferenceServiceConfigValidator) validate(ctx context.Context, config *LLMInferenceServiceConfig) error {
+func (l *LLMInferenceServiceConfigValidator) validate(ctx context.Context, prev, config *LLMInferenceServiceConfig) error {
 	logger := log.FromContext(ctx)
 	logger.Info("Validating LLMInferenceServiceConfig v1alpha1", "name", config.Name, "namespace", config.Namespace)
 
@@ -112,6 +112,12 @@ func (l *LLMInferenceServiceConfigValidator) validate(ctx context.Context, confi
 	}
 
 	allErrs = append(allErrs, l.validateScheduler(config)...)
+
+	var prevRouter *RouterSpec
+	if prev != nil {
+		prevRouter = prev.Spec.Router
+	}
+	allErrs = append(allErrs, validateInferencePoolExtensionRef(prevRouter, config.Spec.Router)...)
 
 	if len(allErrs) > 0 {
 		return apierrors.NewInvalid(

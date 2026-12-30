@@ -90,7 +90,7 @@ type InferencePoolSpec struct {
 	TargetPortNumber int32 `json:"targetPortNumber"`
 
 	// Extension configures an endpoint picker as an extension service.
-	ExtensionRef Extension `json:"extensionRef,omitempty"`
+	ExtensionRef Extension `json:"extensionRef,omitempty,omitzero"`
 }
 
 // Extension specifies how to configure an extension that runs the endpoint picker.
