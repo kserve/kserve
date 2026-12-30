@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import math
 import time
 from typing import List
 from urllib.parse import urlparse
@@ -29,6 +30,10 @@ from .watch import isvc_watch
 from ..constants import constants
 from ..models import V1alpha1InferenceGraph
 from ..utils import utils
+
+# Pause before restarting a watch that ended early, to avoid hammering the API
+# server when the connection keeps being closed immediately.
+WATCH_RESTART_BACKOFF_SECONDS = 1
 
 
 class KServeClient(object):
@@ -396,12 +401,47 @@ class KServeClient(object):
         :return:
         """
         if watch:
-            isvc_watch(
-                name=name,
-                namespace=namespace,
-                timeout_seconds=timeout_seconds,
-                generation=expected_generation or 0,
-            )
+            # A watch started with ``timeout_seconds`` is not retried by the
+            # kubernetes client, so it can end before the caller's deadline
+            # (e.g. a proxy/LB drops the idle connection). Only give up once
+            # the deadline has really passed: re-check the status and restart
+            # the watch with the remaining time while there is any left.
+            deadline = time.monotonic() + timeout_seconds
+            remaining = timeout_seconds
+            while True:
+                if isvc_watch(
+                    name=name,
+                    namespace=namespace,
+                    # k8s treats 0 as "no timeout", so always request >= 1s
+                    timeout_seconds=max(1, math.ceil(remaining)),
+                    generation=expected_generation or 0,
+                ):
+                    return
+                # The stream closed without observing Ready; the service may
+                # have become ready right after the stream ended.
+                if self.is_isvc_ready(
+                    name,
+                    namespace=namespace,
+                    version=version,
+                    expected_generation=expected_generation,
+                ):
+                    return
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                # Avoid a busy loop if the stream keeps closing immediately.
+                time.sleep(min(WATCH_RESTART_BACKOFF_SECONDS, remaining))
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    # The service may have become ready during the backoff.
+                    if self.is_isvc_ready(
+                        name,
+                        namespace=namespace,
+                        version=version,
+                        expected_generation=expected_generation,
+                    ):
+                        return
+                    break
         else:
             for _ in range(round(timeout_seconds / polling_interval)):
                 time.sleep(polling_interval)
@@ -413,20 +453,20 @@ class KServeClient(object):
                 ):
                     return
 
-            current_isvc = self.get(name, namespace=namespace, version=version)
-            if expected_generation is None:
-                raise RuntimeError(
-                    "Timeout to start the InferenceService {}. \
-                               The InferenceService is as following: {}".format(
-                        name, current_isvc
-                    )
-                )
+        current_isvc = self.get(name, namespace=namespace, version=version)
+        if expected_generation is None:
             raise RuntimeError(
-                "Timeout to start the InferenceService {} for expected generation {}. \
+                "Timeout to start the InferenceService {}. \
                                The InferenceService is as following: {}".format(
-                    name, expected_generation, current_isvc
+                    name, current_isvc
                 )
             )
+        raise RuntimeError(
+            "Timeout to start the InferenceService {} for expected generation {}. \
+                               The InferenceService is as following: {}".format(
+                name, expected_generation, current_isvc
+            )
+        )
 
     def create_trained_model(self, trainedmodel, namespace):
         """
