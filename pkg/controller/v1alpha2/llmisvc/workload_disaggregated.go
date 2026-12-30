@@ -619,10 +619,11 @@ func disaggregatedRoleIsMultiNode(llmSvc *v1alpha2.LLMInferenceService, role str
 // replaces would be.
 //
 // A single-node role replaces a Deployment, which is available while its ready
-// replicas cover desired - maxUnavailable, so the service stays ready through rollouts
-// and scaling. It counts ReadyReplicas, which spans every revision the way a
-// Deployment's available replicas span its ReplicaSets, against the role's
-// maxUnavailable resolved for its replicas and rounded down as a Deployment does.
+// replicas cover desired - maxUnavailable and at least one while desired > 0, so the
+// service stays ready through rollouts and scaling without reading ready at zero pods.
+// It counts ReadyReplicas, which spans every revision the way a Deployment's available
+// replicas span its ReplicaSets, against the role's maxUnavailable resolved for its
+// replicas and rounded down as a Deployment does.
 //
 // A multi-node role replaces a LeaderWorkerSet, which is available only once every
 // desired replica is ready and updated. It requires exactly its desired replicas to
@@ -654,6 +655,9 @@ func disaggregatedRoleReadiness(ds *disaggregatedsetv1.DisaggregatedSet, role st
 		message = fmt.Sprintf("%s role has %d/%d replicas ready, %d updated and %d in total", role, status.ReadyReplicas, desired, status.UpdatedReplicas, status.Replicas)
 	} else {
 		minReady := int(desired) - disaggregatedRoleMaxUnavailable(spec, desired)
+		if desired > 0 {
+			minReady = max(minReady, 1)
+		}
 		if int(status.ReadyReplicas) >= minReady {
 			return "", "", true
 		}

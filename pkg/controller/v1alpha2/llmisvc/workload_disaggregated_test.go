@@ -1432,6 +1432,12 @@ func TestDisaggregatedRoleReadiness(t *testing.T) {
 			ds:        dsWith(1, 1, role{replicas: 2, maxUnavailable: ptr.To(intstr.FromInt32(1))}, status(2, 1, 2)),
 			wantReady: true,
 		},
+		{
+			name:        "single-node with maxUnavailable covering all replicas still needs one ready",
+			ds:          dsWith(1, 1, role{replicas: 1, maxUnavailable: ptr.To(intstr.FromInt32(1))}, status(1, 0, 1)),
+			wantReason:  "Progressing",
+			wantMessage: "decode role has 0 ready replicas, needs at least 1 of 1",
+		},
 		{name: "single-node scaled to zero", ds: dsWith(1, 1, role{replicas: 0, maxUnavailable: ptr.To(intstr.FromString("25%"))}, status(0, 0, 0)), wantReady: true},
 
 		// Multi-node roles replace LeaderWorkerSets, which are ready only once every
