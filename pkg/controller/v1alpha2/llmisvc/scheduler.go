@@ -2911,18 +2911,20 @@ func semanticServiceIsEqual(expected *corev1.Service, current *corev1.Service) b
 		equality.Semantic.DeepDerivative(expected.Annotations, current.Annotations)
 }
 
+// A stale selector key excludes eligible pods. The controller owns the entire pool spec.
 func semanticInferencePoolIsEqual(expected *igwapi.InferencePool, curr *igwapi.InferencePool) bool {
-	return equality.Semantic.DeepDerivative(expected.Spec, curr.Spec) &&
+	return equality.Semantic.DeepEqual(expected.Spec, curr.Spec) &&
 		equality.Semantic.DeepDerivative(expected.Labels, curr.Labels) &&
 		equality.Semantic.DeepDerivative(expected.Annotations, curr.Annotations)
 }
 
 func semanticInferencePoolV1Alpha2IsEqual(expected *igwapiv1alpha2.InferencePool, curr *igwapiv1alpha2.InferencePool) bool {
-	return equality.Semantic.DeepDerivative(expected.Spec, curr.Spec) &&
+	return equality.Semantic.DeepEqual(expected.Spec, curr.Spec) &&
 		equality.Semantic.DeepDerivative(expected.Labels, curr.Labels) &&
 		equality.Semantic.DeepDerivative(expected.Annotations, curr.Annotations)
 }
 
+// OpenShift adds its own pull secrets to the service account.
 func semanticServiceAccountIsEqual(expected *corev1.ServiceAccount, current *corev1.ServiceAccount) bool {
 	return equality.Semantic.DeepDerivative(expected.Secrets, current.Secrets) &&
 		equality.Semantic.DeepDerivative(expected.ImagePullSecrets, current.ImagePullSecrets) &&
@@ -2930,12 +2932,14 @@ func semanticServiceAccountIsEqual(expected *corev1.ServiceAccount, current *cor
 		equality.Semantic.DeepDerivative(expected.Annotations, current.Annotations)
 }
 
+// An upgrade can revoke permissions by removing rules from the generated Role.
 func semanticRoleIsEqual(expected *rbacv1.Role, curr *rbacv1.Role) bool {
-	return equality.Semantic.DeepDerivative(expected.Rules, curr.Rules) &&
+	return equality.Semantic.DeepEqual(expected.Rules, curr.Rules) &&
 		equality.Semantic.DeepDerivative(expected.Labels, curr.Labels) &&
 		equality.Semantic.DeepDerivative(expected.Annotations, curr.Annotations)
 }
 
+// The controller always binds a single subject.
 func semanticClusterRoleBindingIsEqual(expected *rbacv1.ClusterRoleBinding, curr *rbacv1.ClusterRoleBinding) bool {
 	return equality.Semantic.DeepDerivative(expected.Subjects, curr.Subjects) &&
 		equality.Semantic.DeepDerivative(expected.RoleRef, curr.RoleRef) &&
