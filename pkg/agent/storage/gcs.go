@@ -98,6 +98,10 @@ func (g *GCSObjectDownloader) Download(ctx context.Context, client stiface.Clien
 		if err != nil {
 			return fmt.Errorf("an error occurred while iterating: %w", err)
 		}
+		// Creating a folder in the Cloud console leaves an empty object whose name ends in a slash.
+		if strings.HasSuffix(attrs.Name, "/") {
+			continue
+		}
 		objectValue := strings.TrimPrefix(attrs.Name, g.Item)
 		fileName := filepath.Join(g.ModelDir, g.ModelName, objectValue)
 
@@ -114,6 +118,9 @@ func (g *GCSObjectDownloader) Download(ctx context.Context, client stiface.Clien
 		}
 		if err := g.DownloadFile(ctx, client, attrs, file); err != nil {
 			errs = append(errs, err)
+		}
+		if err := file.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("failed to close file %s: %w", fileName, err))
 		}
 	}
 	if !foundObject {
