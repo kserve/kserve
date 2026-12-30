@@ -433,6 +433,14 @@ class KServeClient(object):
                 time.sleep(min(WATCH_RESTART_BACKOFF_SECONDS, remaining))
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
+                    # The service may have become ready during the backoff.
+                    if self.is_isvc_ready(
+                        name,
+                        namespace=namespace,
+                        version=version,
+                        expected_generation=expected_generation,
+                    ):
+                        return
                     break
         else:
             for _ in range(round(timeout_seconds / polling_interval)):
