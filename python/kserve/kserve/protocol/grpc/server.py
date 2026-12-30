@@ -19,6 +19,7 @@ from concurrent import futures
 from grpc import aio
 from opentelemetry.instrumentation.grpc import aio_server_interceptor, filters
 
+from kserve.constants.constants import MAX_GRPC_MESSAGE_LENGTH
 from kserve.logging import logger
 from kserve.protocol.dataplane import DataPlane
 from kserve.protocol.model_repository_extension import ModelRepositoryExtension
@@ -69,18 +70,20 @@ class GRPCServer:
                     tracer_provider=tracer_provider, filter_=excluded_urls
                 )
             )
+        # ModelServer always fills these in, but direct callers may not. A
+        # missing limit used to reach aio.server as None and crash the start.
+        max_send_message_length = self._kwargs.get("grpc_max_send_message_length")
+        if max_send_message_length is None:
+            max_send_message_length = MAX_GRPC_MESSAGE_LENGTH
+        max_receive_message_length = self._kwargs.get("grpc_max_receive_message_length")
+        if max_receive_message_length is None:
+            max_receive_message_length = MAX_GRPC_MESSAGE_LENGTH
         self._server = aio.server(
             futures.ThreadPoolExecutor(max_workers=max_workers),
             interceptors=interceptors,
             options=[
-                (
-                    "grpc.max_send_message_length",
-                    self._kwargs.get("grpc_max_send_message_length"),
-                ),
-                (
-                    "grpc.max_receive_message_length",
-                    self._kwargs.get("grpc_max_receive_message_length"),
-                ),
+                ("grpc.max_send_message_length", max_send_message_length),
+                ("grpc.max_receive_message_length", max_receive_message_length),
             ],
         )
         grpc_predict_v2_pb2_grpc.add_GRPCInferenceServiceServicer_to_server(
