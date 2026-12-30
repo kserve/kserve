@@ -23,7 +23,9 @@ import (
 
 	"gomodules.xyz/jsonpatch/v2"
 	admissionv1 "k8s.io/api/admission/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
@@ -31,11 +33,15 @@ import (
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 )
 
-const ignoredPoolSpecWarning = "spec.router.scheduler.pool.spec is ignored without extensionRef.name. Use pool: {}, or set the name to apply the spec"
+// Two texts, because "pool: {}" would drop a pool.ref, and with a pool.ref the spec never applies.
+const (
+	ignoredPoolSpecWarning        = "spec.router.scheduler.pool.spec is ignored without extensionRef.name. Use pool: {}, or set the name to apply the spec"
+	ignoredPoolSpecWithRefWarning = "spec.router.scheduler.pool.spec is ignored because pool.ref is set. Remove pool.spec and keep pool.ref"
+)
 
 // ignoredPoolSpecHandler removes an inline pool without an extensionRef from a v1alpha1 update, with a
-// warning, when the service is stored with an empty pool. Earlier releases stored the empty pool for such a
-// spec, so an unchanged manifest stays valid and ignored. The validating webhook rejects every other new one.
+// warning, when the service is stored with the same pool but without the spec. Earlier releases stored it like
+// that, so an unchanged manifest stays valid and ignored. The validating webhook rejects every other new one.
 type ignoredPoolSpecHandler struct {
 	reader  client.Reader
 	decoder admission.Decoder
@@ -49,8 +55,7 @@ func (h *ignoredPoolSpecHandler) Handle(ctx context.Context, req admission.Reque
 	if err := h.decoder.Decode(req, llmSvc); err != nil {
 		return admission.Errored(http.StatusBadRequest, err)
 	}
-	// With a reference next to the spec, removing the spec would still change the stored pool.
-	if router := llmSvc.Spec.Router; !router.PoolLacksExtensionRef() || router.Scheduler.Pool.Ref != nil {
+	if !llmSvc.Spec.Router.PoolLacksExtensionRef() {
 		return admission.Allowed("")
 	}
 
@@ -61,14 +66,19 @@ func (h *ignoredPoolSpecHandler) Handle(ctx context.Context, req admission.Reque
 	if err := h.reader.Get(ctx, key, stored); err != nil {
 		return admission.Errored(http.StatusInternalServerError, fmt.Errorf("failed to read the stored LLMInferenceService %s: %w", key, err))
 	}
-	if !hasEmptyPool(stored.Spec.Router) {
+	if !hasPoolWithoutSpec(stored.Spec.Router, llmSvc.Spec.Router.Scheduler.Pool.Ref) {
 		return admission.Allowed("")
 	}
+	warning := ignoredPoolSpecWarning
+	if stored.Spec.Router.Scheduler.Pool.HasRef() {
+		warning = ignoredPoolSpecWithRefWarning
+	}
 	return admission.Patched("", jsonpatch.NewOperation("remove", "/spec/router/scheduler/pool/spec", nil)).
-		WithWarnings(ignoredPoolSpecWarning)
+		WithWarnings(warning)
 }
 
-func hasEmptyPool(router *v1alpha2.RouterSpec) bool {
+// hasPoolWithoutSpec reports whether the pool has no spec and exactly this reference, nil for none.
+func hasPoolWithoutSpec(router *v1alpha2.RouterSpec, ref *corev1.LocalObjectReference) bool {
 	return router != nil && router.Scheduler != nil && router.Scheduler.Pool != nil &&
-		*router.Scheduler.Pool == (v1alpha2.InferencePoolSpec{})
+		router.Scheduler.Pool.Spec == nil && ptr.Equal(router.Scheduler.Pool.Ref, ref)
 }

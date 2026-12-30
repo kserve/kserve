@@ -241,6 +241,7 @@ var _ = Describe("LLMInferenceService through v1alpha1", Ordered, ContinueOnFail
 		ContainSubstring("spec.router.scheduler.pool.spec.extensionRef: Required value"),
 		ContainSubstring("Use serving.kserve.io/v1alpha2"),
 	))
+	selectorRequired := MatchError(ContainSubstring("spec.router.scheduler.pool.spec.selector: "))
 
 	// readInlinePool stores a service with router through v1alpha2 and reads it through v1alpha1.
 	readInlinePool := func(ctx context.Context, router *v1alpha2.RouterSpec) *v1alpha1.LLMInferenceService {
@@ -299,16 +300,20 @@ var _ = Describe("LLMInferenceService through v1alpha1", Ordered, ContinueOnFail
 		Expect(stored(ctx, client.ObjectKeyFromObject(old)).Spec.Router).To(Equal(want))
 	})
 
-	DescribeTable("should reject a new pool spec without an extensionRef",
-		func(ctx SpecContext, kind string) {
-			obj := manifest("v1alpha1", client.ObjectKey{Name: "opt", Namespace: NewTestNamespace(ctx, webhooksOnly).Name}, "1", poolV1Alpha1)
+	DescribeTable("should reject a new pool spec",
+		func(ctx SpecContext, kind, missing string, rejected OmegaMatcher) {
+			pool := map[string]any{"extensionRef": extensionRef}
+			maps.Copy(pool, poolV1Alpha1)
+			delete(pool, missing)
+			obj := manifest("v1alpha1", client.ObjectKey{Name: "opt", Namespace: NewTestNamespace(ctx, webhooksOnly).Name}, "1", pool)
 			obj.SetKind(kind)
 			Eventually(func() error {
-				return webhooksOnly.Create(ctx, obj)
-			}).WithContext(ctx).Should(extensionRefRequired)
+				return webhooksOnly.Create(ctx, obj.DeepCopy())
+			}).WithContext(ctx).Should(rejected)
 		},
-		Entry("of a service", "LLMInferenceService"),
-		Entry("of a config", "LLMInferenceServiceConfig"),
+		Entry("of a service without an extensionRef", "LLMInferenceService", "extensionRef", extensionRefRequired),
+		Entry("of a config without an extensionRef", "LLMInferenceServiceConfig", "extensionRef", extensionRefRequired),
+		Entry("of a service without a selector", "LLMInferenceService", "selector", selectorRequired),
 	)
 
 	It("should reject a pool spec without an extensionRef that is added later", func(ctx SpecContext) {
@@ -337,7 +342,7 @@ var _ = Describe("LLMInferenceService through v1alpha1", Ordered, ContinueOnFail
 		metav1.SetMetaDataLabel(&old.ObjectMeta, "revision", "2")
 		Expect(webhooksOnly.Update(ctx, old)).To(extensionRefRequired, "an update")
 		Expect(webhooksOnly.Patch(ctx, old, client.RawPatch(types.MergePatchType,
-			[]byte(`{"spec":{"router":{"scheduler":{"pool":{"spec":{"targetPortNumber":9000}}}}}}`)))).To(extensionRefRequired, "a patch of the port")
+			[]byte(`{"spec":{"router":{"scheduler":{"pool":{"spec":{"targetPortNumber":9000}}}}}}`)))).To(selectorRequired, "a patch of the port")
 		Expect(apply(ctx, manifest("v1alpha1", key, "2", poolV1Alpha1))).To(extensionRefRequired, "a server-side apply")
 		Expect(stored(ctx, key).Spec.Router).To(Equal(inlinePool()))
 	})
@@ -347,10 +352,18 @@ var _ = Describe("LLMInferenceService through v1alpha1", Ordered, ContinueOnFail
 		return &v1alpha2.RouterSpec{Scheduler: &v1alpha2.SchedulerSpec{Pool: &v1alpha2.InferencePoolSpec{}}}
 	}
 
+	serverSideApply := func(ctx context.Context, c client.Client, svc *unstructured.Unstructured) error {
+		return c.Apply(ctx, client.ApplyConfigurationFromUnstructured(svc), client.FieldOwner("gitops"))
+	}
 	DescribeTable("should keep ignoring a pool spec that was ignored before",
-		func(ctx SpecContext, write func(ctx context.Context, c client.Client, svc *unstructured.Unstructured) error) {
-			key := client.ObjectKeyFromObject(readInlinePool(ctx, ignoredPool()))
+		func(ctx SpecContext, ref *corev1.LocalObjectReference, write func(ctx context.Context, c client.Client, svc *unstructured.Unstructured) error) {
+			router := ignoredPool()
+			router.Scheduler.Pool.Ref = ref
+			key := client.ObjectKeyFromObject(readInlinePool(ctx, router.DeepCopy()))
 			svc := manifest("v1alpha1", key, "1", poolV1Alpha1)
+			if ref != nil {
+				Expect(unstructured.SetNestedField(svc.Object, ref.Name, "spec", "router", "scheduler", "pool", "ref", "name")).To(Succeed())
+			}
 			warnings := &warningRecorder{}
 			cfg := rest.CopyConfig(webhooksOnly.Config)
 			cfg.WarningHandler = warnings
@@ -366,18 +379,18 @@ var _ = Describe("LLMInferenceService through v1alpha1", Ordered, ContinueOnFail
 				g.Expect(write(ctx, c, svc.DeepCopy())).To(Succeed())
 				g.Expect(*warnings).To(HaveExactElements(ContainSubstring("spec.router.scheduler.pool.spec is ignored")))
 				g.Expect(c.Get(ctx, key, after)).To(Succeed())
-				g.Expect(after.Spec.Router).To(Equal(ignoredPool()))
+				g.Expect(after.Spec.Router).To(Equal(router))
 				g.Expect(after).To(Equal(before))
 			}).WithContext(ctx).Should(Succeed())
 		},
-		Entry("on a client-side apply", func(ctx context.Context, c client.Client, svc *unstructured.Unstructured) error {
+		Entry("on a client-side apply", nil, func(ctx context.Context, c client.Client, svc *unstructured.Unstructured) error {
 			body, err := svc.MarshalJSON()
 			if err != nil {
 				return err
 			}
 			return c.Patch(ctx, svc, client.RawPatch(types.MergePatchType, body))
 		}),
-		Entry("on an update", func(ctx context.Context, c client.Client, svc *unstructured.Unstructured) error {
+		Entry("on an update", nil, func(ctx context.Context, c client.Client, svc *unstructured.Unstructured) error {
 			current := svc.DeepCopy()
 			if err := c.Get(ctx, client.ObjectKeyFromObject(svc), current); err != nil {
 				return err
@@ -385,9 +398,8 @@ var _ = Describe("LLMInferenceService through v1alpha1", Ordered, ContinueOnFail
 			svc.SetResourceVersion(current.GetResourceVersion())
 			return c.Update(ctx, svc)
 		}),
-		Entry("on a server-side apply", func(ctx context.Context, c client.Client, svc *unstructured.Unstructured) error {
-			return c.Apply(ctx, client.ApplyConfigurationFromUnstructured(svc), client.FieldOwner("gitops"))
-		}),
+		Entry("on a server-side apply", nil, serverSideApply),
+		Entry("next to a pool reference", &corev1.LocalObjectReference{Name: "opt-pool"}, serverSideApply),
 	)
 
 	It("should leave the child resources alone until an ignored pool spec gets an extensionRef", func(ctx SpecContext) {

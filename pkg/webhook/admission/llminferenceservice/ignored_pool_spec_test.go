@@ -52,6 +52,7 @@ func TestDefaulterV1Alpha1IgnoredPoolSpec(t *testing.T) {
 	const (
 		noPicker = `{"spec":{"selector":{"app":"opt"},"targetPortNumber":8000}}`
 		nameless = `{"spec":{"selector":{"app":"opt"},"targetPortNumber":8000,"extensionRef":{"failureMode":"FailOpen"}}}`
+		emptyRef = `{"ref":{},"spec":{"selector":{"app":"opt"},"targetPortNumber":8000}}`
 		withRef  = `{"ref":{"name":"opt-pool"},"spec":{"selector":{"app":"opt"},"targetPortNumber":8000}}`
 		picker   = `{"spec":{"selector":{"app":"opt"},"targetPortNumber":8000,"extensionRef":{"name":"epp","failureMode":"FailOpen"}}}`
 	)
@@ -60,7 +61,9 @@ func TestDefaulterV1Alpha1IgnoredPoolSpec(t *testing.T) {
 	}
 	emptyPool := router(&v1alpha2.InferencePoolSpec{})
 	poolRef := router(&v1alpha2.InferencePoolSpec{Ref: &corev1.LocalObjectReference{Name: "opt-pool"}})
+	otherRef := router(&v1alpha2.InferencePoolSpec{Ref: &corev1.LocalObjectReference{Name: "opt-pool-2"}})
 	poolSpec := router(&v1alpha2.InferencePoolSpec{Spec: &igwapi.InferencePoolSpec{TargetPorts: []igwapi.Port{{Number: 8000}}}})
+	refAndSpec := router(&v1alpha2.InferencePoolSpec{Ref: poolRef.Scheduler.Pool.Ref, Spec: poolSpec.Scheduler.Pool.Spec})
 
 	for _, tt := range []struct {
 		name      string
@@ -68,16 +71,21 @@ func TestDefaulterV1Alpha1IgnoredPoolSpec(t *testing.T) {
 		pool      string
 		stored    *v1alpha2.RouterSpec
 		read      func() error
-		ignored   bool
+		warning   string
 		wantErr   string
 	}{
-		{name: "stored with an empty pool", pool: noPicker, stored: emptyPool, ignored: true},
-		{name: "stored with an empty pool, extensionRef without a name", pool: nameless, stored: emptyPool, ignored: true},
+		{name: "stored with an empty pool", pool: noPicker, stored: emptyPool, warning: ignoredPoolSpecWarning},
+		{name: "stored with an empty pool, extensionRef without a name", pool: nameless, stored: emptyPool, warning: ignoredPoolSpecWarning},
 		{name: "stored with an empty pool, extensionRef added", pool: picker, stored: emptyPool},
 		{name: "stored with an empty pool, no pool spec", pool: `{}`, stored: emptyPool},
 		{name: "stored with an empty pool, pool reference added", pool: withRef, stored: emptyPool},
+		{name: "stored with an empty pool, pool reference without a name added", pool: emptyRef, stored: emptyPool},
+		{name: "stored with a pool reference without a name", pool: emptyRef, stored: router(&v1alpha2.InferencePoolSpec{Ref: &corev1.LocalObjectReference{}}), warning: ignoredPoolSpecWarning},
 		{name: "stored with a pool spec", pool: noPicker, stored: poolSpec},
-		{name: "stored with a pool reference", pool: noPicker, stored: poolRef},
+		{name: "stored with the same pool reference", pool: withRef, stored: poolRef, warning: ignoredPoolSpecWithRefWarning},
+		{name: "stored with the same pool reference and a spec", pool: withRef, stored: refAndSpec},
+		{name: "stored with another pool reference", pool: withRef, stored: otherRef},
+		{name: "stored with a pool reference that is removed", pool: noPicker, stored: poolRef},
 		{name: "stored without a pool", pool: noPicker, stored: router(nil)},
 		{name: "stored without a router", pool: noPicker},
 		{name: "create", operation: admissionv1.Create, pool: noPicker, stored: emptyPool},
@@ -134,14 +142,14 @@ func TestDefaulterV1Alpha1IgnoredPoolSpec(t *testing.T) {
 			require.NoError(t, json.Unmarshal(resp.Patch, &patches))
 			assert.Contains(t, patches, jsonpatch.NewOperation("add", "/spec/model/name", "opt"), "the defaults are set")
 			removal := jsonpatch.NewOperation("remove", "/spec/router/scheduler/pool/spec", nil)
-			if !tt.ignored {
+			if tt.warning == "" {
 				assert.NotContains(t, patches, removal)
 				assert.Empty(t, resp.Warnings)
 				return
 			}
 			// The defaulter can patch fields inside the pool spec, so the removal has to come last.
 			assert.Equal(t, removal, patches[len(patches)-1])
-			assert.Equal(t, []string{ignoredPoolSpecWarning}, resp.Warnings)
+			assert.Equal(t, []string{tt.warning}, resp.Warnings)
 		})
 	}
 }

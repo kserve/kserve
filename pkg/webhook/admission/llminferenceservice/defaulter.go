@@ -81,11 +81,21 @@ func (d *LLMInferenceServiceDefaulterV1Alpha1) Default(ctx context.Context, type
 	if err := d.applyDefaults(ctx, llmSvcV2); err != nil {
 		return err
 	}
+	selectorMissing := poolLacksSelector(typedObj.Spec.Router)
 	if err := typedObj.ConvertFrom(llmSvcV2); err != nil {
 		defaulterLogger.Error(err, "Unable to convert LLMInferenceService v1alpha2 object back to v1alpha1")
 		return err
 	}
+	if selectorMissing {
+		// The conversion adds an empty selector, which would hide a missing required field from the schema check.
+		typedObj.Spec.Router.Scheduler.Pool.Spec.Selector = nil
+	}
 	return nil
+}
+
+func poolLacksSelector(router *v1alpha1.RouterSpec) bool {
+	return router != nil && router.Scheduler != nil && router.Scheduler.Pool != nil && router.Scheduler.Pool.Spec != nil &&
+		router.Scheduler.Pool.Spec.Selector == nil
 }
 
 // +kubebuilder:webhook:path=/mutate-serving-kserve-io-v1alpha2-llminferenceservice,mutating=true,failurePolicy=fail,sideEffects=None,groups=serving.kserve.io,resources=llminferenceservices,verbs=create;update,versions=v1alpha2,name=llminferenceservice.kserve-webhook-server.v1alpha2.defaulter,admissionReviewVersions=v1
@@ -116,19 +126,7 @@ func (d *LLMInferenceServiceDefaulter) Default(ctx context.Context, obj runtime.
 	case *v1alpha2.LLMInferenceService:
 		return applyDefaults(ctx, d.Client, d.Clientset, typedObj)
 	case *v1alpha1.LLMInferenceService:
-		llmSvcV2 := &v1alpha2.LLMInferenceService{}
-		if err := typedObj.ConvertTo(llmSvcV2); err != nil {
-			defaulterLogger.Error(err, "Unable to convert v1alpha1 object to LLMInferenceService v1alpha2")
-			return err
-		}
-		if err := applyDefaults(ctx, d.Client, d.Clientset, llmSvcV2); err != nil {
-			return err
-		}
-		if err := typedObj.ConvertFrom(llmSvcV2); err != nil {
-			defaulterLogger.Error(err, "Unable to convert LLMInferenceService v1alpha2 object back to v1alpha1")
-			return err
-		}
-		return nil
+		return (&LLMInferenceServiceDefaulterV1Alpha1{Client: d.Client, Clientset: d.Clientset}).Default(ctx, typedObj)
 	default:
 		err := fmt.Errorf("unsupported object type %T for LLMInferenceService defaulter", obj)
 		defaulterLogger.Error(err, "Unable to convert object to LLMInferenceService")

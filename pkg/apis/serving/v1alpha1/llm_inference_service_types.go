@@ -551,9 +551,10 @@ type InferencePoolSpec struct {
 	// than http are kept in internal.serving.kserve.io/inference-pool-* annotations. Replacing the object
 	// without these annotations removes them. Changing targetPortNumber removes the other ports.
 	// extensionRef is required, except on updates of a pool that already lacks it. KServe sets the endpoint
-	// picker of such a pool. On an LLMInferenceService that is stored with "pool: {}", a spec without
-	// extensionRef is ignored with a warning, because earlier releases accepted and ignored it. It applies
-	// once it has an extensionRef.
+	// picker of such a pool. On an LLMInferenceService that is stored with "pool: {}", or with the same ref
+	// and no spec, a spec without extensionRef is ignored with a warning, because earlier releases accepted
+	// and ignored it. It applies once it has an extensionRef, unless the service or one of its configs sets
+	// a ref.
 	// +optional
 	Spec *igwapi.InferencePoolSpec `json:"spec,omitempty"`
 

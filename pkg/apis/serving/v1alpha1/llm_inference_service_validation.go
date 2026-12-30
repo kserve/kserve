@@ -155,10 +155,13 @@ func validateInferencePoolExtensionRef(prev, curr *RouterSpec) field.ErrorList {
 	if !curr.PoolLacksExtensionRef() || prev.PoolLacksExtensionRef() {
 		return nil
 	}
-	return field.ErrorList{field.Required(
-		field.NewPath("spec", "router", "scheduler", "pool", "spec", "extensionRef"),
+	path := field.NewPath("spec", "router", "scheduler", "pool", "spec")
+	if ref := curr.Scheduler.Pool.Ref; ref != nil && ref.Name != "" {
+		return field.ErrorList{field.Forbidden(path, "has no effect because pool.ref is set. Remove pool.spec and keep pool.ref")}
+	}
+	return field.ErrorList{field.Required(path.Child("extensionRef"),
 		"must be set in v1alpha1. Use "+v1alpha2.SchemeGroupVersion.String()+" to let KServe set the endpoint picker, "+
-			"or remove pool.spec to use the default pool",
+			"or pool: {} for the default pool",
 	)}
 }
 
