@@ -2382,44 +2382,6 @@ func TestPropagateRawStatusWithBlockedPodIsStable(t *testing.T) {
 	g.Expect(status).To(gomega.Equal(want))
 }
 
-func TestMarkIngressNotReady(t *testing.T) {
-	t.Run("keeps the failed predictor reason on Ready", func(t *testing.T) {
-		g := gomega.NewGomegaWithT(t)
-		status := &InferenceServiceStatus{}
-		status.InitializeConditions()
-		status.PropagateRawStatus(PredictorComponent, deploymentWithConditions(), nil, WithBlockedPod(corev1.PodReasonUnschedulable, unschedulableMessage))
-
-		status.MarkIngressNotReady("Predictor ingress not created", "")
-		for _, conditionType := range []apis.ConditionType{PredictorReady, apis.ConditionReady} {
-			got := status.GetCondition(conditionType)
-			g.Expect(got).NotTo(gomega.BeNil(), string(conditionType))
-			g.Expect(got.Reason).To(gomega.Equal(corev1.PodReasonUnschedulable), string(conditionType))
-			g.Expect(got.Message).To(gomega.Equal(unschedulableMessage), string(conditionType))
-		}
-		ingress := status.GetCondition(IngressReady)
-		g.Expect(ingress).NotTo(gomega.BeNil())
-		g.Expect(ingress.Status).To(gomega.Equal(corev1.ConditionFalse))
-		g.Expect(ingress.Reason).To(gomega.Equal("Predictor ingress not created"))
-
-		want := status.DeepCopy()
-		status.MarkIngressNotReady("Predictor ingress not created", "")
-		g.Expect(status).To(gomega.Equal(want))
-	})
-
-	t.Run("reports the ingress reason on Ready while the predictor is not failed", func(t *testing.T) {
-		g := gomega.NewGomegaWithT(t)
-		status := &InferenceServiceStatus{}
-		status.InitializeConditions()
-
-		status.MarkIngressNotReady("NotAccepted", "gateway 50% unavailable")
-		ready := status.GetCondition(apis.ConditionReady)
-		g.Expect(ready).NotTo(gomega.BeNil())
-		g.Expect(ready.Status).To(gomega.Equal(corev1.ConditionFalse))
-		g.Expect(ready.Reason).To(gomega.Equal("NotAccepted"))
-		g.Expect(ready.Message).To(gomega.Equal("gateway 50% unavailable"))
-	})
-}
-
 func TestSetConditionStoresMessageVerbatim(t *testing.T) {
 	for _, conditionStatus := range []corev1.ConditionStatus{corev1.ConditionTrue, corev1.ConditionFalse, corev1.ConditionUnknown} {
 		t.Run(string(conditionStatus), func(t *testing.T) {

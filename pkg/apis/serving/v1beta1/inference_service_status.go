@@ -357,15 +357,19 @@ func (ss *InferenceServiceStatus) PropagateRawStatusWithMessages(
 	ss.Components[component] = statusSpec
 }
 
+// +kubebuilder:object:generate=false
+// +k8s:openapi-gen=false
 type rawStatusOptions struct {
 	podReason, podMessage string
 }
 
 // RawStatusOption adjusts how PropagateRawStatus derives the component ready condition.
+// +kubebuilder:object:generate=false
+// +k8s:openapi-gen=false
 type RawStatusOption func(*rawStatusOptions)
 
 // WithBlockedPod makes a non-empty pod failure reason and message replace the Deployment's
-// while the component is not ready, because the Deployment's name no root cause.
+// while the component is not ready, because the Deployment's reason names no root cause.
 func WithBlockedPod(reason, message string) RawStatusOption {
 	return func(o *rawStatusOptions) {
 		o.podReason = reason
@@ -678,23 +682,6 @@ func (ss *InferenceServiceStatus) SetCondition(conditionType apis.ConditionType,
 	case condition.Status == corev1.ConditionFalse:
 		conditionSet.Manage(ss).MarkFalse(conditionType, condition.Reason, "%s", condition.Message)
 	}
-}
-
-// MarkIngressNotReady sets IngressReady to False. While PredictorReady is False,
-// Ready keeps the predictor's reason and message because they name the root cause.
-func (ss *InferenceServiceStatus) MarkIngressNotReady(reason, message string) {
-	predictor := ss.GetCondition(PredictorReady)
-	if predictor == nil || predictor.Status != corev1.ConditionFalse {
-		ss.SetCondition(IngressReady, &apis.Condition{Status: corev1.ConditionFalse, Reason: reason, Message: message})
-		return
-	}
-	manager := conditionSet.Manage(ss)
-	manager.SetCondition(apis.Condition{
-		Type: IngressReady, Status: corev1.ConditionFalse, Reason: reason, Message: message,
-	})
-	manager.SetCondition(apis.Condition{
-		Type: apis.ConditionReady, Status: corev1.ConditionFalse, Reason: predictor.Reason, Message: predictor.Message,
-	})
 }
 
 func (ss *InferenceServiceStatus) ClearCondition(conditionType apis.ConditionType) {

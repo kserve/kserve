@@ -9857,7 +9857,7 @@ func expectedPathHTTPRouteSpec(gateway, serviceKey types.NamespacedName, pathPre
 }
 
 var _ = Describe("RawDeployment predictor blocked by its pod", func() {
-	It("reports the pod failure on PredictorReady and Ready through Kubernetes ingress without status churn", func() {
+	It("reports the pod failure on PredictorReady through Kubernetes ingress without status churn", func() {
 		ctx := context.Background()
 		namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "raw-pod-blocked"}}
 		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
@@ -9927,17 +9927,17 @@ var _ = Describe("RawDeployment predictor blocked by its pod", func() {
 		persisted := &v1beta1.InferenceService{}
 		Eventually(func(g Gomega) {
 			g.Expect(k8sClient.Get(ctx, key, persisted)).To(Succeed())
-			for _, conditionType := range []apis.ConditionType{v1beta1.PredictorReady, apis.ConditionReady} {
+			predictor := persisted.Status.GetCondition(v1beta1.PredictorReady)
+			g.Expect(predictor).NotTo(BeNil())
+			g.Expect(predictor.Status).To(Equal(corev1.ConditionFalse))
+			g.Expect(predictor.Reason).To(Equal(corev1.PodReasonUnschedulable))
+			g.Expect(predictor.Message).To(Equal("0/1 nodes are available: 1 Insufficient nvidia.com/gpu."))
+			for _, conditionType := range []apis.ConditionType{v1beta1.IngressReady, apis.ConditionReady} {
 				condition := persisted.Status.GetCondition(conditionType)
 				g.Expect(condition).NotTo(BeNil())
 				g.Expect(condition.Status).To(Equal(corev1.ConditionFalse))
-				g.Expect(condition.Reason).To(Equal(corev1.PodReasonUnschedulable))
-				g.Expect(condition.Message).To(Equal("0/1 nodes are available: 1 Insufficient nvidia.com/gpu."))
+				g.Expect(condition.Reason).To(Equal("Predictor ingress not created"))
 			}
-			ingress := persisted.Status.GetCondition(v1beta1.IngressReady)
-			g.Expect(ingress).NotTo(BeNil())
-			g.Expect(ingress.Status).To(Equal(corev1.ConditionFalse))
-			g.Expect(ingress.Reason).To(Equal("Predictor ingress not created"))
 		}, timeout, interval).Should(Succeed())
 
 		Consistently(func(g Gomega) {
