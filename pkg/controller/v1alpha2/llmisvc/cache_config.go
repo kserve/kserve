@@ -198,6 +198,7 @@ func NewClientOptions(cfg *rest.Config) (client.Options, error) {
 	}{
 		{gwapiv1.GroupVersion.String(), "HTTPRoute", &gwapiv1.HTTPRoute{}},
 		{gwapiv1.GroupVersion.String(), "Gateway", &gwapiv1.Gateway{}},
+		{gwapiv1.GroupVersion.String(), "ListenerSet", &gwapiv1.ListenerSet{}},
 		{igwapi.GroupVersion.String(), "InferencePool", &igwapi.InferencePool{}},
 		{igwapiv1alpha2.GroupVersion.String(), "InferencePool", &igwapiv1alpha2.InferencePool{}},
 		{kedav1alpha1.SchemeGroupVersion.String(), "ScaledObject", &kedav1alpha1.ScaledObject{}},
