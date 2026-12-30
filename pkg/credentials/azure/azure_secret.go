@@ -49,17 +49,7 @@ var (
 		AzureClientId:       LegacyAzureClientId,
 		AzureClientSecret:   LegacyAzureClientSecret,
 	}
-	EmptyKeysToIgnore = []string{AzureClientId, AzureClientSecret, AzureSubscriptionId, AzureStorageAccessKey, AzureAccessToken, AzureAccessTokenExpiresOnSeconds, AzureAccountName, AzureServiceUrl}
 )
-
-func ignoreEmptyKey(key string) bool {
-	for _, k := range EmptyKeysToIgnore {
-		if k == key {
-			return true
-		}
-	}
-	return false
-}
 
 func BuildSecretEnvs(secret *corev1.Secret) []corev1.EnvVar {
 	envs := make([]corev1.EnvVar, 0, len(AzureEnvKeys))
@@ -69,7 +59,7 @@ func BuildSecretEnvs(secret *corev1.Secret) []corev1.EnvVar {
 		if _, ok := secret.Data[legacyDataKey]; ok {
 			dataKey = legacyDataKey
 		}
-		if _, ok := secret.Data[dataKey]; ok || !ignoreEmptyKey(dataKey) {
+		if _, ok := secret.Data[dataKey]; ok {
 			envs = append(envs, corev1.EnvVar{
 				Name: k,
 				ValueFrom: &corev1.EnvVarSource{

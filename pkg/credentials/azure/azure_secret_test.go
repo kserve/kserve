@@ -383,6 +383,64 @@ func TestAzureSecret(t *testing.T) {
 				},
 			},
 		},
+		"AzureSecretEnvsWithAccessTokenOnly": {
+			secret: &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "azcreds",
+				},
+				Data: map[string][]byte{
+					AzureAccessToken: []byte("AzureAccessToken"),
+					AzureAccountName: []byte("AzureAccountName"),
+				},
+			},
+			expected: []corev1.EnvVar{
+				{
+					Name: AzureAccessToken,
+					ValueFrom: &corev1.EnvVarSource{
+						SecretKeyRef: &corev1.SecretKeySelector{
+							LocalObjectReference: corev1.LocalObjectReference{
+								Name: "azcreds",
+							},
+							Key: AzureAccessToken,
+						},
+					},
+				},
+				{
+					Name: AzureAccountName,
+					ValueFrom: &corev1.EnvVarSource{
+						SecretKeyRef: &corev1.SecretKeySelector{
+							LocalObjectReference: corev1.LocalObjectReference{
+								Name: "azcreds",
+							},
+							Key: AzureAccountName,
+						},
+					},
+				},
+			},
+		},
+		"AzureSecretEnvsWithClientIdOnly": {
+			secret: &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "azcreds",
+				},
+				Data: map[string][]byte{
+					AzureClientId: []byte("AzureClientId"),
+				},
+			},
+			expected: []corev1.EnvVar{
+				{
+					Name: AzureClientId,
+					ValueFrom: &corev1.EnvVarSource{
+						SecretKeyRef: &corev1.SecretKeySelector{
+							LocalObjectReference: corev1.LocalObjectReference{
+								Name: "azcreds",
+							},
+							Key: AzureClientId,
+						},
+					},
+				},
+			},
+		},
 	}
 
 	for name, scenario := range scenarios {
