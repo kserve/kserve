@@ -844,6 +844,31 @@ func ValidateKVCacheOffloadingSpecWithParallelism(kv *KVCacheOffloadingSpec, par
 	return allErrs
 }
 
+// ValidateSimpleCPUOffloadCapacity validates only the SimpleCPU disk-mode
+// capacity rule that LLMInferenceServiceConfig can check before merging.
+// Generic KV offloading validation stays on the merged LLMInferenceService,
+// where existing services expect it to be reported.
+func ValidateSimpleCPUOffloadCapacity(kv *KVCacheOffloadingSpec, parallelism *ParallelismSpec, fldPath *field.Path) field.ErrorList {
+	if kv == nil || len(kv.Secondary) != 1 {
+		return nil
+	}
+	fs := kv.Secondary[0].FileSystem
+	if fs == nil || fs.EmptyDir == nil || fs.PVC != nil {
+		return nil
+	}
+	size := fs.EmptyDir.Size
+	sizePath := fldPath.Child("secondary").Index(0).Child("fileSystem").Child("emptyDir").Child("size")
+	if size.Sign() <= 0 {
+		return field.ErrorList{field.Invalid(sizePath, size.String(),
+			"size must be positive when a single emptyDir tier is configured")}
+	}
+	if size.Value() < parallelism.LocalRankCount() {
+		return field.ErrorList{field.Invalid(sizePath, size.String(),
+			"size must produce a positive per-rank disk capacity")}
+	}
+	return nil
+}
+
 // validateConfidential validates the confidential spec on the model.
 func (l *LLMInferenceServiceValidator) validateConfidential(llmSvc *LLMInferenceService) (admission.Warnings, field.ErrorList) {
 	confidential := llmSvc.Spec.Model.Confidential

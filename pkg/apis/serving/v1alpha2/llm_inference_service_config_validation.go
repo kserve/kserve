@@ -113,13 +113,13 @@ func (l *LLMInferenceServiceConfigValidator) validate(ctx context.Context, confi
 	}
 
 	allErrs = append(allErrs, l.validateScheduler(config)...)
-	allErrs = append(allErrs, ValidateKVCacheOffloadingSpecWithParallelism(
+	allErrs = append(allErrs, ValidateSimpleCPUOffloadCapacity(
 		config.Spec.KVCacheOffloading,
 		config.Spec.Parallelism,
 		field.NewPath("spec", "kvCacheOffloading"),
 	)...)
 	if config.Spec.Prefill != nil {
-		allErrs = append(allErrs, ValidateKVCacheOffloadingSpecWithParallelism(
+		allErrs = append(allErrs, ValidateSimpleCPUOffloadCapacity(
 			config.Spec.Prefill.KVCacheOffloading,
 			config.Spec.Prefill.Parallelism,
 			field.NewPath("spec", "prefill", "kvCacheOffloading"),
