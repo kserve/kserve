@@ -29,6 +29,8 @@
 #                             (default: kernelcache.example.com/group=workers)
 #   KERNELCACHE_JOBS_NS       Namespace for KC prefetch jobs (default: kserve-kernelcache-jobs)
 #   KERNELCACHE_REGISTRY_INSECURE  Set to "true" to allow plain-HTTP registry (default: true)
+#   KERNELCACHE_MOUNT_TYPE    defaultMountType for KernelCaches: "oci" (ImageVolume)
+#                             or "extract" (in-pod extraction) (default: oci)
 
 set -o errexit
 set -o nounset
@@ -44,6 +46,12 @@ KERNELCACHE_NODE_LABEL_KEY="${KERNELCACHE_NODE_LABEL_KEY:-kernelcache.example.co
 KERNELCACHE_NODE_LABEL_VALUE="${KERNELCACHE_NODE_LABEL_VALUE:-workers}"
 KERNELCACHE_JOBS_NS="${KERNELCACHE_JOBS_NS:-kserve-kernelcache-jobs}"
 KERNELCACHE_REGISTRY_INSECURE="${KERNELCACHE_REGISTRY_INSECURE:-true}"
+KERNELCACHE_MOUNT_TYPE="${KERNELCACHE_MOUNT_TYPE:-oci}"
+
+if [[ "${KERNELCACHE_MOUNT_TYPE}" != "oci" && "${KERNELCACHE_MOUNT_TYPE}" != "extract" ]]; then
+  log_error "KERNELCACHE_MOUNT_TYPE must be 'oci' or 'extract', got '${KERNELCACHE_MOUNT_TYPE}'"
+  exit 1
+fi
 
 if [[ -z "${KERNELCACHE_REGISTRY_ENDPOINT:-}" ]]; then
   log_error "KERNELCACHE_REGISTRY_ENDPOINT must be set (e.g. 'localhost:5000')"
@@ -56,6 +64,7 @@ log_info "KernelCache setup"
 log_info "  node group  : ${KERNELCACHE_NODE_GROUP}"
 log_info "  node label  : ${KERNELCACHE_NODE_LABEL_KEY}=${KERNELCACHE_NODE_LABEL_VALUE}"
 log_info "  jobs ns     : ${KERNELCACHE_JOBS_NS}"
+log_info "  mount type  : ${KERNELCACHE_MOUNT_TYPE}"
 log_info "  registry    : ${KERNELCACHE_REGISTRY_ENDPOINT} (insecure=${KERNELCACHE_REGISTRY_INSECURE})"
 log_info "  mcv image   : ${MCV_IMAGE}"
 
@@ -76,7 +85,7 @@ KERNELCACHE_CONFIG=$(cat <<EOF
 {
   "enabled": true,
   "defaultSidecarInjection": true,
-  "defaultMountType": "oci",
+  "defaultMountType": "${KERNELCACHE_MOUNT_TYPE}",
   "defaultNodeGroup": "${KERNELCACHE_NODE_GROUP}",
   "jobNamespace": "${KERNELCACHE_JOBS_NS}",
   "mcvImage": "${MCV_IMAGE}",
