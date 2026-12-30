@@ -315,12 +315,23 @@ func DeleteModelFromNodes(
 	return ctrl.Result{}, nil
 }
 
+// localModelNodeSpecPatch returns the patch base for a change to spec.localModels.
+// The LocalModelCache and LocalModelNamespaceCache controllers both write that list,
+// often from an informer cache that has not seen the other's last write, and a JSON
+// merge patch replaces the whole list. The optimistic lock makes a write from a stale
+// copy fail with a conflict, so the reconcile is retried from fresh data, instead of
+// silently dropping the other controller's model. The node agent deletes the files of
+// any model missing from the list, so a dropped entry deletes a cached model.
+func localModelNodeSpecPatch(localModelNode *v1alpha1.LocalModelNode) client.Patch {
+	return client.MergeFromWithOptions(localModelNode.DeepCopy(), client.MergeFromWithOptimisticLock{})
+}
+
 // DeleteModelFromNode deletes a model entry from a LocalModelNode
 func DeleteModelFromNode(ctx context.Context, c client.Client, log logr.Logger, localModelNode *v1alpha1.LocalModelNode, modelName, namespace string) error {
 	var patch client.Patch
 	for i, modelInfo := range localModelNode.Spec.LocalModels {
 		if modelInfo.ModelName == modelName && modelInfo.Namespace == namespace {
-			patch = client.MergeFrom(localModelNode.DeepCopy())
+			patch = localModelNodeSpecPatch(localModelNode)
 			localModelNode.Spec.LocalModels = append(localModelNode.Spec.LocalModels[:i], localModelNode.Spec.LocalModels[i+1:]...)
 			if err := c.Patch(ctx, localModelNode, patch); err != nil {
 				log.Error(err, "Update localmodelnode", "name", localModelNode.Name)
@@ -686,13 +697,13 @@ func UpdateLocalModelNode(
 			}
 			log.Info("Updating localModelInfo", "node", localModelNode.Name, "model", params.Name, "namespace", params.Namespace)
 			updated = true
-			patch = client.MergeFrom(localModelNode.DeepCopy())
+			patch = localModelNodeSpecPatch(localModelNode)
 			localModelNode.Spec.LocalModels[i] = newModelInfo
 			break
 		}
 	}
 	if !updated {
-		patch = client.MergeFrom(localModelNode.DeepCopy())
+		patch = localModelNodeSpecPatch(localModelNode)
 		localModelNode.Spec.LocalModels = append(localModelNode.Spec.LocalModels, newModelInfo)
 	}
 	if err := c.Patch(ctx, localModelNode, patch); err != nil {
