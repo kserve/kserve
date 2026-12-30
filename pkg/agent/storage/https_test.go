@@ -17,7 +17,12 @@ limitations under the License.
 package storage
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -235,5 +240,31 @@ func TestCreateNewFileValidation(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestExtractTarFilesRejectsOversizedFile(t *testing.T) {
+	// Only the header is written: the size it declares must be enough to reject the file.
+	var archive bytes.Buffer
+	gzw := gzip.NewWriter(&archive)
+	if err := tar.NewWriter(gzw).WriteHeader(&tar.Header{
+		Name:     "model.bin",
+		Typeflag: tar.TypeReg,
+		Mode:     0o644,
+		Size:     DEFAULT_MAX_DECOMPRESSION_SIZE + 1,
+	}); err != nil {
+		t.Fatalf("failed to write tar header: %v", err)
+	}
+	if err := gzw.Close(); err != nil {
+		t.Fatalf("failed to close gzip writer: %v", err)
+	}
+
+	dest := t.TempDir()
+	err := extractTarFiles(&archive, dest)
+	if err == nil || !strings.Contains(err.Error(), "exceeds the maximum decompression size") {
+		t.Errorf("expected a maximum decompression size error, got: %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(dest, "model.bin")); !os.IsNotExist(statErr) {
+		t.Errorf("expected no file to be written, got: %v", statErr)
 	}
 }
