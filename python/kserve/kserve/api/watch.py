@@ -12,7 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import time
 
 from kubernetes import client
 from kubernetes import watch as k8s_watch
@@ -56,34 +55,35 @@ def isvc_watch(name=None, namespace=None, timeout_seconds=600, generation=0):
                     .get("traffic", [])
                 )
                 traffic_percent = 100
-                if constants.OBSERVED_GENERATION in isvc["status"]:
-                    observed_generation = isvc["status"][constants.OBSERVED_GENERATION]
-                    for t in traffic:
-                        if t["latestRevision"]:
-                            traffic_percent = t["percent"]
+                observed_generation = (
+                    isvc["status"].get(constants.OBSERVED_GENERATION) or 0
+                )
+                for t in traffic:
+                    if t.get("latestRevision", False):
+                        traffic_percent = t["percent"]
 
-                    if generation != 0 and observed_generation != generation:
-                        continue
-                    for condition in isvc["status"].get("conditions", {}):
-                        if condition.get("type", "") == "Ready":
-                            status = condition.get("status", "Unknown")
-                    print(
-                        tabulate(
+                if generation != 0 and observed_generation < generation:
+                    continue
+                for condition in isvc["status"].get("conditions") or []:
+                    if condition.get("type", "") == "Ready":
+                        status = condition.get("status", "Unknown")
+                print(
+                    tabulate(
+                        [
                             [
-                                [
-                                    isvc_name,
-                                    status,
-                                    100 - traffic_percent,
-                                    traffic_percent,
-                                    url,
-                                ]
-                            ],
-                            headers=headers,
-                            tablefmt=table_fmt,
-                        )
+                                isvc_name,
+                                status,
+                                100 - traffic_percent,
+                                traffic_percent,
+                                url,
+                            ]
+                        ],
+                        headers=headers,
+                        tablefmt=table_fmt,
                     )
-                    if status == "True":
-                        break
+                )
+                if status == "True":
+                    return True
 
             else:
                 print(
@@ -93,6 +93,6 @@ def isvc_watch(name=None, namespace=None, timeout_seconds=600, generation=0):
                         tablefmt=table_fmt,
                     )
                 )
-                # Sleep 2 to avoid status section is not generated within a very short time.
-                time.sleep(2)
                 continue
+
+    return False
