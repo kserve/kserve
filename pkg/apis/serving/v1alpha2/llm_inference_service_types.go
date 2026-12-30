@@ -905,12 +905,11 @@ type GroupMemberStatus struct {
 	// Name of the group member (LLMInferenceService name).
 	Name string `json:"name"`
 
-	// Weight is the effective traffic weight for this member.
+	// Weight is the configured traffic weight for this member.
 	Weight int32 `json:"weight"`
 
 	// Stopped is true when the member has the force-stop annotation set.
-	// A stopped member remains in the group but receives no traffic (weight
-	// is overridden to 0 regardless of the spec value).
+	// A stopped member remains in the group but is omitted from peer routes.
 	// +optional
 	Stopped bool `json:"stopped,omitempty"`
 
