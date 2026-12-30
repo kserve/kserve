@@ -359,7 +359,7 @@ class OpenAIProxyModel(OpenAIGenerativeModel):
 
     async def healthy(self) -> bool:
         if not self._health_endpoint:
-            return super().healthy()
+            return await super().healthy()
         req = self._http_client.build_request(
             "GET",
             self._health_endpoint,

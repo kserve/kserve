@@ -583,3 +583,19 @@ class TestOpenAIProxyModelCompletion:
         async with mocked_openai_proxy_model(handler) as model:
             result = await model.healthy()
             assert result is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("ready", [True, False])
+    async def test_healthcheck_disabled_returns_ready(self, ready: bool):
+        model = OpenAIProxyModel(
+            "test-model",
+            "http://example.com/",
+            health_endpoint=None,
+        )
+        model.ready = ready
+        try:
+            result = await model.healthy()
+            assert isinstance(result, bool)
+            assert result is ready
+        finally:
+            await model._http_client.aclose()
