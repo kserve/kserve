@@ -172,9 +172,9 @@ def test_set_s3_credentials(
     use_https = True
     verfify_ssl = True
     cabundle = "/user/test/cert.pem"
-    data = {
-        constants.S3_ACCESS_KEY_ID_DEFAULT_NAME: "XXXXXXXXXXXX",
-        constants.S3_SECRET_ACCESS_KEY_DEFAULT_NAME: "XXXXXXXXXXXX",
+    string_data = {
+        constants.S3_ACCESS_KEY_ID_DEFAULT_NAME: "minio",
+        constants.S3_SECRET_ACCESS_KEY_DEFAULT_NAME: "minio123",
     }
     annotations = {
         constants.KSERVE_GROUP + "/s3-endpoint": endpoint,
@@ -185,8 +185,8 @@ def test_set_s3_credentials(
     }
     creds_str = b"""
     [default]
-    aws_access_key_id = XXXXXXXXXXXX
-    aws_secret_access_key = XXXXXXXXXXXX
+    aws_access_key_id = minio
+    aws_secret_access_key = minio123
     """
 
     with tempfile.NamedTemporaryFile() as creds_file:
@@ -205,9 +205,9 @@ def test_set_s3_credentials(
             s3_cabundle=cabundle,
         )
     mock_create_secret.assert_called_with(
-        namespace=namespace, annotations=annotations, data=data
+        namespace=namespace, annotations=annotations, string_data=string_data
     )
-    mock_get_creds_name.asset_called()
+    mock_get_creds_name.assert_called()
     mock_set_service_account.assert_called()
 
 
