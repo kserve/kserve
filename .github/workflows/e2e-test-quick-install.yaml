@@ -192,6 +192,47 @@ jobs:
 
           echo "=== CRDs ==="
           kubectl get crd | grep -E "(inferenceservice|llminference|localmodel|kernelcache)"
+      - name: Verify shared CRD ownership on Helm upgrades
+        if: matrix.install-method == 'helm'
+        shell: bash
+        run: |
+          export PATH="$PWD/bin:$PATH"
+          crd=clusterstoragecontainers.serving.kserve.io
+          crd_uid=$(kubectl get crd "$crd" -o jsonpath='{.metadata.uid}')
+          object_uid=$(kubectl get "$crd" default -o jsonpath='{.metadata.uid}')
+          disable=clusterStorageContainerCRD.install=false
+
+          # A release with the owner's name in another namespace must skip the CRD.
+          other=(helm template kserve-crd charts/kserve-llmisvc-crd -n default --dry-run=server --is-upgrade)
+          rendered=$("${other[@]}")
+          if grep -Fxq "  name: $crd" <<<"$rendered"; then
+            echo "Another namespace's release rendered the shared CRD"
+            exit 1
+          fi
+          "${other[@]}" --set "$disable" >/dev/null
+          helm upgrade kserve-llmisvc-crd charts/kserve-llmisvc-crd -n kserve --reuse-values --set "$disable"
+          helm upgrade kserve-crd charts/kserve-crd -n kserve --reuse-values
+
+          expect_protected() {
+            local output
+            if output=$(helm upgrade kserve-crd charts/kserve-crd -n kserve --set "$disable" --dry-run=server 2>&1); then
+              echo "The owning release unexpectedly accepted $disable"
+              exit 1
+            fi
+            grep -Fq 'helm.sh/resource-policy=keep' <<<"$output" || { echo "$output"; exit 1; }
+          }
+          expect_protected
+          kubectl annotate crd "$crd" meta.helm.sh/release-name-
+          expect_protected
+          kubectl annotate crd "$crd" meta.helm.sh/release-name=kserve-crd helm.sh/resource-policy=keep
+          helm upgrade kserve-crd charts/kserve-crd -n kserve --set "$disable"
+          manifest=$(helm get manifest kserve-crd -n kserve)
+          if grep -Fxq "  name: $crd" <<<"$manifest"; then
+            echo "The retained CRD is still in the release"
+            exit 1
+          fi
+          test "$(kubectl get crd "$crd" -o jsonpath='{.metadata.uid}')" = "$crd_uid"
+          test "$(kubectl get "$crd" default -o jsonpath='{.metadata.uid}')" = "$object_uid"
       - name: Check system status
         if: always()
         run: |

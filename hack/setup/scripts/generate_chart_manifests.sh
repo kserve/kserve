@@ -50,6 +50,14 @@ yq eval-all '. as $item ireduce ({}; . * $item)' \
 
 echo "✅ Generated values.yaml files"
 
+# Only the shared section is generated. Keep chart-specific settings such as webhookNamespace.
+crd_dir="${REPO_ROOT}/charts/_common/crd"
+for chart in kserve-crd kserve-crd-minimal kserve-llmisvc-crd kserve-llmisvc-crd-minimal; do
+  chart_dir="${REPO_ROOT}/charts/${chart}"
+  yq eval-all -i 'select(fileIndex == 0) + select(fileIndex == 1)' "$chart_dir/values.yaml" "$crd_dir/values.yaml"
+  cp "$crd_dir/serving.kserve.io_clusterstoragecontainers.yaml" "$chart_dir/templates/"
+done
+
 # Sync common patch files to charts that need them
 echo "Syncing common patch files..."
 mkdir -p ${REPO_ROOT}/charts/kserve-resources/files/common
