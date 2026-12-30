@@ -30,11 +30,13 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	netv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 	"knative.dev/pkg/kmeta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -66,6 +68,10 @@ const (
 	pvcEvictorContainerHash    = "serving.kserve.io/pvc-evictor-container-hash"
 	pvcEvictorPVCIndex         = "serving.kserve.io/pvc-evictor-pvc"
 	pvcEvictorBaseRefsIndex    = "serving.kserve.io/pvc-evictor-base-ref"
+	// pvcEvictorEventPort is the default STORAGE_EVENTS_ENDPOINT port.
+	pvcEvictorEventPort = int32(5570)
+	// pvcEvictorNetworkPolicySuffix names the ingress policy for a standalone deployment
+	pvcEvictorNetworkPolicySuffix = "-events"
 	// pvcEvictorDefaultPullSecrets records the namespace default ServiceAccount's imagePullSecrets
 	// names, comma-separated, as of the last sync; later passes drop only those once they leave it.
 	pvcEvictorDefaultPullSecrets = "serving.kserve.io/pvc-evictor-default-pull-secrets"
@@ -464,6 +470,31 @@ func pvcEvictorDeploymentPredicate() predicate.Predicate {
 	}
 }
 
+func pvcEvictorNetworkPolicyPredicate() predicate.Predicate {
+	isEvictor := func(object client.Object) bool {
+		return object != nil && object.GetLabels()[pvcEvictorLabel] == "true"
+	}
+	return predicate.Funcs{
+		CreateFunc:  func(e event.CreateEvent) bool { return isEvictor(e.Object) },
+		DeleteFunc:  func(e event.DeleteEvent) bool { return isEvictor(e.Object) },
+		GenericFunc: func(e event.GenericEvent) bool { return isEvictor(e.Object) },
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			if !isEvictor(e.ObjectOld) && !isEvictor(e.ObjectNew) {
+				return false
+			}
+			oldPolicy, oldOK := e.ObjectOld.(*netv1.NetworkPolicy)
+			newPolicy, newOK := e.ObjectNew.(*netv1.NetworkPolicy)
+			if !oldOK || !newOK {
+				return true
+			}
+			return !equality.Semantic.DeepEqual(oldPolicy.Spec, newPolicy.Spec) ||
+				!equality.Semantic.DeepEqual(e.ObjectOld.GetLabels(), e.ObjectNew.GetLabels()) ||
+				!equality.Semantic.DeepEqual(e.ObjectOld.GetAnnotations(), e.ObjectNew.GetAnnotations()) ||
+				!equality.Semantic.DeepEqual(e.ObjectOld.GetOwnerReferences(), e.ObjectNew.GetOwnerReferences())
+		},
+	}
+}
+
 func pvcEvictorServiceAccountPredicate() predicate.Predicate {
 	isEvictor := func(object client.Object) bool {
 		return object != nil && object.GetLabels()[pvcEvictorLabel] == "true"
@@ -739,19 +770,40 @@ type pvcEvictorTemplateAgreement struct {
 	consumerNodeHash string
 }
 
-func (r *LLMISVCReconciler) finalizePVCEvictors(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService) error {
+func (r *LLMISVCReconciler) finalizePVCEvictors(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService) (bool, error) {
 	current := &appsv1.DeploymentList{}
 	if err := r.List(ctx, current,
 		client.InNamespace(llmSvc.Namespace),
 		client.MatchingLabels{pvcEvictorLabel: "true"},
 	); err != nil {
-		return fmt.Errorf("failed to list PVC evictor Deployments for finalization: %w", err)
+		return false, fmt.Errorf("failed to list PVC evictor Deployments for finalization: %w", err)
 	}
 	if len(current.Items) == 0 {
-		// A stale dedicated ServiceAccount can be removed without resolving any
-		// LLMInferenceService configuration. This lets services that never used
-		// PVC evictors finish deletion even when the global ConfigMap is absent.
-		return r.cleanupPVCEvictorServiceAccount(ctx, llmSvc.Namespace, map[string]struct{}{}, map[string]struct{}{})
+		// A stale dedicated ServiceAccount can be removed without resolving peer
+		// LLMInferenceService objects. A NetworkPolicy needs peer ownership checks.
+		hasPolicy, listErr := r.hasPVCEvictorNetworkPolicy(ctx, llmSvc.Namespace)
+		if listErr != nil {
+			return false, listErr
+		}
+		if hasPolicy {
+			config, configErr := r.loadConfig(ctx)
+			if configErr != nil {
+				log.FromContext(ctx).Info("Skipping PVC evictor NetworkPolicy cleanup during finalization because the InferenceServiceConfigMap could not be loaded", "error", configErr)
+				return true, nil
+			}
+			if _, cleanupErr := r.cleanupUnusedPVCEvictorsWithResult(ctx, llmSvc.Namespace, config, nil, llmSvc.Name); cleanupErr != nil {
+				if errors.Is(cleanupErr, errPVCEvictorCleanupUnsafe) {
+					log.FromContext(ctx).Info("Skipping PVC evictor NetworkPolicy cleanup during finalization because ownership could not be resolved", "error", cleanupErr)
+					return true, nil
+				}
+				return false, cleanupErr
+			}
+			return true, nil
+		}
+		if err := r.cleanupPVCEvictorServiceAccount(ctx, llmSvc.Namespace, map[string]struct{}{}, map[string]struct{}{}); err != nil {
+			return false, err
+		}
+		return true, nil
 	}
 	var (
 		config *Config
@@ -763,33 +815,34 @@ func (r *LLMISVCReconciler) finalizePVCEvictors(ctx context.Context, llmSvc *v1a
 		config, err = r.loadConfig(ctx)
 		if err != nil {
 			log.FromContext(ctx).Info("Skipping PVC evictor cleanup during finalization because configuration could not be loaded", "error", err)
-			return nil
+			return true, nil
 		}
 		combined, err := r.combineBaseRefsConfig(ctx, resolved, config)
 		if err != nil {
 			log.FromContext(ctx).Info("Skipping PVC evictor cleanup during finalization because references could not be resolved", "error", err)
-			return nil
+			return true, nil
 		}
 		resolved.Spec = combined.Config.Spec
 	}
 	if !llmSvcReferencesPVCEvictors(resolved) {
-		return nil
+		return true, nil
 	}
 	if config == nil {
 		config, err = r.loadConfig(ctx)
 		if err != nil {
 			log.FromContext(ctx).Info("Skipping PVC evictor cleanup during finalization because configuration could not be loaded", "error", err)
-			return nil
+			return true, nil
 		}
 	}
-	if err := r.cleanupUnusedPVCEvictors(ctx, llmSvc.Namespace, config, nil, llmSvc.Name); err != nil {
+	pendingPVCs, err := r.cleanupUnusedPVCEvictorsWithResult(ctx, llmSvc.Namespace, config, nil, llmSvc.Name)
+	if err != nil {
 		if errors.Is(err, errPVCEvictorCleanupUnsafe) {
 			log.FromContext(ctx).Info("Skipping PVC evictor cleanup during finalization because ownership could not be resolved", "error", err)
-			return nil
+			return true, nil
 		}
-		return err
+		return false, err
 	}
-	return nil
+	return len(pendingPVCs) == 0, nil
 }
 
 func llmSvcReferencesPVCEvictors(llmSvc *v1alpha2.LLMInferenceService) bool {
@@ -847,7 +900,20 @@ func (r *LLMISVCReconciler) reconcilePVCEvictors(ctx context.Context, llmSvc *v1
 		}
 	}
 	if len(expected) == 0 && len(current.Items) == 0 && !r.hasPVCEvictorServiceAccount(ctx, llmSvc.Namespace) {
-		// Nothing to render and nothing left to clean up, so skip resolving every peer in the namespace.
+		// Resolve peer ownership only when a NetworkPolicy remains to clean up.
+		hasPolicy, listErr := r.hasPVCEvictorNetworkPolicy(ctx, llmSvc.Namespace)
+		if listErr != nil {
+			return listErr
+		}
+		if hasPolicy {
+			if _, cleanupErr := r.cleanupUnusedPVCEvictorsWithResult(ctx, llmSvc.Namespace, config, llmSvc, ""); cleanupErr != nil {
+				if errors.Is(cleanupErr, errPVCEvictorCleanupUnsafe) {
+					log.FromContext(ctx).Info("Skipping PVC evictor NetworkPolicy cleanup because ownership could not be resolved", "error", cleanupErr)
+				} else {
+					return cleanupErr
+				}
+			}
+		}
 		markPVCEvictorReadiness(llmSvc, expected, current.Items)
 		return nil
 	}
@@ -903,6 +969,9 @@ func (r *LLMISVCReconciler) reconcilePVCEvictors(ctx context.Context, llmSvc *v1
 	logger := log.FromContext(ctx)
 	for _, name := range slices.Sorted(maps.Keys(expected)) {
 		deployment := expected[name]
+		if err := r.ensurePVCEvictorNetworkPolicy(ctx, expectedPVCEvictorNetworkPolicy(deployment)); err != nil {
+			return err
+		}
 		matches := findPVCEvictorDeployments(current.Items, deployment.Name, deployment.Annotations[pvcEvictorPVCName], deployment.Annotations[pvcEvictorPVCPath])
 		if len(matches) > 0 {
 			existing := matches[0]
@@ -918,24 +987,24 @@ func (r *LLMISVCReconciler) reconcilePVCEvictors(ctx context.Context, llmSvc *v1
 			}
 			logger.Info("Reusing existing shared PVC evictor Deployment", "deployment", existing.Name,
 				"pvcName", deployment.Annotations[pvcEvictorPVCName], "pvcPath", deployment.Annotations[pvcEvictorPVCPath])
-			continue
-		}
-		createErr := r.Create(ctx, deployment)
-		if createErr != nil && !apierrors.IsAlreadyExists(createErr) {
-			return fmt.Errorf("failed to create shared PVC evictor Deployment %s: %w", deployment.Name, createErr)
-		}
-		if apierrors.IsAlreadyExists(createErr) {
-			existing, getErr := r.getPVCEvictorDeployment(ctx, deployment)
-			if getErr != nil {
-				return fmt.Errorf("failed to inspect existing PVC evictor Deployment %s/%s: %w", deployment.Namespace, deployment.Name, getErr)
+		} else {
+			createErr := r.Create(ctx, deployment)
+			if createErr != nil && !apierrors.IsAlreadyExists(createErr) {
+				return fmt.Errorf("failed to create shared PVC evictor Deployment %s: %w", deployment.Name, createErr)
 			}
-			if !samePVCEvictorIdentity(existing, deployment) {
-				return fmt.Errorf("Deployment %s/%s already exists but does not identify the expected PVC evictor", deployment.Namespace, deployment.Name)
+			if apierrors.IsAlreadyExists(createErr) {
+				existing, getErr := r.getPVCEvictorDeployment(ctx, deployment)
+				if getErr != nil {
+					return fmt.Errorf("failed to inspect existing PVC evictor Deployment %s/%s: %w", deployment.Namespace, deployment.Name, getErr)
+				}
+				if !samePVCEvictorIdentity(existing, deployment) {
+					return fmt.Errorf("Deployment %s/%s already exists but does not identify the expected PVC evictor", deployment.Namespace, deployment.Name)
+				}
+				if err := r.reconcileExistingPVCEvictorDeployment(ctx, agreements, existing, deployment); err != nil {
+					return err
+				}
+				logger.Info("Shared PVC evictor Deployment was created concurrently; reusing it", "deployment", deployment.Name)
 			}
-			if err := r.reconcileExistingPVCEvictorDeployment(ctx, agreements, existing, deployment); err != nil {
-				return err
-			}
-			logger.Info("Shared PVC evictor Deployment was created concurrently; reusing it", "deployment", deployment.Name)
 		}
 	}
 	markPVCEvictorReadiness(llmSvc, expected, current.Items)
@@ -950,6 +1019,17 @@ func (r *LLMISVCReconciler) hasPVCEvictorServiceAccount(ctx context.Context, nam
 		return !apierrors.IsNotFound(err)
 	}
 	return serviceAccount.Labels[pvcEvictorLabel] == "true"
+}
+
+func (r *LLMISVCReconciler) hasPVCEvictorNetworkPolicy(ctx context.Context, namespace string) (bool, error) {
+	current := &netv1.NetworkPolicyList{}
+	if err := r.List(ctx, current,
+		client.InNamespace(namespace),
+		client.MatchingLabels{pvcEvictorLabel: "true"},
+	); err != nil {
+		return false, fmt.Errorf("failed to list PVC evictor NetworkPolicies for cleanup: %w", err)
+	}
+	return len(current.Items) > 0, nil
 }
 
 func markPVCEvictorReadiness(llmSvc *v1alpha2.LLMInferenceService, expected map[string]*appsv1.Deployment, current []appsv1.Deployment) {
@@ -1011,6 +1091,60 @@ func (r *LLMISVCReconciler) ensurePVCEvictorServiceAccount(ctx context.Context, 
 	r.syncPVCEvictorImagePullSecrets(ctx, expected)
 	if err := r.Create(ctx, expected); err != nil && !apierrors.IsAlreadyExists(err) {
 		return fmt.Errorf("failed to create PVC evictor ServiceAccount %s/%s: %w", namespace, pvcEvictorServiceAccount, err)
+	}
+	return nil
+}
+
+func (r *LLMISVCReconciler) ensurePVCEvictorNetworkPolicy(ctx context.Context, expected *netv1.NetworkPolicy) error {
+	current := &netv1.NetworkPolicy{}
+	err := r.Get(ctx, client.ObjectKeyFromObject(expected), current)
+	if err != nil {
+		if !apierrors.IsNotFound(err) {
+			return fmt.Errorf("failed to get PVC evictor NetworkPolicy %s/%s: %w", expected.Namespace, expected.Name, err)
+		}
+		createErr := r.Create(ctx, expected)
+		if createErr != nil && !apierrors.IsAlreadyExists(createErr) {
+			return fmt.Errorf("failed to create PVC evictor NetworkPolicy %s/%s: %w", expected.Namespace, expected.Name, createErr)
+		}
+		if !apierrors.IsAlreadyExists(createErr) {
+			return nil
+		}
+		if err := r.Get(ctx, client.ObjectKeyFromObject(expected), current); err != nil {
+			return fmt.Errorf("failed to inspect existing PVC evictor NetworkPolicy %s/%s: %w", expected.Namespace, expected.Name, err)
+		}
+	}
+	return r.reconcileExistingPVCEvictorNetworkPolicy(ctx, current, expected)
+}
+
+func (r *LLMISVCReconciler) reconcileExistingPVCEvictorNetworkPolicy(ctx context.Context, current, expected *netv1.NetworkPolicy) error {
+	if !current.DeletionTimestamp.IsZero() {
+		return fmt.Errorf("PVC evictor NetworkPolicy %s/%s is deleting", current.Namespace, current.Name)
+	}
+	if current.Labels[pvcEvictorLabel] != "true" ||
+		current.Labels[pvcEvictorKeyLabel] != expected.Labels[pvcEvictorKeyLabel] ||
+		current.Annotations[pvcEvictorPVCName] != expected.Annotations[pvcEvictorPVCName] ||
+		current.Annotations[pvcEvictorPVCPath] != expected.Annotations[pvcEvictorPVCPath] {
+		return fmt.Errorf("NetworkPolicy %s/%s already exists but does not identify the expected PVC evictor", current.Namespace, current.Name)
+	}
+	expectedOwnerReferences := retainExternalOwnerReferences(current.OwnerReferences)
+	if equality.Semantic.DeepEqual(current.Spec, expected.Spec) &&
+		managedPVCEvictorMetadataEqual(current.Labels, expected.Labels) &&
+		managedPVCEvictorAnnotationsEqual(current.Annotations, expected.Annotations) &&
+		ownerReferencesEqual(current.OwnerReferences, expectedOwnerReferences) {
+		return nil
+	}
+
+	updated := current.DeepCopy()
+	updated.Spec = *expected.Spec.DeepCopy()
+	updated.Labels = maps.Clone(current.Labels)
+	if updated.Labels == nil {
+		updated.Labels = make(map[string]string)
+	}
+	maps.Copy(updated.Labels, expected.Labels)
+	updated.Annotations = syncedPVCEvictorAnnotations(current.Annotations, expected.Annotations)
+	updated.OwnerReferences = expectedOwnerReferences
+	if err := r.Update(ctx, updated); err != nil {
+		return fmt.Errorf("failed to update PVC evictor NetworkPolicy %s/%s: %w", current.Namespace, current.Name, err)
 	}
 	return nil
 }
@@ -1432,11 +1566,6 @@ func addPVCEvictorConsumerLabels(labels map[string]string, secondary []v1alpha2.
 	return labels
 }
 
-func (r *LLMISVCReconciler) cleanupUnusedPVCEvictors(ctx context.Context, namespace string, config *Config, currentService *v1alpha2.LLMInferenceService, excludedService string) error {
-	_, err := r.cleanupUnusedPVCEvictorsWithResult(ctx, namespace, config, currentService, excludedService)
-	return err
-}
-
 func (r *LLMISVCReconciler) cleanupUnusedPVCEvictorsWithResult(ctx context.Context, namespace string, config *Config, currentService *v1alpha2.LLMInferenceService, excludedService string) (map[string]struct{}, error) {
 	referenced, cleanupSafe, err := r.referencedPVCEvictorIdentities(ctx, namespace, config, currentService, excludedService)
 	if err != nil {
@@ -1475,6 +1604,9 @@ func (r *LLMISVCReconciler) cleanupUnusedPVCEvictorsWithResult(ctx context.Conte
 		}
 		deleted[deployment.Name] = struct{}{}
 		pendingPVCs[pvcName] = struct{}{}
+	}
+	if err := r.cleanupUnusedPVCEvictorNetworkPolicies(ctx, namespace, referenced, current.Items); err != nil {
+		return nil, err
 	}
 	if err := r.cleanupPVCEvictorServiceAccount(ctx, namespace, referenced, deleted); err != nil {
 		return nil, err
@@ -1519,6 +1651,48 @@ func (r *LLMISVCReconciler) cleanupPVCEvictorServiceAccount(ctx context.Context,
 		return fmt.Errorf("failed to delete unused PVC evictor ServiceAccount %s/%s: %w", namespace, pvcEvictorServiceAccount, err)
 	}
 	return nil
+}
+
+func (r *LLMISVCReconciler) cleanupUnusedPVCEvictorNetworkPolicies(ctx context.Context, namespace string, referenced map[string]struct{}, deployments []appsv1.Deployment) error {
+	retained := pvcEvictorDeploymentIdentities(deployments)
+	current := &netv1.NetworkPolicyList{}
+	if err := r.List(ctx, current, client.InNamespace(namespace), client.MatchingLabels{pvcEvictorLabel: "true"}); err != nil {
+		return fmt.Errorf("failed to list PVC evictor NetworkPolicies for cleanup: %w", err)
+	}
+	for i := range current.Items {
+		policy := &current.Items[i]
+		pvcName := policy.Annotations[pvcEvictorPVCName]
+		pvcPath := policy.Annotations[pvcEvictorPVCPath]
+		if pvcName == "" {
+			continue
+		}
+		identity := pvcEvictorIdentity(pvcName, pvcPath)
+		if policy.Name == pvcEvictorNetworkPolicyName(pvcName, pvcPath) {
+			if _, ok := referenced[identity]; ok {
+				continue
+			}
+			if _, ok := retained[identity]; ok {
+				continue
+			}
+		}
+		if err := r.Delete(ctx, policy); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("failed to delete unused PVC evictor NetworkPolicy %s/%s: %w", namespace, policy.Name, err)
+		}
+	}
+	return nil
+}
+
+func pvcEvictorDeploymentIdentities(deployments []appsv1.Deployment) map[string]struct{} {
+	identities := make(map[string]struct{})
+	for i := range deployments {
+		pvcName := deployments[i].Annotations[pvcEvictorPVCName]
+		if pvcName == "" {
+			continue
+		}
+		pvcPath := deployments[i].Annotations[pvcEvictorPVCPath]
+		identities[pvcEvictorIdentity(pvcName, pvcPath)] = struct{}{}
+	}
+	return identities
 }
 
 func (r *LLMISVCReconciler) referencedPVCEvictorIdentities(ctx context.Context, namespace string, config *Config, currentService *v1alpha2.LLMInferenceService, excludedService string) (map[string]struct{}, bool, error) {
@@ -1807,6 +1981,42 @@ func expectedPVCEvictorDeployment(llmSvc *v1alpha2.LLMInferenceService, target p
 			},
 		},
 	}
+}
+
+func expectedPVCEvictorNetworkPolicy(deployment *appsv1.Deployment) *netv1.NetworkPolicy {
+	key := deployment.Labels[pvcEvictorKeyLabel]
+	pvcName := deployment.Annotations[pvcEvictorPVCName]
+	pvcPath := deployment.Annotations[pvcEvictorPVCPath]
+	return &netv1.NetworkPolicy{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        pvcEvictorNetworkPolicyName(pvcName, pvcPath),
+			Namespace:   deployment.Namespace,
+			Labels:      maps.Clone(deployment.Labels),
+			Annotations: map[string]string{pvcEvictorPVCName: pvcName, pvcEvictorPVCPath: pvcPath},
+		},
+		Spec: netv1.NetworkPolicySpec{
+			PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{
+				pvcEvictorLabel:    "true",
+				pvcEvictorKeyLabel: key,
+			}},
+			PolicyTypes: []netv1.PolicyType{netv1.PolicyTypeIngress},
+			Ingress: []netv1.NetworkPolicyIngressRule{{
+				From: []netv1.NetworkPolicyPeer{{
+					PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
+						constants.KubernetesComponentLabelKey: constants.LLMComponentRouterScheduler,
+					}},
+				}},
+				Ports: []netv1.NetworkPolicyPort{{
+					Protocol: ptr.To(corev1.ProtocolTCP),
+					Port:     ptr.To(intstr.FromInt32(pvcEvictorEventPort)),
+				}},
+			}},
+		},
+	}
+}
+
+func pvcEvictorNetworkPolicyName(claimName, subPath string) string {
+	return kmeta.ChildName(pvcEvictorNamePrefix, "-"+pvcEvictorKey(claimName, subPath)+pvcEvictorNetworkPolicySuffix)
 }
 
 // attachPVCEvictor adds a sidecar that shares the PVC and subPath with the vLLM

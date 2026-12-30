@@ -19,7 +19,7 @@ spec:
       # empty KSERVE_KV_TRANSFER_ARGS, declaring it is the preset's opt-in; without it
       # PVC tiers keep the rendering they had before the evictor existed.
       - name: pvc-evictor
-        image: ghcr.io/llm-d-incubation/kv-cache-evictor@sha256:3a3d2458d89fc40392b47b6e209c60932311c92933d8682505073dcd29b4e499
+        image: ghcr.io/llm-d-incubation/kv-cache-evictor@sha256:39e105fa642d1734a0c0cbffada177841dd8585356fbfc6059ac003cdd111bdd
         imagePullPolicy: IfNotPresent
         resources:
           requests:

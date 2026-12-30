@@ -2649,7 +2649,7 @@ spec:
     serving.kserve.io/llmisvc-revision: placeholder
   template:
     containers:
-    - image: ghcr.io/llm-d-incubation/kv-cache-evictor@sha256:3a3d2458d89fc40392b47b6e209c60932311c92933d8682505073dcd29b4e499
+    - image: ghcr.io/llm-d-incubation/kv-cache-evictor@sha256:39e105fa642d1734a0c0cbffada177841dd8585356fbfc6059ac003cdd111bdd
       imagePullPolicy: IfNotPresent
       name: pvc-evictor
       resources:
@@ -3071,7 +3071,7 @@ spec:
     serving.kserve.io/llmisvc-revision: placeholder
   template:
     containers:
-    - image: ghcr.io/llm-d-incubation/kv-cache-evictor@sha256:3a3d2458d89fc40392b47b6e209c60932311c92933d8682505073dcd29b4e499
+    - image: ghcr.io/llm-d-incubation/kv-cache-evictor@sha256:39e105fa642d1734a0c0cbffada177841dd8585356fbfc6059ac003cdd111bdd
       imagePullPolicy: IfNotPresent
       name: pvc-evictor
       resources:
@@ -3862,7 +3862,7 @@ spec:
     serving.kserve.io/llmisvc-revision: placeholder
   template:
     containers:
-    - image: ghcr.io/llm-d-incubation/kv-cache-evictor@sha256:3a3d2458d89fc40392b47b6e209c60932311c92933d8682505073dcd29b4e499
+    - image: ghcr.io/llm-d-incubation/kv-cache-evictor@sha256:39e105fa642d1734a0c0cbffada177841dd8585356fbfc6059ac003cdd111bdd
       imagePullPolicy: IfNotPresent
       name: pvc-evictor
       resources:
@@ -7404,7 +7404,7 @@ spec:
     serving.kserve.io/model-based-routing-enabled: "true"
   template:
     containers:
-    - image: ghcr.io/llm-d-incubation/kv-cache-evictor@sha256:3a3d2458d89fc40392b47b6e209c60932311c92933d8682505073dcd29b4e499
+    - image: ghcr.io/llm-d-incubation/kv-cache-evictor@sha256:39e105fa642d1734a0c0cbffada177841dd8585356fbfc6059ac003cdd111bdd
       imagePullPolicy: IfNotPresent
       name: pvc-evictor
       resources:
@@ -7851,7 +7851,7 @@ spec:
     serving.kserve.io/model-based-routing-enabled: "true"
   template:
     containers:
-    - image: ghcr.io/llm-d-incubation/kv-cache-evictor@sha256:3a3d2458d89fc40392b47b6e209c60932311c92933d8682505073dcd29b4e499
+    - image: ghcr.io/llm-d-incubation/kv-cache-evictor@sha256:39e105fa642d1734a0c0cbffada177841dd8585356fbfc6059ac003cdd111bdd
       imagePullPolicy: IfNotPresent
       name: pvc-evictor
       resources:
@@ -115102,6 +115102,7 @@ rules:
   - networking.k8s.io
   resources:
   - ingresses
+  - networkpolicies
   verbs:
   - create
   - delete

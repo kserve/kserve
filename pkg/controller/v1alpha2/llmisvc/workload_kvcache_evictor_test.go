@@ -29,6 +29,8 @@ import (
 	"github.com/google/go-cmp/cmp"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	netv1 "k8s.io/api/networking/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -45,6 +47,22 @@ import (
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/constants"
 )
+
+func newPVCEvictorTestScheme(t *testing.T) *runtime.Scheme {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	for _, addToScheme := range []func(*runtime.Scheme) error{
+		appsv1.AddToScheme,
+		corev1.AddToScheme,
+		v1alpha2.AddToScheme,
+		netv1.AddToScheme,
+	} {
+		if err := addToScheme(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return scheme
+}
 
 func TestAttachPVCEvictor(t *testing.T) {
 	podSpec := &corev1.PodSpec{
@@ -119,7 +137,7 @@ func TestAttachPVCEvictorDoesNotInventImage(t *testing.T) {
 }
 
 func TestFinalizePVCEvictorsSkipsConfigWithoutDeployments(t *testing.T) {
-	scheme := runtime.NewScheme()
+	scheme := newPVCEvictorTestScheme(t)
 	if err := appsv1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
@@ -135,8 +153,12 @@ func TestFinalizePVCEvictorsSkipsConfigWithoutDeployments(t *testing.T) {
 	reconciler := &LLMISVCReconciler{Client: fakeClient}
 	llmSvc := &v1alpha2.LLMInferenceService{ObjectMeta: metav1.ObjectMeta{Namespace: "test"}}
 
-	if err := reconciler.finalizePVCEvictors(t.Context(), llmSvc); err != nil {
+	done, err := reconciler.finalizePVCEvictors(t.Context(), llmSvc)
+	if err != nil {
 		t.Fatalf("finalizePVCEvictors() error = %v", err)
+	}
+	if !done {
+		t.Fatal("finalizePVCEvictors() done = false, want true")
 	}
 	if err := fakeClient.Get(t.Context(), client.ObjectKeyFromObject(serviceAccount), &corev1.ServiceAccount{}); err == nil {
 		t.Fatal("PVC evictor ServiceAccount remains after finalization")
@@ -156,7 +178,7 @@ func TestFinalizePVCEvictorsSkipsConfigForUnrelatedDeletingService(t *testing.T)
 		subPath:   "kv-cache",
 	})
 
-	scheme := runtime.NewScheme()
+	scheme := newPVCEvictorTestScheme(t)
 	for _, addToScheme := range []func(*runtime.Scheme) error{appsv1.AddToScheme, v1alpha2.AddToScheme} {
 		if err := addToScheme(scheme); err != nil {
 			t.Fatal(err)
@@ -165,11 +187,42 @@ func TestFinalizePVCEvictorsSkipsConfigForUnrelatedDeletingService(t *testing.T)
 	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(deleting, evictor).Build()
 	reconciler := &LLMISVCReconciler{Client: fakeClient}
 
-	if err := reconciler.finalizePVCEvictors(t.Context(), deleting); err != nil {
+	done, err := reconciler.finalizePVCEvictors(t.Context(), deleting)
+	if err != nil {
 		t.Fatalf("finalizePVCEvictors() error = %v, want nil", err)
+	}
+	if !done {
+		t.Fatal("finalizePVCEvictors() done = false for an unrelated service")
 	}
 	if err := fakeClient.Get(t.Context(), client.ObjectKeyFromObject(evictor), &appsv1.Deployment{}); err != nil {
 		t.Fatalf("unrelated PVC evictor Deployment was removed: %v", err)
+	}
+}
+
+func TestFinalizePVCEvictorsPreservesPeerNetworkPolicyWithoutDeployment(t *testing.T) {
+	deletionTime := metav1.Now()
+	deleting := &v1alpha2.LLMInferenceService{ObjectMeta: metav1.ObjectMeta{
+		Name:              "deleting",
+		Namespace:         "test",
+		DeletionTimestamp: &deletionTime,
+		Finalizers:        []string{"test.finalizer"},
+	}}
+	peer, policy := peerUsingPVCEvictorNetworkPolicy()
+	fakeClient := fake.NewClientBuilder().
+		WithScheme(newPVCEvictorTestScheme(t)).
+		WithObjects(deleting, peer, policy, testInferenceServiceConfigMap()).
+		Build()
+	reconciler := &LLMISVCReconciler{Client: fakeClient}
+
+	done, err := reconciler.finalizePVCEvictors(t.Context(), deleting)
+	if err != nil {
+		t.Fatalf("finalizePVCEvictors() error = %v", err)
+	}
+	if !done {
+		t.Fatal("finalizePVCEvictors() done = false, want true")
+	}
+	if err := fakeClient.Get(t.Context(), client.ObjectKeyFromObject(policy), &netv1.NetworkPolicy{}); err != nil {
+		t.Fatalf("peer PVC evictor NetworkPolicy was removed: %v", err)
 	}
 }
 
@@ -201,7 +254,7 @@ func TestFinalizePVCEvictorsCleansDeploymentWithoutReadyStatus(t *testing.T) {
 		containerTemplate: &corev1.Container{Name: pvcEvictorTemplateName, Image: "example.com/evictor:preset"},
 	})
 
-	scheme := runtime.NewScheme()
+	scheme := newPVCEvictorTestScheme(t)
 	for _, addToScheme := range []func(*runtime.Scheme) error{
 		appsv1.AddToScheme,
 		corev1.AddToScheme,
@@ -220,8 +273,12 @@ func TestFinalizePVCEvictorsCleansDeploymentWithoutReadyStatus(t *testing.T) {
 	reconciler := &LLMISVCReconciler{Client: fakeClient}
 
 	stored := deleting.Spec.DeepCopy()
-	if err := reconciler.finalizePVCEvictors(t.Context(), deleting); err != nil {
+	done, err := reconciler.finalizePVCEvictors(t.Context(), deleting)
+	if err != nil {
 		t.Fatalf("finalizePVCEvictors() error = %v", err)
+	}
+	if done {
+		t.Fatal("finalizePVCEvictors() done = true while the evictor Deployment was still being deleted")
 	}
 	if err := fakeClient.Get(t.Context(), client.ObjectKeyFromObject(evictor), &appsv1.Deployment{}); err == nil {
 		t.Fatal("PVC evictor Deployment remains after finalization")
@@ -229,6 +286,76 @@ func TestFinalizePVCEvictorsCleansDeploymentWithoutReadyStatus(t *testing.T) {
 	// Reconcile removes the finalizer by updating this object, so its spec must stay as stored.
 	if diff := cmp.Diff(*stored, deleting.Spec); diff != "" {
 		t.Fatalf("finalizePVCEvictors() changed the stored spec (-want +got):\n%s", diff)
+	}
+	done, err = reconciler.finalizePVCEvictors(t.Context(), deleting)
+	if err != nil {
+		t.Fatalf("finalizePVCEvictors() after Deployment deletion error = %v", err)
+	}
+	if !done {
+		t.Fatal("finalizePVCEvictors() done = false after the evictor Deployment is gone")
+	}
+}
+
+func TestFinalizeWaitsForPVCEvictorDeploymentBeforeRemovingNetworkPolicy(t *testing.T) {
+	deletionTime := metav1.Now()
+	deleting := &v1alpha2.LLMInferenceService{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "deleting",
+			Namespace:         "test",
+			DeletionTimestamp: &deletionTime,
+			Finalizers:        []string{"test.finalizer"},
+		},
+		Spec: v1alpha2.LLMInferenceServiceSpec{
+			Router: &v1alpha2.RouterSpec{},
+			WorkloadSpec: v1alpha2.WorkloadSpec{
+				Template: &corev1.PodSpec{Containers: []corev1.Container{
+					{Name: mainContainerName},
+					{Name: pvcEvictorTemplateName},
+				}},
+				KVCacheOffloading: &v1alpha2.KVCacheOffloadingSpec{
+					Secondary: []v1alpha2.SecondaryTierSpec{{FileSystem: &v1alpha2.FileSystemTierSpec{
+						PVC: &v1alpha2.PVCTierSpec{Ref: &v1alpha2.PVCRefTierSpec{Name: "shared-pvc", Path: "kv-cache"}},
+					}}},
+				},
+			},
+		},
+	}
+	evictor := expectedPVCEvictorDeployment(deleting, pvcEvictorTarget{
+		claimName:         "shared-pvc",
+		subPath:           "kv-cache",
+		containerTemplate: &corev1.Container{Name: pvcEvictorTemplateName, Image: "example.com/evictor:preset"},
+	})
+	policy := expectedPVCEvictorNetworkPolicy(evictor)
+	scheme := newPVCEvictorTestScheme(t)
+	if err := rbacv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	fakeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(deleting, evictor, policy, testInferenceServiceConfigMap()).
+		Build()
+	reconciler := &LLMISVCReconciler{Client: fakeClient}
+
+	done, err := reconciler.finalize(t.Context(), deleting)
+	if err != nil {
+		t.Fatalf("finalize() error = %v", err)
+	}
+	if done {
+		t.Fatal("finalize() done = true while the PVC evictor Deployment was still being deleted")
+	}
+	if err := fakeClient.Get(t.Context(), client.ObjectKeyFromObject(policy), &netv1.NetworkPolicy{}); err != nil {
+		t.Fatalf("PVC evictor NetworkPolicy was removed while its Deployment was deleting: %v", err)
+	}
+
+	done, err = reconciler.finalize(t.Context(), deleting)
+	if err != nil {
+		t.Fatalf("finalize() after Deployment deletion error = %v", err)
+	}
+	if !done {
+		t.Fatal("finalize() done = false after the PVC evictor Deployment is gone")
+	}
+	if err := fakeClient.Get(t.Context(), client.ObjectKeyFromObject(policy), &netv1.NetworkPolicy{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("PVC evictor NetworkPolicy still exists after finalization: %v", err)
 	}
 }
 
@@ -247,7 +374,7 @@ func TestFinalizePVCEvictorsAllowsDeletionWhenBaseRefsCannotResolve(t *testing.T
 		claimName: "shared-pvc", subPath: "kv-cache",
 	})
 
-	scheme := runtime.NewScheme()
+	scheme := newPVCEvictorTestScheme(t)
 	for _, addToScheme := range []func(*runtime.Scheme) error{
 		appsv1.AddToScheme,
 		corev1.AddToScheme,
@@ -261,8 +388,12 @@ func TestFinalizePVCEvictorsAllowsDeletionWhenBaseRefsCannotResolve(t *testing.T
 		WithObjects(deleting, evictor, testInferenceServiceConfigMap()).Build()
 	reconciler := &LLMISVCReconciler{Client: fakeClient}
 
-	if err := reconciler.finalizePVCEvictors(t.Context(), deleting); err != nil {
+	done, err := reconciler.finalizePVCEvictors(t.Context(), deleting)
+	if err != nil {
 		t.Fatalf("finalizePVCEvictors() error = %v, want deletion to continue", err)
+	}
+	if !done {
+		t.Fatal("finalizePVCEvictors() done = false, want deletion to continue")
 	}
 	if err := fakeClient.Get(t.Context(), client.ObjectKeyFromObject(evictor), &appsv1.Deployment{}); err != nil {
 		t.Fatalf("PVC evictor Deployment was removed while ownership was unresolved: %v", err)
@@ -300,7 +431,7 @@ func TestFinalizePVCEvictorsAllowsDeletionWhenCleanupIsUnsafe(t *testing.T) {
 		subPath:   "kv-cache",
 	})
 
-	scheme := runtime.NewScheme()
+	scheme := newPVCEvictorTestScheme(t)
 	for _, addToScheme := range []func(*runtime.Scheme) error{
 		appsv1.AddToScheme,
 		corev1.AddToScheme,
@@ -316,8 +447,12 @@ func TestFinalizePVCEvictorsAllowsDeletionWhenCleanupIsUnsafe(t *testing.T) {
 		Build()
 	reconciler := &LLMISVCReconciler{Client: fakeClient}
 
-	if err := reconciler.finalizePVCEvictors(t.Context(), deleting); err != nil {
+	done, err := reconciler.finalizePVCEvictors(t.Context(), deleting)
+	if err != nil {
 		t.Fatalf("finalizePVCEvictors() error = %v, want deletion to continue", err)
+	}
+	if !done {
+		t.Fatal("finalizePVCEvictors() done = false, want deletion to continue")
 	}
 	if err := fakeClient.Get(t.Context(), client.ObjectKeyFromObject(evictor), &appsv1.Deployment{}); err != nil {
 		t.Fatalf("PVC evictor Deployment was removed while cleanup was unsafe: %v", err)
@@ -350,7 +485,7 @@ func TestFinalizePVCEvictorsIgnoresUnsafeCleanupForUnrelatedService(t *testing.T
 		subPath:   "kv-cache",
 	})
 
-	scheme := runtime.NewScheme()
+	scheme := newPVCEvictorTestScheme(t)
 	for _, addToScheme := range []func(*runtime.Scheme) error{
 		appsv1.AddToScheme,
 		corev1.AddToScheme,
@@ -366,8 +501,12 @@ func TestFinalizePVCEvictorsIgnoresUnsafeCleanupForUnrelatedService(t *testing.T
 		Build()
 	reconciler := &LLMISVCReconciler{Client: fakeClient}
 
-	if err := reconciler.finalizePVCEvictors(t.Context(), deleting); err != nil {
+	done, err := reconciler.finalizePVCEvictors(t.Context(), deleting)
+	if err != nil {
 		t.Fatalf("finalizePVCEvictors() error = %v, want nil for unrelated service", err)
+	}
+	if !done {
+		t.Fatal("finalizePVCEvictors() done = false for an unrelated service")
 	}
 	if err := fakeClient.Get(t.Context(), client.ObjectKeyFromObject(evictor), &appsv1.Deployment{}); err != nil {
 		t.Fatalf("PVC evictor Deployment was removed while cleanup was unsafe: %v", err)
@@ -404,7 +543,7 @@ func TestReconcilePVCEvictorsContinuesWhenCleanupIsUnsafe(t *testing.T) {
 		},
 	}
 
-	scheme := runtime.NewScheme()
+	scheme := newPVCEvictorTestScheme(t)
 	for _, addToScheme := range []func(*runtime.Scheme) error{
 		appsv1.AddToScheme,
 		corev1.AddToScheme,
@@ -455,7 +594,7 @@ func TestReconcilePVCEvictorsMarksReconcileError(t *testing.T) {
 		}},
 	}
 
-	scheme := runtime.NewScheme()
+	scheme := newPVCEvictorTestScheme(t)
 	for _, addToScheme := range []func(*runtime.Scheme) error{
 		appsv1.AddToScheme,
 		corev1.AddToScheme,
@@ -563,7 +702,7 @@ func TestReconcilePVCEvictorsReportsListedEvictorsOnConflict(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			scheme := runtime.NewScheme()
+			scheme := newPVCEvictorTestScheme(t)
 			for _, addToScheme := range []func(*runtime.Scheme) error{
 				appsv1.AddToScheme,
 				corev1.AddToScheme,
@@ -986,7 +1125,7 @@ func TestReconcilePVCEvictorsRequiresContainerTemplate(t *testing.T) {
 				},
 			}
 
-			scheme := runtime.NewScheme()
+			scheme := newPVCEvictorTestScheme(t)
 			for _, addToScheme := range []func(*runtime.Scheme) error{
 				appsv1.AddToScheme,
 				corev1.AddToScheme,
@@ -1337,7 +1476,7 @@ func TestMarkPVCEvictorReadinessMarksReadyAndUnsets(t *testing.T) {
 }
 
 func TestEnsurePVCEvictorServiceAccountRepairsTokenAutomount(t *testing.T) {
-	scheme := runtime.NewScheme()
+	scheme := newPVCEvictorTestScheme(t)
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
@@ -1461,7 +1600,7 @@ func TestEnsurePVCEvictorServiceAccountImagePullSecrets(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			scheme := runtime.NewScheme()
+			scheme := newPVCEvictorTestScheme(t)
 			if err := corev1.AddToScheme(scheme); err != nil {
 				t.Fatal(err)
 			}
@@ -1535,7 +1674,7 @@ func TestReconcileExistingPVCEvictorDeploymentRepairsDrift(t *testing.T) {
 		Name:       "llm",
 	}}
 
-	scheme := runtime.NewScheme()
+	scheme := newPVCEvictorTestScheme(t)
 	if err := appsv1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
@@ -1573,7 +1712,7 @@ func TestReconcileExistingPVCEvictorDeploymentIgnoresStatusWritesSinceTheCacheRe
 	svc := &v1alpha2.LLMInferenceService{ObjectMeta: metav1.ObjectMeta{Name: "llm", Namespace: "test"}}
 	expected := expectedPVCEvictorDeployment(svc, pvcEvictorTarget{claimName: "shared-pvc", subPath: "kv-cache"})
 
-	scheme := runtime.NewScheme()
+	scheme := newPVCEvictorTestScheme(t)
 	if err := appsv1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
@@ -1631,7 +1770,7 @@ func TestReconcileExistingPVCEvictorDeploymentInitializesLabels(t *testing.T) {
 	current := expected.DeepCopy()
 	current.Labels = nil
 
-	scheme := runtime.NewScheme()
+	scheme := newPVCEvictorTestScheme(t)
 	if err := appsv1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
@@ -1677,7 +1816,7 @@ func TestReconcileExistingPVCEvictorDeploymentAppliesTolerationsDuringSecurityHa
 	delete(current.Annotations, pvcEvictorSecurityHash)
 	current.Spec.Template.Spec.Tolerations = nil
 
-	scheme := runtime.NewScheme()
+	scheme := newPVCEvictorTestScheme(t)
 	if err := appsv1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
@@ -1709,7 +1848,7 @@ func TestReconcileExistingPVCEvictorDeploymentSkipsNoOpUpdate(t *testing.T) {
 	current := expected.DeepCopy()
 	nonDryRunUpdates := 0
 
-	scheme := runtime.NewScheme()
+	scheme := newPVCEvictorTestScheme(t)
 	if err := appsv1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
@@ -1771,7 +1910,7 @@ func TestReconcileExistingPVCEvictorDeploymentRejectsSecurityDrift(t *testing.T)
 	preset := loadPresetConfig(t, "config-llm-template.yaml")
 	preset.Namespace = "kserve"
 
-	scheme := runtime.NewScheme()
+	scheme := newPVCEvictorTestScheme(t)
 	for _, addToScheme := range []func(*runtime.Scheme) error{appsv1.AddToScheme, v1alpha2.AddToScheme} {
 		if err := addToScheme(scheme); err != nil {
 			t.Fatal(err)
@@ -1809,7 +1948,7 @@ func TestReconcileExistingPVCEvictorDeploymentUpdatesNodeHashWhenUnresolved(t *t
 	}
 	current.Spec.Template.Annotations[pvcEvictorConsumerNodeHash] = "old-hash"
 
-	scheme := runtime.NewScheme()
+	scheme := newPVCEvictorTestScheme(t)
 	if err := appsv1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
@@ -1870,7 +2009,7 @@ func TestReconcileExistingPVCEvictorDeploymentUpdatesAgreedSecurityContext(t *te
 	preset := loadPresetConfig(t, "config-llm-template.yaml")
 	preset.Namespace = "kserve"
 
-	scheme := runtime.NewScheme()
+	scheme := newPVCEvictorTestScheme(t)
 	for _, addToScheme := range []func(*runtime.Scheme) error{appsv1.AddToScheme, v1alpha2.AddToScheme} {
 		if err := addToScheme(scheme); err != nil {
 			t.Fatal(err)
@@ -1925,7 +2064,7 @@ func TestReconcileExistingPVCEvictorDeploymentChecksConflictsBeforeUnresolvedPau
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			scheme := runtime.NewScheme()
+			scheme := newPVCEvictorTestScheme(t)
 			if err := appsv1.AddToScheme(scheme); err != nil {
 				t.Fatal(err)
 			}
@@ -1976,7 +2115,7 @@ func TestDesiredPVCEvictorTemplateAgreementsMarksUnresolved(t *testing.T) {
 		},
 	}
 
-	scheme := runtime.NewScheme()
+	scheme := newPVCEvictorTestScheme(t)
 	if err := v1alpha2.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
@@ -2037,7 +2176,7 @@ func TestReconcileExistingPVCEvictorDeploymentPreservesAndAddsTolerationsWhenUnr
 	current := expected.DeepCopy()
 	current.Spec.Template.Spec.Tolerations = []corev1.Toleration{currentToleration}
 
-	scheme := runtime.NewScheme()
+	scheme := newPVCEvictorTestScheme(t)
 	if err := appsv1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
@@ -2287,7 +2426,7 @@ func TestReconcileExistingPVCEvictorDeploymentRejectsContainerTemplateDrift(t *t
 	preset := loadPresetConfig(t, "config-llm-template.yaml")
 	preset.Namespace = "kserve"
 
-	scheme := runtime.NewScheme()
+	scheme := newPVCEvictorTestScheme(t)
 	for _, addToScheme := range []func(*runtime.Scheme) error{appsv1.AddToScheme, v1alpha2.AddToScheme} {
 		if err := addToScheme(scheme); err != nil {
 			t.Fatal(err)
@@ -2675,7 +2814,7 @@ func TestReconcilePVCEvictorsDeletesDuplicateDeployments(t *testing.T) {
 	duplicate := expected.DeepCopy()
 	duplicate.Name = pvcEvictorNamePrefix + "-duplicate"
 
-	scheme := runtime.NewScheme()
+	scheme := newPVCEvictorTestScheme(t)
 	for _, addToScheme := range []func(*runtime.Scheme) error{
 		appsv1.AddToScheme,
 		corev1.AddToScheme,
@@ -2734,7 +2873,7 @@ func TestReconcilePVCEvictorsDeletesStaleDeploymentBeforeReplacement(t *testing.
 		requiresNodeAffinity: true,
 	})
 
-	scheme := runtime.NewScheme()
+	scheme := newPVCEvictorTestScheme(t)
 	for _, addToScheme := range []func(*runtime.Scheme) error{
 		appsv1.AddToScheme,
 		corev1.AddToScheme,
@@ -2827,7 +2966,7 @@ func TestReconcilePVCEvictorsDoesNotWaitForUnrelatedStaleDeployment(t *testing.T
 		requiresNodeAffinity: true,
 	})
 
-	scheme := runtime.NewScheme()
+	scheme := newPVCEvictorTestScheme(t)
 	for _, addToScheme := range []func(*runtime.Scheme) error{
 		appsv1.AddToScheme,
 		corev1.AddToScheme,
@@ -2880,7 +3019,7 @@ func TestReconcilePVCEvictorsSharedPVCAndFinalCleanup(t *testing.T) {
 		},
 	}
 
-	scheme := runtime.NewScheme()
+	scheme := newPVCEvictorTestScheme(t)
 	for _, addToScheme := range []func(*runtime.Scheme) error{
 		appsv1.AddToScheme,
 		corev1.AddToScheme,
@@ -2922,7 +3061,7 @@ func TestReconcilePVCEvictorsSharedPVCAndFinalCleanup(t *testing.T) {
 	if err := fakeClient.Delete(t.Context(), first); err != nil {
 		t.Fatal(err)
 	}
-	if err := reconciler.cleanupUnusedPVCEvictors(t.Context(), "test", &Config{}, nil, ""); err != nil {
+	if _, err := reconciler.cleanupUnusedPVCEvictorsWithResult(t.Context(), "test", &Config{}, nil, ""); err != nil {
 		t.Fatalf("final cleanup: %v", err)
 	}
 	if err := fakeClient.List(t.Context(), deployments, client.InNamespace("test"), client.MatchingLabels{pvcEvictorLabel: "true"}); err != nil {
@@ -2987,7 +3126,7 @@ func TestExpectedPVCEvictorDeploymentsRejectsUnsupportedAccessMode(t *testing.T)
 		ObjectMeta: metav1.ObjectMeta{Name: "shared-pvc", Namespace: "test"},
 		Spec:       corev1.PersistentVolumeClaimSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOncePod}},
 	}
-	scheme := runtime.NewScheme()
+	scheme := newPVCEvictorTestScheme(t)
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
@@ -3019,7 +3158,7 @@ func TestReconcilePVCEvictorsMarksUnsupportedPVCAccessMode(t *testing.T) {
 			corev1.ReadOnlyMany,
 		}},
 	}
-	scheme := runtime.NewScheme()
+	scheme := newPVCEvictorTestScheme(t)
 	for _, addToScheme := range []func(*runtime.Scheme) error{
 		appsv1.AddToScheme,
 		corev1.AddToScheme,
@@ -3125,7 +3264,7 @@ func TestReconcilePVCEvictorsSkipsPeerMergeWithoutEvictors(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "peer", Namespace: "test"},
 		Spec:       v1alpha2.LLMInferenceServiceSpec{BaseRefs: []corev1.LocalObjectReference{{Name: "peer-base"}}},
 	}
-	scheme := runtime.NewScheme()
+	scheme := newPVCEvictorTestScheme(t)
 	for _, addToScheme := range []func(*runtime.Scheme) error{appsv1.AddToScheme, corev1.AddToScheme, v1alpha2.AddToScheme} {
 		if err := addToScheme(scheme); err != nil {
 			t.Fatal(err)
@@ -3160,7 +3299,7 @@ func TestReconcilePVCEvictorsRemovesLeftoverServiceAccount(t *testing.T) {
 		Namespace: "test",
 		Labels:    map[string]string{pvcEvictorLabel: "true"},
 	}}
-	scheme := runtime.NewScheme()
+	scheme := newPVCEvictorTestScheme(t)
 	for _, addToScheme := range []func(*runtime.Scheme) error{appsv1.AddToScheme, corev1.AddToScheme, v1alpha2.AddToScheme} {
 		if err := addToScheme(scheme); err != nil {
 			t.Fatal(err)
@@ -3174,6 +3313,239 @@ func TestReconcilePVCEvictorsRemovesLeftoverServiceAccount(t *testing.T) {
 	}
 	if err := fakeClient.Get(t.Context(), client.ObjectKeyFromObject(serviceAccount), &corev1.ServiceAccount{}); err == nil {
 		t.Fatal("leftover PVC evictor ServiceAccount was not removed")
+	}
+}
+
+func TestReconcilePVCEvictorsRemovesLeftoverNetworkPolicyOnFastPath(t *testing.T) {
+	// The evictor Deployment and ServiceAccount are gone, but a policy remains
+	// from a partially completed cleanup.
+	service := &v1alpha2.LLMInferenceService{ObjectMeta: metav1.ObjectMeta{Name: "plain", Namespace: "test"}}
+	policy := &netv1.NetworkPolicy{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      pvcEvictorNetworkPolicyName("shared-pvc", "kv-cache"),
+			Namespace: "test",
+			Labels: map[string]string{
+				pvcEvictorLabel:    "true",
+				pvcEvictorKeyLabel: pvcEvictorKey("shared-pvc", "kv-cache"),
+			},
+			Annotations: map[string]string{
+				pvcEvictorPVCName: "shared-pvc",
+				pvcEvictorPVCPath: "kv-cache",
+			},
+		},
+	}
+	fakeClient := fake.NewClientBuilder().WithScheme(newPVCEvictorTestScheme(t)).WithObjects(service, policy).Build()
+	reconciler := &LLMISVCReconciler{Client: fakeClient}
+
+	if err := reconciler.reconcilePVCEvictors(t.Context(), service, &Config{}); err != nil {
+		t.Fatalf("reconcilePVCEvictors() error = %v", err)
+	}
+	if err := fakeClient.Get(t.Context(), client.ObjectKeyFromObject(policy), &netv1.NetworkPolicy{}); err == nil {
+		t.Fatal("leftover PVC evictor NetworkPolicy was not removed")
+	}
+}
+
+func TestReconcilePVCEvictorsFastPathPreservesPeerNetworkPolicy(t *testing.T) {
+	plain := &v1alpha2.LLMInferenceService{ObjectMeta: metav1.ObjectMeta{Name: "plain", Namespace: "test"}}
+	peer, policy := peerUsingPVCEvictorNetworkPolicy()
+	fakeClient := fake.NewClientBuilder().
+		WithScheme(newPVCEvictorTestScheme(t)).
+		WithObjects(plain, peer, policy).
+		Build()
+	reconciler := &LLMISVCReconciler{Client: fakeClient, APIReader: fakeClient}
+
+	if err := reconciler.reconcilePVCEvictors(t.Context(), plain, &Config{}); err != nil {
+		t.Fatalf("reconcilePVCEvictors() error = %v", err)
+	}
+	if err := fakeClient.Get(t.Context(), client.ObjectKeyFromObject(policy), &netv1.NetworkPolicy{}); err != nil {
+		t.Fatalf("peer PVC evictor NetworkPolicy was removed: %v", err)
+	}
+}
+
+func peerUsingPVCEvictorNetworkPolicy() (*v1alpha2.LLMInferenceService, *netv1.NetworkPolicy) {
+	service := &v1alpha2.LLMInferenceService{
+		ObjectMeta: metav1.ObjectMeta{Name: "peer", Namespace: "test"},
+		Spec: v1alpha2.LLMInferenceServiceSpec{WorkloadSpec: v1alpha2.WorkloadSpec{
+			KVCacheOffloading: &v1alpha2.KVCacheOffloadingSpec{
+				Secondary: []v1alpha2.SecondaryTierSpec{{FileSystem: &v1alpha2.FileSystemTierSpec{
+					PVC: &v1alpha2.PVCTierSpec{
+						Ref: &v1alpha2.PVCRefTierSpec{Name: "shared-pvc", Path: "kv-cache"},
+					},
+				}}},
+			},
+		}},
+	}
+	policy := &netv1.NetworkPolicy{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      pvcEvictorNetworkPolicyName("shared-pvc", "kv-cache"),
+			Namespace: "test",
+			Labels: map[string]string{
+				pvcEvictorLabel:    "true",
+				pvcEvictorKeyLabel: pvcEvictorKey("shared-pvc", "kv-cache"),
+			},
+			Annotations: map[string]string{
+				pvcEvictorPVCName: "shared-pvc",
+				pvcEvictorPVCPath: "kv-cache",
+			},
+		},
+	}
+	return service, policy
+}
+
+func TestReconcilePVCEvictorsCreatesNetworkPolicyBeforeDeployment(t *testing.T) {
+	service := &v1alpha2.LLMInferenceService{
+		ObjectMeta: metav1.ObjectMeta{Name: "llm", Namespace: "test"},
+		Spec: v1alpha2.LLMInferenceServiceSpec{WorkloadSpec: v1alpha2.WorkloadSpec{
+			Template: &corev1.PodSpec{Containers: []corev1.Container{
+				{Name: mainContainerName, Env: []corev1.EnvVar{{Name: kvTransferArgsEnvVar}}},
+				{Name: pvcEvictorTemplateName},
+			}},
+			KVCacheOffloading: &v1alpha2.KVCacheOffloadingSpec{
+				Secondary: []v1alpha2.SecondaryTierSpec{{FileSystem: &v1alpha2.FileSystemTierSpec{
+					PVC: &v1alpha2.PVCTierSpec{Ref: &v1alpha2.PVCRefTierSpec{Name: "shared-pvc", Path: "kv-cache"}},
+				}}},
+			},
+		}},
+	}
+	pvc := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "shared-pvc", Namespace: "test"},
+		Spec:       corev1.PersistentVolumeClaimSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}},
+	}
+	var created []string
+	fakeClient := fake.NewClientBuilder().
+		WithScheme(newPVCEvictorTestScheme(t)).
+		WithObjects(service, pvc).
+		WithInterceptorFuncs(interceptor.Funcs{Create: func(ctx context.Context, c client.WithWatch, object client.Object, options ...client.CreateOption) error {
+			switch object.(type) {
+			case *netv1.NetworkPolicy:
+				created = append(created, "NetworkPolicy")
+			case *appsv1.Deployment:
+				created = append(created, "Deployment")
+			}
+			return c.Create(ctx, object, options...)
+		}}).
+		Build()
+	reconciler := &LLMISVCReconciler{Client: fakeClient, APIReader: fakeClient}
+
+	if err := reconciler.reconcilePVCEvictors(t.Context(), service, &Config{}); err != nil {
+		t.Fatalf("reconcilePVCEvictors() error = %v", err)
+	}
+	networkPolicyIndex := slices.Index(created, "NetworkPolicy")
+	deploymentIndex := slices.Index(created, "Deployment")
+	if networkPolicyIndex == -1 || deploymentIndex == -1 || networkPolicyIndex > deploymentIndex {
+		t.Fatalf("create order = %v, want NetworkPolicy before Deployment", created)
+	}
+}
+
+func TestCleanupRetainsNetworkPolicyWhileDeploymentIsDeleting(t *testing.T) {
+	deletionTime := metav1.Now()
+	service := &v1alpha2.LLMInferenceService{ObjectMeta: metav1.ObjectMeta{Name: "plain", Namespace: "test"}}
+	deployment := expectedPVCEvictorDeployment(service, pvcEvictorTarget{
+		claimName:         "shared-pvc",
+		subPath:           "kv-cache",
+		containerTemplate: &corev1.Container{Name: pvcEvictorTemplateName, Image: "example.com/evictor:preset"},
+	})
+	deployment.DeletionTimestamp = &deletionTime
+	deployment.Finalizers = []string{"test.finalizer"}
+	policy := expectedPVCEvictorNetworkPolicy(deployment)
+	fakeClient := fake.NewClientBuilder().
+		WithScheme(newPVCEvictorTestScheme(t)).
+		WithObjects(service, deployment, policy).
+		Build()
+	reconciler := &LLMISVCReconciler{Client: fakeClient}
+
+	pendingPVCs, err := reconciler.cleanupUnusedPVCEvictorsWithResult(t.Context(), "test", &Config{}, service, "")
+	if err != nil {
+		t.Fatalf("cleanupUnusedPVCEvictorsWithResult() error = %v", err)
+	}
+	if _, ok := pendingPVCs["shared-pvc"]; !ok {
+		t.Fatalf("pending PVCs = %v, want shared-pvc", pendingPVCs)
+	}
+	if err := fakeClient.Get(t.Context(), client.ObjectKeyFromObject(policy), &netv1.NetworkPolicy{}); err != nil {
+		t.Fatalf("PVC evictor NetworkPolicy was removed while its Deployment was deleting: %v", err)
+	}
+}
+
+func TestCleanupRemovesNetworkPolicyWithUnexpectedNameForActiveDeployment(t *testing.T) {
+	service := &v1alpha2.LLMInferenceService{ObjectMeta: metav1.ObjectMeta{Name: "llm", Namespace: "test"}}
+	deployment := expectedPVCEvictorDeployment(service, pvcEvictorTarget{
+		claimName:         "shared-pvc",
+		subPath:           "kv-cache",
+		containerTemplate: &corev1.Container{Name: pvcEvictorTemplateName, Image: "example.com/evictor:preset"},
+	})
+	canonical := expectedPVCEvictorNetworkPolicy(deployment)
+	stale := expectedPVCEvictorNetworkPolicy(deployment)
+	stale.Name += "-stale"
+	fakeClient := fake.NewClientBuilder().
+		WithScheme(newPVCEvictorTestScheme(t)).
+		WithObjects(deployment, canonical, stale).
+		Build()
+	reconciler := &LLMISVCReconciler{Client: fakeClient}
+	referenced := map[string]struct{}{pvcEvictorIdentity("shared-pvc", "kv-cache"): {}}
+
+	if err := reconciler.cleanupUnusedPVCEvictorNetworkPolicies(t.Context(), "test", referenced, []appsv1.Deployment{*deployment}); err != nil {
+		t.Fatalf("cleanupUnusedPVCEvictorNetworkPolicies() error = %v", err)
+	}
+	if err := fakeClient.Get(t.Context(), client.ObjectKeyFromObject(canonical), &netv1.NetworkPolicy{}); err != nil {
+		t.Fatalf("canonical PVC evictor NetworkPolicy was removed: %v", err)
+	}
+	if err := fakeClient.Get(t.Context(), client.ObjectKeyFromObject(stale), &netv1.NetworkPolicy{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("unexpectedly named PVC evictor NetworkPolicy still exists: %v", err)
+	}
+}
+
+func TestReconcilePVCEvictorsPreservesPeerNetworkPolicy(t *testing.T) {
+	service := func(name, pvcName string) *v1alpha2.LLMInferenceService {
+		return &v1alpha2.LLMInferenceService{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "test"},
+			Spec: v1alpha2.LLMInferenceServiceSpec{WorkloadSpec: v1alpha2.WorkloadSpec{
+				Template: &corev1.PodSpec{Containers: []corev1.Container{
+					{Name: mainContainerName, Env: []corev1.EnvVar{{Name: kvTransferArgsEnvVar}}},
+					{Name: pvcEvictorTemplateName},
+				}},
+				KVCacheOffloading: &v1alpha2.KVCacheOffloadingSpec{
+					Secondary: []v1alpha2.SecondaryTierSpec{{FileSystem: &v1alpha2.FileSystemTierSpec{
+						PVC: &v1alpha2.PVCTierSpec{
+							Ref: &v1alpha2.PVCRefTierSpec{Name: pvcName, Path: "kv-cache"},
+						},
+					}}},
+				},
+			}},
+		}
+	}
+	pvcA := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "pvc-a", Namespace: "test"},
+		Spec:       corev1.PersistentVolumeClaimSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}},
+	}
+	pvcB := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "pvc-b", Namespace: "test"},
+		Spec:       corev1.PersistentVolumeClaimSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}},
+	}
+	policyA := &netv1.NetworkPolicy{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      pvcEvictorNetworkPolicyName("pvc-a", "kv-cache"),
+			Namespace: "test",
+			Labels: map[string]string{
+				pvcEvictorLabel:    "true",
+				pvcEvictorKeyLabel: pvcEvictorKey("pvc-a", "kv-cache"),
+			},
+			Annotations: map[string]string{
+				pvcEvictorPVCName: "pvc-a",
+				pvcEvictorPVCPath: "kv-cache",
+			},
+		},
+	}
+	fakeClient := fake.NewClientBuilder().
+		WithScheme(newPVCEvictorTestScheme(t)).
+		WithObjects(service("service-a", "pvc-a"), service("service-b", "pvc-b"), pvcA, pvcB, policyA).
+		Build()
+	reconciler := &LLMISVCReconciler{Client: fakeClient, APIReader: fakeClient}
+
+	if err := reconciler.reconcilePVCEvictors(t.Context(), service("service-b", "pvc-b"), &Config{}); err != nil {
+		t.Fatalf("reconcilePVCEvictors() error = %v", err)
+	}
+	if err := fakeClient.Get(t.Context(), client.ObjectKeyFromObject(policyA), &netv1.NetworkPolicy{}); err != nil {
+		t.Fatalf("peer PVC evictor NetworkPolicy was removed: %v", err)
 	}
 }
 
@@ -3231,7 +3603,7 @@ func TestPVCEvictorPeerRequestsNeedASharedEvictor(t *testing.T) {
 		claimName: "shared-pvc", subPath: "kv-cache",
 		containerTemplate: &corev1.Container{Name: pvcEvictorTemplateName, Image: "example.com/evictor:preset"},
 	})
-	scheme := runtime.NewScheme()
+	scheme := newPVCEvictorTestScheme(t)
 	for _, addToScheme := range []func(*runtime.Scheme) error{appsv1.AddToScheme, v1alpha2.AddToScheme} {
 		if err := addToScheme(scheme); err != nil {
 			t.Fatal(err)

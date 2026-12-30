@@ -1155,7 +1155,7 @@ func addExpectedPVCEvictorContainer(podSpec *corev1.PodSpec) {
 	}
 	evictor := corev1.Container{
 		Name:            "pvc-evictor",
-		Image:           "ghcr.io/llm-d-incubation/kv-cache-evictor@sha256:3a3d2458d89fc40392b47b6e209c60932311c92933d8682505073dcd29b4e499",
+		Image:           "ghcr.io/llm-d-incubation/kv-cache-evictor@sha256:39e105fa642d1734a0c0cbffada177841dd8585356fbfc6059ac003cdd111bdd",
 		ImagePullPolicy: corev1.PullIfNotPresent,
 		Resources: corev1.ResourceRequirements{
 			Requests: corev1.ResourceList{

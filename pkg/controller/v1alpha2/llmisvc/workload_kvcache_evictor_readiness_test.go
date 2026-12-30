@@ -26,7 +26,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"knative.dev/pkg/apis"
 	duckv1 "knative.dev/pkg/apis/duck/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -191,16 +190,7 @@ func TestReconcilePVCEvictorsRollsUpWorkloadReadiness(t *testing.T) {
 		},
 	}
 
-	scheme := runtime.NewScheme()
-	for _, addToScheme := range []func(*runtime.Scheme) error{
-		appsv1.AddToScheme,
-		corev1.AddToScheme,
-		v1alpha2.AddToScheme,
-	} {
-		if err := addToScheme(scheme); err != nil {
-			t.Fatal(err)
-		}
-	}
+	scheme := newPVCEvictorTestScheme(t)
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

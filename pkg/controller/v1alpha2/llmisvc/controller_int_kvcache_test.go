@@ -29,10 +29,12 @@ import (
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
 	"knative.dev/pkg/apis"
@@ -337,7 +339,7 @@ var _ = Describe("LLMInferenceService Controller - KV Cache secondary tiers", fu
 			// when
 			Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
 			defer func() {
-				testNs.DeleteAndWait(ctx, llmSvc)
+				deleteLLMInferenceServiceWithPVCEvictors(ctx, testNs, llmSvc)
 			}()
 
 			// then
@@ -423,7 +425,7 @@ var _ = Describe("LLMInferenceService Controller - KV Cache secondary tiers", fu
 				},
 			}
 			Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
-			defer func() { testNs.DeleteAndWait(ctx, llmSvc) }()
+			defer func() { deleteLLMInferenceServiceWithPVCEvictors(ctx, testNs, llmSvc) }()
 
 			deployments := &appsv1.DeploymentList{}
 			Eventually(func(g Gomega, ctx context.Context) {
@@ -449,7 +451,7 @@ var _ = Describe("LLMInferenceService Controller - KV Cache secondary tiers", fu
 			}).WithContext(ctx).Should(Succeed())
 			Expect(findContainer(mainDeployment, "pvc-evictor")).To(BeNil())
 
-			testNs.DeleteAndWait(ctx, llmSvc)
+			Expect(envTest.Delete(ctx, llmSvc)).To(Succeed())
 			Eventually(func(g Gomega, ctx context.Context) error {
 				deleting := &appsv1.Deployment{}
 				if err := envTest.Get(ctx, client.ObjectKeyFromObject(&deployment), deleting); err != nil {
@@ -467,6 +469,15 @@ var _ = Describe("LLMInferenceService Controller - KV Cache secondary tiers", fu
 					client.MatchingLabels{"serving.kserve.io/pvc-evictor": "true"},
 				)).To(Succeed())
 				g.Expect(deployments.Items).To(BeEmpty())
+			}).WithContext(ctx).Should(Succeed())
+			testNs.DeleteAndWait(ctx, llmSvc)
+			Eventually(func(g Gomega, ctx context.Context) {
+				policies := &networkingv1.NetworkPolicyList{}
+				g.Expect(envTest.List(ctx, policies,
+					client.InNamespace(testNs.Name),
+					client.MatchingLabels{"serving.kserve.io/pvc-evictor": "true"},
+				)).To(Succeed())
+				g.Expect(policies.Items).To(BeEmpty())
 			}).WithContext(ctx).Should(Succeed())
 		})
 
@@ -508,7 +519,7 @@ var _ = Describe("LLMInferenceService Controller - KV Cache secondary tiers", fu
 				},
 			}
 			Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
-			defer func() { testNs.DeleteAndWait(ctx, llmSvc) }()
+			defer func() { deleteLLMInferenceServiceWithPVCEvictors(ctx, testNs, llmSvc) }()
 
 			evictorSA := types.NamespacedName{Name: "kserve-llm-isvc-kv-pvc-evictor", Namespace: testNs.Name}
 			Eventually(func(g Gomega, ctx context.Context) {
@@ -587,7 +598,7 @@ var _ = Describe("LLMInferenceService Controller - KV Cache secondary tiers", fu
 				},
 			}
 			Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
-			defer func() { testNs.DeleteAndWait(ctx, llmSvc) }()
+			defer func() { deleteLLMInferenceServiceWithPVCEvictors(ctx, testNs, llmSvc) }()
 
 			oldDeployment := &appsv1.Deployment{}
 			Eventually(func(g Gomega, ctx context.Context) error {
@@ -714,7 +725,7 @@ var _ = Describe("LLMInferenceService Controller - KV Cache secondary tiers", fu
 					}}},
 				}
 				Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
-				DeferCleanup(func(ctx context.Context) { testNs.DeleteAndWait(ctx, llmSvc) })
+				DeferCleanup(func(ctx context.Context) { deleteLLMInferenceServiceWithPVCEvictors(ctx, testNs, llmSvc) })
 				return llmSvc
 			}
 
@@ -811,11 +822,78 @@ var _ = Describe("LLMInferenceService Controller - KV Cache secondary tiers", fu
 					g.Expect(envTest.List(ctx, evictors, client.InNamespace(testNs.Name), evictorLabels)).To(Succeed())
 					g.Expect(evictors.Items).To(HaveLen(1))
 					g.Expect(envTest.Get(ctx, types.NamespacedName{Name: "kserve-llm-isvc-kv-pvc-evictor", Namespace: testNs.Name}, &corev1.ServiceAccount{})).To(Succeed())
+
+					policies := &networkingv1.NetworkPolicyList{}
+					g.Expect(envTest.List(ctx, policies, client.InNamespace(testNs.Name), evictorLabels)).To(Succeed())
+					g.Expect(policies.Items).To(HaveLen(1))
+					policy := policies.Items[0]
+					g.Expect(policy.Spec.PodSelector.MatchLabels).To(Equal(map[string]string{
+						"serving.kserve.io/pvc-evictor":     "true",
+						"serving.kserve.io/pvc-evictor-key": evictors.Items[0].Labels["serving.kserve.io/pvc-evictor-key"],
+					}))
+					g.Expect(policy.Spec.PolicyTypes).To(ConsistOf(networkingv1.PolicyTypeIngress))
+					g.Expect(policy.Spec.Ingress).To(HaveLen(1))
+					g.Expect(policy.Spec.Ingress[0].From).To(HaveLen(1))
+					g.Expect(policy.Spec.Ingress[0].From[0].PodSelector).To(Equal(&metav1.LabelSelector{
+						MatchLabels: map[string]string{
+							"app.kubernetes.io/component": "llminferenceservice-router-scheduler",
+						},
+					}))
+					g.Expect(policy.Spec.Ingress[0].Ports).To(ConsistOf(networkingv1.NetworkPolicyPort{
+						Protocol: ptr.To(corev1.ProtocolTCP),
+						Port:     ptr.To(intstr.FromInt32(5570)),
+					}))
+				}).WithContext(ctx).Should(Succeed())
+
+				policies := &networkingv1.NetworkPolicyList{}
+				Expect(envTest.List(ctx, policies, client.InNamespace(testNs.Name), evictorLabels)).To(Succeed())
+				Expect(policies.Items).To(HaveLen(1))
+				policy := policies.Items[0].DeepCopy()
+				patch := client.MergeFrom(policy.DeepCopy())
+				policy.Spec.Ingress = []networkingv1.NetworkPolicyIngressRule{}
+				Expect(envTest.Patch(ctx, policy, patch)).To(Succeed())
+				Eventually(func(g Gomega, ctx context.Context) {
+					repaired := &networkingv1.NetworkPolicy{}
+					g.Expect(envTest.Get(ctx, client.ObjectKeyFromObject(policy), repaired)).To(Succeed())
+					g.Expect(repaired.Spec.Ingress).To(HaveLen(1))
+					g.Expect(repaired.Spec.Ingress[0].Ports).To(ConsistOf(networkingv1.NetworkPolicyPort{
+						Protocol: ptr.To(corev1.ProtocolTCP),
+						Port:     ptr.To(intstr.FromInt32(5570)),
+					}))
 				}).WithContext(ctx).Should(Succeed())
 			})
 		})
 	})
 })
+
+// deleteLLMInferenceServiceWithPVCEvictors lets the LLMInferenceService finalizer
+// finish in envtest, which has no garbage collector to release foreground-deleted
+// evictor Deployments.
+func deleteLLMInferenceServiceWithPVCEvictors(ctx context.Context, testNs *TestNamespace, llmSvc *v1alpha2.LLMInferenceService) {
+	GinkgoHelper()
+	if err := envTest.Delete(ctx, llmSvc); err != nil && !apierrors.IsNotFound(err) {
+		Expect(err).NotTo(HaveOccurred())
+	}
+	Eventually(func(g Gomega, ctx context.Context) {
+		deployments := &appsv1.DeploymentList{}
+		g.Expect(envTest.List(ctx, deployments,
+			client.InNamespace(testNs.Name),
+			client.MatchingLabels{"serving.kserve.io/pvc-evictor": "true"},
+		)).To(Succeed())
+		for i := range deployments.Items {
+			deployment := &deployments.Items[i]
+			if deployment.DeletionTimestamp.IsZero() {
+				continue
+			}
+			if controllerutil.RemoveFinalizer(deployment, metav1.FinalizerDeleteDependents) {
+				g.Expect(envTest.Update(ctx, deployment)).To(Succeed())
+			}
+		}
+		current := &v1alpha2.LLMInferenceService{}
+		err := envTest.Get(ctx, client.ObjectKeyFromObject(llmSvc), current)
+		g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
+	}).WithContext(ctx).Should(Succeed())
+}
 
 // releasedLLMTemplatePreset loads kserve-config-llm-template as v0.21.0 shipped it,
 // before the pvc-evictor container and the KSERVE_KV_TRANSFER_ARGS slot existed.
