@@ -628,7 +628,7 @@ spec:
                           type: object
                           x-kubernetes-validations:
                             - message: horizontalPodAutoscalerConfig.name must not be set; the controller manages the HPA name
-                              rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig) || size(self.advanced.horizontalPodAutoscalerConfig.name) == 0'
+                              rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig) || !has(self.advanced.horizontalPodAutoscalerConfig.name) || size(self.advanced.horizontalPodAutoscalerConfig.name) == 0'
                         maxReplicas:
                           format: int32
                           minimum: 1
@@ -845,7 +845,7 @@ spec:
                               type: object
                               x-kubernetes-validations:
                                 - message: horizontalPodAutoscalerConfig.name must not be set; the controller manages the HPA name
-                                  rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig) || size(self.advanced.horizontalPodAutoscalerConfig.name) == 0'
+                                  rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig) || !has(self.advanced.horizontalPodAutoscalerConfig.name) || size(self.advanced.horizontalPodAutoscalerConfig.name) == 0'
                             variantCost:
                               default: "10.0"
                               pattern: ^\d+(\.\d+)?$
@@ -853,7 +853,7 @@ spec:
                           type: object
                           x-kubernetes-validations:
                             - message: scalingModifiers must not be set; WVA controls the scaling metric formula and logic
-                              rule: '!has(self.keda) || !has(self.keda.advanced) || (size(self.keda.advanced.scalingModifiers.formula) == 0 && size(self.keda.advanced.scalingModifiers.target) == 0 && size(self.keda.advanced.scalingModifiers.activationTarget) == 0 && size(self.keda.advanced.scalingModifiers.metricType) == 0)'
+                              rule: '!has(self.keda) || !has(self.keda.advanced) || !has(self.keda.advanced.scalingModifiers) || ((!has(self.keda.advanced.scalingModifiers.formula) || size(self.keda.advanced.scalingModifiers.formula) == 0) && (!has(self.keda.advanced.scalingModifiers.target) || size(self.keda.advanced.scalingModifiers.target) == 0) && (!has(self.keda.advanced.scalingModifiers.activationTarget) || size(self.keda.advanced.scalingModifiers.activationTarget) == 0) && (!has(self.keda.advanced.scalingModifiers.metricType) || size(self.keda.advanced.scalingModifiers.metricType) == 0))'
                             - message: hpa and keda are mutually exclusive; choose one actuator backend
                               rule: '!(has(self.hpa) && has(self.keda))'
                             - message: either hpa or keda must be specified as the actuator backend
@@ -18091,7 +18091,7 @@ spec:
                       type: object
                       x-kubernetes-validations:
                         - message: horizontalPodAutoscalerConfig.name must not be set; the controller manages the HPA name
-                          rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig) || size(self.advanced.horizontalPodAutoscalerConfig.name) == 0'
+                          rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig) || !has(self.advanced.horizontalPodAutoscalerConfig.name) || size(self.advanced.horizontalPodAutoscalerConfig.name) == 0'
                     maxReplicas:
                       format: int32
                       minimum: 1
@@ -18308,7 +18308,7 @@ spec:
                           type: object
                           x-kubernetes-validations:
                             - message: horizontalPodAutoscalerConfig.name must not be set; the controller manages the HPA name
-                              rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig) || size(self.advanced.horizontalPodAutoscalerConfig.name) == 0'
+                              rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig) || !has(self.advanced.horizontalPodAutoscalerConfig.name) || size(self.advanced.horizontalPodAutoscalerConfig.name) == 0'
                         variantCost:
                           default: "10.0"
                           pattern: ^\d+(\.\d+)?$
@@ -18316,7 +18316,7 @@ spec:
                       type: object
                       x-kubernetes-validations:
                         - message: scalingModifiers must not be set; WVA controls the scaling metric formula and logic
-                          rule: '!has(self.keda) || !has(self.keda.advanced) || (size(self.keda.advanced.scalingModifiers.formula) == 0 && size(self.keda.advanced.scalingModifiers.target) == 0 && size(self.keda.advanced.scalingModifiers.activationTarget) == 0 && size(self.keda.advanced.scalingModifiers.metricType) == 0)'
+                          rule: '!has(self.keda) || !has(self.keda.advanced) || !has(self.keda.advanced.scalingModifiers) || ((!has(self.keda.advanced.scalingModifiers.formula) || size(self.keda.advanced.scalingModifiers.formula) == 0) && (!has(self.keda.advanced.scalingModifiers.target) || size(self.keda.advanced.scalingModifiers.target) == 0) && (!has(self.keda.advanced.scalingModifiers.activationTarget) || size(self.keda.advanced.scalingModifiers.activationTarget) == 0) && (!has(self.keda.advanced.scalingModifiers.metricType) || size(self.keda.advanced.scalingModifiers.metricType) == 0))'
                         - message: hpa and keda are mutually exclusive; choose one actuator backend
                           rule: '!(has(self.hpa) && has(self.keda))'
                         - message: either hpa or keda must be specified as the actuator backend
@@ -26189,6 +26189,30 @@ spec:
                   additionalProperties:
                     type: string
                   type: object
+                appliedConfigs:
+                  items:
+                    properties:
+                      name:
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                      namespace:
+                        maxLength: 63
+                        minLength: 1
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                        type: string
+                      source:
+                        enum:
+                          - Preset
+                          - UserRef
+                          - ServingRuntime
+                        type: string
+                    required:
+                      - name
+                      - source
+                    type: object
+                  type: array
+                  x-kubernetes-list-type: atomic
                 conditions:
                   items:
                     properties:
@@ -26278,8 +26302,75 @@ spec:
                         type: object
                       type: array
                       x-kubernetes-list-type: atomic
+                    group:
+                      properties:
+                        members:
+                          items:
+                            properties:
+                              backendRef:
+                                properties:
+                                  group:
+                                    default: ""
+                                    maxLength: 253
+                                    pattern: ^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                    type: string
+                                  kind:
+                                    default: Service
+                                    maxLength: 63
+                                    minLength: 1
+                                    pattern: ^[a-zA-Z]([-a-zA-Z0-9]*[a-zA-Z0-9])?$
+                                    type: string
+                                  name:
+                                    maxLength: 253
+                                    minLength: 1
+                                    type: string
+                                  namespace:
+                                    maxLength: 63
+                                    minLength: 1
+                                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                                    type: string
+                                  port:
+                                    format: int32
+                                    maximum: 65535
+                                    minimum: 1
+                                    type: integer
+                                required:
+                                  - name
+                                type: object
+                                x-kubernetes-validations:
+                                  - message: Must have port for Service reference
+                                    rule: '(size(self.group) == 0 && self.kind == ''Service'') ? has(self.port) : true'
+                              name:
+                                type: string
+                              stopped:
+                                type: boolean
+                              weight:
+                                format: int32
+                                type: integer
+                            required:
+                              - name
+                              - weight
+                            type: object
+                          type: array
+                          x-kubernetes-list-map-keys:
+                            - name
+                          x-kubernetes-list-type: map
+                        name:
+                          type: string
+                      required:
+                        - name
+                      type: object
                     scheduler:
                       properties:
+                        features:
+                          properties:
+                            flowControl:
+                              enum:
+                                - Enabled
+                                - Disabled
+                                - Unknown
+                              type: string
+                          type: object
                         inferencePool:
                           properties:
                             group:
@@ -26334,6 +26425,70 @@ spec:
                   type: object
                 url:
                   type: string
+                workloads:
+                  properties:
+                    prefill:
+                      properties:
+                        apiGroup:
+                          type: string
+                        kind:
+                          type: string
+                        name:
+                          type: string
+                        readyReplicas:
+                          format: int32
+                          type: integer
+                      required:
+                        - kind
+                        - name
+                      type: object
+                      x-kubernetes-map-type: atomic
+                    primary:
+                      properties:
+                        apiGroup:
+                          type: string
+                        kind:
+                          type: string
+                        name:
+                          type: string
+                        readyReplicas:
+                          format: int32
+                          type: integer
+                      required:
+                        - kind
+                        - name
+                      type: object
+                      x-kubernetes-map-type: atomic
+                    scheduler:
+                      properties:
+                        apiGroup:
+                          type: string
+                        kind:
+                          type: string
+                        name:
+                          type: string
+                        readyReplicas:
+                          format: int32
+                          type: integer
+                      required:
+                        - kind
+                        - name
+                      type: object
+                      x-kubernetes-map-type: atomic
+                    service:
+                      properties:
+                        apiGroup:
+                          type: string
+                        kind:
+                          type: string
+                        name:
+                          type: string
+                      required:
+                        - kind
+                        - name
+                      type: object
+                      x-kubernetes-map-type: atomic
+                  type: object
               type: object
           type: object
       served: true
@@ -26946,7 +27101,7 @@ spec:
                           type: object
                           x-kubernetes-validations:
                             - message: horizontalPodAutoscalerConfig.name must not be set; the controller manages the HPA name
-                              rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig) || size(self.advanced.horizontalPodAutoscalerConfig.name) == 0'
+                              rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig) || !has(self.advanced.horizontalPodAutoscalerConfig.name) || size(self.advanced.horizontalPodAutoscalerConfig.name) == 0'
                         maxReplicas:
                           format: int32
                           minimum: 1
@@ -27163,7 +27318,7 @@ spec:
                               type: object
                               x-kubernetes-validations:
                                 - message: horizontalPodAutoscalerConfig.name must not be set; the controller manages the HPA name
-                                  rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig) || size(self.advanced.horizontalPodAutoscalerConfig.name) == 0'
+                                  rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig) || !has(self.advanced.horizontalPodAutoscalerConfig.name) || size(self.advanced.horizontalPodAutoscalerConfig.name) == 0'
                             variantCost:
                               default: "10.0"
                               pattern: ^\d+(\.\d+)?$
@@ -27171,7 +27326,7 @@ spec:
                           type: object
                           x-kubernetes-validations:
                             - message: scalingModifiers must not be set; WVA controls the scaling metric formula and logic
-                              rule: '!has(self.keda) || !has(self.keda.advanced) || (size(self.keda.advanced.scalingModifiers.formula) == 0 && size(self.keda.advanced.scalingModifiers.target) == 0 && size(self.keda.advanced.scalingModifiers.activationTarget) == 0 && size(self.keda.advanced.scalingModifiers.metricType) == 0)'
+                              rule: '!has(self.keda) || !has(self.keda.advanced) || !has(self.keda.advanced.scalingModifiers) || ((!has(self.keda.advanced.scalingModifiers.formula) || size(self.keda.advanced.scalingModifiers.formula) == 0) && (!has(self.keda.advanced.scalingModifiers.target) || size(self.keda.advanced.scalingModifiers.target) == 0) && (!has(self.keda.advanced.scalingModifiers.activationTarget) || size(self.keda.advanced.scalingModifiers.activationTarget) == 0) && (!has(self.keda.advanced.scalingModifiers.metricType) || size(self.keda.advanced.scalingModifiers.metricType) == 0))'
                             - message: hpa and keda are mutually exclusive; choose one actuator backend
                               rule: '!(has(self.hpa) && has(self.keda))'
                             - message: either hpa or keda must be specified as the actuator backend
@@ -44451,7 +44606,7 @@ spec:
                       type: object
                       x-kubernetes-validations:
                         - message: horizontalPodAutoscalerConfig.name must not be set; the controller manages the HPA name
-                          rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig) || size(self.advanced.horizontalPodAutoscalerConfig.name) == 0'
+                          rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig) || !has(self.advanced.horizontalPodAutoscalerConfig.name) || size(self.advanced.horizontalPodAutoscalerConfig.name) == 0'
                     maxReplicas:
                       format: int32
                       minimum: 1
@@ -44668,7 +44823,7 @@ spec:
                           type: object
                           x-kubernetes-validations:
                             - message: horizontalPodAutoscalerConfig.name must not be set; the controller manages the HPA name
-                              rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig) || size(self.advanced.horizontalPodAutoscalerConfig.name) == 0'
+                              rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig) || !has(self.advanced.horizontalPodAutoscalerConfig.name) || size(self.advanced.horizontalPodAutoscalerConfig.name) == 0'
                         variantCost:
                           default: "10.0"
                           pattern: ^\d+(\.\d+)?$
@@ -44676,7 +44831,7 @@ spec:
                       type: object
                       x-kubernetes-validations:
                         - message: scalingModifiers must not be set; WVA controls the scaling metric formula and logic
-                          rule: '!has(self.keda) || !has(self.keda.advanced) || (size(self.keda.advanced.scalingModifiers.formula) == 0 && size(self.keda.advanced.scalingModifiers.target) == 0 && size(self.keda.advanced.scalingModifiers.activationTarget) == 0 && size(self.keda.advanced.scalingModifiers.metricType) == 0)'
+                          rule: '!has(self.keda) || !has(self.keda.advanced) || !has(self.keda.advanced.scalingModifiers) || ((!has(self.keda.advanced.scalingModifiers.formula) || size(self.keda.advanced.scalingModifiers.formula) == 0) && (!has(self.keda.advanced.scalingModifiers.target) || size(self.keda.advanced.scalingModifiers.target) == 0) && (!has(self.keda.advanced.scalingModifiers.activationTarget) || size(self.keda.advanced.scalingModifiers.activationTarget) == 0) && (!has(self.keda.advanced.scalingModifiers.metricType) || size(self.keda.advanced.scalingModifiers.metricType) == 0))'
                         - message: hpa and keda are mutually exclusive; choose one actuator backend
                           rule: '!(has(self.hpa) && has(self.keda))'
                         - message: either hpa or keda must be specified as the actuator backend

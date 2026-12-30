@@ -1805,12 +1805,11 @@ const rustFrontendGateMarker = "# The vLLM Rust frontend"
 // TestVLLMPresetsSkipUnsupportedRustFrontendArgs executes every built-in vLLM
 // preset from its Rust-frontend gate onward with a stub vllm and verifies the
 // selected frontend decides which arguments reach vLLM: the Python frontend
-// keeps --root-path and --enable-ssl-refresh, while a pod that force-selects
-// the Rust frontend (VLLM_USE_RUST_FRONTEND, parsed as bool(int(value)) like
-// vllm/envs.py) receives neither — the Rust frontend exits at startup on both,
-// and --root-path is redundant anyway because the router rewrites the path
-// prefix away before requests reach the pod. The gate must also apply with
-// platform TLS off, so scenarios vary both the frontend selection and TLS.
+// keeps all of them, while a pod that force-selects the Rust frontend
+// (VLLM_USE_RUST_FRONTEND, parsed as bool(int(value)) like vllm/envs.py)
+// receives no --root-path, no tracing flags, and --enable-ssl-refresh only
+// since vLLM 0.36.0. The gate must also apply with platform TLS off, so
+// scenarios vary both the frontend selection and TLS.
 func TestVLLMPresetsSkipUnsupportedRustFrontendArgs(t *testing.T) {
 	bashPath, err := exec.LookPath("bash")
 	if err != nil {
@@ -1825,9 +1824,19 @@ func TestVLLMPresetsSkipUnsupportedRustFrontendArgs(t *testing.T) {
 		t.Fatalf("write vllm stub: %v", err)
 	}
 
+	// What the controller and the user put in the container args. vLLM takes the
+	// tracing flags with dashes or underscores, and with a space or "=".
+	userArgs := []string{
+		"--otlp-traces-endpoint", "http://collector:4317", "--chat-template", "a b",
+		"--collect-detailed-traces", "model", "worker", "--seed", "7",
+		"--otlp_traces_endpoint=http://collector:4317", "--collect_detailed_traces=all", "--max-model-len=1024",
+	}
+	userArgsNoTracing := []string{"--chat-template", "a b", "--seed", "7", "--max-model-len=1024"}
+
 	scenarios := []struct {
 		name           string
 		tls            bool
+		version        string // empty is 0.35.0, the last release whose Rust frontend refuses --enable-ssl-refresh
 		env            map[string]string
 		wantRootPath   bool
 		wantSslRefresh bool
@@ -1849,6 +1858,22 @@ func TestVLLMPresetsSkipUnsupportedRustFrontendArgs(t *testing.T) {
 		{
 			name:           "Rust frontend drops both arguments",
 			tls:            true,
+			env:            map[string]string{"VLLM_USE_RUST_FRONTEND": "1"},
+			wantRootPath:   false,
+			wantSslRefresh: false,
+		},
+		{
+			name:           "Rust frontend keeps --enable-ssl-refresh since vLLM 0.36.0",
+			tls:            true,
+			version:        "0.36.0rc1",
+			env:            map[string]string{"VLLM_USE_RUST_FRONTEND": "1"},
+			wantRootPath:   false,
+			wantSslRefresh: true,
+		},
+		{
+			name:           "Rust frontend on an unreadable vLLM version drops both arguments",
+			tls:            true,
+			version:        "dev",
 			env:            map[string]string{"VLLM_USE_RUST_FRONTEND": "1"},
 			wantRootPath:   false,
 			wantSslRefresh: false,
@@ -1952,8 +1977,13 @@ func TestVLLMPresetsSkipUnsupportedRustFrontendArgs(t *testing.T) {
 						// Execute the gate and the launch: everything before the
 						// gate probes the image and is covered by other tests.
 						argv := append([]string{"-c", container.Command[2][start:]}, container.Command[3:]...)
+						argv = append(argv, userArgs...)
 						cmd := exec.CommandContext(t.Context(), bashPath, argv...) // #nosec G204 -- repository preset and fixed test input, not user data
-						cmd.Env = []string{"PATH=" + stubDir + ":/usr/bin:/bin", "VLLM_API_SERVER_COUNT=8", "DP_ADDRESS=127.0.0.1", "START_RANK=0"}
+						version := tc.version
+						if version == "" {
+							version = "0.35.0"
+						}
+						cmd.Env = []string{"PATH=" + stubDir + ":/usr/bin:/bin", "VLLM_API_SERVER_COUNT=8", "DP_ADDRESS=127.0.0.1", "START_RANK=0", "VLLM_VERSION=" + version}
 						for k, v := range tc.env {
 							cmd.Env = append(cmd.Env, k+"="+v)
 						}
@@ -1979,6 +2009,17 @@ func TestVLLMPresetsSkipUnsupportedRustFrontendArgs(t *testing.T) {
 						}
 						if got := slices.Contains(args, "--enable-ssl-refresh"); got != tc.wantSslRefresh {
 							t.Errorf("%s/%s: --enable-ssl-refresh presence = %v, want %v (args: %q)\nstderr:\n%s", filename, role, got, tc.wantSslRefresh, args, stderr.String())
+						}
+						// The tracing flags go exactly when --root-path does: the Rust frontend is forced.
+						wantTail, wantWarnings := userArgs, 0
+						if !tc.wantRootPath {
+							wantTail, wantWarnings = userArgsNoTracing, 4
+						}
+						if got := strings.Count(stderr.String(), "[rust-frontend] warning: skipping --"); got != wantWarnings {
+							t.Errorf("%s/%s: %d warnings about skipped tracing flags, want %d\nstderr:\n%s", filename, role, got, wantWarnings, stderr.String())
+						}
+						if got := args[max(0, len(args)-len(wantTail)):]; !slices.Equal(got, wantTail) || slices.Contains(args, "--otlp-traces-endpoint") != tc.wantRootPath {
+							t.Errorf("%s/%s: container args = %q, want the launch to end in %q\nstderr:\n%s", filename, role, args, wantTail, stderr.String())
 						}
 					})
 				}

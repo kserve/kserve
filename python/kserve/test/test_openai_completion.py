@@ -541,6 +541,19 @@ class TestOpenAIProxyModelCompletion:
                 MagicMock, OpenAIProxyModel.postprocess_chat_completion
             ).assert_not_called()
 
+    @pytest.mark.parametrize(
+        "handle", ["_handle_completion_chunk", "_handle_chat_completion_chunk"]
+    )
+    def test_chunk_skip_upstream_validation(self, handle):
+        model = OpenAIProxyModel(
+            "test-model", "http://example.com/", skip_upstream_validation=True
+        )
+        chunk = getattr(model, handle)(
+            'data: {"id":"abc","choices":[{"index":0}]}', MagicMock()
+        )
+        assert chunk.id == "abc"
+        assert chunk.choices == [{"index": 0}]
+
     @pytest.mark.asyncio
     async def test_healthcheck_success(self):
         def handler(request):

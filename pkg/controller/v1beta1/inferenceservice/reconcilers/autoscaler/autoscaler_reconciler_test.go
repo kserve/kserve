@@ -155,13 +155,6 @@ func TestGetAutoscalerClass(t *testing.T) {
 }
 
 func TestCreateAutoscaler(t *testing.T) {
-	type args struct {
-		client        client.Client
-		scheme        *runtime.Scheme
-		componentMeta metav1.ObjectMeta
-		componentExt  *v1beta1.ComponentExtensionSpec
-		configMap     *corev1.ConfigMap
-	}
 	serviceName := "my-model"
 	namespace := "test"
 	baseMeta := metav1.ObjectMeta{

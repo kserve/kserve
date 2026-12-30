@@ -2444,6 +2444,7 @@ func TestValidateStorageURIForDefaultStorageInitializer(t *testing.T) {
 		"webhdfs://",
 		"oci+native://ghcr.io/kserve/oci-native-test-fixture:v1",
 		"oci+fetch://ghcr.io/kserve/oci-fetch-test-fixture:v1",
+		"oci+csi://registry.example.com/kserve/oci-csi-test-fixture:v1",
 		"some/relative/path",
 		"/",
 		"foo",

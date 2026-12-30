@@ -315,3 +315,23 @@ func TestValidateUpdate_DeletionBypass(t *testing.T) {
 	g.Expect(warnings).To(gomega.BeNil())
 	g.Expect(err).ToNot(gomega.HaveOccurred())
 }
+
+func TestLocalModelCacheRejectsOciCsiSource(t *testing.T) {
+	g := gomega.NewGomegaWithT(t)
+	s := runtime.NewScheme()
+	g.Expect(v1alpha1.AddToScheme(s)).To(gomega.Succeed())
+	validator := LocalModelCacheValidator{fake.NewClientBuilder().WithScheme(s).Build()}
+	lmc := makeTestLocalModelCache()
+	lmc.Spec.SourceModelUri = "oci+csi://registry.io/org/model:tag"
+
+	_, err := validator.ValidateCreate(t.Context(), &lmc)
+	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("oci+csi:// is not supported for local model caches")))
+
+	old := makeTestLocalModelCache()
+	_, err = validator.ValidateUpdate(t.Context(), &old, &lmc)
+	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("oci+csi:// is not supported for local model caches")))
+
+	lmc.Spec.SourceModelUri = "oci://registry.io/org/model:tag"
+	_, err = validator.ValidateCreate(t.Context(), &lmc)
+	g.Expect(err).ToNot(gomega.HaveOccurred())
+}

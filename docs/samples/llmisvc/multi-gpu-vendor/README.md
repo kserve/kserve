@@ -74,6 +74,15 @@ The two Deployments do not conflict despite sharing label values because Kuberne
 - Kubernetes cluster with both NVIDIA and AMD GPU nodes
 - Nodes labeled appropriately (e.g., `nvidia.com/gpu.present: "true"`, `amd.com/gpu.present: "true"`)
 - Model weights accessible via HuggingFace
+- Non-root access to the GPU devices on the AMD nodes
+
+The presets run vLLM as UID 2000. The AMD device plugin passes `/dev/kfd` and `/dev/dri/renderD*` into the pod
+with mode 0660 and the host's `render` group, so UID 2000 can't open them and vLLM exits with
+`No CUDA GPUs are available`. Turn on `device_ownership_from_security_context` in containerd or CRI-O on the AMD
+nodes (`nonroot-devices: true` on k3s and RKE2), and the runtime gives the devices to the pod's user. See
+[Non-root Containers And Devices](https://kubernetes.io/blog/2021/11/09/non-root-containers-and-devices/). If you
+can't change the nodes, uncomment `supplementalGroups` in the AMD sample and set it to the host's group IDs for those
+devices.
 
 ## Deployment
 
