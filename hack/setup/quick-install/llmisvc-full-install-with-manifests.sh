@@ -656,7 +656,7 @@ PROMETHEUS_ADAPTER_VERSION=5.3.0
 JAEGER_VERSION=4.7.0
 KSERVE_VERSION=v0.22.0-rc1
 ISTIO_VERSION=1.31.2
-KEDA_VERSION=2.20.2
+KEDA_VERSION=2.21.1
 OPENTELEMETRY_OPERATOR_VERSION=0.114.1
 LWS_VERSION=v1.0.0
 GATEWAY_API_VERSION=v1.6.2
@@ -10053,6 +10053,7 @@ spec:
                         - message: horizontalPodAutoscalerConfig.name must not be
                             set; the controller manages the HPA name
                           rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig)
+                            || !has(self.advanced.horizontalPodAutoscalerConfig.name)
                             || size(self.advanced.horizontalPodAutoscalerConfig.name)
                             == 0'
                       maxReplicas:
@@ -10273,6 +10274,7 @@ spec:
                             - message: horizontalPodAutoscalerConfig.name must not
                                 be set; the controller manages the HPA name
                               rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig)
+                                || !has(self.advanced.horizontalPodAutoscalerConfig.name)
                                 || size(self.advanced.horizontalPodAutoscalerConfig.name)
                                 == 0'
                           variantCost:
@@ -10283,11 +10285,16 @@ spec:
                         x-kubernetes-validations:
                         - message: scalingModifiers must not be set; WVA controls
                             the scaling metric formula and logic
-                          rule: '!has(self.keda) || !has(self.keda.advanced) || (size(self.keda.advanced.scalingModifiers.formula)
-                            == 0 && size(self.keda.advanced.scalingModifiers.target)
-                            == 0 && size(self.keda.advanced.scalingModifiers.activationTarget)
-                            == 0 && size(self.keda.advanced.scalingModifiers.metricType)
-                            == 0)'
+                          rule: '!has(self.keda) || !has(self.keda.advanced) || !has(self.keda.advanced.scalingModifiers)
+                            || ((!has(self.keda.advanced.scalingModifiers.formula)
+                            || size(self.keda.advanced.scalingModifiers.formula) ==
+                            0) && (!has(self.keda.advanced.scalingModifiers.target)
+                            || size(self.keda.advanced.scalingModifiers.target) ==
+                            0) && (!has(self.keda.advanced.scalingModifiers.activationTarget)
+                            || size(self.keda.advanced.scalingModifiers.activationTarget)
+                            == 0) && (!has(self.keda.advanced.scalingModifiers.metricType)
+                            || size(self.keda.advanced.scalingModifiers.metricType)
+                            == 0))'
                         - message: hpa and keda are mutually exclusive; choose one
                             actuator backend
                           rule: '!(has(self.hpa) && has(self.keda))'
@@ -27131,6 +27138,7 @@ spec:
                     - message: horizontalPodAutoscalerConfig.name must not be set;
                         the controller manages the HPA name
                       rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig)
+                        || !has(self.advanced.horizontalPodAutoscalerConfig.name)
                         || size(self.advanced.horizontalPodAutoscalerConfig.name)
                         == 0'
                   maxReplicas:
@@ -27351,6 +27359,7 @@ spec:
                         - message: horizontalPodAutoscalerConfig.name must not be
                             set; the controller manages the HPA name
                           rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig)
+                            || !has(self.advanced.horizontalPodAutoscalerConfig.name)
                             || size(self.advanced.horizontalPodAutoscalerConfig.name)
                             == 0'
                       variantCost:
@@ -27361,11 +27370,15 @@ spec:
                     x-kubernetes-validations:
                     - message: scalingModifiers must not be set; WVA controls the
                         scaling metric formula and logic
-                      rule: '!has(self.keda) || !has(self.keda.advanced) || (size(self.keda.advanced.scalingModifiers.formula)
-                        == 0 && size(self.keda.advanced.scalingModifiers.target) ==
-                        0 && size(self.keda.advanced.scalingModifiers.activationTarget)
-                        == 0 && size(self.keda.advanced.scalingModifiers.metricType)
-                        == 0)'
+                      rule: '!has(self.keda) || !has(self.keda.advanced) || !has(self.keda.advanced.scalingModifiers)
+                        || ((!has(self.keda.advanced.scalingModifiers.formula) ||
+                        size(self.keda.advanced.scalingModifiers.formula) == 0) &&
+                        (!has(self.keda.advanced.scalingModifiers.target) || size(self.keda.advanced.scalingModifiers.target)
+                        == 0) && (!has(self.keda.advanced.scalingModifiers.activationTarget)
+                        || size(self.keda.advanced.scalingModifiers.activationTarget)
+                        == 0) && (!has(self.keda.advanced.scalingModifiers.metricType)
+                        || size(self.keda.advanced.scalingModifiers.metricType) ==
+                        0))'
                     - message: hpa and keda are mutually exclusive; choose one actuator
                         backend
                       rule: '!(has(self.hpa) && has(self.keda))'
@@ -35833,6 +35846,7 @@ spec:
                         - message: horizontalPodAutoscalerConfig.name must not be
                             set; the controller manages the HPA name
                           rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig)
+                            || !has(self.advanced.horizontalPodAutoscalerConfig.name)
                             || size(self.advanced.horizontalPodAutoscalerConfig.name)
                             == 0'
                       maxReplicas:
@@ -36053,6 +36067,7 @@ spec:
                             - message: horizontalPodAutoscalerConfig.name must not
                                 be set; the controller manages the HPA name
                               rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig)
+                                || !has(self.advanced.horizontalPodAutoscalerConfig.name)
                                 || size(self.advanced.horizontalPodAutoscalerConfig.name)
                                 == 0'
                           variantCost:
@@ -36063,11 +36078,16 @@ spec:
                         x-kubernetes-validations:
                         - message: scalingModifiers must not be set; WVA controls
                             the scaling metric formula and logic
-                          rule: '!has(self.keda) || !has(self.keda.advanced) || (size(self.keda.advanced.scalingModifiers.formula)
-                            == 0 && size(self.keda.advanced.scalingModifiers.target)
-                            == 0 && size(self.keda.advanced.scalingModifiers.activationTarget)
-                            == 0 && size(self.keda.advanced.scalingModifiers.metricType)
-                            == 0)'
+                          rule: '!has(self.keda) || !has(self.keda.advanced) || !has(self.keda.advanced.scalingModifiers)
+                            || ((!has(self.keda.advanced.scalingModifiers.formula)
+                            || size(self.keda.advanced.scalingModifiers.formula) ==
+                            0) && (!has(self.keda.advanced.scalingModifiers.target)
+                            || size(self.keda.advanced.scalingModifiers.target) ==
+                            0) && (!has(self.keda.advanced.scalingModifiers.activationTarget)
+                            || size(self.keda.advanced.scalingModifiers.activationTarget)
+                            == 0) && (!has(self.keda.advanced.scalingModifiers.metricType)
+                            || size(self.keda.advanced.scalingModifiers.metricType)
+                            == 0))'
                         - message: hpa and keda are mutually exclusive; choose one
                             actuator backend
                           rule: '!(has(self.hpa) && has(self.keda))'
@@ -52942,6 +52962,7 @@ spec:
                     - message: horizontalPodAutoscalerConfig.name must not be set;
                         the controller manages the HPA name
                       rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig)
+                        || !has(self.advanced.horizontalPodAutoscalerConfig.name)
                         || size(self.advanced.horizontalPodAutoscalerConfig.name)
                         == 0'
                   maxReplicas:
@@ -53162,6 +53183,7 @@ spec:
                         - message: horizontalPodAutoscalerConfig.name must not be
                             set; the controller manages the HPA name
                           rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig)
+                            || !has(self.advanced.horizontalPodAutoscalerConfig.name)
                             || size(self.advanced.horizontalPodAutoscalerConfig.name)
                             == 0'
                       variantCost:
@@ -53172,11 +53194,15 @@ spec:
                     x-kubernetes-validations:
                     - message: scalingModifiers must not be set; WVA controls the
                         scaling metric formula and logic
-                      rule: '!has(self.keda) || !has(self.keda.advanced) || (size(self.keda.advanced.scalingModifiers.formula)
-                        == 0 && size(self.keda.advanced.scalingModifiers.target) ==
-                        0 && size(self.keda.advanced.scalingModifiers.activationTarget)
-                        == 0 && size(self.keda.advanced.scalingModifiers.metricType)
-                        == 0)'
+                      rule: '!has(self.keda) || !has(self.keda.advanced) || !has(self.keda.advanced.scalingModifiers)
+                        || ((!has(self.keda.advanced.scalingModifiers.formula) ||
+                        size(self.keda.advanced.scalingModifiers.formula) == 0) &&
+                        (!has(self.keda.advanced.scalingModifiers.target) || size(self.keda.advanced.scalingModifiers.target)
+                        == 0) && (!has(self.keda.advanced.scalingModifiers.activationTarget)
+                        || size(self.keda.advanced.scalingModifiers.activationTarget)
+                        == 0) && (!has(self.keda.advanced.scalingModifiers.metricType)
+                        || size(self.keda.advanced.scalingModifiers.metricType) ==
+                        0))'
                     - message: hpa and keda are mutually exclusive; choose one actuator
                         backend
                       rule: '!(has(self.hpa) && has(self.keda))'
@@ -61688,6 +61714,7 @@ spec:
                         - message: horizontalPodAutoscalerConfig.name must not be
                             set; the controller manages the HPA name
                           rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig)
+                            || !has(self.advanced.horizontalPodAutoscalerConfig.name)
                             || size(self.advanced.horizontalPodAutoscalerConfig.name)
                             == 0'
                       maxReplicas:
@@ -61908,6 +61935,7 @@ spec:
                             - message: horizontalPodAutoscalerConfig.name must not
                                 be set; the controller manages the HPA name
                               rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig)
+                                || !has(self.advanced.horizontalPodAutoscalerConfig.name)
                                 || size(self.advanced.horizontalPodAutoscalerConfig.name)
                                 == 0'
                           variantCost:
@@ -61918,11 +61946,16 @@ spec:
                         x-kubernetes-validations:
                         - message: scalingModifiers must not be set; WVA controls
                             the scaling metric formula and logic
-                          rule: '!has(self.keda) || !has(self.keda.advanced) || (size(self.keda.advanced.scalingModifiers.formula)
-                            == 0 && size(self.keda.advanced.scalingModifiers.target)
-                            == 0 && size(self.keda.advanced.scalingModifiers.activationTarget)
-                            == 0 && size(self.keda.advanced.scalingModifiers.metricType)
-                            == 0)'
+                          rule: '!has(self.keda) || !has(self.keda.advanced) || !has(self.keda.advanced.scalingModifiers)
+                            || ((!has(self.keda.advanced.scalingModifiers.formula)
+                            || size(self.keda.advanced.scalingModifiers.formula) ==
+                            0) && (!has(self.keda.advanced.scalingModifiers.target)
+                            || size(self.keda.advanced.scalingModifiers.target) ==
+                            0) && (!has(self.keda.advanced.scalingModifiers.activationTarget)
+                            || size(self.keda.advanced.scalingModifiers.activationTarget)
+                            == 0) && (!has(self.keda.advanced.scalingModifiers.metricType)
+                            || size(self.keda.advanced.scalingModifiers.metricType)
+                            == 0))'
                         - message: hpa and keda are mutually exclusive; choose one
                             actuator backend
                           rule: '!(has(self.hpa) && has(self.keda))'
@@ -79462,6 +79495,7 @@ spec:
                     - message: horizontalPodAutoscalerConfig.name must not be set;
                         the controller manages the HPA name
                       rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig)
+                        || !has(self.advanced.horizontalPodAutoscalerConfig.name)
                         || size(self.advanced.horizontalPodAutoscalerConfig.name)
                         == 0'
                   maxReplicas:
@@ -79682,6 +79716,7 @@ spec:
                         - message: horizontalPodAutoscalerConfig.name must not be
                             set; the controller manages the HPA name
                           rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig)
+                            || !has(self.advanced.horizontalPodAutoscalerConfig.name)
                             || size(self.advanced.horizontalPodAutoscalerConfig.name)
                             == 0'
                       variantCost:
@@ -79692,11 +79727,15 @@ spec:
                     x-kubernetes-validations:
                     - message: scalingModifiers must not be set; WVA controls the
                         scaling metric formula and logic
-                      rule: '!has(self.keda) || !has(self.keda.advanced) || (size(self.keda.advanced.scalingModifiers.formula)
-                        == 0 && size(self.keda.advanced.scalingModifiers.target) ==
-                        0 && size(self.keda.advanced.scalingModifiers.activationTarget)
-                        == 0 && size(self.keda.advanced.scalingModifiers.metricType)
-                        == 0)'
+                      rule: '!has(self.keda) || !has(self.keda.advanced) || !has(self.keda.advanced.scalingModifiers)
+                        || ((!has(self.keda.advanced.scalingModifiers.formula) ||
+                        size(self.keda.advanced.scalingModifiers.formula) == 0) &&
+                        (!has(self.keda.advanced.scalingModifiers.target) || size(self.keda.advanced.scalingModifiers.target)
+                        == 0) && (!has(self.keda.advanced.scalingModifiers.activationTarget)
+                        || size(self.keda.advanced.scalingModifiers.activationTarget)
+                        == 0) && (!has(self.keda.advanced.scalingModifiers.metricType)
+                        || size(self.keda.advanced.scalingModifiers.metricType) ==
+                        0))'
                     - message: hpa and keda are mutually exclusive; choose one actuator
                         backend
                       rule: '!(has(self.hpa) && has(self.keda))'
@@ -88494,6 +88533,7 @@ spec:
                         - message: horizontalPodAutoscalerConfig.name must not be
                             set; the controller manages the HPA name
                           rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig)
+                            || !has(self.advanced.horizontalPodAutoscalerConfig.name)
                             || size(self.advanced.horizontalPodAutoscalerConfig.name)
                             == 0'
                       maxReplicas:
@@ -88714,6 +88754,7 @@ spec:
                             - message: horizontalPodAutoscalerConfig.name must not
                                 be set; the controller manages the HPA name
                               rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig)
+                                || !has(self.advanced.horizontalPodAutoscalerConfig.name)
                                 || size(self.advanced.horizontalPodAutoscalerConfig.name)
                                 == 0'
                           variantCost:
@@ -88724,11 +88765,16 @@ spec:
                         x-kubernetes-validations:
                         - message: scalingModifiers must not be set; WVA controls
                             the scaling metric formula and logic
-                          rule: '!has(self.keda) || !has(self.keda.advanced) || (size(self.keda.advanced.scalingModifiers.formula)
-                            == 0 && size(self.keda.advanced.scalingModifiers.target)
-                            == 0 && size(self.keda.advanced.scalingModifiers.activationTarget)
-                            == 0 && size(self.keda.advanced.scalingModifiers.metricType)
-                            == 0)'
+                          rule: '!has(self.keda) || !has(self.keda.advanced) || !has(self.keda.advanced.scalingModifiers)
+                            || ((!has(self.keda.advanced.scalingModifiers.formula)
+                            || size(self.keda.advanced.scalingModifiers.formula) ==
+                            0) && (!has(self.keda.advanced.scalingModifiers.target)
+                            || size(self.keda.advanced.scalingModifiers.target) ==
+                            0) && (!has(self.keda.advanced.scalingModifiers.activationTarget)
+                            || size(self.keda.advanced.scalingModifiers.activationTarget)
+                            == 0) && (!has(self.keda.advanced.scalingModifiers.metricType)
+                            || size(self.keda.advanced.scalingModifiers.metricType)
+                            == 0))'
                         - message: hpa and keda are mutually exclusive; choose one
                             actuator backend
                           rule: '!(has(self.hpa) && has(self.keda))'
@@ -106311,6 +106357,7 @@ spec:
                     - message: horizontalPodAutoscalerConfig.name must not be set;
                         the controller manages the HPA name
                       rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig)
+                        || !has(self.advanced.horizontalPodAutoscalerConfig.name)
                         || size(self.advanced.horizontalPodAutoscalerConfig.name)
                         == 0'
                   maxReplicas:
@@ -106531,6 +106578,7 @@ spec:
                         - message: horizontalPodAutoscalerConfig.name must not be
                             set; the controller manages the HPA name
                           rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig)
+                            || !has(self.advanced.horizontalPodAutoscalerConfig.name)
                             || size(self.advanced.horizontalPodAutoscalerConfig.name)
                             == 0'
                       variantCost:
@@ -106541,11 +106589,15 @@ spec:
                     x-kubernetes-validations:
                     - message: scalingModifiers must not be set; WVA controls the
                         scaling metric formula and logic
-                      rule: '!has(self.keda) || !has(self.keda.advanced) || (size(self.keda.advanced.scalingModifiers.formula)
-                        == 0 && size(self.keda.advanced.scalingModifiers.target) ==
-                        0 && size(self.keda.advanced.scalingModifiers.activationTarget)
-                        == 0 && size(self.keda.advanced.scalingModifiers.metricType)
-                        == 0)'
+                      rule: '!has(self.keda) || !has(self.keda.advanced) || !has(self.keda.advanced.scalingModifiers)
+                        || ((!has(self.keda.advanced.scalingModifiers.formula) ||
+                        size(self.keda.advanced.scalingModifiers.formula) == 0) &&
+                        (!has(self.keda.advanced.scalingModifiers.target) || size(self.keda.advanced.scalingModifiers.target)
+                        == 0) && (!has(self.keda.advanced.scalingModifiers.activationTarget)
+                        || size(self.keda.advanced.scalingModifiers.activationTarget)
+                        == 0) && (!has(self.keda.advanced.scalingModifiers.metricType)
+                        || size(self.keda.advanced.scalingModifiers.metricType) ==
+                        0))'
                     - message: hpa and keda are mutually exclusive; choose one actuator
                         backend
                       rule: '!(has(self.hpa) && has(self.keda))'
