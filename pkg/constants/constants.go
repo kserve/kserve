@@ -193,6 +193,13 @@ const (
 	LocalModelCachePolicyCacheRequired    = "CacheRequired"
 )
 
+// InferenceGraph Annotations
+const (
+	// InferenceGraphAggregateReadinessAnnotationKey opts an InferenceGraph in to readiness that covers
+	// the InferenceServices behind it, reported in the StepsReady condition and folded into Ready.
+	InferenceGraphAggregateReadinessAnnotationKey = KServeAPIGroupName + "/aggregate-readiness"
+)
+
 // ServingRuntime Server Type Annotations
 var (
 	ServerTypeAnnotationKey = KServeAPIGroupName + "/server-type"
