@@ -289,14 +289,7 @@ func TestPresetFiles(t *testing.T) {
 									TerminationMessagePolicy: "FallbackToLogsOnError",
 									ImagePullPolicy:          "IfNotPresent",
 									SecurityContext: &corev1.SecurityContext{
-										Capabilities: &corev1.Capabilities{
-											Add: []corev1.Capability{
-												"IPC_LOCK",
-												"SYS_RAWIO",
-												"NET_RAW",
-											},
-											Drop: []corev1.Capability{"ALL"},
-										},
+										Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
 										AllowPrivilegeEscalation: ptr.To(false),
 										RunAsNonRoot:             ptr.To(true),
 										ReadOnlyRootFilesystem:   ptr.To(false),
@@ -377,14 +370,7 @@ func TestPresetFiles(t *testing.T) {
 										},
 									},
 									SecurityContext: &corev1.SecurityContext{
-										Capabilities: &corev1.Capabilities{
-											Add: []corev1.Capability{
-												"IPC_LOCK",
-												"SYS_RAWIO",
-												"NET_RAW",
-											},
-											Drop: []corev1.Capability{"ALL"},
-										},
+										Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
 										AllowPrivilegeEscalation: ptr.To(false),
 										RunAsNonRoot:             ptr.To(true),
 										ReadOnlyRootFilesystem:   ptr.To(false),
@@ -1092,6 +1078,50 @@ func TestVLLMPresetsForwardContainerArgsVerbatim(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestDataParallelPresetsDoNotAddCapabilities verifies that the data-parallel
+// presets do not add capabilities to their non-root containers. Non-root
+// containers cannot use added capabilities, and the unused grants force
+// cluster policies to allow them. Regression test for #6888.
+func TestDataParallelPresetsDoNotAddCapabilities(t *testing.T) {
+	presetsDir := filepath.Join(kservetesting.ProjectRoot(), "config", "llmisvcconfig")
+	entries, err := os.ReadDir(presetsDir)
+	if err != nil {
+		t.Fatalf("read presets directory: %v", err)
+	}
+
+	for _, entry := range entries {
+		filename := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(filename, ".yaml") || !strings.Contains(filename, "worker-data-parallel") {
+			continue
+		}
+		t.Run(filename, func(t *testing.T) {
+			filePath := filepath.Join(presetsDir, filename)
+			data, err := os.ReadFile(filepath.Clean(filePath))
+			if err != nil {
+				t.Fatalf("read %s: %v", filename, err)
+			}
+			config := loadConfig(t, data, filePath)
+			podSpecs := []*corev1.PodSpec{config.Spec.Template, config.Spec.Worker}
+			if config.Spec.Prefill != nil {
+				podSpecs = append(podSpecs, config.Spec.Prefill.Template, config.Spec.Prefill.Worker)
+			}
+			for _, podSpec := range podSpecs {
+				if podSpec == nil {
+					continue
+				}
+				for _, container := range podSpec.Containers {
+					if container.SecurityContext == nil || container.SecurityContext.Capabilities == nil {
+						continue
+					}
+					if len(container.SecurityContext.Capabilities.Add) > 0 {
+						t.Errorf("container %q adds capabilities %v, but it runs as non-root", container.Name, container.SecurityContext.Capabilities.Add)
+					}
+				}
+			}
+		})
 	}
 }
 
