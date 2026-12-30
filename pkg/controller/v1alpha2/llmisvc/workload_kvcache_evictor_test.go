@@ -3065,7 +3065,7 @@ func TestKVCacheSecondaryRootDirForPVCEvictor(t *testing.T) {
 		}}},
 	}
 
-	rendered, err := kvTransferJSON(kv, true)
+	rendered, err := kvTransferJSON(kv, nil, true)
 	if err != nil {
 		t.Fatalf("kvTransferJSON() error = %v", err)
 	}
@@ -3094,7 +3094,7 @@ func TestKVCacheSecondaryRootDirWithoutPVCEvictor(t *testing.T) {
 		}}},
 	}
 
-	rendered, err := kvTransferJSON(kv, false)
+	rendered, err := kvTransferJSON(kv, nil, false)
 	if err != nil {
 		t.Fatalf("kvTransferJSON() error = %v", err)
 	}

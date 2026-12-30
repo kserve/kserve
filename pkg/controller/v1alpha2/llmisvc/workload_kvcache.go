@@ -22,6 +22,7 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -35,6 +36,8 @@ import (
 const (
 	specNameCPUOffloading     = "CPUOffloadingSpec"
 	specNameTieringOffloading = "TieringOffloadingSpec"
+	connectorOffloading       = "OffloadingConnector"
+	connectorSimpleCPUOffload = "SimpleCPUOffloadConnector"
 )
 
 // kvTransferArgsEnvVar carries the generated vLLM --kv-transfer-config argument
@@ -53,6 +56,14 @@ const kvTransferArgsEnvVar = "KSERVE_KV_TRANSFER_ARGS"
 
 const mainContainerName = "main"
 
+func kvCacheSecondaryMountPath(index int) string {
+	return fmt.Sprintf("/mnt/kv-cache-%d", index)
+}
+
+func simpleCPUDiskPathPrefix(index int) string {
+	return kvCacheSecondaryMountPath(index) + "/cache"
+}
+
 // applyKVCacheCarriers fills the kvTransferArgsEnvVar slot in every pod spec that
 // declares one, and changes nothing else.
 //
@@ -63,7 +74,7 @@ const mainContainerName = "main"
 // leaves only the shell quoting.
 func applyKVCacheCarriers(cfg *v1alpha2.LLMInferenceServiceConfig) error {
 	for _, t := range kvCacheTargets(cfg) {
-		if err := applyCarriersForPodSpec(t.name, t.podSpec, t.kv, t.pvcEvictorEnabled); err != nil {
+		if err := applyCarriersForPodSpec(t.name, t.podSpec, t.kv, t.parallelism, t.pvcEvictorEnabled); err != nil {
 			return err
 		}
 	}
@@ -91,6 +102,7 @@ type kvCacheTarget struct {
 	name              string
 	podSpec           *corev1.PodSpec
 	kv                *v1alpha2.KVCacheOffloadingSpec
+	parallelism       *v1alpha2.ParallelismSpec
 	pvcEvictorEnabled bool
 }
 
@@ -100,20 +112,20 @@ type kvCacheTarget struct {
 func kvCacheTargets(cfg *v1alpha2.LLMInferenceServiceConfig) []kvCacheTarget {
 	mainEvictor := findPVCEvictorContainerTemplate(cfg.Spec.Template) != nil
 	targets := []kvCacheTarget{
-		{"template", cfg.Spec.Template, cfg.Spec.KVCacheOffloading, mainEvictor},
-		{"worker", cfg.Spec.Worker, cfg.Spec.KVCacheOffloading, mainEvictor},
+		{"template", cfg.Spec.Template, cfg.Spec.KVCacheOffloading, cfg.Spec.Parallelism, mainEvictor},
+		{"worker", cfg.Spec.Worker, cfg.Spec.KVCacheOffloading, cfg.Spec.Parallelism, mainEvictor},
 	}
 	if cfg.Spec.Prefill != nil {
 		prefillEvictor := mainEvictor || findPVCEvictorContainerTemplate(cfg.Spec.Prefill.Template) != nil
 		targets = append(targets,
-			kvCacheTarget{"prefill template", cfg.Spec.Prefill.Template, cfg.Spec.Prefill.KVCacheOffloading, prefillEvictor},
-			kvCacheTarget{"prefill worker", cfg.Spec.Prefill.Worker, cfg.Spec.Prefill.KVCacheOffloading, prefillEvictor},
+			kvCacheTarget{"prefill template", cfg.Spec.Prefill.Template, cfg.Spec.Prefill.KVCacheOffloading, cfg.Spec.Prefill.Parallelism, prefillEvictor},
+			kvCacheTarget{"prefill worker", cfg.Spec.Prefill.Worker, cfg.Spec.Prefill.KVCacheOffloading, cfg.Spec.Prefill.Parallelism, prefillEvictor},
 		)
 	}
 	return targets
 }
 
-func applyCarriersForPodSpec(workload string, podSpec *corev1.PodSpec, kv *v1alpha2.KVCacheOffloadingSpec, pvcEvictorEnabled bool) error {
+func applyCarriersForPodSpec(workload string, podSpec *corev1.PodSpec, kv *v1alpha2.KVCacheOffloadingSpec, parallelism *v1alpha2.ParallelismSpec, pvcEvictorEnabled bool) error {
 	if podSpec == nil {
 		return nil
 	}
@@ -141,7 +153,7 @@ func applyCarriersForPodSpec(workload string, podSpec *corev1.PodSpec, kv *v1alp
 		return nil
 	}
 
-	jsonStr, err := kvTransferJSON(kv, pvcEvictorEnabled)
+	jsonStr, err := kvTransferJSON(kv, parallelism, pvcEvictorEnabled)
 	if err != nil {
 		return fmt.Errorf("%s: rendering %s: %w", workload, kvTransferArgsEnvVar, err)
 	}
@@ -171,38 +183,51 @@ func normalizeKVTransferSlot(c *corev1.Container) int {
 	return first
 }
 
-// kvTransferJSON builds the --kv-transfer-config payload. The cpu byte count is
-// whatever the spec says: rejecting one here would turn a spec the API accepted
-// into a terminal reconcile failure. Admission refuses a bad cpu.
-func kvTransferJSON(kv *v1alpha2.KVCacheOffloadingSpec, pvcEvictorEnabled bool) (string, error) {
-	extraConfig := map[string]any{
-		"spec_name":        specNameCPUOffloading,
-		"cpu_bytes_to_use": kv.CPU.Value(),
-	}
-	if kv.EvictionPolicy != "" {
-		extraConfig["eviction_policy"] = kv.EvictionPolicy
-	}
-	var secondaryTiers []map[string]any
-	for i, s := range kv.Secondary {
-		if s.FileSystem == nil {
-			continue
+// kvTransferJSON builds the --kv-transfer-config payload. For OffloadingConnector,
+// the cpu byte count is whatever the spec says: rejecting one here would turn a
+// spec the API accepted into a terminal reconcile failure. Admission refuses a
+// bad cpu. SimpleCPUOffloadConnector ignores cpu and sizes its pool from emptyDir.
+func kvTransferJSON(kv *v1alpha2.KVCacheOffloadingSpec, parallelism *v1alpha2.ParallelismSpec, pvcEvictorEnabled bool) (string, error) {
+	connector := connectorOffloading
+	var extraConfig map[string]any
+	if emptyDir := singleLocalEmptyDirSecondary(kv); emptyDir != nil {
+		connector = connectorSimpleCPUOffload
+		// SimpleCPUOffloadConnector owns its slot-pool LRU and has no eviction_policy field.
+		extraConfig = map[string]any{
+			"kv_offload_backend":  "disk",
+			"disk_path":           simpleCPUDiskPathPrefix(0),
+			"disk_capacity_bytes": emptyDirDiskCapacityBytes(emptyDir.Size, parallelism),
 		}
-		rootDir := fmt.Sprintf("/mnt/kv-cache-%d", i)
-		if pvcEvictorEnabled {
-			rootDir = kvCacheSecondaryRootDir(i, s, rootDir)
+	} else {
+		extraConfig = map[string]any{
+			"spec_name":        specNameCPUOffloading,
+			"cpu_bytes_to_use": kv.CPU.Value(),
 		}
-		entry := map[string]any{
-			"type":     "fs",
-			"root_dir": rootDir,
+		if kv.EvictionPolicy != "" {
+			extraConfig["eviction_policy"] = kv.EvictionPolicy
 		}
-		secondaryTiers = append(secondaryTiers, entry)
-	}
-	if len(secondaryTiers) > 0 {
-		extraConfig["spec_name"] = specNameTieringOffloading
-		extraConfig["secondary_tiers"] = secondaryTiers
+		var secondaryTiers []map[string]any
+		for i, s := range kv.Secondary {
+			if s.FileSystem == nil {
+				continue
+			}
+			rootDir := kvCacheSecondaryMountPath(i)
+			if pvcEvictorEnabled {
+				rootDir = kvCacheSecondaryRootDir(i, s, rootDir)
+			}
+			entry := map[string]any{
+				"type":     "fs",
+				"root_dir": rootDir,
+			}
+			secondaryTiers = append(secondaryTiers, entry)
+		}
+		if len(secondaryTiers) > 0 {
+			extraConfig["spec_name"] = specNameTieringOffloading
+			extraConfig["secondary_tiers"] = secondaryTiers
+		}
 	}
 	kvConfig := map[string]any{
-		"kv_connector":              "OffloadingConnector",
+		"kv_connector":              connector,
 		"kv_role":                   "kv_both",
 		"kv_connector_extra_config": extraConfig,
 	}
@@ -211,6 +236,66 @@ func kvTransferJSON(kv *v1alpha2.KVCacheOffloadingSpec, pvcEvictorEnabled bool) 
 		return "", fmt.Errorf("marshalling KV transfer config: %w", err)
 	}
 	return string(b), nil
+}
+
+// emptyDirDiskCapacityBytes converts a pod-local emptyDir size into the
+// per-rank capacity expected by SimpleCPUOffloadConnector.
+func emptyDirDiskCapacityBytes(size resource.Quantity, parallelism *v1alpha2.ParallelismSpec) int64 {
+	return size.Value() / parallelism.LocalRankCount()
+}
+
+// singleLocalEmptyDirSecondary returns the only node-local emptyDir secondary
+// tier, or nil when the spec uses another secondary-tier shape.
+func singleLocalEmptyDirSecondary(kv *v1alpha2.KVCacheOffloadingSpec) *v1alpha2.EmptyDirTierSpec {
+	if kv == nil || len(kv.Secondary) != 1 {
+		return nil
+	}
+	fs := kv.Secondary[0].FileSystem
+	if fs == nil || fs.EmptyDir == nil {
+		return nil
+	}
+	return fs.EmptyDir
+}
+
+// usesSimpleCPUDiskMode reports whether KServe's generated connector argument
+// is the one the workload will run. A user-provided VLLM_ADDITIONAL_ARGS
+// connector wins at runtime, so it must be inspected before /dev/shm sizing.
+func usesSimpleCPUDiskMode(podSpec *corev1.PodSpec, kv *v1alpha2.KVCacheOffloadingSpec) bool {
+	if singleLocalEmptyDirSecondary(kv) == nil {
+		return false
+	}
+	c := utils.GetContainerWithName(podSpec, mainContainerName)
+	if c == nil {
+		return true
+	}
+	explicit := false
+	simpleCPU := false
+	for _, env := range c.Env {
+		if env.Name != "VLLM_ADDITIONAL_ARGS" {
+			continue
+		}
+		if env.ValueFrom != nil {
+			explicit = true
+			simpleCPU = false
+			continue
+		}
+		if strings.Contains(env.Value, "--kv-transfer-config") || strings.Contains(env.Value, "--kv_transfer_config") {
+			explicit = true
+			simpleCPU = strings.Contains(env.Value, connectorSimpleCPUOffload)
+			break
+		}
+	}
+	for _, arg := range c.Args {
+		if strings.Contains(arg, "--kv-transfer-config") || strings.Contains(arg, "--kv_transfer_config") {
+			explicit = true
+			simpleCPU = strings.Contains(arg, connectorSimpleCPUOffload)
+			break
+		}
+	}
+	if explicit {
+		return simpleCPU
+	}
+	return true
 }
 
 // sharedMemoryMountPath is the mount the presets back with a memory-medium
@@ -297,6 +382,11 @@ func applyKVCacheShmSizing(cfg *v1alpha2.LLMInferenceServiceConfig, sizing kvCac
 			declared = append(declared, fmt.Sprintf("%s (declared by %s)", t.name, policy.declaredBy))
 			continue
 		}
+		if usesSimpleCPUDiskMode(t.podSpec, t.kv) {
+			// Disk mode stages through pinned host memory, not /dev/shm. Keep the
+			// preset's baseline for NCCL instead of adding the CPU tier.
+			continue
+		}
 		if policy.percentOfCPU > 0 {
 			sizeLimit := v.EmptyDir.SizeLimit.DeepCopy()
 			sizeLimit.Add(scaleQuantity(t.kv.CPU, policy.percentOfCPU))
@@ -370,7 +460,7 @@ func attachKVCacheSecondaryTiers(podSpec *corev1.PodSpec, secondary []v1alpha2.S
 			continue
 		}
 		volumeName := fmt.Sprintf("kv-cache-secondary-%d", i)
-		mountPath := fmt.Sprintf("/mnt/kv-cache-%d", i)
+		mountPath := kvCacheSecondaryMountPath(i)
 		attachFileSystemKVCacheTier(podSpec, s.FileSystem, volumeName, mountPath, containerName, evictorTemplate)
 	}
 }

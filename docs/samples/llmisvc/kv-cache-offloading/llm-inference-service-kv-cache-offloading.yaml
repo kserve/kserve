@@ -11,13 +11,12 @@ spec:
     route: {}
     gateway: {}
   template:
-    # /dev/shm is grown from kvCacheOffloading.cpu below, so no volume override
-    # is needed here.
+    # /dev/shm stays at the preset's NCCL baseline in SimpleCPU disk mode.
     containers:
       - name: main
         resources:
-          # /dev/shm is RAM-backed, so the 10Gi CPU tier below is charged to this
-          # container's memory cgroup on top of the model and its activations.
+          # kvCacheOffloading.cpu is ignored in SimpleCPU disk mode; size the
+          # container for the model, activations, and runtime headroom.
           limits:
             cpu: '8'
             memory: 74Gi
@@ -27,16 +26,24 @@ spec:
             memory: 42Gi
             nvidia.com/gpu: "1"
   kvCacheOffloading:
-    # Primary tier: CPU RAM. GPU overflows here first.
+    # CPU memory. With OffloadingConnector this is the resident primary tier;
+    # with a single emptyDir tier it is ignored.
+    # KServe also leaves /dev/shm at the preset's NCCL baseline in this mode.
     cpu: "10Gi"
+    # Applies to CPU-only and PVC-backed rendering. A single emptyDir secondary
+    # uses SimpleCPUOffloadConnector and ignores this field.
     evictionPolicy: lru
-    # Secondary tiers: disk. GPU -> CPU -> disk cascade.
-    # Multiple entries are allowed; each becomes an independent disk tier at its
-    # own mount path. The example below shows one emptyDir tier. Uncomment the
-    # pvc or ref entries to add additional tiers, or combine them freely.
+    # Secondary tiers: disk.
+    # The active single emptyDir tier selects SimpleCPUOffloadConnector: disk is
+    # the cache pool and CPU is ignored. Uncommenting a PVC entry switches
+    # to OffloadingConnector, which cascades GPU -> CPU -> disk.
     secondary:
       # emptyDir: node-local ephemeral disk. No StorageClass required. Each pod
       # gets its own cache that exists only for the lifetime of the pod.
+      # size is the pod-local volume capacity; KServe divides it across local
+      # ranks before rendering SimpleCPUOffloadConnector disk_capacity_bytes.
+      # vLLM writes cache.rank_<rank> files under /mnt/kv-cache-0/cache, inside
+      # this volume.
       - fileSystem:
           emptyDir:
             size: "100Gi"
