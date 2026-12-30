@@ -24,6 +24,7 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	"knative.dev/pkg/apis"
+	duckv1 "knative.dev/pkg/apis/duck/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
@@ -61,6 +62,12 @@ var _ = Describe("LLMInferenceService status through v1alpha1", Ordered, Continu
 		applied = []v1alpha2.AppliedConfigRef{
 			{Name: "base", Namespace: "models", Source: v1alpha2.AppliedConfigSourceUserRef},
 		}
+		addresses = []v1alpha2.SourcedAddress{{
+			Addressable: duckv1.Addressable{URL: apis.HTTPS("opt.example.com")},
+			Origin:      &gateway,
+			Models:      []v1alpha2.ModelSourcedAddressStatus{{Name: "opt"}},
+		}}
+		annotations = map[string]string{"pinned": "config"}
 	)
 
 	// A running controller writes a lost status back before a spec can look.
@@ -96,6 +103,8 @@ var _ = Describe("LLMInferenceService status through v1alpha1", Ordered, Continu
 		llmSvc.Status.Router = want.DeepCopy()
 		llmSvc.Status.Workloads = workloads.DeepCopy()
 		llmSvc.Status.AppliedConfigRefs = applied
+		llmSvc.Status.Addresses = addresses
+		llmSvc.Status.Annotations = annotations
 		Expect(webhooksOnly.Status().Update(ctx, llmSvc)).To(Succeed())
 		Expect(stored(ctx, key).Status.Router).To(HaveValue(Equal(want)), "setup: the stored object has the router status")
 
@@ -129,6 +138,15 @@ var _ = Describe("LLMInferenceService status through v1alpha1", Ordered, Continu
 		Expect(after.Status.Router).To(HaveValue(Equal(want)))
 		Expect(after.Status.Workloads).To(Equal(workloads))
 		Expect(after.Status.AppliedConfigRefs).To(Equal(applied))
+		Expect(after.Status.Addresses).To(Equal(addresses))
+		Expect(after.Status.Annotations).To(Equal(annotations))
+	})
+
+	It("should not write an object on an update without changes", func(ctx SpecContext) {
+		old := readV1Alpha1(ctx)
+		before := old.ResourceVersion
+		Expect(webhooksOnly.Update(ctx, old)).To(Succeed())
+		Expect(old.ResourceVersion).To(Equal(before))
 	})
 
 	It("should keep the stored status on a status write", func(ctx SpecContext) {
@@ -141,6 +159,8 @@ var _ = Describe("LLMInferenceService status through v1alpha1", Ordered, Continu
 		Expect(after.Status.Router).To(HaveValue(Equal(want)))
 		Expect(after.Status.Workloads).To(Equal(workloads))
 		Expect(after.Status.AppliedConfigRefs).To(Equal(applied))
+		Expect(after.Status.Addresses).To(Equal(addresses))
+		Expect(after.Status.Annotations).To(Equal(annotations))
 	})
 
 	It("should keep config references on a v1alpha1 label edit", func(ctx SpecContext) {

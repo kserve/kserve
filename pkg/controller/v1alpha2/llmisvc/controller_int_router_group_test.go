@@ -229,12 +229,21 @@ var _ = Describe("LLMInferenceService Group Routing", func() {
 
 	It("keeps the peer route unchanged after a label edit through v1alpha1", func(ctx SpecContext) {
 		ns := NewTestNamespace(ctx, envTest)
+		// Peers compare model names. Names that come from a baseRef are in a member's
+		// status.addresses, not in its stored spec, and only for a gateway with an address.
+		config := LLMInferenceServiceConfig("shared-model", InNamespace[*v1alpha2.LLMInferenceServiceConfig](ns.Name))
+		config.Spec.Model = LLMInferenceService("", WithModelName("opt"), WithLoRAAdapters("sql")).Spec.Model
+		Expect(envTest.Create(ctx, config)).To(Succeed())
+		gw := Gateway("conversion", InNamespace[*gwapiv1.Gateway](ns.Name), WithListener(gwapiv1.HTTPProtocolType))
+		Expect(envTest.Create(ctx, gw)).To(Succeed())
+		ensureGatewayReady(ctx, envTest.Client, gw)
+		setGatewayStatusAddresses(ctx, envTest.Client, gw, "203.0.113.77")
 		member := func(name string, weight int32) *v1alpha2.LLMInferenceService {
 			return LLMInferenceService(name,
 				InNamespace[*v1alpha2.LLMInferenceService](ns.Name),
 				WithModelURI("hf://facebook/opt-125m"),
-				WithModelName("opt"),
-				WithManagedRoute(), WithManagedGateway(), WithManagedScheduler(),
+				WithBaseRefs(corev1.LocalObjectReference{Name: config.Name}),
+				WithManagedRoute(), WithGatewayRefs(LLMGatewayRef(gw.Name, ns.Name)), WithManagedScheduler(),
 				WithGroup("conversion"), WithWeight(weight))
 		}
 		a, b := member("model-a", 80), member("model-b", 20)

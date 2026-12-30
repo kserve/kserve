@@ -17,6 +17,7 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"slices"
 	"testing"
 
 	kedav1alpha1 "github.com/kedacore/keda/v2/apis/keda/v1alpha1"
@@ -828,7 +829,7 @@ func TestLLMInferenceServiceConversion_StatusRoundtrip_V1Alpha2ToV1Alpha1(t *tes
 	assert.Equal(t, "gateway-external", *spoke.Status.AddressStatus.Addresses[0].Name)
 	assert.Equal(t, "https://example.com/ns/m", spoke.Status.Addresses[0].URL.String())
 
-	// v1alpha1 -> v1alpha2 (roundtrip) - Origin is lost
+	// v1alpha1 -> v1alpha2 (roundtrip)
 	restored := &v1alpha2.LLMInferenceService{}
 	require.NoError(t, spoke.ConvertTo(restored))
 
@@ -838,7 +839,90 @@ func TestLLMInferenceServiceConversion_StatusRoundtrip_V1Alpha2ToV1Alpha1(t *tes
 	require.Len(t, restored.Status.Addresses, 1)
 	assert.Equal(t, "gateway-external", *restored.Status.Addresses[0].Name)
 	assert.Equal(t, "https://example.com/ns/m", restored.Status.Addresses[0].URL.String())
-	assert.Nil(t, restored.Status.Addresses[0].Origin, "Origin is lost on v1alpha2 -> v1alpha1 -> v1alpha2 roundtrip")
+	assert.Equal(t, hub.Status.Addresses[0].Origin, restored.Status.Addresses[0].Origin)
+}
+
+func TestLLMInferenceServiceConversion_AddressSources(t *testing.T) {
+	address := func(url, gateway string, models ...string) v1alpha2.SourcedAddress {
+		a := v1alpha2.SourcedAddress{Addressable: duckv1.Addressable{URL: apis.HTTPS(url)}}
+		if gateway != "" {
+			a.Origin = &gwapiv1.ObjectReference{Group: gwapiv1.GroupName, Kind: "Gateway", Name: gwapiv1.ObjectName(gateway)}
+		}
+		for _, model := range models {
+			a.Models = append(a.Models, v1alpha2.ModelSourcedAddressStatus{Name: model})
+		}
+		return a
+	}
+	// Two gateways can serve one URL.
+	sourced := []v1alpha2.SourcedAddress{address("a", "gw-a", "opt"), address("shared", "gw-a", "opt", "sql"), address("shared", "gw-b", "opt", "sql")}
+
+	tests := []struct {
+		name      string
+		addresses []v1alpha2.SourcedAddress
+		edit      func(*LLMInferenceServiceStatus) // a v1alpha1 status write
+		want      []v1alpha2.SourcedAddress
+	}{
+		{name: "unchanged", addresses: sourced, want: sourced},
+		{
+			name:      "no origin or models",
+			addresses: []v1alpha2.SourcedAddress{address("a", "")},
+			want:      []v1alpha2.SourcedAddress{address("a", "")},
+		},
+		{
+			name:      "reordered",
+			addresses: sourced,
+			edit:      func(s *LLMInferenceServiceStatus) { slices.Reverse(s.Addresses) },
+			want:      []v1alpha2.SourcedAddress{address("shared", ""), address("shared", ""), address("a", "")},
+		},
+		{
+			name:      "edited",
+			addresses: sourced[:1],
+			edit:      func(s *LLMInferenceServiceStatus) { s.Addresses[0].CACerts = new("edited") },
+			want:      []v1alpha2.SourcedAddress{{Addressable: duckv1.Addressable{URL: apis.HTTPS("a"), CACerts: new("edited")}}},
+		},
+		{
+			name:      "removed",
+			addresses: sourced,
+			edit:      func(s *LLMInferenceServiceStatus) { s.Addresses = s.Addresses[:2] },
+			want:      []v1alpha2.SourcedAddress{address("a", ""), address("shared", "")},
+		},
+		{
+			name:      "malformed annotation",
+			addresses: sourced[:1],
+			edit: func(s *LLMInferenceServiceStatus) {
+				s.Annotations[AddressSourcesAnnotationKey] = `[{"url":"https://a","origin":{"kind":1,"name":"gw-a"}}]`
+			},
+			want: []v1alpha2.SourcedAddress{address("a", "")},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			hub := &v1alpha2.LLMInferenceService{Status: v1alpha2.LLMInferenceServiceStatus{
+				Status: duckv1.Status{Annotations: map[string]string{
+					"pinned": "config",
+					// Mixed webhook versions during a rollout can leave the key on a stored object.
+					AddressSourcesAnnotationKey: `[{"url":"https://a","origin":{"kind":"Gateway","name":"stale"}}]`,
+				}},
+				Addresses: tt.addresses,
+			}}
+			hubBefore := hub.DeepCopy()
+			spoke := &LLMInferenceService{}
+			require.NoError(t, spoke.ConvertFrom(hub))
+			assert.Equal(t, hubBefore, hub, "ConvertFrom must not change its source")
+
+			if tt.edit != nil {
+				tt.edit(&spoke.Status)
+			}
+			spokeBefore := spoke.DeepCopy()
+			restored := &v1alpha2.LLMInferenceService{}
+			require.NoError(t, spoke.ConvertTo(restored))
+			assert.Equal(t, spokeBefore, spoke, "ConvertTo must not change its source")
+			assert.Equal(t, v1alpha2.LLMInferenceServiceStatus{
+				Status:    duckv1.Status{Annotations: map[string]string{"pinned": "config"}},
+				Addresses: tt.want,
+			}, restored.Status)
+		})
+	}
 }
 
 func TestLLMInferenceServiceConversion_RouterStatus(t *testing.T) {
