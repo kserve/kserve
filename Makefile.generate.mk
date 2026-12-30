@@ -18,9 +18,10 @@ generate-quick-install-scripts: validate-infra-scripts $(PYTHON_VENV)
 	@$(PYTHON_BIN)/pip install -q -r hack/setup/scripts/install-script-generator/requirements.txt
 	@$(PYTHON_BIN)/python hack/setup/scripts/install-script-generator/generator.py
 
-generate-chart-manifests: helm-docs ## After config/ or charts/_common edits: regenerate chart files, then helm lint. Needs helm.
+generate-chart-manifests: helm-docs ## After config/ or charts/_common edits: regenerate chart files, then helm lint and render tests. Needs helm, yq.
 	@bash hack/setup/scripts/generate_chart_manifests.sh
 	make lint-helm-charts
+	make test-helm-charts
 	make verify-helm-helpers-consistency
 	@# Chart READMEs are rendered from each chart's values.yaml, which the script above
 	@# regenerates from charts/_common. Run helm-docs here, after the sync, so a change to a

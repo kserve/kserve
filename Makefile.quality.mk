@@ -91,6 +91,9 @@ validate-infra-scripts:
 lint-helm-charts:
 	@bash hack/setup/scripts/lint-helm.sh
 
+test-helm-charts: ## After chart or config/ edits: render the resource charts and check controller resources follow values. Needs helm, yq.
+	@bash hack/setup/scripts/test-helm-render.sh
+
 verify-helm-helpers-consistency:
 	@bash hack/setup/scripts/verify-helm-helpers.sh
 
