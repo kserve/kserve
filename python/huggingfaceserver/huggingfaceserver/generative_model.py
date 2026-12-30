@@ -76,7 +76,11 @@ from kserve.constants.constants import LLM_STATS_KEY
 from kserve.metrics import LLMStats
 
 from .request_logger import RequestLogger
-from .stop_sequence_stopping_criteria import StopSequenceStoppingCriteria
+from .stop_sequence_stopping_criteria import (
+    StopSequenceStoppingCriteria,
+    stop_sequence_holdback,
+    strip_trailing_stop_sequence,
+)
 from .task import (
     MLTask,
     is_generative_task,
@@ -116,6 +120,8 @@ class CompletionStreamer:
         generate_queue: asyncio.Queue,
         stop_sequence_stopping_criteria: Optional[StopSequenceStoppingCriteria] = None,
         system_fingerprint: Optional[str] = None,
+        stop_sequences: Optional[List[str]] = None,
+        generated_start: int = 0,
     ):
         self.request = request
         self.generate_queue = generate_queue
@@ -123,23 +129,69 @@ class CompletionStreamer:
         self.id = generate_uuid()
         self.system_fingerprint = system_fingerprint
         self.stop_sequence_stopping_criteria = stop_sequence_stopping_criteria
+        # OpenAI does not return the stop sequence itself. Keep only the unsent tail in
+        # `_pending` so stop sequences split across chunks are withheld without retaining
+        # already-emitted text; `_echo_remaining` skips characters belonging to an echoed prompt.
+        self.stop_sequences = [s for s in (stop_sequences or []) if s]
+        self._echo_remaining = max(0, generated_start)
+        self._pending = ""
+        self._emitted_stop_reason = False
+        self.finished = False
 
     def __aiter__(self):
         return self
 
     async def __anext__(self):
-        text = await self.generate_queue.get()
-        if isinstance(text, _GenerateError):
-            raise OpenAIError(str(text.exc)) from text.exc
-        if text is None:
+        if self.finished:
             raise StopAsyncIteration()
-        if (
+        while True:
+            text = await self.generate_queue.get()
+            if isinstance(text, _GenerateError):
+                raise OpenAIError(str(text.exc)) from text.exc
+            if text is None:
+                self.finished = True
+                final_text = self._pending
+                if self._stop_triggered():
+                    # The matched stop tokens are the end of generation, so only a trailing
+                    # stop is removed. The same characters earlier in the answer stay.
+                    final_text = strip_trailing_stop_sequence(
+                        final_text,
+                        self.stop_sequences,
+                        min(self._echo_remaining, len(final_text)),
+                    )
+                self._pending = ""
+                self._echo_remaining = 0
+                if not final_text:
+                    if self._stop_triggered() and not self._emitted_stop_reason:
+                        out = ""
+                        break
+                    raise StopAsyncIteration()
+                out = final_text
+                break
+            if not self.stop_sequences:
+                out = text
+                break
+            self._pending += text
+            start = min(self._echo_remaining, len(self._pending))
+            hold = stop_sequence_holdback(self._pending, self.stop_sequences, start)
+            emit_len = len(self._pending) - hold
+            if emit_len > 0:
+                out = self._pending[:emit_len]
+                self._pending = self._pending[emit_len:]
+                self._echo_remaining = max(0, self._echo_remaining - emit_len)
+                break
+        return self._chunk(out)
+
+    def _stop_triggered(self) -> bool:
+        return bool(
             self.stop_sequence_stopping_criteria
             and self.stop_sequence_stopping_criteria.triggered
-        ):
-            finish_reason = "stop"
-        else:
-            finish_reason = "length"
+        )
+
+    def _chunk(self, text: str) -> CompletionChunk:
+        finish_reason = "stop" if self._stop_triggered() else "length"
+        if finish_reason == "stop":
+            self._emitted_stop_reason = True
         choices = [
             CompletionChunkChoice(
                 finish_reason=finish_reason, index=self.index, text=text, logprobs=None
@@ -363,9 +415,39 @@ class HuggingfaceGenerativeModel(OpenAIChatAdapterModel):  # pylint:disable=c-ex
                 else outputs[:, kwargs["input_ids"].shape[-1] :].shape[-1]
                 * outputs.shape[0]
             )
-            outputs = self._tokenizer.batch_decode(
-                outputs[:, output_start:], skip_special_tokens=True
+            stopping_criteria = kwargs.get("stopping_criteria")
+            stop_criteria = next(
+                (
+                    criteria
+                    for criteria in (stopping_criteria or [])
+                    if isinstance(criteria, StopSequenceStoppingCriteria)
+                ),
+                None,
             )
+            if (
+                stop_criteria is not None
+                and stop_criteria.triggered
+                and any(stop_criteria.matched_stop_lengths)
+            ):
+                min_end = (
+                    0 if self.is_encoder_decoder else kwargs["input_ids"].shape[-1]
+                )
+                trimmed_outputs = []
+                for i in range(outputs.shape[0]):
+                    stop_len = (
+                        stop_criteria.matched_stop_lengths[i]
+                        if i < len(stop_criteria.matched_stop_lengths)
+                        else 0
+                    )
+                    end = max(min_end, outputs.shape[-1] - stop_len)
+                    trimmed_outputs.append(outputs[i, output_start:end])
+                outputs = self._tokenizer.batch_decode(
+                    trimmed_outputs, skip_special_tokens=True
+                )
+            else:
+                outputs = self._tokenizer.batch_decode(
+                    outputs[:, output_start:], skip_special_tokens=True
+                )
             queue_put(outputs)
 
     @torch.no_grad()
@@ -627,6 +709,7 @@ class HuggingfaceGenerativeModel(OpenAIChatAdapterModel):  # pylint:disable=c-ex
         generation_config = self.build_generation_config(request)
         stopping_criteria = None
         stop_sequence_stopping_criteria = None
+        effective_stop_sequences: List[str] = []
         if request.stop is not None:
             stop = request.stop if isinstance(request.stop, list) else [request.stop]
             stop_sequences = [
@@ -635,6 +718,7 @@ class HuggingfaceGenerativeModel(OpenAIChatAdapterModel):  # pylint:disable=c-ex
                 )[0].to(self._device)
                 for seq in stop
             ]
+            effective_stop_sequences = self._build_stop_sequences(stop, stop_sequences)
             stop_sequence_stopping_criteria = StopSequenceStoppingCriteria(
                 # Encoder-decoder models do not include input tokens in output
                 input_length=(
@@ -654,11 +738,14 @@ class HuggingfaceGenerativeModel(OpenAIChatAdapterModel):  # pylint:disable=c-ex
             context,
         )
         if request.stream:
+            echoed_lengths = self._echoed_prompt_lengths(request, inputs["input_ids"])
             completion = CompletionStreamer(
                 request=request,
                 generate_queue=response_queue,
                 system_fingerprint=self.system_fingerprint,
                 stop_sequence_stopping_criteria=stop_sequence_stopping_criteria,
+                stop_sequences=effective_stop_sequences,
+                generated_start=echoed_lengths[0] if echoed_lengths else 0,
             )
 
             async def stream_results() -> AsyncGenerator[str, None]:
@@ -677,6 +764,9 @@ class HuggingfaceGenerativeModel(OpenAIChatAdapterModel):  # pylint:disable=c-ex
                 and stop_sequence_stopping_criteria.triggered
             ):
                 finish_reason = "stop"
+                # Matched stop tokens were already removed before decoding in
+                # _handle_request. Searching the decoded text again could cut earlier
+                # valid text, or rows that never matched a stop.
             else:
                 finish_reason = "length"
             choices = [
@@ -698,6 +788,50 @@ class HuggingfaceGenerativeModel(OpenAIChatAdapterModel):  # pylint:disable=c-ex
                     total_tokens=stats.num_prompt_tokens + stats.num_generation_tokens,
                 ),
             )
+
+    def _build_stop_sequences(
+        self, stop: List[str], tokenized_stops: List[torch.LongTensor]
+    ) -> List[str]:
+        # Include each stop sequence's decoded token form alongside the raw string so
+        # tokenizers that normalize whitespace (such as SentencePiece) still match the
+        # trailing stop during streaming holdback. Decoding the stop tokens alone can
+        # also drop the leading space that is present when the same tokens follow text,
+        # so keep that in-context form too.
+        sequences: List[str] = []
+        for raw, token_ids in zip(stop, tokenized_stops, strict=True):
+            if raw and raw not in sequences:
+                sequences.append(raw)
+            decoded = self._tokenizer.decode(token_ids, skip_special_tokens=True)
+            if decoded and decoded not in sequences:
+                sequences.append(decoded)
+            # Decode the stop tokens after a word so a leading space kept by the
+            # tokenizer in running text is included in the stop form.
+            if token_ids.shape[-1] == 0:
+                continue
+            anchor_ids = self._tokenizer.encode("word", add_special_tokens=False)
+            if len(anchor_ids) == 0:
+                continue
+            anchor_text = self._tokenizer.decode(anchor_ids, skip_special_tokens=True)
+            joined = self._tokenizer.decode(
+                list(anchor_ids) + token_ids.tolist(), skip_special_tokens=True
+            )
+            if anchor_text and joined.startswith(anchor_text):
+                contextual = joined[len(anchor_text) :]
+                if contextual and contextual not in sequences:
+                    sequences.append(contextual)
+        return sequences
+
+    def _echoed_prompt_lengths(
+        self, request: CompletionRequest, input_ids: torch.Tensor
+    ) -> List[int]:
+        # Length of each echoed prompt prefix placed before generated text when echo is set.
+        # Stop sequences are only removed from generated text, so echoed prompts are never cut.
+        if not request.echo:
+            return [0] * input_ids.shape[0]
+        decoded_prompts = self._tokenizer.batch_decode(
+            input_ids, skip_special_tokens=True
+        )
+        return [len(p) for p in decoded_prompts]
 
     def _log_request(
         self, request: CompletionRequest, raw_request: Optional[Request] = None
