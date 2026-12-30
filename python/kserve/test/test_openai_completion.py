@@ -234,6 +234,25 @@ class TestOpenAICreateCompletion:
 
 
 class TestOpenAICreateChatCompletion:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("stream", [False, True])
+    async def test_create_chat_completion_returns_completion_error(
+        self,
+        dummy_model: DummyModel,
+        chat_completion_request: ChatCompletionRequest,
+        stream: bool,
+    ):
+        chat_completion_request.stream = stream
+        error = ErrorResponse(
+            error=Error(
+                code="400", message="Prompt too long", type="BadRequest", param=None
+            )
+        )
+        with patch.object(dummy_model, "create_completion", return_value=error):
+            result = await dummy_model.create_chat_completion(chat_completion_request)
+
+        assert result == error
+
     def test_completion_to_chat_completion(
         self, completion: Completion, chat_completion: ChatCompletion
     ):
