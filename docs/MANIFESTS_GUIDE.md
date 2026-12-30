@@ -29,24 +29,26 @@ Running `make generate-chart-manifests` executes `hack/setup/scripts/generate_ch
 
 ```bash
 # KServe controller resources
-kustomize build config/components/kserve > charts/kserve-resources/files/kserve/resources.yaml
-kustomize build config/certmanager       > charts/kserve-resources/files/common/certmanager.yaml
-kustomize build config/configmap         > charts/kserve-resources/files/common/configmap.yaml
-kustomize build config/storagecontainers > charts/kserve-resources/files/common/storagecontainer.yaml
+kustomize build config/overlays/charts-kserve            > charts/kserve-resources/files/kserve/resources.yaml
+kustomize build config/certmanager                       > charts/kserve-resources/files/common/certmanager.yaml
+kustomize build config/configmap                         > charts/kserve-resources/files/common/configmap.yaml
+kustomize build config/overlays/charts-storagecontainers > charts/kserve-resources/files/common/storagecontainer.yaml
 
 # ClusterServingRuntimes and LLMIsvcConfigs
 kustomize build config/llmisvcconfig > charts/kserve-runtime-configs/files/llmisvcconfigs/resources.yaml
 kustomize build config/runtimes      > charts/kserve-runtime-configs/files/runtimes/resources.yaml
 
 # LLMISVC controller resources (+ shared resources identical to kserve-resources)
-kustomize build config/llmisvc           > charts/kserve-llmisvc-resources/files/llmisvc/resources.yaml
-kustomize build config/certmanager       > charts/kserve-llmisvc-resources/files/common/certmanager.yaml
-kustomize build config/configmap         > charts/kserve-llmisvc-resources/files/common/configmap.yaml
-kustomize build config/storagecontainers > charts/kserve-llmisvc-resources/files/common/storagecontainer.yaml
+kustomize build config/overlays/charts-llmisvc           > charts/kserve-llmisvc-resources/files/llmisvc/resources.yaml
+kustomize build config/certmanager                       > charts/kserve-llmisvc-resources/files/common/certmanager.yaml
+kustomize build config/configmap                         > charts/kserve-llmisvc-resources/files/common/configmap.yaml
+kustomize build config/overlays/charts-storagecontainers > charts/kserve-llmisvc-resources/files/common/storagecontainer.yaml
 
 # LocalModel resources
-kustomize build config/localmodels       > charts/kserve-localmodel-resources/files/resources.yaml
+kustomize build config/overlays/charts-localmodel        > charts/kserve-localmodel-resources/files/resources.yaml
 ```
+
+The `config/overlays/charts-*` overlays build the same manifests as the kustomize install, minus the fields the charts set from values. Helm merges the values over the base file, and a merge only adds or overwrites keys, so a field that stays in the base cannot be removed with a `null` in values. When you make a field configurable and users must be able to remove it (a resource limit, a `nodeSelector`), drop it from the base in the matching overlay.
 
 ### Step 2: Generate `values.yaml` from common sections
 

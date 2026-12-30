@@ -1,0 +1,20 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+- ../../storagecontainers
+
+# Used by hack/setup/scripts/generate_chart_manifests.sh to build
+# files/common/storagecontainer.yaml of the kserve-resources and
+# kserve-llmisvc-resources charts. The charts set the storage-initializer's
+# resources from .Values.kserve.storage.resources
+# (files/common/storagecontainer-patch.yaml). The hardcoded resources must not
+# remain in the base: Helm would merge them back in, making it impossible to
+# remove a limit.
+patches:
+- target:
+    kind: ClusterStorageContainer
+    name: default
+  patch: |-
+    - op: remove
+      path: /spec/container/resources

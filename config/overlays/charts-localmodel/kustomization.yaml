@@ -9,16 +9,28 @@ resources:
 # DaemonSet nodeSelector from .Values.kserve.localmodelnode.controller.nodeSelector
 # (files/daemonset-patch.yaml). The hardcoded selector must not remain in the
 # base: Helm would merge it back in, making it impossible to override or clear.
+# The same holds for the resources of the three manager containers, which the
+# chart sets from .Values.kserve.{localmodel,localmodelnode,kernelcachenode}.controller.resources.
 patches:
+- target:
+    kind: Deployment
+    name: kserve-localmodel-controller-manager
+  patch: |-
+    - op: remove
+      path: /spec/template/spec/containers/0/resources
 - target:
     kind: DaemonSet
     name: kserve-localmodelnode-agent
   patch: |-
     - op: remove
       path: /spec/template/spec/nodeSelector
+    - op: remove
+      path: /spec/template/spec/containers/0/resources
 - target:
     kind: DaemonSet
     name: kserve-kernelcachenode-agent
   patch: |-
     - op: remove
       path: /spec/template/spec/affinity
+    - op: remove
+      path: /spec/template/spec/containers/0/resources
