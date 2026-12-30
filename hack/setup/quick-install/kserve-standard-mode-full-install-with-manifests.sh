@@ -2440,16 +2440,22 @@ spec:
           fi
           # This template is only composed for a disaggregated P/D topology (spec.prefill set).
           # Decode is the KV consumer; without a connector here it recomputes prefill's KV.
-          if [ -z "${KV_TRANSFER_ARGS}" ]; then
-            # Only inject when NIXL is importable. CPU and other non-NIXL engine images
-            # raise RuntimeError("NIXL is not available") and never finish starting.
-            NIXL_PY=$(command -v python3 || command -v python || true)
-            if [ -n "${NIXL_PY}" ] && "${NIXL_PY}" -c "import nixl" >/dev/null 2>&1; then
+          # Only inject when NIXL is importable. CPU and other non-NIXL engine images
+          # raise RuntimeError("NIXL is not available") and never finish starting.
+          NIXL_PY=$(command -v python3 || command -v python || true)
+          if [ -n "${NIXL_PY}" ] && "${NIXL_PY}" -c "import nixl" >/dev/null 2>&1; then
+            if [ -n "${KV_TRANSFER_ARGS}" ]; then
+              # Offloading is a tier, not a transport: keep the P/D transfer next to it.
+              KV_TRANSFER_FLAG="--kv-transfer-config '"
+              OFFLOADING_CONNECTOR="${KV_TRANSFER_ARGS#"${KV_TRANSFER_FLAG}"}"
+              KV_TRANSFER_ARGS="${KV_TRANSFER_FLAG}{\"kv_connector\":\"MultiConnector\",\"kv_role\":\"kv_both\",\"kv_connector_extra_config\":{\"connectors\":[{\"kv_connector\":\"NixlConnector\",\"kv_role\":\"kv_consumer\"},${OFFLOADING_CONNECTOR%?}]}}'"
+              echo "[kv-transfer] NIXL available, enabling NixlConnector (kv_consumer) with the OffloadingConnector"
+            else
               KV_TRANSFER_ARGS="--kv-transfer-config '{\"kv_connector\":\"NixlConnector\",\"kv_role\":\"kv_consumer\"}'"
               echo "[kv-transfer] NIXL available, enabling NixlConnector (kv_consumer)"
-            else
-              echo "[kv-transfer] NIXL not available, P/D KV transfer stays disabled"
             fi
+          else
+            echo "[kv-transfer] NIXL not available, P/D KV transfer stays disabled"
           fi
         fi
 
@@ -2870,16 +2876,22 @@ spec:
           fi
           # This template is only composed for a disaggregated P/D topology (spec.prefill set).
           # Decode is the KV consumer; without a connector here it recomputes prefill's KV.
-          if [ -z "${KV_TRANSFER_ARGS}" ]; then
-            # Only inject when NIXL is importable. CPU and other non-NIXL engine images
-            # raise RuntimeError("NIXL is not available") and never finish starting.
-            NIXL_PY=$(command -v python3 || command -v python || true)
-            if [ -n "${NIXL_PY}" ] && "${NIXL_PY}" -c "import nixl" >/dev/null 2>&1; then
+          # Only inject when NIXL is importable. CPU and other non-NIXL engine images
+          # raise RuntimeError("NIXL is not available") and never finish starting.
+          NIXL_PY=$(command -v python3 || command -v python || true)
+          if [ -n "${NIXL_PY}" ] && "${NIXL_PY}" -c "import nixl" >/dev/null 2>&1; then
+            if [ -n "${KV_TRANSFER_ARGS}" ]; then
+              # Offloading is a tier, not a transport: keep the P/D transfer next to it.
+              KV_TRANSFER_FLAG="--kv-transfer-config '"
+              OFFLOADING_CONNECTOR="${KV_TRANSFER_ARGS#"${KV_TRANSFER_FLAG}"}"
+              KV_TRANSFER_ARGS="${KV_TRANSFER_FLAG}{\"kv_connector\":\"MultiConnector\",\"kv_role\":\"kv_both\",\"kv_connector_extra_config\":{\"connectors\":[{\"kv_connector\":\"NixlConnector\",\"kv_role\":\"kv_consumer\"},${OFFLOADING_CONNECTOR%?}]}}'"
+              echo "[kv-transfer] NIXL available, enabling NixlConnector (kv_consumer) with the OffloadingConnector"
+            else
               KV_TRANSFER_ARGS="--kv-transfer-config '{\"kv_connector\":\"NixlConnector\",\"kv_role\":\"kv_consumer\"}'"
               echo "[kv-transfer] NIXL available, enabling NixlConnector (kv_consumer)"
-            else
-              echo "[kv-transfer] NIXL not available, P/D KV transfer stays disabled"
             fi
+          else
+            echo "[kv-transfer] NIXL not available, P/D KV transfer stays disabled"
           fi
         fi
 
@@ -3293,16 +3305,22 @@ spec:
           fi
           # This template is only composed for a disaggregated P/D topology (spec.prefill set).
           # Decode is the KV consumer; without a connector here it recomputes prefill's KV.
-          if [ -z "${KV_TRANSFER_ARGS}" ]; then
-            # Only inject when NIXL is importable. CPU and other non-NIXL engine images
-            # raise RuntimeError("NIXL is not available") and never finish starting.
-            NIXL_PY=$(command -v python3 || command -v python || true)
-            if [ -n "${NIXL_PY}" ] && "${NIXL_PY}" -c "import nixl" >/dev/null 2>&1; then
+          # Only inject when NIXL is importable. CPU and other non-NIXL engine images
+          # raise RuntimeError("NIXL is not available") and never finish starting.
+          NIXL_PY=$(command -v python3 || command -v python || true)
+          if [ -n "${NIXL_PY}" ] && "${NIXL_PY}" -c "import nixl" >/dev/null 2>&1; then
+            if [ -n "${KV_TRANSFER_ARGS}" ]; then
+              # Offloading is a tier, not a transport: keep the P/D transfer next to it.
+              KV_TRANSFER_FLAG="--kv-transfer-config '"
+              OFFLOADING_CONNECTOR="${KV_TRANSFER_ARGS#"${KV_TRANSFER_FLAG}"}"
+              KV_TRANSFER_ARGS="${KV_TRANSFER_FLAG}{\"kv_connector\":\"MultiConnector\",\"kv_role\":\"kv_both\",\"kv_connector_extra_config\":{\"connectors\":[{\"kv_connector\":\"NixlConnector\",\"kv_role\":\"kv_consumer\"},${OFFLOADING_CONNECTOR%?}]}}'"
+              echo "[kv-transfer] NIXL available, enabling NixlConnector (kv_consumer) with the OffloadingConnector"
+            else
               KV_TRANSFER_ARGS="--kv-transfer-config '{\"kv_connector\":\"NixlConnector\",\"kv_role\":\"kv_consumer\"}'"
               echo "[kv-transfer] NIXL available, enabling NixlConnector (kv_consumer)"
-            else
-              echo "[kv-transfer] NIXL not available, P/D KV transfer stays disabled"
             fi
+          else
+            echo "[kv-transfer] NIXL not available, P/D KV transfer stays disabled"
           fi
         fi
 
@@ -3661,16 +3679,22 @@ spec:
           fi
           # This template is only composed for a disaggregated P/D topology (spec.prefill set).
           # Decode is the KV consumer; without a connector here it recomputes prefill's KV.
-          if [ -z "${KV_TRANSFER_ARGS}" ]; then
-            # Only inject when NIXL is importable. CPU and other non-NIXL engine images
-            # raise RuntimeError("NIXL is not available") and never finish starting.
-            NIXL_PY=$(command -v python3 || command -v python || true)
-            if [ -n "${NIXL_PY}" ] && "${NIXL_PY}" -c "import nixl" >/dev/null 2>&1; then
+          # Only inject when NIXL is importable. CPU and other non-NIXL engine images
+          # raise RuntimeError("NIXL is not available") and never finish starting.
+          NIXL_PY=$(command -v python3 || command -v python || true)
+          if [ -n "${NIXL_PY}" ] && "${NIXL_PY}" -c "import nixl" >/dev/null 2>&1; then
+            if [ -n "${KV_TRANSFER_ARGS}" ]; then
+              # Offloading is a tier, not a transport: keep the P/D transfer next to it.
+              KV_TRANSFER_FLAG="--kv-transfer-config '"
+              OFFLOADING_CONNECTOR="${KV_TRANSFER_ARGS#"${KV_TRANSFER_FLAG}"}"
+              KV_TRANSFER_ARGS="${KV_TRANSFER_FLAG}{\"kv_connector\":\"MultiConnector\",\"kv_role\":\"kv_both\",\"kv_connector_extra_config\":{\"connectors\":[{\"kv_connector\":\"NixlConnector\",\"kv_role\":\"kv_consumer\"},${OFFLOADING_CONNECTOR%?}]}}'"
+              echo "[kv-transfer] NIXL available, enabling NixlConnector (kv_consumer) with the OffloadingConnector"
+            else
               KV_TRANSFER_ARGS="--kv-transfer-config '{\"kv_connector\":\"NixlConnector\",\"kv_role\":\"kv_consumer\"}'"
               echo "[kv-transfer] NIXL available, enabling NixlConnector (kv_consumer)"
-            else
-              echo "[kv-transfer] NIXL not available, P/D KV transfer stays disabled"
             fi
+          else
+            echo "[kv-transfer] NIXL not available, P/D KV transfer stays disabled"
           fi
         fi
 
@@ -4149,16 +4173,22 @@ spec:
           fi
           # This template is only composed for a disaggregated P/D topology (spec.prefill set).
           # Decode is the KV consumer; without a connector here it recomputes prefill's KV.
-          if [ -z "${KV_TRANSFER_ARGS}" ]; then
-            # Only inject when NIXL is importable. CPU and other non-NIXL engine images
-            # raise RuntimeError("NIXL is not available") and never finish starting.
-            NIXL_PY=$(command -v python3 || command -v python || true)
-            if [ -n "${NIXL_PY}" ] && "${NIXL_PY}" -c "import nixl" >/dev/null 2>&1; then
+          # Only inject when NIXL is importable. CPU and other non-NIXL engine images
+          # raise RuntimeError("NIXL is not available") and never finish starting.
+          NIXL_PY=$(command -v python3 || command -v python || true)
+          if [ -n "${NIXL_PY}" ] && "${NIXL_PY}" -c "import nixl" >/dev/null 2>&1; then
+            if [ -n "${KV_TRANSFER_ARGS}" ]; then
+              # Offloading is a tier, not a transport: keep the P/D transfer next to it.
+              KV_TRANSFER_FLAG="--kv-transfer-config '"
+              OFFLOADING_CONNECTOR="${KV_TRANSFER_ARGS#"${KV_TRANSFER_FLAG}"}"
+              KV_TRANSFER_ARGS="${KV_TRANSFER_FLAG}{\"kv_connector\":\"MultiConnector\",\"kv_role\":\"kv_both\",\"kv_connector_extra_config\":{\"connectors\":[{\"kv_connector\":\"NixlConnector\",\"kv_role\":\"kv_consumer\"},${OFFLOADING_CONNECTOR%?}]}}'"
+              echo "[kv-transfer] NIXL available, enabling NixlConnector (kv_consumer) with the OffloadingConnector"
+            else
               KV_TRANSFER_ARGS="--kv-transfer-config '{\"kv_connector\":\"NixlConnector\",\"kv_role\":\"kv_consumer\"}'"
               echo "[kv-transfer] NIXL available, enabling NixlConnector (kv_consumer)"
-            else
-              echo "[kv-transfer] NIXL not available, P/D KV transfer stays disabled"
             fi
+          else
+            echo "[kv-transfer] NIXL not available, P/D KV transfer stays disabled"
           fi
         fi
 
@@ -4670,16 +4700,22 @@ spec:
             fi
             # This template is only composed for a disaggregated P/D topology (spec.prefill set).
             # Prefill is the KV producer; without a connector here decode has nothing to fetch.
-            if [ -z "${KV_TRANSFER_ARGS}" ]; then
-              # Only inject when NIXL is importable. CPU and other non-NIXL engine images
-              # raise RuntimeError("NIXL is not available") and never finish starting.
-              NIXL_PY=$(command -v python3 || command -v python || true)
-              if [ -n "${NIXL_PY}" ] && "${NIXL_PY}" -c "import nixl" >/dev/null 2>&1; then
+            # Only inject when NIXL is importable. CPU and other non-NIXL engine images
+            # raise RuntimeError("NIXL is not available") and never finish starting.
+            NIXL_PY=$(command -v python3 || command -v python || true)
+            if [ -n "${NIXL_PY}" ] && "${NIXL_PY}" -c "import nixl" >/dev/null 2>&1; then
+              if [ -n "${KV_TRANSFER_ARGS}" ]; then
+                # Offloading is a tier, not a transport: keep the P/D transfer next to it.
+                KV_TRANSFER_FLAG="--kv-transfer-config '"
+                OFFLOADING_CONNECTOR="${KV_TRANSFER_ARGS#"${KV_TRANSFER_FLAG}"}"
+                KV_TRANSFER_ARGS="${KV_TRANSFER_FLAG}{\"kv_connector\":\"MultiConnector\",\"kv_role\":\"kv_both\",\"kv_connector_extra_config\":{\"connectors\":[{\"kv_connector\":\"NixlConnector\",\"kv_role\":\"kv_producer\"},${OFFLOADING_CONNECTOR%?}]}}'"
+                echo "[kv-transfer] NIXL available, enabling NixlConnector (kv_producer) with the OffloadingConnector"
+              else
                 KV_TRANSFER_ARGS="--kv-transfer-config '{\"kv_connector\":\"NixlConnector\",\"kv_role\":\"kv_producer\"}'"
                 echo "[kv-transfer] NIXL available, enabling NixlConnector (kv_producer)"
-              else
-                echo "[kv-transfer] NIXL not available, P/D KV transfer stays disabled"
               fi
+            else
+              echo "[kv-transfer] NIXL not available, P/D KV transfer stays disabled"
             fi
           fi
 
@@ -5018,16 +5054,22 @@ spec:
             fi
             # This template is only composed for a disaggregated P/D topology (spec.prefill set).
             # Prefill is the KV producer; without a connector here decode has nothing to fetch.
-            if [ -z "${KV_TRANSFER_ARGS}" ]; then
-              # Only inject when NIXL is importable. CPU and other non-NIXL engine images
-              # raise RuntimeError("NIXL is not available") and never finish starting.
-              NIXL_PY=$(command -v python3 || command -v python || true)
-              if [ -n "${NIXL_PY}" ] && "${NIXL_PY}" -c "import nixl" >/dev/null 2>&1; then
+            # Only inject when NIXL is importable. CPU and other non-NIXL engine images
+            # raise RuntimeError("NIXL is not available") and never finish starting.
+            NIXL_PY=$(command -v python3 || command -v python || true)
+            if [ -n "${NIXL_PY}" ] && "${NIXL_PY}" -c "import nixl" >/dev/null 2>&1; then
+              if [ -n "${KV_TRANSFER_ARGS}" ]; then
+                # Offloading is a tier, not a transport: keep the P/D transfer next to it.
+                KV_TRANSFER_FLAG="--kv-transfer-config '"
+                OFFLOADING_CONNECTOR="${KV_TRANSFER_ARGS#"${KV_TRANSFER_FLAG}"}"
+                KV_TRANSFER_ARGS="${KV_TRANSFER_FLAG}{\"kv_connector\":\"MultiConnector\",\"kv_role\":\"kv_both\",\"kv_connector_extra_config\":{\"connectors\":[{\"kv_connector\":\"NixlConnector\",\"kv_role\":\"kv_producer\"},${OFFLOADING_CONNECTOR%?}]}}'"
+                echo "[kv-transfer] NIXL available, enabling NixlConnector (kv_producer) with the OffloadingConnector"
+              else
                 KV_TRANSFER_ARGS="--kv-transfer-config '{\"kv_connector\":\"NixlConnector\",\"kv_role\":\"kv_producer\"}'"
                 echo "[kv-transfer] NIXL available, enabling NixlConnector (kv_producer)"
-              else
-                echo "[kv-transfer] NIXL not available, P/D KV transfer stays disabled"
               fi
+            else
+              echo "[kv-transfer] NIXL not available, P/D KV transfer stays disabled"
             fi
           fi
 
@@ -5374,16 +5416,22 @@ spec:
             fi
             # This template is only composed for a disaggregated P/D topology (spec.prefill set).
             # Prefill is the KV producer; without a connector here decode has nothing to fetch.
-            if [ -z "${KV_TRANSFER_ARGS}" ]; then
-              # Only inject when NIXL is importable. CPU and other non-NIXL engine images
-              # raise RuntimeError("NIXL is not available") and never finish starting.
-              NIXL_PY=$(command -v python3 || command -v python || true)
-              if [ -n "${NIXL_PY}" ] && "${NIXL_PY}" -c "import nixl" >/dev/null 2>&1; then
+            # Only inject when NIXL is importable. CPU and other non-NIXL engine images
+            # raise RuntimeError("NIXL is not available") and never finish starting.
+            NIXL_PY=$(command -v python3 || command -v python || true)
+            if [ -n "${NIXL_PY}" ] && "${NIXL_PY}" -c "import nixl" >/dev/null 2>&1; then
+              if [ -n "${KV_TRANSFER_ARGS}" ]; then
+                # Offloading is a tier, not a transport: keep the P/D transfer next to it.
+                KV_TRANSFER_FLAG="--kv-transfer-config '"
+                OFFLOADING_CONNECTOR="${KV_TRANSFER_ARGS#"${KV_TRANSFER_FLAG}"}"
+                KV_TRANSFER_ARGS="${KV_TRANSFER_FLAG}{\"kv_connector\":\"MultiConnector\",\"kv_role\":\"kv_both\",\"kv_connector_extra_config\":{\"connectors\":[{\"kv_connector\":\"NixlConnector\",\"kv_role\":\"kv_producer\"},${OFFLOADING_CONNECTOR%?}]}}'"
+                echo "[kv-transfer] NIXL available, enabling NixlConnector (kv_producer) with the OffloadingConnector"
+              else
                 KV_TRANSFER_ARGS="--kv-transfer-config '{\"kv_connector\":\"NixlConnector\",\"kv_role\":\"kv_producer\"}'"
                 echo "[kv-transfer] NIXL available, enabling NixlConnector (kv_producer)"
-              else
-                echo "[kv-transfer] NIXL not available, P/D KV transfer stays disabled"
               fi
+            else
+              echo "[kv-transfer] NIXL not available, P/D KV transfer stays disabled"
             fi
           fi
 
@@ -5725,16 +5773,22 @@ spec:
             fi
             # This template is only composed for a disaggregated P/D topology (spec.prefill set).
             # Prefill is the KV producer; without a connector here decode has nothing to fetch.
-            if [ -z "${KV_TRANSFER_ARGS}" ]; then
-              # Only inject when NIXL is importable. CPU and other non-NIXL engine images
-              # raise RuntimeError("NIXL is not available") and never finish starting.
-              NIXL_PY=$(command -v python3 || command -v python || true)
-              if [ -n "${NIXL_PY}" ] && "${NIXL_PY}" -c "import nixl" >/dev/null 2>&1; then
+            # Only inject when NIXL is importable. CPU and other non-NIXL engine images
+            # raise RuntimeError("NIXL is not available") and never finish starting.
+            NIXL_PY=$(command -v python3 || command -v python || true)
+            if [ -n "${NIXL_PY}" ] && "${NIXL_PY}" -c "import nixl" >/dev/null 2>&1; then
+              if [ -n "${KV_TRANSFER_ARGS}" ]; then
+                # Offloading is a tier, not a transport: keep the P/D transfer next to it.
+                KV_TRANSFER_FLAG="--kv-transfer-config '"
+                OFFLOADING_CONNECTOR="${KV_TRANSFER_ARGS#"${KV_TRANSFER_FLAG}"}"
+                KV_TRANSFER_ARGS="${KV_TRANSFER_FLAG}{\"kv_connector\":\"MultiConnector\",\"kv_role\":\"kv_both\",\"kv_connector_extra_config\":{\"connectors\":[{\"kv_connector\":\"NixlConnector\",\"kv_role\":\"kv_producer\"},${OFFLOADING_CONNECTOR%?}]}}'"
+                echo "[kv-transfer] NIXL available, enabling NixlConnector (kv_producer) with the OffloadingConnector"
+              else
                 KV_TRANSFER_ARGS="--kv-transfer-config '{\"kv_connector\":\"NixlConnector\",\"kv_role\":\"kv_producer\"}'"
                 echo "[kv-transfer] NIXL available, enabling NixlConnector (kv_producer)"
-              else
-                echo "[kv-transfer] NIXL not available, P/D KV transfer stays disabled"
               fi
+            else
+              echo "[kv-transfer] NIXL not available, P/D KV transfer stays disabled"
             fi
           fi
 
@@ -6124,16 +6178,22 @@ spec:
             fi
             # This template is only composed for a disaggregated P/D topology (spec.prefill set).
             # Prefill is the KV producer; without a connector here decode has nothing to fetch.
-            if [ -z "${KV_TRANSFER_ARGS}" ]; then
-              # Only inject when NIXL is importable. CPU and other non-NIXL engine images
-              # raise RuntimeError("NIXL is not available") and never finish starting.
-              NIXL_PY=$(command -v python3 || command -v python || true)
-              if [ -n "${NIXL_PY}" ] && "${NIXL_PY}" -c "import nixl" >/dev/null 2>&1; then
+            # Only inject when NIXL is importable. CPU and other non-NIXL engine images
+            # raise RuntimeError("NIXL is not available") and never finish starting.
+            NIXL_PY=$(command -v python3 || command -v python || true)
+            if [ -n "${NIXL_PY}" ] && "${NIXL_PY}" -c "import nixl" >/dev/null 2>&1; then
+              if [ -n "${KV_TRANSFER_ARGS}" ]; then
+                # Offloading is a tier, not a transport: keep the P/D transfer next to it.
+                KV_TRANSFER_FLAG="--kv-transfer-config '"
+                OFFLOADING_CONNECTOR="${KV_TRANSFER_ARGS#"${KV_TRANSFER_FLAG}"}"
+                KV_TRANSFER_ARGS="${KV_TRANSFER_FLAG}{\"kv_connector\":\"MultiConnector\",\"kv_role\":\"kv_both\",\"kv_connector_extra_config\":{\"connectors\":[{\"kv_connector\":\"NixlConnector\",\"kv_role\":\"kv_producer\"},${OFFLOADING_CONNECTOR%?}]}}'"
+                echo "[kv-transfer] NIXL available, enabling NixlConnector (kv_producer) with the OffloadingConnector"
+              else
                 KV_TRANSFER_ARGS="--kv-transfer-config '{\"kv_connector\":\"NixlConnector\",\"kv_role\":\"kv_producer\"}'"
                 echo "[kv-transfer] NIXL available, enabling NixlConnector (kv_producer)"
-              else
-                echo "[kv-transfer] NIXL not available, P/D KV transfer stays disabled"
               fi
+            else
+              echo "[kv-transfer] NIXL not available, P/D KV transfer stays disabled"
             fi
           fi
 
