@@ -1567,6 +1567,13 @@ func TestReconcile(t *testing.T) {
 				assert.Equal(t, metav1.GetControllerOf(tc.desiredHPA), metav1.GetControllerOf(resultHPA))
 			case "delete":
 				assert.True(t, apierr.IsNotFound(err), "Expected HPA to be deleted")
+			case "skip":
+				if tc.existingHPA != nil {
+					require.NoError(t, err, "Expected skipped HPA to still exist")
+					assert.Equal(t, tc.existingHPA.OwnerReferences, resultHPA.OwnerReferences)
+					assert.Equal(t, tc.existingHPA.Spec.MinReplicas, resultHPA.Spec.MinReplicas)
+					assert.Equal(t, tc.existingHPA.Spec.MaxReplicas, resultHPA.Spec.MaxReplicas)
+				}
 			}
 		})
 	}
