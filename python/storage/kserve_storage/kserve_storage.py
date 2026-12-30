@@ -37,7 +37,7 @@ import zipfile
 from pathlib import Path
 from typing import Tuple
 from urllib.error import HTTPError
-from urllib.parse import parse_qs, urljoin, urlparse
+from urllib.parse import parse_qs, unquote, urljoin, urlparse
 from urllib.request import Request, urlopen
 import certifi
 import requests
@@ -1421,6 +1421,7 @@ class Storage(object):
         out_dir: str,
         allow_patterns: Optional[List[str]] = None,
         ignore_patterns: Optional[List[str]] = None,
+        version_id: Optional[str] = None,
     ) -> str:
         """Async Azure blob download with chunked streaming and multi-level semaphores"""
         from azure.storage.blob.aio import BlobServiceClient
@@ -1430,17 +1431,35 @@ class Storage(object):
             HttpResponseError,
         )
 
-        strict_prefix = parse_qs(urlparse(uri).query).get("strictPrefix") == ["true"]
-        if not strict_prefix:
+        unversioned_uri, uri_version_id = Storage._split_azure_version_id(uri)
+        if version_id is not None:
+            if not version_id:
+                raise ValueError("version_id must be a non-empty string")
+            if uri_version_id is not None and uri_version_id != version_id:
+                raise ValueError(
+                    f"version_id {version_id!r} conflicts with versionid query parameter in URI: {uri}"
+                )
+        else:
+            version_id = uri_version_id
+
+        strict_prefix = parse_qs(urlparse(unversioned_uri).query).get(
+            "strictPrefix"
+        ) == ["true"]
+        if version_id is None and not strict_prefix:
             logger.warning(
                 "Legacy Azure Blob prefix matching is deprecated. Strict prefix matching "
                 "will become the default in a future release. Set strictPrefix=true "
                 "on the Blob URI and use an exact blob key or directory prefix."
             )
-
         account_name, account_url, container_name, prefix = Storage._parse_azure_uri(
-            uri
+            unversioned_uri
         )
+        if version_id is not None and (
+            not prefix or urlparse(unversioned_uri).path.endswith("/")
+        ):
+            raise ValueError(
+                f"versionid selects a single blob and cannot be used with a prefix: {uri}"
+            )
         logger.info(
             "Connecting to BLOB account: [%s], container: [%s], prefix: [%s]",
             account_name,
@@ -1467,6 +1486,16 @@ class Storage(object):
                 container_client = blob_service_client.get_container_client(
                     container_name
                 )
+
+                if version_id is not None:
+                    return await Storage._download_blob_version_async(
+                        container_client,
+                        prefix,
+                        version_id,
+                        out_dir,
+                        allow_patterns,
+                        ignore_patterns,
+                    )
 
                 # Get all blobs using flat listing (no delimiter) to get all files regardless of hierarchy
                 blobs = []
@@ -1531,6 +1560,42 @@ class Storage(object):
         return out_dir
 
     @staticmethod
+    async def _download_blob_version_async(
+        container_client,
+        blob_name: str,
+        version_id: str,
+        out_dir: str,
+        allow_patterns: Optional[List[str]] = None,
+        ignore_patterns: Optional[List[str]] = None,
+    ) -> str:
+        """Download one version of one blob, without listing the container.
+
+        A missing version raises instead of falling back to the current blob.
+        """
+        file_name = os.path.basename(blob_name)
+        if not _should_download(file_name, allow_patterns, ignore_patterns):
+            raise RuntimeError(
+                "Failed to fetch model. Blob %s (version %s) is excluded by the file pattern filter."
+                % (blob_name, version_id)
+            )
+        dest_path = os.path.join(out_dir, file_name)
+        logger.info(
+            "Downloading: %s (version %s) to %s", blob_name, version_id, dest_path
+        )
+        blob_client = container_client.get_blob_client(blob_name)
+        stream = await blob_client.download_blob(
+            version_id=version_id, max_concurrency=_AZURE_MAX_CHUNK_CONCURRENCY
+        )
+        with open(dest_path, "wb") as f:
+            async for chunk in stream.chunks():
+                f.write(chunk)
+
+        mimetype, _ = mimetypes.guess_type(dest_path)
+        if mimetype in ["application/x-tar", "application/zip"]:
+            return Storage._unpack_archive_file(dest_path, mimetype, out_dir)
+        return out_dir
+
+    @staticmethod
     async def _download_single_blob_async(
         container_client,
         blob,
@@ -1577,6 +1642,10 @@ class Storage(object):
             HttpResponseError,
         )
 
+        if Storage._split_azure_version_id(uri)[1] is not None:
+            raise ValueError(
+                f"versionid is only supported for Azure Blob Storage, not file shares: {uri}"
+            )
         account_name, account_url, share_name, prefix = Storage._parse_azure_uri(uri)
         logger.info(
             "Connecting to file share account: [%s], container: [%s], prefix: [%s]",
@@ -1650,13 +1719,39 @@ class Storage(object):
         out_dir: str,
         allow_patterns: Optional[List[str]] = None,
         ignore_patterns: Optional[List[str]] = None,
+        version_id: Optional[str] = None,
     ) -> str:
         """Wrapper to run async blob download"""
         return asyncio.run(
             Storage._download_azure_blob_async(
-                uri, out_dir, allow_patterns, ignore_patterns
+                uri, out_dir, allow_patterns, ignore_patterns, version_id=version_id
             )
         )
+
+    @staticmethod
+    def _split_azure_version_id(uri: str) -> Tuple[str, Optional[str]]:
+        """Remove versionid from an Azure URI query and return (uri, version_id).
+
+        The rest of the query, usually a SAS token, is kept as is. The name is
+        matched without case, like Azure Storage does.
+        """
+        parsed = urlparse(uri)
+        if not parsed.query:
+            return uri, None
+        kept, values = [], []
+        for pair in parsed.query.split("&"):
+            key, sep, value = pair.partition("=")
+            if key.lower() == "versionid":
+                values.append(unquote(value) if sep else "")
+            else:
+                kept.append(pair)
+        if not values:
+            return uri, None
+        if len(values) > 1 or not values[0]:
+            raise ValueError(
+                "versionid in an Azure URI must be given once, with a value"
+            )
+        return parsed._replace(query="&".join(kept)).geturl(), values[0]
 
     @staticmethod
     def _parse_azure_uri(uri):  # pylint: disable=too-many-locals
