@@ -39,21 +39,6 @@ type Autoscaler interface {
 	CleanupOrphans(ctx context.Context, scope isvcutils.OrphanScope) error
 }
 
-// NoOpAutoscaler Autoscaler that does nothing. Can be used to disable creation of autoscaler resources.
-type NoOpAutoscaler struct{}
-
-func (*NoOpAutoscaler) Reconcile(ctx context.Context) error {
-	return nil
-}
-
-func (a *NoOpAutoscaler) SetControllerReferences(owner metav1.Object, scheme *runtime.Scheme) error {
-	return nil
-}
-
-func (a *NoOpAutoscaler) CleanupOrphans(_ context.Context, _ isvcutils.OrphanScope) error {
-	return nil
-}
-
 // AutoscalerReconciler is the struct of Raw K8S Object
 type AutoscalerReconciler struct {
 	client       client.Client
@@ -95,15 +80,6 @@ func createAutoscaler(client client.Client,
 	configMap *corev1.ConfigMap,
 ) (Autoscaler, error) {
 	ac := getAutoscalerClass(componentMeta)
-	// When KEDA is selected at the ISVC level, only create a ScaledObject for
-	// components that explicitly declare an autoScaling spec. Unlike HPA, KEDA
-	// has no legacy fallback and would produce an invalid ScaledObject with
-	// empty triggers. Components without autoScaling get a NoOpAutoscaler,
-	// allowing predictor, transformer, and explainer to be configured
-	// independently.
-	if ac == constants.AutoscalerClassKeda && (componentExt == nil || componentExt.AutoScaling == nil) {
-		return &NoOpAutoscaler{}, nil
-	}
 	switch ac {
 	case constants.AutoscalerClassHPA, constants.AutoscalerClassExternal, constants.AutoscalerClassNone:
 		return hpa.NewHPAReconciler(client, scheme, componentMeta, componentExt)

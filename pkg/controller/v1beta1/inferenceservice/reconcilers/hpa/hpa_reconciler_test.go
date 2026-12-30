@@ -764,6 +764,40 @@ func asStored(hpa *autoscalingv2.HorizontalPodAutoscaler) *autoscalingv2.Horizon
 	return stored
 }
 
+func TestShouldDeleteHPAByOwner(t *testing.T) {
+	stopped := map[string]string{constants.StopAnnotationKey: "true"}
+	external := map[string]string{constants.AutoscalerClass: string(constants.AutoscalerClassExternal)}
+	none := map[string]string{constants.AutoscalerClass: string(constants.AutoscalerClassNone)}
+
+	for _, tt := range []struct {
+		name        string
+		apiVersion  string
+		kind        string
+		annotations map[string]string
+		want        bool
+	}{
+		{"running graph", "serving.kserve.io/v1alpha1", "InferenceGraph", nil, false},
+		{"stopped graph", "serving.kserve.io/v1alpha1", "InferenceGraph", stopped, true},
+		{"graph with external autoscaler", "serving.kserve.io/v1alpha1", "InferenceGraph", external, true},
+		{"graph without autoscaler", "serving.kserve.io/v1alpha1", "InferenceGraph", none, true},
+		{"stopped inference service", "serving.kserve.io/v1beta1", "InferenceService", stopped, true},
+		{"owner of the same kind in another group", "example.com/v1", "InferenceGraph", stopped, false},
+		{"stopped llm inference service", "serving.kserve.io/v1alpha2", "LLMInferenceService", stopped, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			existing := asStored(hpaAsSent())
+			existing.OwnerReferences[0].APIVersion = tt.apiVersion
+			existing.OwnerReferences[0].Kind = tt.kind
+			desired := hpaAsSent()
+			desired.Annotations = tt.annotations
+			assert.Equal(t, tt.want, shouldDeleteHPA(existing, desired))
+
+			existing.OwnerReferences[0].Controller = nil
+			assert.False(t, shouldDeleteHPA(existing, desired), "an owner that isn't the controller")
+		})
+	}
+}
+
 func TestCheckHPAExist(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = autoscalingv2.AddToScheme(scheme)

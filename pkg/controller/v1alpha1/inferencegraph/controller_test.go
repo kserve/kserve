@@ -25,6 +25,7 @@ import (
 	. "github.com/onsi/gomega"
 	"google.golang.org/protobuf/proto"
 	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	apierr "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -1595,7 +1596,7 @@ var _ = Describe("Inference Graph controller test", func() {
 				expectIGConditionStatus(ctx, graphServiceKey, v1beta1.Stopped, corev1.ConditionTrue)
 			})
 
-			It("Should delete the service/deployment when the StopAnnotationKey annotation is updated to true on an existing IG", func() {
+			It("Should delete the service/deployment/hpa when the StopAnnotationKey annotation is updated to true on an existing IG", func() {
 				ctx, cancel := context.WithCancel(context.Background())
 				DeferCleanup(cancel)
 
@@ -1618,6 +1619,7 @@ var _ = Describe("Inference Graph controller test", func() {
 				expectResourceToExist(context.Background(), &appsv1.Deployment{}, graphServiceKey)
 				expectDeploymentToBeReady(context.Background(), graphServiceKey)
 				expectResourceToExist(context.Background(), &corev1.Service{}, graphServiceKey)
+				expectResourceToExist(context.Background(), &autoscalingv2.HorizontalPodAutoscaler{}, graphServiceKey)
 				expectIGToExist(context.Background(), graphServiceKey)
 
 				expectIGConditionStatus(ctx, graphServiceKey, v1beta1.Stopped, corev1.ConditionFalse)
@@ -1628,14 +1630,39 @@ var _ = Describe("Inference Graph controller test", func() {
 				updatedIG.Annotations[constants.StopAnnotationKey] = "true"
 				Expect(k8sClient.Update(ctx, updatedIG)).NotTo(HaveOccurred())
 
-				// Check that the service and deployment were deleted
+				// Check that the service, deployment and hpa were deleted
 				expectResourceToBeDeleted(context.Background(), &corev1.Service{}, graphServiceKey)
 				expectResourceToBeDeleted(context.Background(), &appsv1.Deployment{}, graphServiceKey)
+				expectResourceToBeDeleted(context.Background(), &autoscalingv2.HorizontalPodAutoscaler{}, graphServiceKey)
 
 				// Check the inference graph
 				expectIGToExist(context.Background(), graphServiceKey)
 				expectIGConditionStatus(ctx, graphServiceKey, v1beta1.Stopped, corev1.ConditionTrue)
 			})
+
+			DescribeTable("Should delete the hpa when the autoscaler class of an existing IG changes", func(ctx SpecContext, class constants.AutoscalerClassType) {
+				configMap := createIGConfigMap()
+				Expect(k8sClient.Create(ctx, configMap)).To(Succeed())
+				DeferCleanup(k8sClient.Delete, configMap)
+
+				graphServiceKey := types.NamespacedName{Name: "raw-class-" + string(class), Namespace: "default"}
+				ig := defaultRawIG(graphServiceKey)
+				Expect(k8sClient.Create(ctx, ig)).To(Succeed())
+				DeferCleanup(k8sClient.Delete, ig)
+				expectResourceToExist(ctx, &autoscalingv2.HorizontalPodAutoscaler{}, graphServiceKey)
+				expectDeploymentToBeReady(ctx, graphServiceKey)
+
+				updatedIG := expectIGToExist(ctx, graphServiceKey)
+				patch := client.MergeFrom(updatedIG.DeepCopy())
+				updatedIG.Annotations[constants.AutoscalerClass] = string(class)
+				Expect(k8sClient.Patch(ctx, &updatedIG, patch)).To(Succeed())
+
+				expectResourceToBeDeleted(ctx, &autoscalingv2.HorizontalPodAutoscaler{}, graphServiceKey)
+			},
+				Entry("to external", constants.AutoscalerClassExternal),
+				Entry("to none", constants.AutoscalerClassNone),
+				Entry("to keda", constants.AutoscalerClassKeda),
+			)
 
 			It("Should create the service/deployment when the StopAnnotationKey annotation is updated to false on an existing IG", func() {
 				ctx, cancel := context.WithCancel(context.Background())
