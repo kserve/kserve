@@ -25,7 +25,7 @@ make dev_install
 ```
 To install Kserve with storage support
 ```sh
-uv install --extra storage
+uv pip install 'kserve[storage]'
 ```
 
 ## KServe Python Server
