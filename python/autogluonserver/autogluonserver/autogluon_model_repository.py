@@ -23,9 +23,6 @@ class AutoGluonModelRepository(ModelRepository):
         super().__init__(model_dir)
         self.load_models()
 
-    async def load(self, name: str) -> bool:
-        return self.load_model(name)
-
     def _validate_model_path(self, name: str) -> str:
         """Validate model name to prevent path traversal attacks."""
         if not name or not name.strip():

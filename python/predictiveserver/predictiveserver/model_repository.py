@@ -45,18 +45,6 @@ class PredictiveServerModelRepository(ModelRepository):
         self.nthread = nthread
         self.load_models()
 
-    async def load(self, name: str) -> bool:
-        """
-        Load a model asynchronously.
-
-        Args:
-            name: Model name
-
-        Returns:
-            True if model loaded successfully
-        """
-        return self.load_model(name)
-
     def load_model(self, name: str) -> bool:
         """
         Load a model synchronously.
