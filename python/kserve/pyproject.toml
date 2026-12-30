@@ -22,6 +22,7 @@ dependencies = [
     "grpc-interceptor<1.0.0,>=0.15.4",
     "protobuf<7.0.0,>=6.33.5",
     "prometheus-client<1.0.0,>=0.20.0",
+    # Temporary orjson 3.13.0 fork; reassess before maintenance ends 2027-05-31. See kserve/kserve#6939.
     "meteorjson>=3.13.0,<4.0.0",
     "httpx<1.0.0,>=0.27.2",
     "timing-asgi<1.0.0,>=0.3.0",
