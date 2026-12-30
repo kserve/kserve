@@ -1,0 +1,5 @@
+{
+  "--collect-detailed-traces": null,
+  "--enable-ssl-refresh": "0.36.0",
+  "--otlp-traces-endpoint": null
+}

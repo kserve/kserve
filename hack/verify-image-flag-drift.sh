@@ -26,7 +26,9 @@
 #      tracks the tag - the llmisvc controller gates its flag migrations on
 #      that annotation rather than on the image, so a stale one leaves the
 #      migrations dormant against a binary that needs them,
-#   3. the new binary still accepts every flag our manifests pass it.
+#   3. the new binary still accepts every flag our manifests pass it,
+#   4. vllm-rs still refuses exactly the flags withheld for Rust compatibility.
+#      Either direction of confirmed drift blocks the bump.
 #
 # Checks 1 and 2 fail the build, and only on an unambiguous answer. They differ
 # deliberately when the answer cannot be had: an unparseable manifest blocks,
@@ -49,8 +51,9 @@
 # the "unrecognized arguments" line names every flag it does not know.
 #
 # A shell entrypoint is replayed through the command its script launches, read
-# statically: the exec line, with the variables the script sets expanded and a
-# stand-in value where a template or an unset variable decides one.
+# statically: the exec line, with the variables the script or the container env
+# sets expanded and a stand-in value where a template or an unset variable
+# decides one.
 #
 # Out of scope: images pinned across split image/tag chart values.
 #
@@ -78,6 +81,7 @@ REPLAY_TIMEOUT=${REPLAY_TIMEOUT:-180}
 CANARY="--kserve-flag-drift-canary"
 VERSION_ANNOTATION="app.kubernetes.io/version"
 SCAN_PATHS=(config charts docs/samples test)
+HACK_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 CHANGED_FILES=""
 blocking=0 # fails the build
@@ -206,11 +210,13 @@ strip_template() {
 # losing every flag from a container with args but no command. A multi-line
 # element travels base64-encoded, in place, since a shell script needs the
 # arguments around it; for any other entrypoint it is a config blob, dropped.
+# The env values a shell launch can expand come along.
 contexts_for() {
-    local repo=$1 file line kind value
+    local repo=$1 file line kind value text
     shift
     for file in "$@"; do
         local -a cmd=() args=()
+        local -A container_env=()
         while IFS= read -r line; do
             kind=${line:0:1}
             value=${line:1}
@@ -226,7 +232,15 @@ contexts_for() {
                     args+=("${value%x}")
                 fi
                 ;;
+            F) container_env[$value]=$TPL ;;
+            V)
+                value=$(base64 -d <<<"$value")
+                text=$(kube_expand "$(mark_templates "${value#*=}")")
+                container_env[${value%%=*}]=${text//$'\n'/ }
+                ;;
             E)
+                # Flagless overlays otherwise disappear when grouped with a tokenizer.
+                ((${#cmd[@]})) || echo '!INHERITED'
                 is_shell "${cmd[0]:-}" || {
                     drop_multiline cmd
                     drop_multiline args
@@ -234,12 +248,15 @@ contexts_for() {
                 emit_context "${#cmd[@]}" "${cmd[@]+"${cmd[@]}"}" -- "${args[@]+"${args[@]}"}"
                 cmd=()
                 args=()
+                container_env=()
                 ;;
             esac
         done < <(git show "${HEAD_REF}:${file}" 2>/dev/null | "$YQ" -N -r '
             .. | select(has("image")) | select(.image == "'"$repo"':*") as $c
             | ( ($c.command // [] | map((select(test("\n")) | "c" + @base64) // "C" + .))
               + ($c.args    // [] | map((select(test("\n")) | "a" + @base64) // "A" + .))
+              + ($c.env | select(tag == "!!seq") // [] | map(select(tag == "!!map" and (.name // "") != "")
+                | (select(has("valueFrom")) | "F" + .name) // ("V" + (.name + "=" + (.value // "" | tostring) | @base64))))
               + ["E"] )[]
         ' - 2>/dev/null || true)
     done | sort -u
@@ -311,6 +328,24 @@ emit_context() {
     printf '!ARGV\t%s\t%s\n' "$joined" "${rest[*]-}"
 }
 
+# Expands $(NAME) in an env value from the earlier entries in container_env,
+# and $$ to $, as the kubelet does. A name no earlier entry sets stays as written.
+kube_expand() {
+    local left=$1 out="" re='\$(\$|\(([^)]+)\))'
+    while [[ $left =~ $re ]]; do
+        out+=${left%%"${BASH_REMATCH[0]}"*}
+        left=${left#*"${BASH_REMATCH[0]}"}
+        if [[ ${BASH_REMATCH[1]} == '$' ]]; then
+            out+='$'
+        elif [[ -n ${container_env[${BASH_REMATCH[2]}]+set} ]]; then
+            out+=${container_env[${BASH_REMATCH[2]}]}
+        else
+            out+=${BASH_REMATCH[0]}
+        fi
+    done
+    printf '%s' "$out$left"
+}
+
 # --------------------------------------------------------------------------
 # Inline shell launches
 # --------------------------------------------------------------------------
@@ -320,6 +355,9 @@ emit_context() {
 TPL=$'\x01'
 # What sh_resolve prints for a variable nothing in the manifest sets.
 UNSET=$'\x02'
+# The env of the container contexts_for is reading, by name, after Kubernetes
+# expands $(NAME) in it. TPL stands for a valueFrom only the pod knows.
+declare -A container_env=()
 # A word that is one variable reference, with an optional default.
 RE_VAR='^\$\{?([A-Za-z_][A-Za-z0-9_]*|[@*])(:?-([^}]*))?\}?$'
 
@@ -562,21 +600,23 @@ stand_in_word() {
 # The words with variables expanded through sh_resolve. A variable nothing sets
 # disappears, unless it is the value of the flag before it, which gets 1.
 sh_expand() {
-    local depth=$1 word prev="" name
+    local depth=$1 word prev="" name flagval
     local re_valued='^(--[A-Za-z][A-Za-z0-9._-]*=)\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$'
     local re_inner='\$\{[^}]*\}|\$[A-Za-z_@*][A-Za-z0-9_]*'
     local -a vals=()
     shift
     for word; do
+        flagval=0
+        [[ $prev =~ ^--[A-Za-z][A-Za-z0-9._-]*$ ]] && flagval=1
         if [[ $word =~ $RE_VAR ]]; then
-            mapfile -t vals < <(sh_resolve "$depth" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}")
+            mapfile -t vals < <(sh_resolve "$depth" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" "$flagval")
             if [[ ${vals[0]:-} == "$UNSET" ]]; then
-                [[ $prev =~ ^--[A-Za-z][A-Za-z0-9._-]*$ ]] || continue
+                ((flagval)) || continue
                 vals=(1)
             fi
         elif [[ $word =~ $re_valued ]]; then
             name=${BASH_REMATCH[1]}
-            mapfile -t vals < <(sh_resolve "$depth" "${BASH_REMATCH[2]}" "" "")
+            mapfile -t vals < <(sh_resolve "$depth" "${BASH_REMATCH[2]}" "" "" 1)
             [[ -z ${vals[0]:-} || ${vals[0]} == "$UNSET" ]] && vals=(1)
             vals=("${name}${vals[0]}")
         else
@@ -607,9 +647,11 @@ sh_command() {
 
 # The words variable $2 expands to, or UNSET. A script sets a variable in
 # branches the static read cannot pick between, so values carrying flags are
-# all replayed, and for a plain value the first one stands in.
+# all replayed, and for a plain value the first one stands in. One the script
+# leaves undecided comes from the container env, and $5 is 1 when it is a flag's
+# value.
 sh_resolve() {
-    local depth=$1 name=$2 hasdef=$3 def=$4 value joined flagged=0
+    local depth=$1 name=$2 hasdef=$3 def=$4 flagval=${5:-0} value joined flagged=0
     local -a words=() vals=() alts=()
     local -A seen=()
     if [[ $name == [@*] ]]; then
@@ -631,7 +673,19 @@ sh_resolve() {
         done <<<"${sh_assigned[$name]}"
     fi
     if ((${#alts[@]} == 0)); then
-        if [[ -n $hasdef ]]; then
+        value=${container_env[$name]:-}
+        if [[ -n $value && $value != "$TPL" ]]; then
+            # The quotes are gone by now: a flag's value is read as quoted, one
+            # word, and anything else as unquoted, split at blanks.
+            if ((flagval)); then
+                words=("$value")
+            else
+                IFS=$' \t' read -r -a words <<<"$value"
+            fi
+            for value in "${words[@]+"${words[@]}"}"; do
+                stand_in_word "$value"
+            done
+        elif [[ -n $hasdef ]]; then
             mapfile -t words < <(shell_words "$def")
             sh_expand $((depth + 1)) "${words[@]+"${words[@]}"}"
         else
@@ -997,9 +1051,11 @@ check_image() {
     # shellcheck disable=SC2086 # files is a deliberately word-split list
     mapfile -t all < <(contexts_for "$repo" $files)
 
-    local shell_wrapped=0 launched="" unchecked=0 row rest via_shell="" mentioned=""
+    local shell_wrapped=0 launched="" unchecked=0 row rest via_shell="" mentioned="" inherited=0
     for row in "${all[@]+"${all[@]}"}"; do
-        if [[ $row == '!SHELL'* ]]; then
+        if [[ $row == '!INHERITED' ]]; then
+            inherited=1
+        elif [[ $row == '!SHELL'* ]]; then
             shell_wrapped=1
             rest=${row#*$'\t'}
             [[ -z $launched ]] && launched=${rest%%$'\t'*}
@@ -1028,7 +1084,7 @@ check_image() {
         local p
         while IFS= read -r p; do
             [[ -n $p ]] && echo "- \`${p}\` runs from an inline shell script: its flags were read from the" \
-                "launch line and the variables the script sets, with a stand-in value where a template or an unset variable decides one"
+                "launch line and the variables the script or its env sets, with a stand-in value where a template or an unset variable decides one"
         done < <(sort -u <<<"$via_shell")
         # Flags a script names off its launch line, say in a version probe or a
         # guard, and that no launch passes.
@@ -1039,7 +1095,17 @@ check_image() {
         [[ -n $mentioned ]] && echo "- note: the scripts also mention ${mentioned} outside a launch, so those were not replayed"
     fi
 
-    if [[ ${#contexts[@]} -eq 0 ]]; then
+    # Image-only overrides inherit the serve command. The tokenizer uses
+    # `vllm launch render`, which never selects the Rust frontend.
+    local rust=0
+    case $(qualify "$repo") in
+    docker.io/vllm/vllm-openai | docker.io/vllm/vllm-openai-* | docker.io/vllm/vllm-omni)
+        if ((inherited || shell_wrapped)) || [[ $(printf '%s\n' "${contexts[@]+"${contexts[@]}"}" | cut -f1 | sort -u) != "vllm launch render" ]]; then
+            rust=1
+        fi
+        ;;
+    esac
+    if [[ ${#contexts[@]} -eq 0 && $rust == 0 ]]; then
         [[ $shell_wrapped -eq 0 ]] &&
             echo "- note: the manifests pass no CLI flags to this image"
         echo
@@ -1078,6 +1144,14 @@ check_image() {
         return
     fi
 
+    if ((rust)); then
+        replay_vllm_rust
+        if [[ ${#contexts[@]} -eq 0 ]]; then
+            echo
+            return
+        fi
+    fi
+
     # The old image serves the --help comparison of replay_each and confirms a
     # missing command in replay_prefix, so it is pulled on first use and deleted
     # with this bump. Like is compared with like: the old stand-in for a bump
@@ -1101,6 +1175,54 @@ check_image() {
         "$ENGINE" rmi -f "$qold" >/dev/null 2>&1 || true
     fi
     echo
+}
+
+# A bump can touch just one overlay. Include launches from unchanged presets
+# too, and detect a partial read before deduplicating options in the probe.
+replay_vllm_rust() {
+    local file count rows result line complete=0
+    local -a launches=() parsed=()
+    while IFS=: read -r file count; do
+        rows=$(contexts_for '*' "$file")
+        mapfile -t parsed < <(awk -F'\t' '$1 == "!ARGV" && $2 == "vllm serve" {print $3}' <<<"$rows")
+        if [[ ${#parsed[@]} != "$count" ]]; then
+            echo "- UNVERIFIED: could not read every vllm serve launch in \`$file\`"
+            advisory=$((advisory + 1))
+        fi
+        launches+=("${parsed[@]+"${parsed[@]}"}")
+    done < <(git grep -c 'exec vllm serve' "$HEAD_REF" -- config/llmisvcconfig | cut -d: -f2-)
+    if [[ ${#launches[@]} == 0 ]]; then
+        echo "- UNVERIFIED: no vllm serve presets found for the vllm-rs probe"
+        advisory=$((advisory + 1))
+        return
+    fi
+    [[ ${repo##*/} == vllm-omni ]] && launches+=(--omni)
+    result=$(run_under "$qrun" python3 "$REPLAY_TIMEOUT" -c "$(<"$HACK_DIR/probe-vllm-rust.py")" \
+        "$(<"$HACK_DIR/../pkg/controller/v1alpha2/llmisvc/testdata/vllm-rust-frontend.json")" "${launches[@]}")
+    while IFS= read -r line; do
+        case "$line" in
+        "FAIL "*)
+            echo "- **FAIL**: ${line#FAIL }"
+            annotate error "$image" "${line#FAIL }"
+            blocking=$((blocking + 1))
+            ;;
+        "UNVERIFIED "*)
+            echo "- $line"
+            annotate warning "$image" "$line"
+            advisory=$((advisory + 1))
+            ;;
+        "SKIPPED "* | "DONE "*)
+            echo "- ${line#DONE }"
+            complete=1
+            ;;
+        *) log "$line" ;;
+        esac
+    done <<<"$result"
+    if (( ! complete )); then
+        echo "- UNVERIFIED: vllm-rs probe did not finish. See the job log."
+        annotate warning "$image" "vllm-rs probe did not finish"
+        advisory=$((advisory + 1))
+    fi
 }
 
 # Replay every flag belonging to one argv prefix. Reads contexts, argvs, qrun,
