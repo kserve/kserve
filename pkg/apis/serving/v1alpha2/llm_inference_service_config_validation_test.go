@@ -21,6 +21,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"knative.dev/pkg/apis"
@@ -108,5 +109,55 @@ func TestValidateLoRAAdaptersFromConfig(t *testing.T) {
 		err := validator.validate(t.Context(), makeConfig(ptr.To("base"), adapter("base", "a1")))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "spec.model.lora.adapters[0].name")
+	})
+}
+
+func TestValidateKVCacheOffloadingFromConfig(t *testing.T) {
+	t.Parallel()
+
+	validator := &LLMInferenceServiceConfigValidator{}
+	makeConfig := func(kv *KVCacheOffloadingSpec, parallelism *ParallelismSpec) *LLMInferenceServiceConfig {
+		return &LLMInferenceServiceConfig{
+			ObjectMeta: metav1.ObjectMeta{Name: "preset", Namespace: "default"},
+			Spec: LLMInferenceServiceSpec{
+				WorkloadSpec: WorkloadSpec{
+					Parallelism:       parallelism,
+					KVCacheOffloading: kv,
+				},
+			},
+		}
+	}
+	emptyDir := func(size string) *KVCacheOffloadingSpec {
+		return &KVCacheOffloadingSpec{
+			CPU: resource.MustParse("10Gi"),
+			Secondary: []SecondaryTierSpec{{
+				FileSystem: &FileSystemTierSpec{
+					EmptyDir: &EmptyDirTierSpec{Size: resource.MustParse(size)},
+				},
+			}},
+		}
+	}
+
+	t.Run("valid emptyDir size", func(t *testing.T) {
+		t.Parallel()
+		require.NoError(t, validator.validate(t.Context(), makeConfig(emptyDir("10Gi"), nil)))
+	})
+
+	t.Run("zero emptyDir size", func(t *testing.T) {
+		t.Parallel()
+		err := validator.validate(t.Context(), makeConfig(emptyDir("0"), nil))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "spec.kvCacheOffloading.secondary[0].fileSystem.emptyDir.size")
+	})
+
+	t.Run("emptyDir size smaller than local rank count", func(t *testing.T) {
+		t.Parallel()
+		parallelism := &ParallelismSpec{
+			Tensor:    ptr.To(int32(2)),
+			DataLocal: ptr.To(int32(2)),
+		}
+		err := validator.validate(t.Context(), makeConfig(emptyDir("3"), parallelism))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "spec.kvCacheOffloading.secondary[0].fileSystem.emptyDir.size")
 	})
 }

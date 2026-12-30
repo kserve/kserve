@@ -104,6 +104,12 @@ func TestValidateKVCacheOffloading(t *testing.T) {
 	_, err = validator.validate(t.Context(), nil, invalid)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "exactly one of emptyDir or pvc")
+
+	zeroSize := valid.DeepCopy()
+	zeroSize.Spec.KVCacheOffloading.Secondary[0].FileSystem.EmptyDir.Size = resource.MustParse("0")
+	_, err = validator.validate(t.Context(), nil, zeroSize)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "size must be positive")
 }
 
 func newBaseLLMInferenceService() *LLMInferenceService {

@@ -735,8 +735,11 @@ func TestCombineBaseRefsConfig_TransferSlot(t *testing.T) {
 			}
 			transfer, filled := utils.GetEnvVarValue(main.Env, kvTransferArgsEnvVar)
 			require.True(t, filled)
-			assert.Contains(t, transfer, `"spec_name":"TieringOffloadingSpec"`)
-			assert.Contains(t, transfer, `"cpu_bytes_to_use":10737418240`)
+			assert.Contains(t, transfer, `"kv_connector":"SimpleCPUOffloadConnector"`)
+			assert.NotContains(t, transfer, "cpu_bytes_to_use")
+			assert.Contains(t, transfer, `"kv_offload_backend":"disk"`)
+			assert.Contains(t, transfer, `"disk_path":"/mnt/kv-cache-0/cache"`)
+			assert.Contains(t, transfer, `"disk_capacity_bytes":10737418240`)
 		})
 	}
 }

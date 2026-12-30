@@ -408,8 +408,68 @@ func TestApplyKVCacheCarriers(t *testing.T) {
 		}
 	})
 
-	t.Run("spec name follows the tiers, not the caller", func(t *testing.T) {
-		cpuOnly, err := kvTransferJSON(&v1alpha2.KVCacheOffloadingSpec{CPU: resource.MustParse("10Gi")}, false)
+	t.Run("a local emptyDir secondary renders SimpleCPUOffloadConnector disk mode", func(t *testing.T) {
+		podSpec := podWithSlot()
+		cfg := &v1alpha2.LLMInferenceServiceConfig{Spec: v1alpha2.LLMInferenceServiceSpec{
+			WorkloadSpec: v1alpha2.WorkloadSpec{
+				KVCacheOffloading: &v1alpha2.KVCacheOffloadingSpec{
+					CPU: resource.MustParse("10Gi"),
+					Secondary: []v1alpha2.SecondaryTierSpec{{
+						FileSystem: &v1alpha2.FileSystemTierSpec{
+							EmptyDir: &v1alpha2.EmptyDirTierSpec{Size: resource.MustParse("10Gi")},
+						},
+					}},
+				},
+				Template: podSpec,
+			},
+		}}
+		if err := applyKVCacheCarriers(cfg); err != nil {
+			t.Fatalf("applyKVCacheCarriers() error = %v", err)
+		}
+		got, _ := utils.GetEnvVarValue(podSpec.Containers[0].Env, kvTransferArgsEnvVar)
+		want := `--kv-transfer-config '{"kv_connector":"SimpleCPUOffloadConnector",` +
+			`"kv_connector_extra_config":{"disk_capacity_bytes":10737418240,` +
+			`"disk_path":"/mnt/kv-cache-0/cache","kv_offload_backend":"disk"},` +
+			`"kv_role":"kv_both"}'`
+		if got != want {
+			t.Errorf("slot value:\n got  %s\n want %s", got, want)
+		}
+		if strings.Contains(got, "cpu_bytes_to_use") {
+			t.Errorf("SimpleCPU disk mode should not render cpu_bytes_to_use, got %s", got)
+		}
+	})
+
+	t.Run("a local emptyDir divides capacity across local ranks", func(t *testing.T) {
+		podSpec := podWithSlot()
+		cfg := &v1alpha2.LLMInferenceServiceConfig{Spec: v1alpha2.LLMInferenceServiceSpec{
+			WorkloadSpec: v1alpha2.WorkloadSpec{
+				Parallelism: &v1alpha2.ParallelismSpec{Tensor: ptr.To(int32(2)), DataLocal: ptr.To(int32(2))},
+				KVCacheOffloading: &v1alpha2.KVCacheOffloadingSpec{
+					CPU: resource.MustParse("10Gi"),
+					Secondary: []v1alpha2.SecondaryTierSpec{{
+						FileSystem: &v1alpha2.FileSystemTierSpec{
+							EmptyDir: &v1alpha2.EmptyDirTierSpec{Size: resource.MustParse("10Gi")},
+						},
+					}},
+				},
+				Template: podSpec,
+			},
+		}}
+		if err := applyKVCacheCarriers(cfg); err != nil {
+			t.Fatalf("applyKVCacheCarriers() error = %v", err)
+		}
+		got, _ := utils.GetEnvVarValue(podSpec.Containers[0].Env, kvTransferArgsEnvVar)
+		want := `--kv-transfer-config '{"kv_connector":"SimpleCPUOffloadConnector",` +
+			`"kv_connector_extra_config":{"disk_capacity_bytes":2684354560,` +
+			`"disk_path":"/mnt/kv-cache-0/cache","kv_offload_backend":"disk"},` +
+			`"kv_role":"kv_both"}'`
+		if got != want {
+			t.Errorf("slot value:\n got  %s\n want %s", got, want)
+		}
+	})
+
+	t.Run("PVC secondary tiers still render TieringOffloadingSpec", func(t *testing.T) {
+		cpuOnly, err := kvTransferJSON(&v1alpha2.KVCacheOffloadingSpec{CPU: resource.MustParse("10Gi")}, nil, false)
 		if err != nil {
 			t.Fatalf("kvTransferJSON() error = %v", err)
 		}
@@ -420,14 +480,33 @@ func TestApplyKVCacheCarriers(t *testing.T) {
 		tiered, err := kvTransferJSON(&v1alpha2.KVCacheOffloadingSpec{
 			CPU: resource.MustParse("10Gi"),
 			Secondary: []v1alpha2.SecondaryTierSpec{{
-				FileSystem: &v1alpha2.FileSystemTierSpec{EmptyDir: &v1alpha2.EmptyDirTierSpec{Size: resource.MustParse("100Gi")}},
+				FileSystem: &v1alpha2.FileSystemTierSpec{PVC: &v1alpha2.PVCTierSpec{
+					Ref: &v1alpha2.PVCRefTierSpec{Name: "shared-pvc"},
+				}},
 			}},
-		}, false)
+		}, nil, false)
 		if err != nil {
 			t.Fatalf("kvTransferJSON() error = %v", err)
 		}
 		if !strings.Contains(tiered, `"spec_name":"TieringOffloadingSpec"`) {
-			t.Errorf("secondary tiers should render TieringOffloadingSpec, got %s", tiered)
+			t.Errorf("a PVC secondary tier should render TieringOffloadingSpec, got %s", tiered)
+		}
+	})
+
+	t.Run("multiple local emptyDir tiers keep OffloadingConnector", func(t *testing.T) {
+		tiered, err := kvTransferJSON(&v1alpha2.KVCacheOffloadingSpec{
+			CPU: resource.MustParse("10Gi"),
+			Secondary: []v1alpha2.SecondaryTierSpec{
+				{FileSystem: &v1alpha2.FileSystemTierSpec{EmptyDir: &v1alpha2.EmptyDirTierSpec{Size: resource.MustParse("10Gi")}}},
+				{FileSystem: &v1alpha2.FileSystemTierSpec{EmptyDir: &v1alpha2.EmptyDirTierSpec{Size: resource.MustParse("10Gi")}}},
+			},
+		}, nil, false)
+		if err != nil {
+			t.Fatalf("kvTransferJSON() error = %v", err)
+		}
+		if !strings.Contains(tiered, `"kv_connector":"OffloadingConnector"`) ||
+			!strings.Contains(tiered, `"spec_name":"TieringOffloadingSpec"`) {
+			t.Errorf("multiple secondary tiers should render OffloadingConnector, got %s", tiered)
 		}
 	})
 }
@@ -740,6 +819,38 @@ func TestApplyKVCacheShmSizing(t *testing.T) {
 					t.Errorf("sizeLimit = %s, want %s", got, tc.want)
 				}
 			})
+		}
+	})
+
+	t.Run("does not grow shared memory for SimpleCPU disk mode", func(t *testing.T) {
+		podSpec := shmPod(ptr.To(resource.MustParse("1Gi")), corev1.StorageMediumMemory)
+		cfg := cfgWith(podSpec, "10Gi")
+		cfg.Spec.KVCacheOffloading.Secondary = []v1alpha2.SecondaryTierSpec{{
+			FileSystem: &v1alpha2.FileSystemTierSpec{
+				EmptyDir: &v1alpha2.EmptyDirTierSpec{Size: resource.MustParse("100Gi")},
+			},
+		}}
+
+		sizeAsPreset(cfg, 120)
+
+		if got := sizeLimitOf(podSpec).String(); got != "1Gi" {
+			t.Errorf("sizeLimit = %s, want 1Gi", got)
+		}
+	})
+
+	t.Run("still grows shared memory for a PVC tier", func(t *testing.T) {
+		podSpec := shmPod(ptr.To(resource.MustParse("1Gi")), corev1.StorageMediumMemory)
+		cfg := cfgWith(podSpec, "10Gi")
+		cfg.Spec.KVCacheOffloading.Secondary = []v1alpha2.SecondaryTierSpec{{
+			FileSystem: &v1alpha2.FileSystemTierSpec{
+				PVC: &v1alpha2.PVCTierSpec{Ref: &v1alpha2.PVCRefTierSpec{Name: "shared-pvc"}},
+			},
+		}}
+
+		sizeAsPreset(cfg, 120)
+
+		if got := sizeLimitOf(podSpec).String(); got != "13Gi" {
+			t.Errorf("sizeLimit = %s, want 13Gi", got)
 		}
 	})
 

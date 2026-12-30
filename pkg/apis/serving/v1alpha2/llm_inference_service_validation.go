@@ -737,15 +737,21 @@ func (l *LLMInferenceServiceValidator) validateModelExpress(llmSvc *LLMInference
 // validateKVCacheOffloading validates KVCacheOffloading secondary tier specs.
 func (l *LLMInferenceServiceValidator) validateKVCacheOffloading(llmSvc *LLMInferenceService) field.ErrorList {
 	var allErrs field.ErrorList
-	allErrs = append(allErrs, ValidateKVCacheOffloadingSpec(llmSvc.Spec.KVCacheOffloading, field.NewPath("spec", "kvCacheOffloading"))...)
+	allErrs = append(allErrs, ValidateKVCacheOffloadingSpecWithParallelism(llmSvc.Spec.KVCacheOffloading, llmSvc.Spec.Parallelism, field.NewPath("spec", "kvCacheOffloading"))...)
 	if llmSvc.Spec.Prefill != nil {
-		allErrs = append(allErrs, ValidateKVCacheOffloadingSpec(llmSvc.Spec.Prefill.KVCacheOffloading, field.NewPath("spec", "prefill", "kvCacheOffloading"))...)
+		allErrs = append(allErrs, ValidateKVCacheOffloadingSpecWithParallelism(llmSvc.Spec.Prefill.KVCacheOffloading, llmSvc.Spec.Prefill.Parallelism, field.NewPath("spec", "prefill", "kvCacheOffloading"))...)
 	}
 	return allErrs
 }
 
 // validateKVCacheOffloadingSpec validates one kvCacheOffloading block.
 func ValidateKVCacheOffloadingSpec(kv *KVCacheOffloadingSpec, fldPath *field.Path) field.ErrorList {
+	return ValidateKVCacheOffloadingSpecWithParallelism(kv, nil, fldPath)
+}
+
+// validateKVCacheOffloadingSpecWithParallelism validates one kvCacheOffloading
+// block, including connector capacity rules that depend on parallelism.
+func ValidateKVCacheOffloadingSpecWithParallelism(kv *KVCacheOffloadingSpec, parallelism *ParallelismSpec, fldPath *field.Path) field.ErrorList {
 	if kv == nil {
 		return nil
 	}
@@ -764,6 +770,10 @@ func ValidateKVCacheOffloadingSpec(kv *KVCacheOffloadingSpec, fldPath *field.Pat
 		allErrs = append(allErrs, field.Required(fldPath.Child("cpu"),
 			"cpu must be set when secondary tiers are configured"))
 	}
+	simpleCPUOffload := len(kv.Secondary) == 1 &&
+		kv.Secondary[0].FileSystem != nil &&
+		kv.Secondary[0].FileSystem.EmptyDir != nil &&
+		kv.Secondary[0].FileSystem.PVC == nil
 	for i, s := range kv.Secondary {
 		p := fldPath.Child("secondary").Index(i)
 		if s.FileSystem == nil {
@@ -785,6 +795,16 @@ func ValidateKVCacheOffloadingSpec(kv *KVCacheOffloadingSpec, fldPath *field.Pat
 			allErrs = append(allErrs, field.Required(fsp,
 				"exactly one of emptyDir or pvc must be set"))
 		case 1:
+			if simpleCPUOffload {
+				size := fs.EmptyDir.Size
+				if size.Sign() <= 0 {
+					allErrs = append(allErrs, field.Invalid(fsp.Child("emptyDir").Child("size"), size.String(),
+						"size must be positive when a single emptyDir tier is configured"))
+				} else if size.Value() < parallelism.LocalRankCount() {
+					allErrs = append(allErrs, field.Invalid(fsp.Child("emptyDir").Child("size"), size.String(),
+						"size must produce a positive per-rank disk capacity"))
+				}
+			}
 			if fs.PVC != nil {
 				pvcp := fsp.Child("pvc")
 				var pvcBackends []string

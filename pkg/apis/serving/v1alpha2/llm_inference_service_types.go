@@ -241,28 +241,35 @@ type RolloutStrategy struct {
 	MaxSurge *intstr.IntOrString `json:"maxSurge,omitempty"`
 }
 
-// KVCacheOffloadingSpec configures KV cache offloading via vLLM's OffloadingConnector.
+// KVCacheOffloadingSpec configures KV cache offloading.
 type KVCacheOffloadingSpec struct {
-	// CPU is the amount of CPU RAM to allocate as the primary KV cache tier
-	// (maps to vLLM kv_connector_extra_config.cpu_bytes_to_use). Accepts standard
-	// Kubernetes quantity notation, e.g. "10Gi".
+	// CPU is the CPU memory budget for OffloadingConnector, where it maps to
+	// kv_connector_extra_config.cpu_bytes_to_use and is the resident primary cache
+	// tier. A single emptyDir secondary ignores it; SimpleCPUOffloadConnector sizes
+	// its disk pool from emptyDir.size. The field remains required to preserve the
+	// shared API shape. Accepts standard Kubernetes quantity notation, e.g. "10Gi".
 	//
-	// This sizes one engine's tier. Tensor parallelism divides it across the
-	// engine's ranks, but a pod running parallelism.dataLocal local engines holds
-	// one copy each, so both the shared-memory volume and the container's memory
-	// limit have to cover the product rather than this value alone.
+	// For OffloadingConnector, this sizes one engine's tier. Tensor parallelism
+	// divides it across the engine's ranks, but a pod running parallelism.dataLocal
+	// local engines holds one copy each, so both the shared-memory volume and the
+	// container's memory limit have to cover the product rather than this value alone.
 	CPU resource.Quantity `json:"cpu"`
 
-	// EvictionPolicy for the primary CPU KV cache tier. Defaults to "lru".
+	// EvictionPolicy for the primary CPU KV cache tier when OffloadingConnector
+	// renders this spec. SimpleCPUOffloadConnector does not use this field.
+	// Defaults to "lru".
 	// +optional
 	// +kubebuilder:validation:Enum=lru;arc
 	// +kubebuilder:default=lru
 	EvictionPolicy string `json:"evictionPolicy,omitempty"`
 
-	// Secondary is an ordered list of secondary KV cache tiers. vLLM cascades
-	// through tiers in the order listed. Currently only fileSystem tiers are
-	// supported; the array shape is designed to accommodate object store tiers
-	// in a future follow-up without an API break.
+	// Secondary is an ordered list of secondary KV cache tiers. Exactly one
+	// node-local emptyDir tier selects SimpleCPUOffloadConnector disk mode; in
+	// that mode the disk is the cache pool and CPU is ignored. A
+	// PVC-backed tier, a mixed tier list, or multiple tiers use
+	// OffloadingConnector and cascade through the tiers in the order listed.
+	// Currently only fileSystem tiers are supported; the array shape is designed
+	// to accommodate object store tiers in a future follow-up without an API break.
 	// +optional
 	Secondary []SecondaryTierSpec `json:"secondary,omitempty"`
 }
@@ -294,8 +301,11 @@ type FileSystemTierSpec struct {
 
 // EmptyDirTierSpec configures a node-local ephemeral emptyDir volume as a KV cache tier.
 type EmptyDirTierSpec struct {
-	// Size is the maximum storage capacity for this tier (maps to emptyDir.sizeLimit).
-	// The controller also requests this amount as ephemeral-storage on the main container.
+	// Size is the maximum pod-local storage capacity for this tier. It maps to
+	// emptyDir.sizeLimit; for a single emptyDir tier, KServe divides it across
+	// local ranks before rendering SimpleCPUOffloadConnector
+	// disk_capacity_bytes. The controller also requests this amount as
+	// ephemeral-storage on the main container.
 	Size resource.Quantity `json:"size"`
 }
 

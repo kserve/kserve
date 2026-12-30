@@ -934,6 +934,42 @@ func TestValidateKVCacheOffloading(t *testing.T) {
 		assert.Empty(t, errs)
 	})
 
+	t.Run("zero emptyDir size is rejected", func(t *testing.T) {
+		errs := validator.validateKVCacheOffloading(makeSvc(&KVCacheOffloadingSpec{
+			CPU: resource.MustParse("10Gi"),
+			Secondary: []SecondaryTierSpec{
+				{FileSystem: &FileSystemTierSpec{
+					EmptyDir: &EmptyDirTierSpec{Size: resource.MustParse("0")},
+				}},
+			},
+		}))
+		require.Len(t, errs, 1)
+		assert.Equal(t, field.ErrorTypeInvalid, errs[0].Type)
+		assert.Contains(t, errs[0].Field, "emptyDir")
+		assert.Contains(t, errs[0].Field, "size")
+	})
+
+	t.Run("emptyDir size smaller than local rank count is rejected", func(t *testing.T) {
+		svc := makeSvc(&KVCacheOffloadingSpec{
+			CPU: resource.MustParse("10Gi"),
+			Secondary: []SecondaryTierSpec{
+				{FileSystem: &FileSystemTierSpec{
+					EmptyDir: &EmptyDirTierSpec{Size: resource.MustParse("3")},
+				}},
+			},
+		})
+		svc.Spec.Parallelism = &ParallelismSpec{
+			Tensor:    ptr.To(int32(2)),
+			DataLocal: ptr.To(int32(2)),
+		}
+
+		errs := validator.validateKVCacheOffloading(svc)
+		require.Len(t, errs, 1)
+		assert.Equal(t, field.ErrorTypeInvalid, errs[0].Type)
+		assert.Contains(t, errs[0].Field, "emptyDir")
+		assert.Contains(t, errs[0].Field, "size")
+	})
+
 	t.Run("secondary without cpu produces error", func(t *testing.T) {
 		errs := validator.validateKVCacheOffloading(makeSvc(&KVCacheOffloadingSpec{
 			Secondary: []SecondaryTierSpec{

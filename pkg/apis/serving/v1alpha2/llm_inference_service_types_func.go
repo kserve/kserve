@@ -99,6 +99,20 @@ func (p *ParallelismSpec) IsTensorParallel() bool {
 	return ptr.Deref(p.Tensor, 0) > 0
 }
 
+func (p *ParallelismSpec) LocalRankCount() int64 {
+	if p == nil {
+		return 1
+	}
+	count := int64(1)
+	if p.Tensor != nil && *p.Tensor > 0 {
+		count *= int64(*p.Tensor)
+	}
+	if p.DataLocal != nil && *p.DataLocal > 0 {
+		count *= int64(*p.DataLocal)
+	}
+	return count
+}
+
 func (p *ParallelismSpec) GetSize() *int32 {
 	if p == nil {
 		return nil

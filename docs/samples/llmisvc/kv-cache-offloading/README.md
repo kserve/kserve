@@ -1,10 +1,21 @@
 # KV Cache Offloading
 
-KV cache offloading extends GPU memory by cascading evicted KV cache blocks to
-cheaper tiers: GPU → CPU RAM → disk. This allows serving longer contexts or
-more concurrent requests without increasing GPU count.
+KV cache offloading extends GPU memory by moving evicted KV cache blocks to
+cheaper storage. With `OffloadingConnector`, the hierarchy is GPU → CPU RAM →
+disk. With a single `emptyDir` tier, `SimpleCPUOffloadConnector` uses disk as
+the cache pool; `kvCacheOffloading.cpu` has no sizing effect in that mode.
 
 ## Sizing the CPU tier
+
+This section applies to CPU-only, PVC-backed, mixed, and multi-tier specs,
+which render `OffloadingConnector`. A single `emptyDir` tier renders
+`SimpleCPUOffloadConnector`; there, CPU is ignored and the disk pool is sized
+by `emptyDir.size`.
+
+The automatic `/dev/shm` growth described below also applies only to
+`OffloadingConnector`. With a single `emptyDir` tier, KServe leaves the preset's
+NCCL baseline unchanged because the disk backend stages through pinned host
+memory rather than `/dev/shm`.
 
 Read this before setting `kvCacheOffloading.cpu`. The value has two hard
 dependencies that are not enforced by validation.
@@ -220,6 +231,14 @@ secondary:
       emptyDir:
         size: "100Gi"
 ```
+
+A single `emptyDir` secondary selects `SimpleCPUOffloadConnector` disk mode.
+KServe maps `size` to the pod-local `emptyDir.sizeLimit`, divides it across
+local ranks, and renders the per-rank result as `disk_capacity_bytes`; the
+generated mount plus `/cache` becomes `disk_path`. vLLM appends `.rank_<rank>`
+to that prefix, so the cache files stay inside the volume and its `sizeLimit`.
+No `pvc-evictor` is created, and `evictionPolicy` does not apply to this
+connector.
 
 > The controller automatically adds an `ephemeral-storage` resource request
 > equal to the `size` so the scheduler only places the pod on a node with

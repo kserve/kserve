@@ -230,7 +230,7 @@ var _ = Describe("LLMInferenceService Controller", func() {
 		})
 
 		DescribeTable("should carry merged KV cache configuration into a stable single-node workload",
-			func(ctx SpecContext, testName, expectedSpecName string, secondary []v1alpha2.SecondaryTierSpec) {
+			func(ctx SpecContext, testName, expectedConnector, expectedSpecName, expectedShmSize string, secondary []v1alpha2.SecondaryTierSpec) {
 				svcName := "test-kv-carrier-" + testName
 				testNs := NewTestNamespace(ctx, envTest)
 
@@ -271,17 +271,31 @@ var _ = Describe("LLMInferenceService Controller", func() {
 					g.Expect(deployment.Spec.Template.Spec.Containers).To(HaveLen(1))
 					g.Expect(deployment.Spec.Template.Spec.Containers[0].Env).To(ContainElement(And(
 						HaveField("Name", "KSERVE_KV_TRANSFER_ARGS"),
-						HaveField("Value", ContainSubstring(`"spec_name":"`+expectedSpecName+`"`)),
+						HaveField("Value", ContainSubstring(`"kv_connector":"`+expectedConnector+`"`)),
 					)))
-					// The shipped single-node preset declares dshm at 1Gi for NCCL and
-					// asks for 120% of the tier on top, so this pins the annotation, the
-					// arithmetic and the preset's own baseline together against the real
-					// preset rather than a synthetic one.
+					if expectedConnector == "SimpleCPUOffloadConnector" {
+						g.Expect(deployment.Spec.Template.Spec.Containers[0].Env).To(ContainElement(And(
+							HaveField("Name", "KSERVE_KV_TRANSFER_ARGS"),
+							HaveField("Value", And(
+								ContainSubstring(`"disk_path":"/mnt/kv-cache-0/cache"`),
+								Not(ContainSubstring(`"cpu_bytes_to_use"`)),
+							)),
+						)))
+					}
+					if expectedSpecName != "" {
+						g.Expect(deployment.Spec.Template.Spec.Containers[0].Env).To(ContainElement(And(
+							HaveField("Name", "KSERVE_KV_TRANSFER_ARGS"),
+							HaveField("Value", ContainSubstring(`"spec_name":"`+expectedSpecName+`"`)),
+						)))
+					}
+					// The shipped single-node preset declares dshm at 1Gi for NCCL.
+					// OffloadingConnector adds 120% of the CPU tier; SimpleCPU disk
+					// mode does not use /dev/shm for its staging buffers.
 					shm := volumeByName(deployment.Spec.Template.Spec.Volumes, "dshm")
 					g.Expect(shm).ToNot(BeNil())
-					wantShm := resource.MustParse("13Gi")
+					wantShm := resource.MustParse(expectedShmSize)
 					g.Expect(shm.EmptyDir.SizeLimit.Cmp(wantShm)).To(Equal(0),
-						"dshm sizeLimit = %s, want 13Gi (1Gi preset baseline + 120%% of a 10Gi tier)",
+						"dshm sizeLimit = %s, want %s",
 						shm.EmptyDir.SizeLimit)
 				}).WithContext(ctx).Should(Succeed())
 				firstPodTemplate := deployment.Spec.Template.DeepCopy()
@@ -335,8 +349,8 @@ var _ = Describe("LLMInferenceService Controller", func() {
 					g.Expect(currentDeployment.Generation).To(Equal(firstGeneration))
 				}).WithContext(ctx).WithTimeout(2 * time.Second).Should(Succeed())
 			},
-			Entry("for CPU-only offloading", "cpu", "CPUOffloadingSpec", nil),
-			Entry("for tiered offloading", "tiered", "TieringOffloadingSpec", []v1alpha2.SecondaryTierSpec{{
+			Entry("for CPU-only offloading", "cpu", "OffloadingConnector", "CPUOffloadingSpec", "13Gi", nil),
+			Entry("for local emptyDir offloading", "local-empty-dir", "SimpleCPUOffloadConnector", "", "1Gi", []v1alpha2.SecondaryTierSpec{{
 				FileSystem: &v1alpha2.FileSystemTierSpec{EmptyDir: &v1alpha2.EmptyDirTierSpec{Size: resource.MustParse("10Gi")}},
 			}}),
 		)

@@ -113,6 +113,18 @@ func (l *LLMInferenceServiceConfigValidator) validate(ctx context.Context, confi
 	}
 
 	allErrs = append(allErrs, l.validateScheduler(config)...)
+	allErrs = append(allErrs, ValidateKVCacheOffloadingSpecWithParallelism(
+		config.Spec.KVCacheOffloading,
+		config.Spec.Parallelism,
+		field.NewPath("spec", "kvCacheOffloading"),
+	)...)
+	if config.Spec.Prefill != nil {
+		allErrs = append(allErrs, ValidateKVCacheOffloadingSpecWithParallelism(
+			config.Spec.Prefill.KVCacheOffloading,
+			config.Spec.Prefill.Parallelism,
+			field.NewPath("spec", "prefill", "kvCacheOffloading"),
+		)...)
+	}
 
 	// A config's adapters are merged into the LLMInferenceService spec and reach the
 	// controller unchanged, but LLMInferenceServiceValidator only sees the unmerged

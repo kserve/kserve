@@ -420,10 +420,10 @@ func (l *LLMInferenceServiceValidator) validateWorkloadScaling(basePath *field.P
 func (l *LLMInferenceServiceValidator) validateKVCacheOffloading(llmSvc *LLMInferenceService) field.ErrorList {
 	var allErrs field.ErrorList
 	w := convertWorkloadSpecToV1Alpha2(&llmSvc.Spec.WorkloadSpec)
-	allErrs = append(allErrs, v1alpha2.ValidateKVCacheOffloadingSpec(w.KVCacheOffloading, field.NewPath("spec", "kvCacheOffloading"))...)
+	allErrs = append(allErrs, v1alpha2.ValidateKVCacheOffloadingSpecWithParallelism(w.KVCacheOffloading, w.Parallelism, field.NewPath("spec", "kvCacheOffloading"))...)
 	if llmSvc.Spec.Prefill != nil {
 		prefill := convertWorkloadSpecToV1Alpha2(llmSvc.Spec.Prefill)
-		allErrs = append(allErrs, v1alpha2.ValidateKVCacheOffloadingSpec(prefill.KVCacheOffloading, field.NewPath("spec", "prefill", "kvCacheOffloading"))...)
+		allErrs = append(allErrs, v1alpha2.ValidateKVCacheOffloadingSpecWithParallelism(prefill.KVCacheOffloading, prefill.Parallelism, field.NewPath("spec", "prefill", "kvCacheOffloading"))...)
 	}
 	return allErrs
 }
