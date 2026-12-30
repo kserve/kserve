@@ -320,9 +320,11 @@ func main() {
 	// Register version-specific mutating webhooks.
 	// This ensures admission decoding matches request version (v1alpha1 or v1alpha2)
 	// before shared defaulting logic is applied.
-	if err = ctrl.NewWebhookManagedBy(mgr, &v1alpha1.LLMInferenceService{}).
-		WithDefaulter(&llmisvcwebhook.LLMInferenceServiceDefaulterV1Alpha1{Client: mgr.GetClient(), Clientset: clientSet}).
-		Complete(); err != nil {
+	if err = (&llmisvcwebhook.LLMInferenceServiceDefaulterV1Alpha1{
+		Client:    mgr.GetClient(),
+		Clientset: clientSet,
+		APIReader: mgr.GetAPIReader(),
+	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create defaulting webhook", "webhook", "llminferenceservice-v1alpha1")
 		os.Exit(1)
 	}

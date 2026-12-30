@@ -34,9 +34,14 @@ func (src *InferencePool) ConvertTo(dst *v1.InferencePool) error {
 	if dst == nil {
 		return errors.New("dst cannot be nil")
 	}
-	endpointPickRef, err := convertExtensionRefToV1(&src.Spec.ExtensionRef)
-	if err != nil {
-		return err
+	// The picker is optional in v1. An absent extensionRef is the zero value here.
+	var endpointPickerRef *v1.EndpointPickerRef
+	if src.Spec.ExtensionRef != (Extension{}) {
+		ref, err := convertExtensionRefToV1(&src.Spec.ExtensionRef)
+		if err != nil {
+			return err
+		}
+		endpointPickerRef = &ref
 	}
 	v1Status, err := convertStatusToV1(&src.Status)
 	if err != nil {
@@ -49,11 +54,14 @@ func (src *InferencePool) ConvertTo(dst *v1.InferencePool) error {
 	}
 	dst.TypeMeta = meta
 	src.ObjectMeta.DeepCopyInto(&dst.ObjectMeta)
-	dst.Spec.TargetPorts = []v1.Port{{Number: v1.PortNumber(src.Spec.TargetPortNumber)}}
-	dst.Spec.EndpointPickerRef = &endpointPickRef
+	dst.Spec.EndpointPickerRef = endpointPickerRef
 	dst.Status = *v1Status
 
-	if src.Spec.Selector != nil {
+	// An empty selector and port 0 are valid here but not in v1. Left out, they count as not set.
+	if src.Spec.TargetPortNumber != 0 {
+		dst.Spec.TargetPorts = []v1.Port{{Number: v1.PortNumber(src.Spec.TargetPortNumber)}}
+	}
+	if len(src.Spec.Selector) > 0 {
 		dst.Spec.Selector.MatchLabels = make(map[v1.LabelKey]v1.LabelValue, len(src.Spec.Selector))
 		for k, val := range src.Spec.Selector {
 			dst.Spec.Selector.MatchLabels[v1.LabelKey(k)] = v1.LabelValue(val)
@@ -67,12 +75,13 @@ func (dst *InferencePool) ConvertFrom(src *v1.InferencePool) error {
 	if src == nil {
 		return errors.New("src cannot be nil")
 	}
-	if src.Spec.EndpointPickerRef == nil {
-		return errors.New("v1 InferencePool endpointPickerRef cannot be nil when converting to v1alpha2 extensionRef")
-	}
-	extensionRef, err := convertEndpointPickerRefFromV1(src.Spec.EndpointPickerRef)
-	if err != nil {
-		return err
+	var extensionRef Extension
+	if src.Spec.EndpointPickerRef != nil {
+		ref, err := convertEndpointPickerRefFromV1(src.Spec.EndpointPickerRef)
+		if err != nil {
+			return err
+		}
+		extensionRef = ref
 	}
 	status, err := convertStatusFromV1(&src.Status)
 	if err != nil {
@@ -85,15 +94,16 @@ func (dst *InferencePool) ConvertFrom(src *v1.InferencePool) error {
 	}
 	dst.TypeMeta = meta
 	src.ObjectMeta.DeepCopyInto(&dst.ObjectMeta)
-	dst.Spec.TargetPortNumber = int32(src.Spec.TargetPorts[0].Number)
+	if len(src.Spec.TargetPorts) > 0 {
+		dst.Spec.TargetPortNumber = int32(src.Spec.TargetPorts[0].Number)
+	}
 	dst.Spec.ExtensionRef = extensionRef
 	dst.Status = *status
 
-	if src.Spec.Selector.MatchLabels != nil {
-		dst.Spec.Selector = make(map[LabelKey]LabelValue, len(src.Spec.Selector.MatchLabels))
-		for k, val := range src.Spec.Selector.MatchLabels {
-			dst.Spec.Selector[LabelKey(k)] = LabelValue(val)
-		}
+	// The schema requires the selector, so an empty one is still sent.
+	dst.Spec.Selector = make(map[LabelKey]LabelValue, len(src.Spec.Selector.MatchLabels))
+	for k, val := range src.Spec.Selector.MatchLabels {
+		dst.Spec.Selector[LabelKey(k)] = LabelValue(val)
 	}
 	return nil
 }
@@ -237,13 +247,12 @@ func fromV1ParentRef(in v1.ParentReference) ParentGatewayReference {
 	return out
 }
 
+// convertExtensionRefToV1 accepts a reference without a name. The schema rejects one in a request, but
+// server-side apply also converts objects that hold only the fields of one owner.
 func convertExtensionRefToV1(src *Extension) (v1.EndpointPickerRef, error) {
 	endpointPickerRef := v1.EndpointPickerRef{}
 	if src == nil {
 		return endpointPickerRef, errors.New("src cannot be nil")
-	}
-	if src.Name == "" {
-		return endpointPickerRef, errors.New("v1alpha2 InferencePool extensionRef name cannot be empty when converting to v1 endpointPickerRef")
 	}
 	if src.Group != nil {
 		endpointPickerRef.Group = ptr.To(v1.Group(*src.Group))

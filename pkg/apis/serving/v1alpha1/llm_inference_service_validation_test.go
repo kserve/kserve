@@ -31,6 +31,8 @@ import (
 	"knative.dev/pkg/apis"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
+	igwapiv1alpha2 "github.com/kserve/kserve/pkg/apis/gie/v1alpha2pool"
+
 	"github.com/kserve/kserve/pkg/constants"
 )
 
@@ -258,6 +260,82 @@ func TestValidateWVAConfiguration(t *testing.T) {
 					}
 					assert.Empty(t, err)
 				})
+			}
+		})
+	}
+}
+
+// The picker is optional in v1alpha2, so an object can lack the extensionRef without a v1alpha1 client
+// having removed it.
+func TestValidateInferencePoolExtensionRef(t *testing.T) {
+	const (
+		extensionRefRequired = "spec.router.scheduler.pool.spec.extensionRef: Required value: must be set in v1alpha1. " +
+			"Use serving.kserve.io/v1alpha2 to let KServe set the endpoint picker, or pool: {} for the default pool"
+		specUnused = "spec.router.scheduler.pool.spec: Forbidden: has no effect because pool.ref is set. Remove pool.spec and keep pool.ref"
+	)
+	pool := func(app string, port int32, picker igwapiv1alpha2.ObjectName) *RouterSpec {
+		spec := &igwapiv1alpha2.InferencePoolSpec{
+			Selector:         map[igwapiv1alpha2.LabelKey]igwapiv1alpha2.LabelValue{"app": igwapiv1alpha2.LabelValue(app)},
+			TargetPortNumber: port,
+		}
+		if picker != "" {
+			spec.ExtensionRef = igwapiv1alpha2.Extension{Name: picker, FailureMode: ptr.To(igwapiv1alpha2.FailClose)}
+		}
+		return &RouterSpec{Scheduler: &SchedulerSpec{Pool: &InferencePoolSpec{Spec: spec}}}
+	}
+	// The minimal CRDs have no schema that would reject this one.
+	nameless := pool("opt", 8000, "")
+	nameless.Scheduler.Pool.Spec.ExtensionRef.FailureMode = ptr.To(igwapiv1alpha2.FailOpen)
+	poolRef := &RouterSpec{Scheduler: &SchedulerSpec{Pool: &InferencePoolSpec{Ref: &corev1.LocalObjectReference{Name: "opt-pool"}}}}
+	refAndSpec := pool("opt", 8000, "")
+	refAndSpec.Scheduler.Pool.Ref = poolRef.Scheduler.Pool.Ref
+	emptyRefAndSpec := pool("opt", 8000, "")
+	emptyRefAndSpec.Scheduler.Pool.Ref = &corev1.LocalObjectReference{}
+	emptyPool := &RouterSpec{Scheduler: &SchedulerSpec{Pool: &InferencePoolSpec{}}}
+
+	for _, tt := range []struct {
+		name    string
+		create  bool
+		old     *RouterSpec
+		current *RouterSpec
+		wantErr string
+	}{
+		{name: "create with an extensionRef", create: true, current: pool("opt", 8000, "epp")},
+		{name: "create without an extensionRef", create: true, current: pool("opt", 8000, ""), wantErr: extensionRefRequired},
+		{name: "create with an extensionRef without a name", create: true, current: nameless, wantErr: extensionRefRequired},
+		{name: "create with a pool reference", create: true, current: poolRef},
+		{name: "create with a pool reference and a spec", create: true, current: refAndSpec, wantErr: specUnused},
+		{name: "create with a pool reference without a name and a spec", create: true, current: emptyRefAndSpec, wantErr: extensionRefRequired},
+		{name: "pool spec added to no router", current: pool("opt", 8000, ""), wantErr: extensionRefRequired},
+		{name: "ignored pool spec that the defaulting webhook didn't remove", old: emptyPool, current: pool("opt", 8000, ""), wantErr: extensionRefRequired},
+		{name: "pool reference replaced", old: poolRef, current: pool("opt", 8000, ""), wantErr: extensionRefRequired},
+		{name: "extensionRef removed", old: pool("opt", 8000, "epp"), current: pool("opt", 8000, ""), wantErr: extensionRefRequired},
+		{name: "extensionRef missing before", old: pool("opt", 8000, ""), current: pool("opt", 8000, "")},
+		{name: "extensionRef missing before, selector and port edited", old: pool("opt", 8000, ""), current: pool("opt-2", 9000, "")},
+		{name: "extensionRef added", old: pool("opt", 8000, ""), current: pool("opt", 8000, "epp")},
+		{name: "pool spec removed", old: pool("opt", 8000, ""), current: emptyPool},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			errs := map[string]error{}
+			service := newBaseLLMInferenceService()
+			service.Spec.Router = tt.current
+			config := &LLMInferenceServiceConfig{Spec: service.Spec}
+			if tt.create {
+				_, errs["service"] = (&LLMInferenceServiceValidator{}).ValidateCreate(t.Context(), service)
+				_, errs["config"] = (&LLMInferenceServiceConfigValidator{}).ValidateCreate(t.Context(), config)
+			} else {
+				oldService := newBaseLLMInferenceService()
+				oldService.Spec.Router = tt.old
+				oldConfig := &LLMInferenceServiceConfig{Spec: oldService.Spec}
+				_, errs["service"] = (&LLMInferenceServiceValidator{}).ValidateUpdate(t.Context(), oldService, service)
+				_, errs["config"] = (&LLMInferenceServiceConfigValidator{}).ValidateUpdate(t.Context(), oldConfig, config)
+			}
+			for kind, err := range errs {
+				if tt.wantErr == "" {
+					assert.NoError(t, err, kind)
+					continue
+				}
+				assert.ErrorContains(t, err, tt.wantErr, kind)
 			}
 		})
 	}

@@ -99,6 +99,11 @@ func checkLLMConversions(t *testing.T, objects func() (conversion.Convertible, c
 			require.NoError(t, json.Unmarshal(data, &mid))
 			for _, obj := range []map[string]any{want, mid} {
 				unstructured.RemoveNestedField(obj, "spec", "router", "scheduler", "pool", "spec")
+				unstructured.RemoveNestedField(obj, "metadata", "annotations", InferencePoolTargetPortsAnnotationKey)
+				unstructured.RemoveNestedField(obj, "metadata", "annotations", InferencePoolAppProtocolAnnotationKey)
+				if annotations, _, _ := unstructured.NestedMap(obj, "metadata", "annotations"); len(annotations) == 0 {
+					unstructured.RemoveNestedField(obj, "metadata", "annotations")
+				}
 			}
 			checkConversion(t, want, mid)
 		})
@@ -167,19 +172,26 @@ func conversionFiller(seed int64) *randfill.Filler {
 					}
 				}
 			},
-			// Generate pools representable in both versions. The old API requires an extension
-			// and has one target port and no appProtocol.
-			func(p *igwv1.InferencePoolSpec, c randfill.Continue) {
+			// The schema requires the selector, an empty one is sent as {}.
+			func(p *pool.InferencePoolSpec, c randfill.Continue) {
 				c.FillNoCustom(p)
-				p.AppProtocol = ""
-				p.TargetPorts = []igwv1.Port{{Number: igwv1.PortNumber(c.Int31n(65535) + 1)}}
-				p.EndpointPickerRef = &igwv1.EndpointPickerRef{}
-				c.Fill(p.EndpointPickerRef)
-				p.EndpointPickerRef.Name = igwv1.ObjectName(fmt.Sprintf("picker-%d", c.Int31()))
-				p.EndpointPickerRef.Port = &igwv1.Port{Number: igwv1.PortNumber(c.Int31n(65535) + 1)}
+				if p.Selector == nil {
+					p.Selector = map[pool.LabelKey]pool.LabelValue{}
+				}
 			},
-			// Supply the fields the conversion would otherwise default.
+			// The schema requires a name and, for a Service, a port.
+			func(ref *igwv1.EndpointPickerRef, c randfill.Continue) {
+				c.FillNoCustom(ref)
+				ref.Name = igwv1.ObjectName(fmt.Sprintf("picker-%d", c.Int31()))
+				if ref.Kind == "" || ref.Kind == "Service" {
+					ref.Port = &igwv1.Port{Number: igwv1.PortNumber(c.Int31n(65535) + 1)}
+				}
+			},
+			// A pool has no extension, or one with the fields the conversion would otherwise default.
 			func(ref *pool.Extension, c randfill.Continue) {
+				if c.Bool() {
+					return
+				}
 				c.FillNoCustom(ref)
 				ref.Name = pool.ObjectName(fmt.Sprintf("picker-%d", c.Int31()))
 				if ref.Kind == nil || *ref.Kind == "" {

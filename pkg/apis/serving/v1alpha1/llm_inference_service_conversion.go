@@ -18,7 +18,10 @@ package v1alpha1
 
 import (
 	"encoding/json"
+	"fmt"
+	"maps"
 
+	apivalidation "k8s.io/apimachinery/pkg/api/validation"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/conversion"
 	igwapiv1 "sigs.k8s.io/gateway-api-inference-extension/api/v1"
@@ -33,6 +36,12 @@ const (
 	ModelCriticalityAnnotationKey = "internal.serving.kserve.io/model-criticality"
 	// LoRACriticalitiesAnnotationKey stores LoRA adapter criticalities as JSON when converting to v1alpha2.
 	LoRACriticalitiesAnnotationKey = "internal.serving.kserve.io/lora-criticalities"
+	// InferencePoolTargetPortsAnnotationKey stores the target ports of an inline pool as JSON when
+	// converting to v1alpha1. It is absent for a single port.
+	InferencePoolTargetPortsAnnotationKey = "internal.serving.kserve.io/inference-pool-target-ports"
+	// InferencePoolAppProtocolAnnotationKey stores the protocol of an inline pool when converting to
+	// v1alpha1. It is absent for http, the default.
+	InferencePoolAppProtocolAnnotationKey = "internal.serving.kserve.io/inference-pool-app-protocol"
 )
 
 // Compile-time interface compliance checks.
@@ -53,6 +62,9 @@ func (src *LLMInferenceService) ConvertTo(dstRaw conversion.Hub) error {
 
 	// Spec conversion
 	dst.Spec = convertSpecToV1Alpha2(&src.Spec)
+	if err := convertInferencePoolSpecToV1(&dst.ObjectMeta, src.Spec.Router, dst.Spec.Router); err != nil {
+		return err
+	}
 
 	// Status conversion
 	dst.Status = v1alpha2.LLMInferenceServiceStatus{
@@ -92,6 +104,9 @@ func (dst *LLMInferenceService) ConvertFrom(srcRaw conversion.Hub) error {
 
 	// Spec conversion
 	dst.Spec = convertSpecFromV1Alpha2(&src.Spec)
+	if err := convertInferencePoolSpecFromV1(&dst.ObjectMeta, src.Spec.Router, dst.Spec.Router); err != nil {
+		return err
+	}
 
 	// Restore criticality values from annotations
 	restoreCriticalityFromAnnotations(&dst.ObjectMeta, &dst.Spec.Model)
@@ -135,6 +150,9 @@ func (src *LLMInferenceServiceConfig) ConvertTo(dstRaw conversion.Hub) error {
 
 	// Spec conversion
 	dst.Spec = convertSpecToV1Alpha2(&src.Spec)
+	if err := convertInferencePoolSpecToV1(&dst.ObjectMeta, src.Spec.Router, dst.Spec.Router); err != nil {
+		return err
+	}
 
 	dst.Status = v1alpha2.LLMInferenceServiceConfigStatus{
 		Status: src.Status.Status,
@@ -155,6 +173,9 @@ func (dst *LLMInferenceServiceConfig) ConvertFrom(srcRaw conversion.Hub) error {
 
 	// Spec conversion
 	dst.Spec = convertSpecFromV1Alpha2(&src.Spec)
+	if err := convertInferencePoolSpecFromV1(&dst.ObjectMeta, src.Spec.Router, dst.Spec.Router); err != nil {
+		return err
+	}
 
 	dst.Status = LLMInferenceServiceConfigStatus{
 		Status: src.Status.Status,
@@ -635,10 +656,8 @@ func convertRouterSpecToV1Alpha2(src *RouterSpec) *v1alpha2.RouterSpec {
 			Replicas:    src.Scheduler.Replicas,
 		}
 		if src.Scheduler.Pool != nil {
-			dst.Scheduler.Pool = &v1alpha2.InferencePoolSpec{
-				Ref:  src.Scheduler.Pool.Ref,
-				Spec: convertInferencePoolSpecToV1(src.Scheduler.Pool.Spec),
-			}
+			// convertInferencePoolSpecToV1 sets Spec, it needs the object's annotations.
+			dst.Scheduler.Pool = &v1alpha2.InferencePoolSpec{Ref: src.Scheduler.Pool.Ref}
 		}
 		if src.Scheduler.Config != nil {
 			dst.Scheduler.Config = &v1alpha2.SchedulerConfigSpec{
@@ -656,24 +675,41 @@ func convertRouterSpecToV1Alpha2(src *RouterSpec) *v1alpha2.RouterSpec {
 	return dst
 }
 
-// convertInferencePoolSpecToV1 converts igwapi v1alpha2 InferencePoolSpec to igwapi v1 InferencePoolSpec
-// using the built-in conversion from the gateway-api-inference-extension library.
-func convertInferencePoolSpecToV1(src *igwapiv1alpha2.InferencePoolSpec) *igwapiv1.InferencePoolSpec {
-	if src == nil {
+// convertInferencePoolSpecToV1 converts the inline pool spec of src into dst and moves what
+// convertInferencePoolSpecFromV1 saved from the annotations back into it. The saved ports apply only
+// while targetPortNumber still is the first of them, otherwise the client picked a new port.
+func convertInferencePoolSpecToV1(meta *metav1.ObjectMeta, src *RouterSpec, dst *v1alpha2.RouterSpec) error {
+	savedPorts, hasPorts := meta.Annotations[InferencePoolTargetPortsAnnotationKey]
+	savedProtocol := meta.Annotations[InferencePoolAppProtocolAnnotationKey]
+	meta.Annotations = withoutInferencePoolAnnotations(meta.Annotations)
+	if src == nil || src.Scheduler == nil || src.Scheduler.Pool == nil || src.Scheduler.Pool.Spec == nil {
 		return nil
 	}
 
-	// Use the built-in conversion by wrapping in temporary InferencePool objects
-	srcPool := &igwapiv1alpha2.InferencePool{Spec: *src}
-	dstPool := &igwapiv1.InferencePool{}
-
-	if err := srcPool.ConvertTo(dstPool); err != nil {
-		// Return nil rather than an empty spec — callers nil-check Pool.Spec, and an
-		// empty spec would bypass those guards with invalid zero-value fields.
-		return nil
+	pool := &igwapiv1.InferencePool{}
+	if err := (&igwapiv1alpha2.InferencePool{Spec: *src.Scheduler.Pool.Spec}).ConvertTo(pool); err != nil {
+		return fmt.Errorf("failed to convert spec.router.scheduler.pool.spec: %w", err)
 	}
+	if hasPorts {
+		var ports []igwapiv1.Port
+		if err := json.Unmarshal([]byte(savedPorts), &ports); err != nil {
+			return fmt.Errorf("failed to decode annotation %s: %w", InferencePoolTargetPortsAnnotationKey, err)
+		}
+		if len(ports) > 0 && int32(ports[0].Number) == src.Scheduler.Pool.Spec.TargetPortNumber {
+			pool.Spec.TargetPorts = ports
+		}
+	}
+	pool.Spec.AppProtocol = igwapiv1.AppProtocol(savedProtocol)
+	dst.Scheduler.Pool.Spec = &pool.Spec
+	return nil
+}
 
-	return &dstPool.Spec
+// withoutInferencePoolAnnotations returns a copy, the two versions of an object share the map.
+func withoutInferencePoolAnnotations(annotations map[string]string) map[string]string {
+	annotations = maps.Clone(annotations)
+	delete(annotations, InferencePoolTargetPortsAnnotationKey)
+	delete(annotations, InferencePoolAppProtocolAnnotationKey)
+	return annotations
 }
 
 func convertRouterSpecFromV1Alpha2(src *v1alpha2.RouterSpec) *RouterSpec {
@@ -726,10 +762,8 @@ func convertRouterSpecFromV1Alpha2(src *v1alpha2.RouterSpec) *RouterSpec {
 			Replicas:    src.Scheduler.Replicas,
 		}
 		if src.Scheduler.Pool != nil {
-			dst.Scheduler.Pool = &InferencePoolSpec{
-				Ref:  src.Scheduler.Pool.Ref,
-				Spec: convertInferencePoolSpecFromV1(src.Scheduler.Pool.Spec),
-			}
+			// convertInferencePoolSpecFromV1 sets Spec, it needs the object's annotations.
+			dst.Scheduler.Pool = &InferencePoolSpec{Ref: src.Scheduler.Pool.Ref}
 		}
 		if src.Scheduler.Config != nil {
 			dst.Scheduler.Config = &SchedulerConfigSpec{
@@ -747,24 +781,39 @@ func convertRouterSpecFromV1Alpha2(src *v1alpha2.RouterSpec) *RouterSpec {
 	return dst
 }
 
-// convertInferencePoolSpecFromV1 converts igwapi v1 InferencePoolSpec to igwapi v1alpha2 InferencePoolSpec
-// using the built-in conversion from the gateway-api-inference-extension library.
-func convertInferencePoolSpecFromV1(src *igwapiv1.InferencePoolSpec) *igwapiv1alpha2.InferencePoolSpec {
-	if src == nil {
+// convertInferencePoolSpecFromV1 converts the inline pool spec of src into dst. The fields v1alpha1
+// has no place for get an annotation each, server-side apply tracks them by key.
+func convertInferencePoolSpecFromV1(meta *metav1.ObjectMeta, src *v1alpha2.RouterSpec, dst *RouterSpec) error {
+	// A copy that a v1alpha2 client stored is stale.
+	meta.Annotations = withoutInferencePoolAnnotations(meta.Annotations)
+	if src == nil || src.Scheduler == nil || src.Scheduler.Pool == nil || src.Scheduler.Pool.Spec == nil {
 		return nil
 	}
 
-	// Use the built-in conversion by wrapping in temporary InferencePool objects
-	srcPool := &igwapiv1.InferencePool{Spec: *src}
-	dstPool := &igwapiv1alpha2.InferencePool{}
-
-	if err := dstPool.ConvertFrom(srcPool); err != nil {
-		// Return nil rather than an empty spec — callers nil-check Pool.Spec, and an
-		// empty spec would bypass those guards with invalid zero-value fields.
-		return nil
+	spec := src.Scheduler.Pool.Spec
+	pool := &igwapiv1alpha2.InferencePool{}
+	if err := pool.ConvertFrom(&igwapiv1.InferencePool{Spec: *spec}); err != nil {
+		return fmt.Errorf("failed to convert spec.router.scheduler.pool.spec: %w", err)
 	}
+	dst.Scheduler.Pool.Spec = &pool.Spec
 
-	return &dstPool.Spec
+	if len(spec.TargetPorts) > 1 {
+		ports, err := json.Marshal(spec.TargetPorts)
+		if err != nil {
+			return fmt.Errorf("failed to encode annotation %s: %w", InferencePoolTargetPortsAnnotationKey, err)
+		}
+		metav1.SetMetaDataAnnotation(meta, InferencePoolTargetPortsAnnotationKey, string(ports))
+	}
+	// The v1alpha2 schema defaults an absent protocol to http.
+	if spec.AppProtocol != "" && spec.AppProtocol != igwapiv1.AppProtocolHTTP {
+		metav1.SetMetaDataAnnotation(meta, InferencePoolAppProtocolAnnotationKey, string(spec.AppProtocol))
+	}
+	// One converted object over the annotation size limit fails the v1alpha1 LIST for everybody. A
+	// v1alpha1 write of such an object loses the other ports and the protocol.
+	if apivalidation.ValidateAnnotationsSize(meta.Annotations) != nil {
+		meta.Annotations = withoutInferencePoolAnnotations(meta.Annotations)
+	}
+	return nil
 }
 
 func convertRouterStatusToV1Alpha2(src *RouterStatus) *v1alpha2.RouterStatus {

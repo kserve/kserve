@@ -79,6 +79,7 @@ func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMIn
 		l.validateTrafficFields(llmSvc),
 		l.validateParallelismConstraints(llmSvc),
 		l.validateSchedulerConfig(llmSvc),
+		l.validateInferencePool(prev, llmSvc),
 		l.validateWVAConfig(prev, llmSvc),
 		l.validateScaling(llmSvc),
 		l.validateKVCacheOffloading(llmSvc),
@@ -138,6 +139,36 @@ func (l *LLMInferenceServiceValidator) validateWVAConfig(prev, llmSvc *LLMInfere
 	newPrefill = llmSvc.Spec.Prefill
 	validateWorkload(field.NewPath("spec", "prefill"), oldPrefill, newPrefill)
 	return allErrs
+}
+
+func (l *LLMInferenceServiceValidator) validateInferencePool(prev, llmSvc *LLMInferenceService) field.ErrorList {
+	var prevRouter *RouterSpec
+	if prev != nil {
+		prevRouter = prev.Spec.Router
+	}
+	return validateInferencePoolExtensionRef(prevRouter, llmSvc.Spec.Router)
+}
+
+// validateInferencePoolExtensionRef rejects a write that leaves an inline pool without an extensionRef.
+// A pool written through v1alpha2 can already lack it, and such an object stays writable.
+func validateInferencePoolExtensionRef(prev, curr *RouterSpec) field.ErrorList {
+	if !curr.PoolLacksExtensionRef() || prev.PoolLacksExtensionRef() {
+		return nil
+	}
+	path := field.NewPath("spec", "router", "scheduler", "pool", "spec")
+	if ref := curr.Scheduler.Pool.Ref; ref != nil && ref.Name != "" {
+		return field.ErrorList{field.Forbidden(path, "has no effect because pool.ref is set. Remove pool.spec and keep pool.ref")}
+	}
+	return field.ErrorList{field.Required(path.Child("extensionRef"),
+		"must be set in v1alpha1. Use "+v1alpha2.SchemeGroupVersion.String()+" to let KServe set the endpoint picker, "+
+			"or pool: {} for the default pool",
+	)}
+}
+
+// PoolLacksExtensionRef reports whether the inline pool has no endpoint picker. It is false without an inline pool.
+func (r *RouterSpec) PoolLacksExtensionRef() bool {
+	return r != nil && r.Scheduler != nil && r.Scheduler.Pool != nil && r.Scheduler.Pool.Spec != nil &&
+		r.Scheduler.Pool.Spec.ExtensionRef.Name == ""
 }
 
 func workloadSpec(spec *LLMInferenceServiceSpec) *WorkloadSpec {

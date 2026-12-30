@@ -173,12 +173,11 @@ func SetupWebhooks(cfg *rest.Config, mgr ctrl.Manager) error {
 		return err
 	}
 
-	if err := ctrl.NewWebhookManagedBy(mgr, &v1alpha1.LLMInferenceService{}).
-		WithDefaulter(&llmisvcwebhook.LLMInferenceServiceDefaulterV1Alpha1{
-			Client:    mgr.GetClient(),
-			Clientset: defaulterClientSet,
-		}).
-		Complete(); err != nil {
+	if err := (&llmisvcwebhook.LLMInferenceServiceDefaulterV1Alpha1{
+		Client:    mgr.GetClient(),
+		Clientset: defaulterClientSet,
+		APIReader: mgr.GetAPIReader(),
+	}).SetupWithManager(mgr); err != nil {
 		return err
 	}
 

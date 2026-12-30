@@ -17,6 +17,7 @@ limitations under the License.
 package v1alpha2pool
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -122,34 +123,48 @@ func TestConvertFrom_RoundTrip(t *testing.T) {
 	assert.Equal(t, original.Spec.EndpointPickerRef.FailureMode, roundTripped.Spec.EndpointPickerRef.FailureMode)
 }
 
-func TestConvertFrom_NilEndpointPickerRef(t *testing.T) {
+func TestConvert_WithoutEndpointPicker(t *testing.T) {
 	original := &v1.InferencePool{
 		Spec: v1.InferencePoolSpec{
+			Selector:    v1.LabelSelector{MatchLabels: map[v1.LabelKey]v1.LabelValue{"app": "vllm"}},
 			TargetPorts: []v1.Port{{Number: 8000}},
 		},
 	}
 
 	converted := &InferencePool{}
-	err := converted.ConvertFrom(original)
+	require.NoError(t, converted.ConvertFrom(original))
 
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "endpointPickerRef cannot be nil")
-	assert.Equal(t, InferencePoolSpec{}, converted.Spec)
+	// The schema rejects an extensionRef with an empty name, so it must not be sent at all.
+	data, err := json.Marshal(converted.Spec)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"selector":{"app":"vllm"},"targetPortNumber":8000}`, string(data))
+
+	restored := &v1.InferencePool{}
+	require.NoError(t, converted.ConvertTo(restored))
+	assert.Equal(t, original.Spec, restored.Spec)
 }
 
-func TestConvertTo_EmptyExtensionRef(t *testing.T) {
-	original := &InferencePool{
-		Spec: InferencePoolSpec{
-			TargetPortNumber: 8000,
-		},
-	}
+func TestConvert_EmptySelectorAndPort(t *testing.T) {
+	converted := &InferencePool{}
+	require.NoError(t, converted.ConvertFrom(&v1.InferencePool{}))
+	assert.Equal(t, InferencePoolSpec{Selector: map[LabelKey]LabelValue{}}, converted.Spec)
+
+	restored := &v1.InferencePool{}
+	require.NoError(t, converted.ConvertTo(restored))
+	assert.Equal(t, v1.InferencePoolSpec{}, restored.Spec)
+}
+
+func TestConvertTo_ExtensionRefWithoutName(t *testing.T) {
+	original := &InferencePool{Spec: InferencePoolSpec{
+		TargetPortNumber: 8000,
+		ExtensionRef:     Extension{PortNumber: ptr.To(PortNumber(9102)), FailureMode: ptr.To(FailOpen)},
+	}}
 
 	converted := &v1.InferencePool{}
-	err := original.ConvertTo(converted)
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "extensionRef name cannot be empty")
-	assert.Equal(t, v1.InferencePoolSpec{}, converted.Spec)
+	require.NoError(t, original.ConvertTo(converted))
+	assert.Equal(t, &v1.EndpointPickerRef{
+		Kind: "Service", Port: &v1.Port{Number: 9102}, FailureMode: v1.EndpointPickerFailOpen,
+	}, converted.Spec.EndpointPickerRef)
 }
 
 func TestSchemeRegistration(t *testing.T) {
