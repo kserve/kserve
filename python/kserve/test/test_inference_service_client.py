@@ -121,11 +121,53 @@ def test_inferenceservice_client_delete():
         )
 
 
+class FakeClock:
+    """Deterministic stand-in for the ``time`` module used by the client."""
+
+    def __init__(self, start=1000.0):
+        self.now = start
+        self.sleeps = []
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+def _not_ready_isvc(observed_generation=None):
+    status = {}
+    if observed_generation is not None:
+        status["observedGeneration"] = observed_generation
+    return {"metadata": {"name": "flower-sample"}, "status": status}
+
+
+def _ready_isvc(observed_generation=1):
+    return {
+        "metadata": {"name": "flower-sample"},
+        "status": {
+            "observedGeneration": observed_generation,
+            "conditions": [{"type": "Ready", "status": "True"}],
+        },
+    }
+
+
 def test_wait_isvc_ready_watch_timeout():
-    """wait_isvc_ready(watch=True) raises RuntimeError when watch expires NotReady"""
-    mocked_isvc = {"metadata": {"name": "flower-sample"}, "status": {}}
+    """wait_isvc_ready(watch=True) raises RuntimeError only once the deadline passed"""
+    mocked_isvc = _not_ready_isvc()
+    clock = FakeClock()
+
+    def short_watch(**kwargs):
+        # the stream closes early, after consuming 2s of the requested time
+        clock.now += 2
+        return False
+
     with (
-        patch("kserve.api.kserve_client.isvc_watch", return_value=False) as mock_watch,
+        patch("kserve.api.kserve_client.time", clock),
+        patch(
+            "kserve.api.kserve_client.isvc_watch", side_effect=short_watch
+        ) as mock_watch,
         patch(
             "kserve.api.kserve_client.KServeClient.get", return_value=mocked_isvc
         ) as mock_get,
@@ -138,22 +180,34 @@ def test_wait_isvc_ready_watch_timeout():
     assert "Timeout to start the InferenceService flower-sample." in str(exc_info.value)
     assert "for expected generation" not in str(exc_info.value)
     assert str(mocked_isvc) in str(exc_info.value)
-    mock_watch.assert_called_once_with(
-        name="flower-sample", namespace="kubeflow", timeout_seconds=5, generation=0
-    )
-    mock_get.assert_called_once_with(
+    # it re-watched with the remaining time and never exceeded the deadline
+    watch_timeouts = [c.kwargs["timeout_seconds"] for c in mock_watch.call_args_list]
+    assert watch_timeouts[0] == 5
+    assert watch_timeouts == sorted(watch_timeouts, reverse=True)
+    assert watch_timeouts == [5, 2]
+    assert clock.now - 1000.0 >= 5
+    # finite number of re-checks (one per watch) plus the final get for the message
+    assert mock_get.call_count == len(watch_timeouts) + 1
+    mock_get.assert_called_with(
         "flower-sample", namespace="kubeflow", version="v1beta1"
     )
 
 
 def test_wait_isvc_ready_watch_timeout_expected_generation():
     """wait_isvc_ready(watch=True) includes expected_generation in timeout RuntimeError"""
-    mocked_isvc = {
-        "metadata": {"name": "flower-sample"},
-        "status": {"observedGeneration": 1},
-    }
+    mocked_isvc = _not_ready_isvc(observed_generation=1)
+    clock = FakeClock()
+
+    def full_watch(**kwargs):
+        # a well-behaved watch that runs for the whole requested time
+        clock.now += kwargs["timeout_seconds"]
+        return False
+
     with (
-        patch("kserve.api.kserve_client.isvc_watch", return_value=False) as mock_watch,
+        patch("kserve.api.kserve_client.time", clock),
+        patch(
+            "kserve.api.kserve_client.isvc_watch", side_effect=full_watch
+        ) as mock_watch,
         patch(
             "kserve.api.kserve_client.KServeClient.get", return_value=mocked_isvc
         ) as mock_get,
@@ -175,9 +229,9 @@ def test_wait_isvc_ready_watch_timeout_expected_generation():
     mock_watch.assert_called_once_with(
         name="flower-sample", namespace="kubeflow", timeout_seconds=5, generation=2
     )
-    mock_get.assert_called_once_with(
-        "flower-sample", namespace="kubeflow", version="v1beta1"
-    )
+    # one get for the final readiness re-check, one for the error message
+    assert mock_get.call_count == 2
+    assert clock.sleeps == []
 
 
 def test_wait_isvc_ready_watch_success():
@@ -195,6 +249,125 @@ def test_wait_isvc_ready_watch_success():
         name="flower-sample", namespace="kubeflow", timeout_seconds=5, generation=0
     )
     mock_get.assert_not_called()
+
+
+def test_wait_isvc_ready_watch_closed_early_but_ready():
+    """watch closes before the deadline; the re-check finds the isvc Ready"""
+    clock = FakeClock()
+
+    def short_watch(**kwargs):
+        clock.now += 240
+        return False
+
+    with (
+        patch("kserve.api.kserve_client.time", clock),
+        patch(
+            "kserve.api.kserve_client.isvc_watch", side_effect=short_watch
+        ) as mock_watch,
+        patch(
+            "kserve.api.kserve_client.KServeClient.get", return_value=_ready_isvc()
+        ) as mock_get,
+    ):
+        result = kserve_client.wait_isvc_ready(
+            "flower-sample", namespace="kubeflow", watch=True, timeout_seconds=600
+        )
+
+    assert result is None
+    mock_watch.assert_called_once_with(
+        name="flower-sample", namespace="kubeflow", timeout_seconds=600, generation=0
+    )
+    mock_get.assert_called_once_with(
+        "flower-sample", namespace="kubeflow", version="v1beta1"
+    )
+    assert clock.sleeps == []
+
+
+def test_wait_isvc_ready_watch_closed_early_stale_generation_rewatches():
+    """a Ready isvc with an older observedGeneration must not end the wait"""
+    clock = FakeClock()
+    watch_results = iter([False, True])
+
+    def watch_side_effect(**kwargs):
+        clock.now += 10
+        return next(watch_results)
+
+    with (
+        patch("kserve.api.kserve_client.time", clock),
+        patch(
+            "kserve.api.kserve_client.isvc_watch", side_effect=watch_side_effect
+        ) as mock_watch,
+        patch(
+            "kserve.api.kserve_client.KServeClient.get",
+            return_value=_ready_isvc(observed_generation=1),
+        ),
+    ):
+        kserve_client.wait_isvc_ready(
+            "flower-sample",
+            namespace="kubeflow",
+            watch=True,
+            timeout_seconds=60,
+            expected_generation=2,
+        )
+
+    assert mock_watch.call_count == 2
+    assert all(c.kwargs["generation"] == 2 for c in mock_watch.call_args_list)
+
+
+def test_wait_isvc_ready_watch_closed_early_then_rewatch_succeeds():
+    """watch closes early while NotReady; a new watch with the remaining time succeeds"""
+    clock = FakeClock()
+    watch_results = iter([False, True])
+
+    def watch_side_effect(**kwargs):
+        clock.now += 240
+        return next(watch_results)
+
+    with (
+        patch("kserve.api.kserve_client.time", clock),
+        patch(
+            "kserve.api.kserve_client.isvc_watch", side_effect=watch_side_effect
+        ) as mock_watch,
+        patch(
+            "kserve.api.kserve_client.KServeClient.get",
+            return_value=_not_ready_isvc(),
+        ) as mock_get,
+    ):
+        result = kserve_client.wait_isvc_ready(
+            "flower-sample", namespace="kubeflow", watch=True, timeout_seconds=600
+        )
+
+    assert result is None
+    assert mock_watch.call_count == 2
+    first, second = mock_watch.call_args_list
+    assert first.kwargs["timeout_seconds"] == 600
+    # remaining time (minus the short restart backoff) is passed to the new watch
+    assert second.kwargs["timeout_seconds"] == 600 - 240 - 1
+    assert clock.sleeps == [1]
+    # only the re-check after the first (early) close
+    mock_get.assert_called_once_with(
+        "flower-sample", namespace="kubeflow", version="v1beta1"
+    )
+
+
+def test_wait_isvc_ready_watch_immediate_close_does_not_busy_loop():
+    """a watch that closes instantly is retried with a pause until the deadline"""
+    clock = FakeClock()
+    with (
+        patch("kserve.api.kserve_client.time", clock),
+        patch("kserve.api.kserve_client.isvc_watch", return_value=False) as mock_watch,
+        patch(
+            "kserve.api.kserve_client.KServeClient.get",
+            return_value=_not_ready_isvc(),
+        ),
+    ):
+        with pytest.raises(RuntimeError):
+            kserve_client.wait_isvc_ready(
+                "flower-sample", namespace="kubeflow", watch=True, timeout_seconds=5
+            )
+
+    assert clock.sleeps  # slept between restarts
+    assert mock_watch.call_count <= 6
+    assert clock.now - 1000.0 == 5
 
 
 def test_isvc_watch_not_ready_returns_false():
