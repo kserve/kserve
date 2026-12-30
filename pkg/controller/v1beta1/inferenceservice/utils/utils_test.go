@@ -56,6 +56,36 @@ func TestIsMMSPredictor(t *testing.T) {
 		isvc     InferenceService
 		expected bool
 	}{
+		"CustomPredictorWithSidecarFirst": {
+			isvc: InferenceService{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "custom-mms",
+				},
+				Spec: InferenceServiceSpec{
+					Predictor: PredictorSpec{
+						PodSpec: PodSpec{
+							Containers: []corev1.Container{
+								{
+									Name:  "metrics-sidecar",
+									Image: "kserve/metrics-sidecar:1.0",
+								},
+								{
+									Name:  constants.InferenceServiceContainerName,
+									Image: "kserve/testImage:1.0",
+									Env: []corev1.EnvVar{
+										{
+											Name:  constants.CustomSpecMultiModelServerEnvVarKey,
+											Value: "true",
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			expected: true,
+		},
 		"ModelSpec": {
 			isvc: InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
@@ -193,6 +223,34 @@ func TestIsMMSPredictor(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGetModelNameWithSidecarFirst(t *testing.T) {
+	g := gomega.NewGomegaWithT(t)
+	isvc := &InferenceService{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "sklearn",
+		},
+		Spec: InferenceServiceSpec{
+			Predictor: PredictorSpec{
+				PodSpec: PodSpec{
+					Containers: []corev1.Container{
+						{
+							Name:  "metrics-sidecar",
+							Image: "kserve/metrics-sidecar:1.0",
+							Args:  []string{"--model_name", "sidecar-model"},
+						},
+						{
+							Name:  constants.InferenceServiceContainerName,
+							Image: "kserve/testImage:1.0",
+							Args:  []string{"--model_name", "iris"},
+						},
+					},
+				},
+			},
+		},
+	}
+	g.Expect(GetModelName(isvc)).To(gomega.Equal("iris"))
 }
 
 func TestIsMemoryResourceAvailable(t *testing.T) {

@@ -59,7 +59,10 @@ const (
 // storage uri nor storage spec is set
 func IsMMSPredictor(predictor *v1beta1.PredictorSpec) bool {
 	if len(predictor.Containers) > 0 {
-		container := predictor.Containers[0]
+		container := predictorContainer(predictor.Containers)
+		if container == nil {
+			return false
+		}
 		for _, envVar := range container.Env {
 			if envVar.Name == constants.CustomSpecMultiModelServerEnvVarKey && envVar.Value == "true" {
 				return true
@@ -111,6 +114,25 @@ func getModelNameFromArgs(args []string) string {
 	return modelName
 }
 
+// predictorContainer returns the container that runs the model server. Default
+// names it kserve-container, but a pod spec can list another container first, and
+// with a collocated transformer the transformer-container comes first by design.
+// Until a name is set, the first container that is not the transformer is the
+// predictor.
+func predictorContainer(containers []corev1.Container) *corev1.Container {
+	for idx := range containers {
+		if containers[idx].Name == constants.InferenceServiceContainerName {
+			return &containers[idx]
+		}
+	}
+	for idx := range containers {
+		if containers[idx].Name != constants.TransformerContainerName {
+			return &containers[idx]
+		}
+	}
+	return nil
+}
+
 // GetModelName returns the model name for single model serving case
 func GetModelName(isvc *v1beta1.InferenceService) string {
 	// Return model name from args for KServe custom model server if transformer presents
@@ -132,9 +154,9 @@ func GetModelName(isvc *v1beta1.InferenceService) string {
 		if modelName != "" {
 			return modelName
 		}
-	} else if len(isvc.Spec.Predictor.Containers) > 0 {
+	} else if container := predictorContainer(isvc.Spec.Predictor.Containers); container != nil {
 		// Return model name from args for KServe custom model server
-		modelName := getModelNameFromArgs(isvc.Spec.Predictor.Containers[0].Args)
+		modelName := getModelNameFromArgs(container.Args)
 		if modelName != "" {
 			return modelName
 		}
