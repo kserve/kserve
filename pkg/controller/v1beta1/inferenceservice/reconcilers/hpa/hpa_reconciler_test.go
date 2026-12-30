@@ -65,7 +65,7 @@ func TestNewHPAReconcilerCPUAverageValue(t *testing.T) {
 					}},
 				},
 			}
-			reconciler, err := NewHPAReconciler(nil, nil, metav1.ObjectMeta{}, componentExt)
+			reconciler, err := NewHPAReconciler(nil, nil, metav1.ObjectMeta{}, componentExt, nil)
 			if tt.wantError {
 				require.ErrorContains(t, err, "averageValue must be set for cpu metric with AverageValue target")
 				require.Nil(t, reconciler)
@@ -458,10 +458,200 @@ func TestCreateHPA(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := createHPA(tt.args.objectMeta, tt.args.componentExt)
+			got, err := createHPA(tt.args.objectMeta, tt.args.componentExt, nil)
 			require.NoError(t, err)
 			if diff := cmp.Diff(tt.expected, got); diff != "" {
 				t.Errorf("Test %q unexpected hpa (-want +got): %v", tt.name, diff)
+			}
+		})
+	}
+}
+
+func TestCreateHPAWithBehavior(t *testing.T) {
+	scaleUpWindow := int32(60)
+	scaleDownWindow := int32(300)
+
+	tests := []struct {
+		name         string
+		objectMeta   metav1.ObjectMeta
+		componentExt *v1beta1.ComponentExtensionSpec
+		configMap    *corev1.ConfigMap
+		expected     *autoscalingv2.HorizontalPodAutoscalerBehavior
+		wantErr      bool
+	}{
+		{
+			name: "behavior from component spec",
+			componentExt: &v1beta1.ComponentExtensionSpec{
+				AutoScaling: &v1beta1.AutoScalingSpec{
+					Behavior: &autoscalingv2.HorizontalPodAutoscalerBehavior{
+						ScaleUp: &autoscalingv2.HPAScalingRules{
+							StabilizationWindowSeconds: &scaleUpWindow,
+						},
+						ScaleDown: &autoscalingv2.HPAScalingRules{
+							StabilizationWindowSeconds: &scaleDownWindow,
+						},
+					},
+				},
+			},
+			expected: &autoscalingv2.HorizontalPodAutoscalerBehavior{
+				ScaleUp: &autoscalingv2.HPAScalingRules{
+					StabilizationWindowSeconds: &scaleUpWindow,
+				},
+				ScaleDown: &autoscalingv2.HPAScalingRules{
+					StabilizationWindowSeconds: &scaleDownWindow,
+				},
+			},
+		},
+		{
+			name: "full behavior with policies is propagated",
+			componentExt: &v1beta1.ComponentExtensionSpec{
+				AutoScaling: &v1beta1.AutoScalingSpec{
+					Behavior: &autoscalingv2.HorizontalPodAutoscalerBehavior{
+						ScaleUp: &autoscalingv2.HPAScalingRules{
+							StabilizationWindowSeconds: &scaleUpWindow,
+							Policies: []autoscalingv2.HPAScalingPolicy{
+								{Type: autoscalingv2.PercentScalingPolicy, Value: 100, PeriodSeconds: 60},
+							},
+						},
+					},
+				},
+			},
+			expected: &autoscalingv2.HorizontalPodAutoscalerBehavior{
+				ScaleUp: &autoscalingv2.HPAScalingRules{
+					StabilizationWindowSeconds: &scaleUpWindow,
+					Policies: []autoscalingv2.HPAScalingPolicy{
+						{Type: autoscalingv2.PercentScalingPolicy, Value: 100, PeriodSeconds: 60},
+					},
+				},
+			},
+		},
+		{
+			name: "fallback to configmap",
+			componentExt: &v1beta1.ComponentExtensionSpec{
+				AutoScaling: &v1beta1.AutoScalingSpec{},
+			},
+			configMap: &corev1.ConfigMap{
+				Data: map[string]string{
+					"autoscaler": `{"scaleUpStabilizationWindowSeconds":"15","scaleDownStabilizationWindowSeconds":"45"}`,
+				},
+			},
+			expected: &autoscalingv2.HorizontalPodAutoscalerBehavior{
+				ScaleUp: &autoscalingv2.HPAScalingRules{
+					StabilizationWindowSeconds: ptr.To(int32(15)),
+				},
+				ScaleDown: &autoscalingv2.HPAScalingRules{
+					StabilizationWindowSeconds: ptr.To(int32(45)),
+				},
+			},
+		},
+		{
+			name: "component spec takes precedence over configmap",
+			componentExt: &v1beta1.ComponentExtensionSpec{
+				AutoScaling: &v1beta1.AutoScalingSpec{
+					Behavior: &autoscalingv2.HorizontalPodAutoscalerBehavior{
+						ScaleUp: &autoscalingv2.HPAScalingRules{
+							StabilizationWindowSeconds: &scaleUpWindow,
+						},
+					},
+				},
+			},
+			configMap: &corev1.ConfigMap{
+				Data: map[string]string{
+					"autoscaler": `{"scaleUpStabilizationWindowSeconds":"15","scaleDownStabilizationWindowSeconds":"45"}`,
+				},
+			},
+			expected: &autoscalingv2.HorizontalPodAutoscalerBehavior{
+				ScaleUp: &autoscalingv2.HPAScalingRules{
+					StabilizationWindowSeconds: &scaleUpWindow,
+				},
+				ScaleDown: &autoscalingv2.HPAScalingRules{
+					StabilizationWindowSeconds: ptr.To(int32(45)),
+				},
+			},
+		},
+		{
+			name: "all defaults — no behavior and nil configMap",
+			componentExt: &v1beta1.ComponentExtensionSpec{
+				AutoScaling: &v1beta1.AutoScalingSpec{},
+			},
+			configMap: nil,
+			expected:  &autoscalingv2.HorizontalPodAutoscalerBehavior{},
+		},
+		{
+			name: "malformed configmap returns error",
+			componentExt: &v1beta1.ComponentExtensionSpec{
+				AutoScaling: &v1beta1.AutoScalingSpec{},
+			},
+			configMap: &corev1.ConfigMap{
+				Data: map[string]string{
+					"autoscaler": `{invalid json`,
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "external autoscaler class with malformed configmap does not error",
+			objectMeta: metav1.ObjectMeta{
+				Name:        "test",
+				Annotations: map[string]string{constants.AutoscalerClass: string(constants.AutoscalerClassExternal)},
+			},
+			componentExt: &v1beta1.ComponentExtensionSpec{
+				AutoScaling: &v1beta1.AutoScalingSpec{},
+			},
+			configMap: &corev1.ConfigMap{
+				Data: map[string]string{
+					"autoscaler": `{invalid json`,
+				},
+			},
+			expected: nil,
+		},
+		{
+			name: "none autoscaler class with malformed configmap does not error",
+			objectMeta: metav1.ObjectMeta{
+				Name:        "test",
+				Annotations: map[string]string{constants.AutoscalerClass: string(constants.AutoscalerClassNone)},
+			},
+			componentExt: &v1beta1.ComponentExtensionSpec{
+				AutoScaling: &v1beta1.AutoScalingSpec{},
+			},
+			configMap: &corev1.ConfigMap{
+				Data: map[string]string{
+					"autoscaler": `{invalid json`,
+				},
+			},
+			expected: nil,
+		},
+		{
+			name: "force-stopped runtime with malformed configmap does not error",
+			objectMeta: metav1.ObjectMeta{
+				Name:        "test",
+				Annotations: map[string]string{constants.StopAnnotationKey: "true"},
+			},
+			componentExt: &v1beta1.ComponentExtensionSpec{
+				AutoScaling: &v1beta1.AutoScalingSpec{},
+			},
+			configMap: &corev1.ConfigMap{
+				Data: map[string]string{
+					"autoscaler": `{invalid json`,
+				},
+			},
+			expected: nil,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.objectMeta.Name == "" {
+				tt.objectMeta = metav1.ObjectMeta{Name: "test"}
+			}
+			hpa, err := createHPA(tt.objectMeta, tt.componentExt, tt.configMap)
+			if tt.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			if diff := cmp.Diff(tt.expected, hpa.Spec.Behavior); diff != "" {
+				t.Errorf("Test %q unexpected hpa behavior (-want +got): %v", tt.name, diff)
 			}
 		})
 	}
@@ -1731,7 +1921,7 @@ func TestReconcileUpdatesHPAChangedSinceTheRead(t *testing.T) {
 
 func TestCreateHPALeavesOutLastAppliedConfig(t *testing.T) {
 	annotations := map[string]string{corev1.LastAppliedConfigAnnotation: "{}", "example.com/team": "a"}
-	hpa, err := createHPA(metav1.ObjectMeta{Annotations: annotations}, nil)
+	hpa, err := createHPA(metav1.ObjectMeta{Annotations: annotations}, nil, nil)
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"example.com/team": "a"}, hpa.Annotations)
 	assert.Contains(t, annotations, corev1.LastAppliedConfigAnnotation, "the map is shared with the Deployment and the Service")

@@ -17,6 +17,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"strconv"
 	"strings"
 
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
@@ -51,8 +52,9 @@ func NewHPAReconciler(client client.Client,
 	scheme *runtime.Scheme,
 	componentMeta metav1.ObjectMeta,
 	componentExt *v1beta1.ComponentExtensionSpec,
+	configMap *corev1.ConfigMap,
 ) (*HPAReconciler, error) {
-	hpa, err := createHPA(componentMeta, componentExt)
+	hpa, err := createHPA(componentMeta, componentExt, configMap)
 	if err != nil {
 		return nil, err
 	}
@@ -62,6 +64,61 @@ func NewHPAReconciler(client client.Client,
 		HPA:          hpa,
 		componentExt: componentExt,
 	}, nil
+}
+
+// resolveHPABehavior builds the HorizontalPodAutoscaler behavior from the
+// component's autoScaling.behavior spec, falling back to the autoscaler
+// section of the inferenceservice-config ConfigMap for the stabilization
+// windows when they are not set on the component itself.
+func resolveHPABehavior(componentExt *v1beta1.ComponentExtensionSpec, configMap *corev1.ConfigMap) (*autoscalingv2.HorizontalPodAutoscalerBehavior, error) {
+	var behavior *autoscalingv2.HorizontalPodAutoscalerBehavior
+	if componentExt != nil && componentExt.AutoScaling != nil && componentExt.AutoScaling.Behavior != nil {
+		behavior = componentExt.AutoScaling.Behavior.DeepCopy()
+	}
+	if behavior == nil {
+		behavior = &autoscalingv2.HorizontalPodAutoscalerBehavior{}
+	}
+
+	var scaleUpStabilizationWindowSeconds, scaleDownStabilizationWindowSeconds *int32
+	if behavior.ScaleUp != nil {
+		scaleUpStabilizationWindowSeconds = behavior.ScaleUp.StabilizationWindowSeconds
+	}
+	if behavior.ScaleDown != nil {
+		scaleDownStabilizationWindowSeconds = behavior.ScaleDown.StabilizationWindowSeconds
+	}
+
+	// Fallback to configmap if not set on the component.
+	if (scaleUpStabilizationWindowSeconds == nil || scaleDownStabilizationWindowSeconds == nil) && configMap != nil {
+		autoscalerConfig, err := v1beta1.NewAutoscalerConfig(configMap)
+		if err != nil {
+			return nil, err
+		}
+		if scaleUpStabilizationWindowSeconds == nil && autoscalerConfig.ScaleUpStabilizationWindowSeconds != "" {
+			if val, err := strconv.ParseInt(autoscalerConfig.ScaleUpStabilizationWindowSeconds, 10, 32); err == nil {
+				scaleUpStabilizationWindowSeconds = ptr.To(int32(val))
+			}
+		}
+		if scaleDownStabilizationWindowSeconds == nil && autoscalerConfig.ScaleDownStabilizationWindowSeconds != "" {
+			if val, err := strconv.ParseInt(autoscalerConfig.ScaleDownStabilizationWindowSeconds, 10, 32); err == nil {
+				scaleDownStabilizationWindowSeconds = ptr.To(int32(val))
+			}
+		}
+	}
+
+	if scaleUpStabilizationWindowSeconds != nil {
+		if behavior.ScaleUp == nil {
+			behavior.ScaleUp = &autoscalingv2.HPAScalingRules{}
+		}
+		behavior.ScaleUp.StabilizationWindowSeconds = scaleUpStabilizationWindowSeconds
+	}
+	if scaleDownStabilizationWindowSeconds != nil {
+		if behavior.ScaleDown == nil {
+			behavior.ScaleDown = &autoscalingv2.HPAScalingRules{}
+		}
+		behavior.ScaleDown.StabilizationWindowSeconds = scaleDownStabilizationWindowSeconds
+	}
+
+	return behavior, nil
 }
 
 func getHPAMetrics(componentExt *v1beta1.ComponentExtensionSpec) ([]autoscalingv2.MetricSpec, error) {
@@ -166,6 +223,7 @@ func getHPAMetrics(componentExt *v1beta1.ComponentExtensionSpec) ([]autoscalingv
 
 func createHPA(componentMeta metav1.ObjectMeta,
 	componentExt *v1beta1.ComponentExtensionSpec,
+	configMap *corev1.ConfigMap,
 ) (*autoscalingv2.HorizontalPodAutoscaler, error) {
 	var minReplicas int32
 	if componentExt == nil || componentExt.MinReplicas == nil || (*componentExt.MinReplicas) < constants.DefaultMinReplicas {
@@ -196,7 +254,6 @@ func createHPA(componentMeta metav1.ObjectMeta,
 			},
 			MinReplicas: &minReplicas,
 			MaxReplicas: maxReplicas,
-			Behavior:    &autoscalingv2.HorizontalPodAutoscalerBehavior{},
 		},
 	}
 	if isHPAEnabled(hpa) {
@@ -205,6 +262,20 @@ func createHPA(componentMeta metav1.ObjectMeta,
 			return nil, err
 		}
 		hpa.Spec.Metrics = metrics
+	}
+
+	// Resolve the scaling behavior only when a KServe-managed HPA will actually
+	// be created. For the external/none autoscaler classes (and force-stopped
+	// runtimes) the desired HPA object is only used by the cleanup path, which
+	// is driven by annotations alone, so parsing the autoscaler section of the
+	// ConfigMap here must never block reconciliation (e.g. on a malformed
+	// ConfigMap) of the workloads.
+	if shouldCreateHPA(hpa) {
+		behavior, err := resolveHPABehavior(componentExt, configMap)
+		if err != nil {
+			return nil, err
+		}
+		hpa.Spec.Behavior = behavior
 	}
 	return hpa, nil
 }
