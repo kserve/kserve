@@ -26,6 +26,8 @@ permissions:
 
 jobs:
   auto-merge:
+    # Skip push/schedule runs on forks; a fork opts in by setting repository variable ENABLE_FORK_CI to 'true'.
+    if: github.repository == 'kserve/kserve' || vars.ENABLE_FORK_CI == 'true' || (github.event_name != 'push' && github.event_name != 'schedule')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
