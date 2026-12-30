@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -853,10 +854,61 @@ func (p *Predictor) reconcileRawDeployment(ctx context.Context, isvc *v1beta1.In
 	propagatePlatformWorkloadStatus(isvc, r.Workload)
 
 	if !utils.GetForceStopRuntime(isvc) {
-		isvc.Status.PropagateRawStatus(v1beta1.PredictorComponent, deploymentList, r.URL)
+		podReason, podMessage, err := p.blockedPodReason(ctx, isvc, deploymentList)
+		if err != nil {
+			return nil, errors.Wrapf(err, "fails to read predictor pod status")
+		}
+		isvc.Status.PropagateRawStatus(v1beta1.PredictorComponent, deploymentList, r.URL, v1beta1.WithBlockedPod(podReason, podMessage))
 	}
 
 	return r, nil
+}
+
+// blockedPodReason returns the scheduling or container startup failure of the
+// first pod, by name, of a predictor Deployment that is unavailable or whose rollout failed.
+func (p *Predictor) blockedPodReason(ctx context.Context, isvc *v1beta1.InferenceService, deployments []*appsv1.Deployment) (string, string, error) {
+	var candidates []corev1.Pod
+	for _, deployment := range deployments {
+		if deployment == nil || deployment.Spec.Selector == nil || !isDeploymentFailing(deployment) {
+			continue
+		}
+		selector, err := metav1.LabelSelectorAsSelector(deployment.Spec.Selector)
+		if err != nil {
+			return "", "", err
+		}
+		pods := &corev1.PodList{}
+		if err := p.client.List(ctx, pods, client.InNamespace(isvc.Namespace),
+			client.MatchingLabelsSelector{Selector: selector}); err != nil {
+			return "", "", err
+		}
+		candidates = append(candidates, pods.Items...)
+	}
+	// List order is not guaranteed; a stable pick avoids status churn.
+	slices.SortFunc(candidates, func(a, b corev1.Pod) int { return strings.Compare(a.Name, b.Name) })
+	for i := range candidates {
+		if reason, message := utils.PodBlockedReason(&candidates[i]); reason != "" {
+			return reason, message, nil
+		}
+	}
+	return "", "", nil
+}
+
+// isDeploymentFailing reports whether the Deployment is unavailable or its rollout failed.
+// During a rollout the old ReplicaSet keeps Available=True, so only Progressing=False reveals
+// a new pod that cannot start.
+func isDeploymentFailing(deployment *appsv1.Deployment) bool {
+	available := false
+	for _, condition := range deployment.Status.Conditions {
+		switch condition.Type {
+		case appsv1.DeploymentAvailable:
+			available = condition.Status == corev1.ConditionTrue
+		case appsv1.DeploymentProgressing:
+			if condition.Status == corev1.ConditionFalse {
+				return true
+			}
+		}
+	}
+	return !available
 }
 
 func (p *Predictor) reconcileKnativeDeployment(ctx context.Context, isvc *v1beta1.InferenceService, objectMeta *metav1.ObjectMeta, podSpec *corev1.PodSpec) (*knservingv1.ServiceStatus, error) {

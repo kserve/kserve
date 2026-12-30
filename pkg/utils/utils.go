@@ -506,3 +506,36 @@ func GetParentDirectory(path string) string {
 
 	return parentDir
 }
+
+// PodBlockedReason returns the reason and message of a scheduling or container
+// startup failure that keeps the pod from running, or empty strings if there is none.
+// Deleting pods report no failure.
+func PodBlockedReason(pod *corev1.Pod) (string, string) {
+	if pod == nil || pod.DeletionTimestamp != nil {
+		return "", ""
+	}
+	for _, condition := range pod.Status.Conditions {
+		if condition.Type == corev1.PodScheduled && condition.Status == corev1.ConditionFalse &&
+			condition.Reason == corev1.PodReasonUnschedulable {
+			return condition.Reason, condition.Message
+		}
+	}
+	for _, statuses := range [][]corev1.ContainerStatus{pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses} {
+		for _, status := range statuses {
+			if waiting := status.State.Waiting; waiting != nil && isContainerFailureReason(waiting.Reason) {
+				return waiting.Reason, waiting.Message
+			}
+		}
+	}
+	return "", ""
+}
+
+func isContainerFailureReason(reason string) bool {
+	switch reason {
+	case "ErrImagePull", "ImagePullBackOff", "CrashLoopBackOff",
+		"CreateContainerConfigError", "CreateContainerError", "InvalidImageName":
+		return true
+	default:
+		return false
+	}
+}

@@ -357,11 +357,36 @@ func (ss *InferenceServiceStatus) PropagateRawStatusWithMessages(
 	ss.Components[component] = statusSpec
 }
 
+// +kubebuilder:object:generate=false
+// +k8s:openapi-gen=false
+type rawStatusOptions struct {
+	podReason, podMessage string
+}
+
+// RawStatusOption adjusts how PropagateRawStatus derives the component ready condition.
+// +kubebuilder:object:generate=false
+// +k8s:openapi-gen=false
+type RawStatusOption func(*rawStatusOptions)
+
+// WithBlockedPod makes a non-empty pod failure reason and message replace the Deployment's
+// while the component is not ready, because the Deployment's reason names no root cause.
+func WithBlockedPod(reason, message string) RawStatusOption {
+	return func(o *rawStatusOptions) {
+		o.podReason = reason
+		o.podMessage = message
+	}
+}
+
 func (ss *InferenceServiceStatus) PropagateRawStatus(
 	component ComponentType,
 	deploymentList []*appsv1.Deployment,
 	url *apis.URL,
+	opts ...RawStatusOption,
 ) {
+	options := rawStatusOptions{}
+	for _, opt := range opts {
+		opt(&options)
+	}
 	if len(ss.Components) == 0 {
 		ss.Components = make(map[ComponentType]ComponentStatusSpec)
 	}
@@ -386,11 +411,13 @@ func (ss *InferenceServiceStatus) PropagateRawStatus(
 		}
 	}
 
+	progressFailed := false
 	progressingCondition := getDeploymentCondition(deploymentList, appsv1.DeploymentProgressing)
 	if progressingCondition != nil {
 		if progressingCondition.IsFalse() {
 			if len(progressingCondition.Message) > 0 {
 				// If there is a message, we assume there was a problem, often the time ProgressDeadlineExceeded
+				progressFailed = true
 				componentReadyCondition = &apis.Condition{
 					Type:    readyCondition,
 					Status:  corev1.ConditionFalse,
@@ -428,7 +455,8 @@ func (ss *InferenceServiceStatus) PropagateRawStatus(
 	}
 
 	// The availableCondition being false is a critical signal that your application is not running as expected.
-	if availableCondition != nil && availableCondition.Status == corev1.ConditionFalse {
+	// A failed rollout explains why the Deployment is unavailable, so its reason is kept.
+	if availableCondition != nil && availableCondition.Status == corev1.ConditionFalse && !progressFailed {
 		componentReadyCondition = &apis.Condition{
 			Type:    readyCondition,
 			Status:  corev1.ConditionFalse,
@@ -444,6 +472,14 @@ func (ss *InferenceServiceStatus) PropagateRawStatus(
 			Status:  corev1.ConditionFalse,
 			Reason:  replicaFailureCondition.Reason,
 			Message: replicaFailureCondition.Message,
+		}
+	}
+	if options.podReason != "" && componentReadyCondition.Status != corev1.ConditionTrue {
+		componentReadyCondition = &apis.Condition{
+			Type:    readyCondition,
+			Status:  corev1.ConditionFalse,
+			Reason:  options.podReason,
+			Message: options.podMessage,
 		}
 	}
 	if componentReadyCondition != nil && componentReadyCondition.Status == corev1.ConditionTrue {
@@ -635,15 +671,16 @@ func (ss *InferenceServiceStatus) PropagateStatus(component ComponentType, servi
 	ss.ObservedGeneration = serviceStatus.ObservedGeneration
 }
 
+// SetCondition sets the condition and recomputes Ready. Messages are stored verbatim.
 func (ss *InferenceServiceStatus) SetCondition(conditionType apis.ConditionType, condition *apis.Condition) {
 	switch {
 	case condition == nil:
 	case condition.Status == corev1.ConditionUnknown:
-		conditionSet.Manage(ss).MarkUnknown(conditionType, condition.Reason, condition.Message)
+		conditionSet.Manage(ss).MarkUnknown(conditionType, condition.Reason, "%s", condition.Message)
 	case condition.Status == corev1.ConditionTrue:
-		conditionSet.Manage(ss).MarkTrueWithReason(conditionType, condition.Reason, condition.Message)
+		conditionSet.Manage(ss).MarkTrueWithReason(conditionType, condition.Reason, "%s", condition.Message)
 	case condition.Status == corev1.ConditionFalse:
-		conditionSet.Manage(ss).MarkFalse(conditionType, condition.Reason, condition.Message)
+		conditionSet.Manage(ss).MarkFalse(conditionType, condition.Reason, "%s", condition.Message)
 	}
 }
 

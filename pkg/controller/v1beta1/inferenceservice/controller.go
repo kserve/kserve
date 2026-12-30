@@ -623,9 +623,9 @@ func clusterServingRuntimesPredicate() predicate.Funcs {
 	}
 }
 
-// podInitContainersPredicate returns a predicate that filters pod updates to only
-// include those where InitContainerStatuses have changed for pods with the InferenceService label.
-func podInitContainersPredicate() predicate.Funcs {
+// podStatusPredicate passes updates of InferenceService pods whose init container
+// statuses or scheduling or container startup failure changed.
+func podStatusPredicate() predicate.Funcs {
 	return predicate.Funcs{
 		UpdateFunc: func(e event.UpdateEvent) bool {
 			// Only process pods managed by InferenceServices
@@ -639,7 +639,12 @@ func podInitContainersPredicate() predicate.Funcs {
 			}
 			// Only watch pod status changes, not spec changes
 			oldPod := e.ObjectOld.(*corev1.Pod)
-			return !equality.Semantic.DeepEqual(oldPod.Status.InitContainerStatuses, newPod.Status.InitContainerStatuses)
+			if !equality.Semantic.DeepEqual(oldPod.Status.InitContainerStatuses, newPod.Status.InitContainerStatuses) {
+				return true
+			}
+			oldReason, oldMessage := utils.PodBlockedReason(oldPod)
+			newReason, newMessage := utils.PodBlockedReason(newPod)
+			return oldReason != newReason || oldMessage != newMessage
 		},
 		CreateFunc:  func(e event.CreateEvent) bool { return false },
 		DeleteFunc:  func(e event.DeleteEvent) bool { return false },
@@ -755,7 +760,7 @@ func (r *InferenceServiceReconciler) SetupWithManager(mgr ctrl.Manager, deployCo
 	}
 
 	ctrlBuilder = ctrlBuilder.Watches(&v1alpha1.ServingRuntime{}, handler.EnqueueRequestsFromMapFunc(r.servingRuntimeFunc), builder.WithPredicates(servingRuntimesPredicate())).
-		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.podInitContainersFunc), builder.WithPredicates(podInitContainersPredicate()))
+		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.podInitContainersFunc), builder.WithPredicates(podStatusPredicate()))
 
 	csrFound, err := utils.IsCrdAvailable(r.ClientConfig, v1alpha1.SchemeGroupVersion.String(), "ClusterServingRuntime")
 	if err != nil {

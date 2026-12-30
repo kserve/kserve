@@ -1193,3 +1193,75 @@ func TestGetGPUResourceQtyByType(t *testing.T) {
 		})
 	}
 }
+
+func TestPodBlockedReason(t *testing.T) {
+	unschedulable := corev1.PodCondition{
+		Type: corev1.PodScheduled, Status: corev1.ConditionFalse,
+		Reason: corev1.PodReasonUnschedulable, Message: "0/1 nodes are available: 1 Insufficient nvidia.com/gpu.",
+	}
+	waiting := func(reason, message string) []corev1.ContainerStatus {
+		return []corev1.ContainerStatus{{State: corev1.ContainerState{
+			Waiting: &corev1.ContainerStateWaiting{Reason: reason, Message: message},
+		}}}
+	}
+	now := metav1.Now()
+
+	tests := map[string]struct {
+		pod         *corev1.Pod
+		wantReason  string
+		wantMessage string
+	}{
+		"nil pod": {pod: nil},
+		"running pod": {pod: &corev1.Pod{Status: corev1.PodStatus{
+			Phase:      corev1.PodRunning,
+			Conditions: []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionTrue}},
+		}}},
+		"unschedulable": {
+			pod:        &corev1.Pod{Status: corev1.PodStatus{Conditions: []corev1.PodCondition{unschedulable}}},
+			wantReason: corev1.PodReasonUnschedulable, wantMessage: unschedulable.Message,
+		},
+		"scheduling gated is not a failure": {pod: &corev1.Pod{Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{
+			Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonSchedulingGated,
+		}}}}},
+		"unschedulable wins over a waiting container": {
+			pod: &corev1.Pod{Status: corev1.PodStatus{
+				Conditions:        []corev1.PodCondition{unschedulable},
+				ContainerStatuses: waiting("ImagePullBackOff", "pull failed"),
+			}},
+			wantReason: corev1.PodReasonUnschedulable, wantMessage: unschedulable.Message,
+		},
+		"init container waits before the main container": {
+			pod: &corev1.Pod{Status: corev1.PodStatus{
+				InitContainerStatuses: waiting("CrashLoopBackOff", "init crashed"),
+				ContainerStatuses:     waiting("ImagePullBackOff", "pull failed"),
+			}},
+			wantReason: "CrashLoopBackOff", wantMessage: "init crashed",
+		},
+		"ordinary container wait is not a failure": {
+			pod: &corev1.Pod{Status: corev1.PodStatus{ContainerStatuses: waiting("ContainerCreating", "")}},
+		},
+		"deleting pod is ignored": {pod: &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{DeletionTimestamp: &now},
+			Status:     corev1.PodStatus{Conditions: []corev1.PodCondition{unschedulable}},
+		}},
+	}
+	for _, reason := range []string{"ErrImagePull", "ImagePullBackOff", "CrashLoopBackOff", "CreateContainerConfigError", "CreateContainerError", "InvalidImageName"} {
+		tests["main container "+reason] = struct {
+			pod         *corev1.Pod
+			wantReason  string
+			wantMessage string
+		}{
+			pod:        &corev1.Pod{Status: corev1.PodStatus{ContainerStatuses: waiting(reason, "container cannot start")}},
+			wantReason: reason, wantMessage: "container cannot start",
+		}
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			reason, message := PodBlockedReason(tc.pod)
+			if reason != tc.wantReason || message != tc.wantMessage {
+				t.Errorf("PodBlockedReason() = %q, %q; want %q, %q", reason, message, tc.wantReason, tc.wantMessage)
+			}
+		})
+	}
+}

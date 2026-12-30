@@ -2272,3 +2272,126 @@ func TestInferenceServiceStatus_ClearCondition(t *testing.T) {
 	// Try clearing a condition that was never set
 	status.ClearCondition(TransformerReady)
 }
+
+const (
+	minimumReplicasUnavailable = "MinimumReplicasUnavailable"
+	noMinimumAvailability      = "Deployment does not have minimum availability."
+	unschedulableMessage       = "0/1 nodes are available: 1 Insufficient nvidia.com/gpu. 50% of nodes tainted: %s"
+)
+
+func deploymentWithConditions(conditions ...appsv1.DeploymentCondition) []*appsv1.Deployment {
+	return []*appsv1.Deployment{{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-predictor"},
+		Status:     appsv1.DeploymentStatus{Conditions: conditions},
+	}}
+}
+
+func TestPropagateRawStatusWithBlockedPod(t *testing.T) {
+	unavailable := appsv1.DeploymentCondition{
+		Type: appsv1.DeploymentAvailable, Status: corev1.ConditionFalse,
+		Reason: minimumReplicasUnavailable, Message: noMinimumAvailability,
+	}
+	available := appsv1.DeploymentCondition{
+		Type: appsv1.DeploymentAvailable, Status: corev1.ConditionTrue,
+		Reason: "MinimumReplicasAvailable", Message: "Deployment has minimum availability.",
+	}
+	deadlineExceeded := appsv1.DeploymentCondition{
+		Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse,
+		Reason: "ProgressDeadlineExceeded", Message: `ReplicaSet "test-predictor-5d4f" has timed out progressing.`,
+	}
+	rolling := appsv1.DeploymentCondition{
+		Type: appsv1.DeploymentProgressing, Status: corev1.ConditionTrue,
+		Reason: "ReplicaSetUpdated", Message: `ReplicaSet "test-predictor-5d4f" is progressing.`,
+	}
+
+	scenarios := map[string]struct {
+		conditions  []appsv1.DeploymentCondition
+		podReason   string
+		podMessage  string
+		wantStatus  corev1.ConditionStatus
+		wantReason  string
+		wantMessage string
+	}{
+		"unavailable without pod failure keeps the Deployment reason": {
+			conditions: []appsv1.DeploymentCondition{unavailable},
+			wantStatus: corev1.ConditionFalse, wantReason: minimumReplicasUnavailable, wantMessage: noMinimumAvailability,
+		},
+		"failed rollout wins over unavailable": {
+			conditions: []appsv1.DeploymentCondition{unavailable, deadlineExceeded},
+			wantStatus: corev1.ConditionFalse, wantReason: deadlineExceeded.Reason, wantMessage: deadlineExceeded.Message,
+		},
+		"pod failure replaces unavailable": {
+			conditions: []appsv1.DeploymentCondition{unavailable},
+			podReason:  corev1.PodReasonUnschedulable, podMessage: unschedulableMessage,
+			wantStatus: corev1.ConditionFalse, wantReason: corev1.PodReasonUnschedulable, wantMessage: unschedulableMessage,
+		},
+		"pod failure replaces a failed rollout": {
+			conditions: []appsv1.DeploymentCondition{unavailable, deadlineExceeded},
+			podReason:  "ImagePullBackOff", podMessage: `Back-off pulling image "example.com/model:missing"`,
+			wantStatus: corev1.ConditionFalse, wantReason: "ImagePullBackOff", wantMessage: `Back-off pulling image "example.com/model:missing"`,
+		},
+		"pod failure replaces a failed rollout of an available Deployment": {
+			conditions: []appsv1.DeploymentCondition{available, deadlineExceeded},
+			podReason:  "ImagePullBackOff", podMessage: `Back-off pulling image "example.com/model:missing"`,
+			wantStatus: corev1.ConditionFalse, wantReason: "ImagePullBackOff", wantMessage: `Back-off pulling image "example.com/model:missing"`,
+		},
+		"pod failure replaces an ongoing rollout": {
+			conditions: []appsv1.DeploymentCondition{rolling},
+			podReason:  corev1.PodReasonUnschedulable, podMessage: unschedulableMessage,
+			wantStatus: corev1.ConditionFalse, wantReason: corev1.PodReasonUnschedulable, wantMessage: unschedulableMessage,
+		},
+		"pod failure does not override a ready component": {
+			conditions: []appsv1.DeploymentCondition{available},
+			podReason:  corev1.PodReasonUnschedulable, podMessage: unschedulableMessage,
+			wantStatus: corev1.ConditionTrue, wantReason: available.Reason, wantMessage: available.Message,
+		},
+	}
+	for name, scenario := range scenarios {
+		t.Run(name, func(t *testing.T) {
+			g := gomega.NewGomegaWithT(t)
+			status := &InferenceServiceStatus{}
+			status.InitializeConditions()
+			status.PropagateRawStatus(PredictorComponent, deploymentWithConditions(scenario.conditions...), nil, WithBlockedPod(scenario.podReason, scenario.podMessage))
+
+			conditionTypes := []apis.ConditionType{PredictorReady}
+			if scenario.wantStatus == corev1.ConditionFalse {
+				conditionTypes = append(conditionTypes, apis.ConditionReady)
+			}
+			for _, conditionType := range conditionTypes {
+				got := status.GetCondition(conditionType)
+				g.Expect(got).NotTo(gomega.BeNil(), string(conditionType))
+				g.Expect(got.Status).To(gomega.Equal(scenario.wantStatus), string(conditionType))
+				g.Expect(got.Reason).To(gomega.Equal(scenario.wantReason), string(conditionType))
+				g.Expect(got.Message).To(gomega.Equal(scenario.wantMessage), string(conditionType))
+			}
+		})
+	}
+}
+
+func TestPropagateRawStatusWithBlockedPodIsStable(t *testing.T) {
+	g := gomega.NewGomegaWithT(t)
+	deployments := deploymentWithConditions(appsv1.DeploymentCondition{
+		Type: appsv1.DeploymentProgressing, Status: corev1.ConditionTrue, Reason: "ReplicaSetUpdated",
+	})
+	status := &InferenceServiceStatus{}
+	status.InitializeConditions()
+	status.PropagateRawStatus(PredictorComponent, deployments, nil, WithBlockedPod(corev1.PodReasonUnschedulable, unschedulableMessage))
+	want := status.DeepCopy()
+
+	status.PropagateRawStatus(PredictorComponent, deployments, nil, WithBlockedPod(corev1.PodReasonUnschedulable, unschedulableMessage))
+	g.Expect(status).To(gomega.Equal(want))
+}
+
+func TestSetConditionStoresMessageVerbatim(t *testing.T) {
+	for _, conditionStatus := range []corev1.ConditionStatus{corev1.ConditionTrue, corev1.ConditionFalse, corev1.ConditionUnknown} {
+		t.Run(string(conditionStatus), func(t *testing.T) {
+			g := gomega.NewGomegaWithT(t)
+			status := &InferenceServiceStatus{}
+			status.InitializeConditions()
+			status.SetCondition(PredictorReady, &apis.Condition{Status: conditionStatus, Reason: "Reason", Message: unschedulableMessage})
+			got := status.GetCondition(PredictorReady)
+			g.Expect(got).NotTo(gomega.BeNil())
+			g.Expect(got.Message).To(gomega.Equal(unschedulableMessage))
+		})
+	}
+}
