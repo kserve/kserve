@@ -291,16 +291,41 @@ var conditionsMapIndex = map[apis.ConditionType]map[ComponentType]apis.Condition
 	LatestDeploymentReady: configurationConditionsMap,
 }
 
-// InferenceService Ready condition is depending on predictor and route readiness condition
+// The default InferenceService Ready condition depends on predictor and ingress readiness.
 var conditionSet = apis.NewLivingConditionSet(
 	PredictorReady,
 	IngressReady,
+)
+
+var standardTransformerConditionSet = apis.NewLivingConditionSet(
+	PredictorReady,
+	IngressReady,
+	TransformerReady,
 )
 
 var _ apis.ConditionsAccessor = (*InferenceServiceStatus)(nil)
 
 func (ss *InferenceServiceStatus) InitializeConditions() {
 	conditionSet.Manage(ss).InitializeConditions()
+}
+
+// ReconcileStandardTransformerReadiness keeps the Ready dependencies in sync
+// with the configured transformer before component reconciliation begins.
+func (ss *InferenceServiceStatus) ReconcileStandardTransformerReadiness(configured bool) {
+	transformer := ss.GetCondition(TransformerReady)
+	if !configured {
+		if transformer != nil {
+			ss.ClearCondition(TransformerReady)
+			ss.SetCondition(PredictorReady, ss.GetCondition(PredictorReady))
+		}
+		return
+	}
+
+	if transformer == nil {
+		ss.SetCondition(TransformerReady, &apis.Condition{Status: corev1.ConditionUnknown})
+	} else if transformer.Severity != apis.ConditionSeverityError {
+		ss.SetCondition(TransformerReady, transformer)
+	}
 }
 
 // IsReady returns the overall readiness for the inference service.
@@ -636,14 +661,20 @@ func (ss *InferenceServiceStatus) PropagateStatus(component ComponentType, servi
 }
 
 func (ss *InferenceServiceStatus) SetCondition(conditionType apis.ConditionType, condition *apis.Condition) {
+	manager := conditionSet.Manage(ss)
+	if ss.DeploymentMode == string(constants.Standard) &&
+		(conditionType == TransformerReady || manager.GetCondition(TransformerReady) != nil) {
+		manager = standardTransformerConditionSet.Manage(ss)
+	}
+
 	switch {
 	case condition == nil:
 	case condition.Status == corev1.ConditionUnknown:
-		conditionSet.Manage(ss).MarkUnknown(conditionType, condition.Reason, condition.Message)
+		manager.MarkUnknown(conditionType, condition.Reason, "%s", condition.Message)
 	case condition.Status == corev1.ConditionTrue:
-		conditionSet.Manage(ss).MarkTrueWithReason(conditionType, condition.Reason, condition.Message)
+		manager.MarkTrueWithReason(conditionType, condition.Reason, "%s", condition.Message)
 	case condition.Status == corev1.ConditionFalse:
-		conditionSet.Manage(ss).MarkFalse(conditionType, condition.Reason, condition.Message)
+		manager.MarkFalse(conditionType, condition.Reason, "%s", condition.Message)
 	}
 }
 
