@@ -27,31 +27,17 @@ from cloudevents.conversion import to_binary, to_structured
 from cloudevents.http import CloudEvent
 from grpc import ServicerContext
 from kserve.protocol.infer_type import InferOutput, InferRequest, InferResponse
+
+# Re-exported for backward compatibility.
+from ..api.namespace import (  # noqa: F401
+    get_current_k8s_namespace,
+    get_default_target_namespace,
+    get_ig_namespace,
+    get_isvc_namespace,
+    is_running_in_k8s,
+)
 from ..constants.constants import PredictorProtocol
 from ..errors import InvalidInput
-
-
-def is_running_in_k8s():
-    return os.path.isdir("/var/run/secrets/kubernetes.io/")
-
-
-def get_current_k8s_namespace():
-    with open("/var/run/secrets/kubernetes.io/serviceaccount/namespace", "r") as f:
-        return f.readline()
-
-
-def get_default_target_namespace():
-    if not is_running_in_k8s():
-        return "default"
-    return get_current_k8s_namespace()
-
-
-def get_isvc_namespace(inferenceservice):
-    return inferenceservice.metadata.namespace or get_default_target_namespace()
-
-
-def get_ig_namespace(inferencegraph):
-    return inferencegraph.metadata.namespace or get_default_target_namespace()
 
 
 def _cgroup_v1_cpu_limit():

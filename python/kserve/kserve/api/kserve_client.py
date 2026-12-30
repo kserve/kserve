@@ -26,9 +26,9 @@ from ..models.v1alpha1_local_model_namespace_cache import (
 from ..models.v1alpha1_local_model_node_group import V1alpha1LocalModelNodeGroup
 from .creds_utils import set_gcs_credentials, set_s3_credentials, set_azure_credentials
 from .watch import isvc_watch
+from . import namespace as namespace_utils
 from ..constants import constants
 from ..models import V1alpha1InferenceGraph
-from ..utils import utils
 
 
 class KServeClient(object):
@@ -48,7 +48,7 @@ class KServeClient(object):
         :param client_configuration: kubernetes configuration object
         :param persist_config:
         """
-        if config_file or config_dict or not utils.is_running_in_k8s():
+        if config_file or config_dict or not namespace_utils.is_running_in_k8s():
             if config_dict:
                 config.load_kube_config_from_dict(
                     config_dict=config_dict,
@@ -90,7 +90,7 @@ class KServeClient(object):
         """
 
         if namespace is None:
-            namespace = utils.get_default_target_namespace()
+            namespace = namespace_utils.get_default_target_namespace()
 
         if storage_type.lower() == "gcs":
             if credentials_file is None:
@@ -139,7 +139,7 @@ class KServeClient(object):
         version = inferenceservice.api_version.split("/")[1]
 
         if namespace is None:
-            namespace = utils.get_isvc_namespace(inferenceservice)
+            namespace = namespace_utils.get_isvc_namespace(inferenceservice)
 
         try:
             outputs = self.api_instance.create_namespaced_custom_object(
@@ -184,7 +184,7 @@ class KServeClient(object):
         """
 
         if namespace is None:
-            namespace = utils.get_default_target_namespace()
+            namespace = namespace_utils.get_default_target_namespace()
 
         if name:
             if watch:
@@ -239,7 +239,7 @@ class KServeClient(object):
 
         version = inferenceservice.api_version.split("/")[1]
         if namespace is None:
-            namespace = utils.get_isvc_namespace(inferenceservice)
+            namespace = namespace_utils.get_isvc_namespace(inferenceservice)
 
         try:
             outputs = self.api_instance.patch_namespaced_custom_object(
@@ -284,7 +284,7 @@ class KServeClient(object):
         version = inferenceservice.api_version.split("/")[1]
 
         if namespace is None:
-            namespace = utils.get_isvc_namespace(inferenceservice)
+            namespace = namespace_utils.get_isvc_namespace(inferenceservice)
 
         if inferenceservice.metadata.resource_version is None:
             current_isvc = self.get(name, namespace=namespace)
@@ -326,7 +326,7 @@ class KServeClient(object):
         :return:
         """
         if namespace is None:
-            namespace = utils.get_default_target_namespace()
+            namespace = namespace_utils.get_default_target_namespace()
 
         try:
             return self.api_instance.delete_namespaced_custom_object(
@@ -463,7 +463,7 @@ class KServeClient(object):
         :return:
         """
         if namespace is None:
-            namespace = utils.get_default_target_namespace()
+            namespace = namespace_utils.get_default_target_namespace()
 
         try:
             return self.api_instance.delete_namespaced_custom_object(
@@ -542,7 +542,7 @@ class KServeClient(object):
         """
         version = inferencegraph.api_version.split("/")[1]
         if namespace is None:
-            namespace = utils.get_ig_namespace(inferencegraph)
+            namespace = namespace_utils.get_ig_namespace(inferencegraph)
 
         try:
             outputs = self.api_instance.create_namespaced_custom_object(
@@ -574,7 +574,7 @@ class KServeClient(object):
         :param version: api group version
         """
         if namespace is None:
-            namespace = utils.get_default_target_namespace()
+            namespace = namespace_utils.get_default_target_namespace()
 
         try:
             self.api_instance.delete_namespaced_custom_object(
@@ -607,7 +607,7 @@ class KServeClient(object):
         """
 
         if namespace is None:
-            namespace = utils.get_default_target_namespace()
+            namespace = namespace_utils.get_default_target_namespace()
 
         try:
             return self.api_instance.get_namespaced_custom_object(
@@ -639,7 +639,7 @@ class KServeClient(object):
         :return: true if inference graph is ready, else false.
         """
         if namespace is None:
-            namespace = utils.get_default_target_namespace()
+            namespace = namespace_utils.get_default_target_namespace()
 
         ig: dict = self.get_inference_graph(name, namespace=namespace, version=version)
         for condition in ig.get("status", {}).get("conditions", {}):

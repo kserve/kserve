@@ -14,13 +14,15 @@
 
 
 import json
+import logging
 import configparser
 from os.path import expanduser
 
 from kubernetes import client
 from ..constants import constants
 
-from kserve.logging import logger
+# The logger that kserve.logging configures, without its server dependencies.
+logger = logging.getLogger("kserve")
 
 
 def set_gcs_credentials(namespace, credentials_file, service_account):

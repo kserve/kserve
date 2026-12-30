@@ -19,14 +19,14 @@ from kubernetes import watch as k8s_watch
 from tabulate import tabulate
 
 from ..constants import constants
-from ..utils import utils
+from . import namespace as namespace_utils
 
 
 def isvc_watch(name=None, namespace=None, timeout_seconds=600, generation=0):
     """Watch the created or patched InferenceService in the specified namespace"""
 
     if namespace is None:
-        namespace = utils.get_default_target_namespace()
+        namespace = namespace_utils.get_default_target_namespace()
 
     headers = ["NAME", "READY", "PREV", "LATEST", "URL"]
     table_fmt = "plain"
