@@ -49,7 +49,11 @@ func (c *CustomPredictor) Validate() error {
 }
 
 func (c *CustomPredictor) validateCustomProtocol() error {
-	for _, envVar := range c.Containers[0].Env {
+	container := c.predictorContainer()
+	if container == nil {
+		return nil
+	}
+	for _, envVar := range container.Env {
 		if envVar.Name == constants.CustomSpecProtocolEnvVarKey {
 			if envVar.Value == string(constants.ProtocolV1) || envVar.Value == string(constants.ProtocolV2) {
 				return nil
@@ -119,10 +123,31 @@ func (c *CustomPredictor) GetProtocol() constants.InferenceServiceProtocol {
 			return constants.ProtocolV1
 		}
 	}
-	for _, envVar := range c.Containers[0].Env {
+	container := c.predictorContainer()
+	if container == nil {
+		return constants.ProtocolV1
+	}
+	for _, envVar := range container.Env {
 		if envVar.Name == constants.CustomSpecProtocolEnvVarKey {
 			return constants.InferenceServiceProtocol(envVar.Value)
 		}
 	}
 	return constants.ProtocolV1
+}
+
+// predictorContainer returns the container that runs the model server. Default
+// names it kserve-container, but a pod spec can list another container first, and
+// with a collocated transformer the transformer-container comes first by design.
+// Until a name is set, the first container that is not the transformer is the
+// predictor, which keeps unnamed single-container specs working.
+func (c *CustomPredictor) predictorContainer() *corev1.Container {
+	if container := utils.GetContainerWithName(&c.PodSpec, constants.InferenceServiceContainerName); container != nil {
+		return container
+	}
+	for idx := range c.Containers {
+		if c.Containers[idx].Name != constants.TransformerContainerName {
+			return &c.Containers[idx]
+		}
+	}
+	return nil
 }
