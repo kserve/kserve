@@ -38,11 +38,11 @@ var SelectSingleNodeTemplateNames = selectSingleNodeTemplateNames
 // IsOmniRuntimeForTest exposes isOmniRuntime for testing.
 var IsOmniRuntimeForTest = isOmniRuntime
 
-// StripModalityRouteRules exposes stripModalityRouteRules for testing.
-var StripModalityRouteRules = stripModalityRouteRules
+// StripOmniExclusiveRouteRules exposes stripOmniExclusiveRouteRules for testing.
+var StripOmniExclusiveRouteRules = stripOmniExclusiveRouteRules
 
-// IsModalityEndpointPathForTest exposes isModalityEndpointPath for testing.
-var IsModalityEndpointPathForTest = isModalityEndpointPath
+// IsOmniExclusiveEndpointPathForTest exposes isOmniExclusiveEndpointPath for testing.
+var IsOmniExclusiveEndpointPathForTest = isOmniExclusiveEndpointPath
 
 // InjectOmniRuntimeArgs exposes injectOmniRuntimeArgs for testing.
 var InjectOmniRuntimeArgs = injectOmniRuntimeArgs

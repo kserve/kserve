@@ -383,12 +383,15 @@ func (r *LLMISVCReconciler) expectedHTTPRoute(ctx context.Context, llmSvc *v1alp
 	if llmSvc.Spec.Router != nil && llmSvc.Spec.Router.Route != nil && llmSvc.Spec.Router.Route.HTTP.HasSpec() {
 		httpRoute.Spec = *llmSvc.Spec.Router.Route.HTTP.Spec.DeepCopy()
 
-		// The route preset ships modality rules for the omni runtime. Strip
-		// them for every other runtime so they do not consume the Gateway API
-		// rule and match caps that LoRA adapter expansion needs; this runs
-		// before the expansion so modality matches are not duplicated first.
+		// Strip the omni-exclusive rules and split the audio matches out of
+		// the consolidated rule before adapter expansion, so neither step
+		// duplicates matches first. The split only runs with adapters:
+		// nothing expands without them, so the rendered layout is kept.
 		if !isOmniRuntime(llmSvc.Spec.Runtime) {
-			httpRoute.Spec.Rules = stripModalityRouteRules(httpRoute.Spec.Rules)
+			httpRoute.Spec.Rules = stripOmniExclusiveRouteRules(httpRoute.Spec.Rules)
+			if llmSvc.Spec.Model.LoRA != nil && len(loraAdapterNames(llmSvc.Spec.Model.LoRA.Adapters)) > 0 {
+				httpRoute.Spec.Rules = splitAudioModelRouting(httpRoute.Spec.Rules)
+			}
 		}
 
 		if r.isModelBasedRoutingEnabled(ctx, llmSvc, cfg) {
