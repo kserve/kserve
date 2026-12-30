@@ -447,6 +447,24 @@ command_exists() {
     command -v "$1" &>/dev/null
 }
 
+download_file() {
+    local url="$1" output="$2"
+
+    if command_exists curl; then
+        curl -fsSL --retry 5 --retry-delay 2 -o "${output}" "${url}"
+    elif command_exists wget; then
+        # BusyBox and older wget versions lack --retry-on-http-error.
+        if wget --help 2>&1 | grep -- '--retry-on-http-error' >/dev/null; then
+            wget -q --tries=6 --waitretry=2 --retry-on-http-error=408,429,500,502,503,504 -O "${output}" "${url}"
+        else
+            retry_command 6 2 wget -q -O "${output}" "${url}"
+        fi
+    else
+        log_error "Neither curl nor wget is available"
+        return 1
+    fi
+}
+
 # Retry a command with delay between attempts
 # Usage: retry_command <max_attempts> <delay_seconds> <command...>
 # Example: retry_command 3 5 kubectl apply -k "${RUNTIMES_DIR}"
@@ -645,6 +663,7 @@ SHELLCHECK_VERSION=v0.11.0
 CODESPELL_VERSION=2.4.3
 PINACT_VERSION=v3.9.0
 KIND_VERSION=v0.30.0
+CLOUD_PROVIDER_KIND_VERSION=v0.12.0
 CERT_MANAGER_VERSION=v1.17.0
 ENVOY_GATEWAY_VERSION=v1.8.1
 ENVOY_AI_GATEWAY_VERSION=v1.3.0
@@ -773,15 +792,11 @@ install_helm() {
         [[ -n "$current_version" ]] && log_info "Replacing Helm ${current_version} with ${HELM_VERSION} in ${BIN_DIR}..."
     fi
 
-    local temp_dir=$(mktemp -d)
-    local temp_file="${temp_dir}/${archive_name}"
+    local temp_dir temp_file
+    temp_dir=$(mktemp -d)
+    temp_file="${temp_dir}/${archive_name}"
 
-    if command -v wget &>/dev/null; then
-        wget -q "${download_url}" -O "${temp_file}"
-    elif command -v curl &>/dev/null; then
-        curl -sL "${download_url}" -o "${temp_file}"
-    else
-        log_error "Neither wget nor curl is available" >&2
+    if ! download_file "${download_url}" "${temp_file}"; then
         rm -rf "${temp_dir}"
         exit 1
     fi
@@ -835,14 +850,10 @@ install_yq() {
         [[ -n "$current_version" ]] && log_info "Upgrading yq from ${current_version} to ${YQ_VERSION}..."
     fi
 
-    local temp_file=$(mktemp)
+    local temp_file
+    temp_file=$(mktemp)
 
-    if command -v wget &>/dev/null; then
-        wget -q "${download_url}" -O "${temp_file}"
-    elif command -v curl &>/dev/null; then
-        curl -sL "${download_url}" -o "${temp_file}"
-    else
-        log_info "Neither wget nor curl is available" >&2
+    if ! download_file "${download_url}" "${temp_file}"; then
         rm -f "${temp_file}"
         exit 1
     fi
@@ -904,8 +915,8 @@ install_external_lb() {
             log_info "Installing cloud-provider-kind for KIND cluster..."
 
             if ! command_exists cloud-provider-kind; then
-                log_info "Installing cloud-provider-kind..."
-                go install sigs.k8s.io/cloud-provider-kind@latest
+                log_info "Installing cloud-provider-kind ${CLOUD_PROVIDER_KIND_VERSION}..."
+                go install "sigs.k8s.io/cloud-provider-kind@${CLOUD_PROVIDER_KIND_VERSION}"
 
                 if ! command_exists cloud-provider-kind; then
                     log_error "Failed to install cloud-provider-kind. Make sure GOPATH/bin is in your PATH."
@@ -1164,27 +1175,44 @@ uninstall_envoy_ai_gateway() {
 }
 
 install_envoy_ai_gateway() {
+    local reinstall=false
     if helm list -n envoy-ai-gateway-system 2>/dev/null | grep -q "aieg"; then
         if [ "$REINSTALL" = false ]; then
             log_info "Envoy AI Gateway is already installed. Use --reinstall to reinstall."
             return 0
-        else
+        fi
+        reinstall=true
+    fi
+
+    check_cli_exist curl
+    (
+        local values_dir file
+        local base_url="https://raw.githubusercontent.com/envoyproxy/ai-gateway/${ENVOY_AI_GATEWAY_VERSION}"
+        values_dir=$(mktemp -d)
+        trap 'rm -rf "${values_dir}"' EXIT
+
+        for file in manifests/envoy-gateway-values.yaml examples/inference-pool/envoy-gateway-values-addon.yaml; do
+            log_info "Downloading ${base_url}/${file}"
+            download_file "${base_url}/${file}" "${values_dir}/${file##*/}"
+        done
+
+        if [ "$reinstall" = true ]; then
             log_info "Reinstalling Envoy AI Gateway..."
             uninstall_envoy_ai_gateway
         fi
-    fi
 
-    log_info "Updating Envoy Gateway ${ENVOY_GATEWAY_VERSION}...to add inference pool addons for Envoy AI Gateway"
-    # Keep Envoy proxies in envoy-gateway-system when the inference pool add-on defaults to GatewayNamespace.
-    helm upgrade -i eg oci://docker.io/envoyproxy/gateway-helm \
-        --version "${ENVOY_GATEWAY_VERSION}" \
-        -n envoy-gateway-system \
-        --create-namespace \
-        --skip-crds \
-        -f https://raw.githubusercontent.com/envoyproxy/ai-gateway/${ENVOY_AI_GATEWAY_VERSION}/manifests/envoy-gateway-values.yaml \
-        -f https://raw.githubusercontent.com/envoyproxy/ai-gateway/${ENVOY_AI_GATEWAY_VERSION}/examples/inference-pool/envoy-gateway-values-addon.yaml \
-        --set config.envoyGateway.provider.kubernetes.deploy.type=ControllerNamespace \
-        --wait
+        log_info "Updating Envoy Gateway ${ENVOY_GATEWAY_VERSION} to add inference pool support for Envoy AI Gateway..."
+        # Keep Envoy proxies in envoy-gateway-system when the inference pool add-on defaults to GatewayNamespace.
+        helm upgrade -i eg oci://docker.io/envoyproxy/gateway-helm \
+            --version "${ENVOY_GATEWAY_VERSION}" \
+            -n envoy-gateway-system \
+            --create-namespace \
+            --skip-crds \
+            -f "${values_dir}/envoy-gateway-values.yaml" \
+            -f "${values_dir}/envoy-gateway-values-addon.yaml" \
+            --set config.envoyGateway.provider.kubernetes.deploy.type=ControllerNamespace \
+            --wait
+    )
 
     log_success "Successfully Updated Envoy Gateway ${ENVOY_GATEWAY_VERSION} for Envoy AI Gateway"
 

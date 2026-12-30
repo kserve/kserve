@@ -88,8 +88,8 @@ install() {
             log_info "Installing cloud-provider-kind for KIND cluster..."
 
             if ! command_exists cloud-provider-kind; then
-                log_info "Installing cloud-provider-kind..."
-                go install sigs.k8s.io/cloud-provider-kind@latest
+                log_info "Installing cloud-provider-kind ${CLOUD_PROVIDER_KIND_VERSION}..."
+                go install "sigs.k8s.io/cloud-provider-kind@${CLOUD_PROVIDER_KIND_VERSION}"
 
                 if ! command_exists cloud-provider-kind; then
                     log_error "Failed to install cloud-provider-kind. Make sure GOPATH/bin is in your PATH."

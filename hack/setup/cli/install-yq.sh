@@ -38,14 +38,10 @@ install() {
         [[ -n "$current_version" ]] && log_info "Upgrading yq from ${current_version} to ${YQ_VERSION}..."
     fi
 
-    local temp_file=$(mktemp)
+    local temp_file
+    temp_file=$(mktemp)
 
-    if command -v wget &>/dev/null; then
-        wget -q "${download_url}" -O "${temp_file}"
-    elif command -v curl &>/dev/null; then
-        curl -sL "${download_url}" -o "${temp_file}"
-    else
-        log_info "Neither wget nor curl is available" >&2
+    if ! download_file "${download_url}" "${temp_file}"; then
         rm -f "${temp_file}"
         exit 1
     fi

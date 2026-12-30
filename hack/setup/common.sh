@@ -434,6 +434,24 @@ command_exists() {
     command -v "$1" &>/dev/null
 }
 
+download_file() {
+    local url="$1" output="$2"
+
+    if command_exists curl; then
+        curl -fsSL --retry 5 --retry-delay 2 -o "${output}" "${url}"
+    elif command_exists wget; then
+        # BusyBox and older wget versions lack --retry-on-http-error.
+        if wget --help 2>&1 | grep -- '--retry-on-http-error' >/dev/null; then
+            wget -q --tries=6 --waitretry=2 --retry-on-http-error=408,429,500,502,503,504 -O "${output}" "${url}"
+        else
+            retry_command 6 2 wget -q -O "${output}" "${url}"
+        fi
+    else
+        log_error "Neither curl nor wget is available"
+        return 1
+    fi
+}
+
 # Retry a command with delay between attempts
 # Usage: retry_command <max_attempts> <delay_seconds> <command...>
 # Example: retry_command 3 5 kubectl apply -k "${RUNTIMES_DIR}"

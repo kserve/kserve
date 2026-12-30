@@ -113,16 +113,7 @@ def build_component_template_functions(components: list[dict[str, Any]]) -> str:
 
 
 def build_definition_global_env(global_env: dict[str, str]) -> str:
-    """Build DEFINITION_GLOBAL_ENV section.
-
-    Uses ${VAR:-default} pattern to respect runtime environment variables.
-
-    Args:
-        global_env: Global environment variables
-
-    Returns:
-        Environment variable export statements
-    """
+    """Export GLOBAL_ENV values from the definition over existing shell values."""
     if not global_env:
         return ""
 
