@@ -1162,6 +1162,37 @@ def test_infer_input_as_string_from_grpc_and_rest_requests():
     assert rest_request.inputs[0].as_string() == ["hello", "world"]
 
 
+def test_infer_input_as_string_from_grpc_raw_input_contents():
+    raw = serialize_byte_tensor(np.array([b"hello", b"world"], dtype=np.object_))
+    grpc_request = ModelInferRequest(
+        model_name="test_model",
+        inputs=[
+            ModelInferRequest.InferInputTensor(
+                name="input-0", datatype="BYTES", shape=[2]
+            )
+        ],
+        raw_input_contents=[raw.item()],
+    )
+
+    assert InferRequest.from_grpc(grpc_request).inputs[0].as_string() == [
+        "hello",
+        "world",
+    ]
+
+
+def test_infer_input_as_string_from_rest_binary_request():
+    infer_input = InferInput(name="input-0", shape=[2], datatype="BYTES")
+    infer_input.set_data_from_numpy(
+        np.array([b"hello", b"world"], dtype=np.object_), binary_data=True
+    )
+    body, json_length = InferRequest(
+        model_name="test_model", infer_inputs=[infer_input], request_id="1"
+    ).to_rest()
+    rest_request = InferRequest.from_bytes(body, json_length, "test_model")
+
+    assert rest_request.inputs[0].as_string() == ["hello", "world"]
+
+
 def test_infer_input_as_string_with_binary_data():
     infer_input = InferInput(name="input-0", shape=[2], datatype="BYTES")
     infer_input.set_data_from_numpy(
