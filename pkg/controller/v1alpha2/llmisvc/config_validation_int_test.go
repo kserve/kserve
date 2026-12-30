@@ -22,6 +22,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
@@ -93,6 +94,38 @@ var _ = Describe("Validating config configs", func() {
 			Expect(admissionError).To(HaveOccurred())
 			Expect(admissionError.Error()).To(ContainSubstring("spec.baseRefs"))
 		})
+
+		DescribeTable("should reject placement requirements the CRD schema rules out",
+			func(ctx SpecContext, selection map[string]any, path string) {
+				// Unstructured, since a typed client drops an empty requirements list.
+				config := &unstructured.Unstructured{Object: map[string]any{
+					"apiVersion": v1alpha2.LLMInferenceServiceConfigGVK.GroupVersion().String(),
+					"kind":       v1alpha2.LLMInferenceServiceConfigGVK.Kind,
+					"metadata":   map[string]any{"name": "invalid-selection", "namespace": constants.KServeNamespace},
+					"spec":       map[string]any{"selection": selection},
+				}}
+
+				err := envTest.Create(ctx, config)
+
+				Expect(apierrors.IsInvalid(err)).To(BeTrue(), "got %v", err)
+				Expect(err).To(MatchError(ContainSubstring(path + ":")))
+			},
+			Entry("an empty requirements list",
+				map[string]any{"requirements": []any{}},
+				"spec.selection.requirements"),
+			Entry("an entry without node",
+				map[string]any{"requirements": []any{map[string]any{"labels": map[string]any{"example.com/gpu.product": "mi300x"}}}},
+				"spec.selection.requirements[0].node"),
+			Entry("empty roles",
+				map[string]any{"roles": map[string]any{}},
+				"spec.selection.roles"),
+			Entry("an empty role override",
+				map[string]any{"roles": map[string]any{"prefill": map[string]any{}}},
+				"spec.selection.roles.prefill"),
+			Entry("an empty worker override",
+				map[string]any{"roles": map[string]any{"decode": map[string]any{"worker": map[string]any{}}}},
+				"spec.selection.roles.decode.worker"),
+		)
 
 		It("should reject a rendered config that violates the service CRD schema", func(ctx SpecContext) {
 			testNs := fixture.NewTestNamespace(ctx, envTest)

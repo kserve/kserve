@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
+	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/constants"
 )
 
@@ -112,6 +113,7 @@ func (l *LLMInferenceServiceConfigValidator) validate(ctx context.Context, confi
 	}
 
 	allErrs = append(allErrs, l.validateScheduler(config)...)
+	allErrs = append(allErrs, v1alpha2.ValidateSelection(convertSelectionSpecToV1Alpha2(config.Spec.Selection), field.NewPath("spec", "selection"))...)
 
 	if len(allErrs) > 0 {
 		return apierrors.NewInvalid(
