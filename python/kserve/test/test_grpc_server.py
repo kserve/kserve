@@ -12,18 +12,31 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from unittest.mock import AsyncMock, patch
+
 import grpc
 import grpc_testing
 import numpy as np
 import pandas as pd
 import pytest
 from google.protobuf.json_format import MessageToDict
-from unittest.mock import patch
+from grpc_interceptor.exceptions import FailedPrecondition
 
-from kserve import Model, ModelServer
-from kserve.errors import InvalidInput
-from kserve.protocol.grpc import grpc_predict_v2_pb2, servicer
-from kserve.protocol.infer_type import serialize_byte_tensor, InferResponse
+from kserve import Model, ModelRepository, ModelServer
+from kserve.errors import (
+    InferenceError,
+    InvalidInput,
+    ModelNotFound,
+    ModelNotReady,
+    ServerNotLive,
+    ServerNotReady,
+    UnsupportedProtocol,
+)
+from kserve.protocol.dataplane import DataPlane
+from kserve.protocol.grpc import grpc_predict_v2_pb2, grpc_predict_v2_pb2_grpc, servicer
+from kserve.protocol.grpc.interceptors import ExceptionToStatusInterceptor
+from kserve.protocol.infer_type import InferResponse, serialize_byte_tensor
+from kserve.protocol.model_repository_extension import ModelRepositoryExtension
 from kserve.utils.utils import get_predict_response
 
 
@@ -678,3 +691,161 @@ async def test_grpc_raw_inputs_with_contents_specified(mock_to_headers, server):
     with pytest.raises(InvalidInput):
         response, _, _, _ = model_infer_method.termination()
         _ = await response
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("exc", "expected_code", "expected_details"),
+    [
+        (
+            ModelNotReady("my-model"),
+            grpc.StatusCode.UNAVAILABLE,
+            "Model with name my-model is not ready.",
+        ),
+        (
+            ModelNotReady("my-model", "still loading"),
+            grpc.StatusCode.UNAVAILABLE,
+            "Model with name my-model is not ready. still loading",
+        ),
+        (
+            ServerNotReady(),
+            grpc.StatusCode.UNAVAILABLE,
+            "Server is not ready.",
+        ),
+        (
+            ServerNotReady("warming up"),
+            grpc.StatusCode.UNAVAILABLE,
+            "Server is not ready. warming up",
+        ),
+        (
+            ServerNotLive(),
+            grpc.StatusCode.UNAVAILABLE,
+            "Server is not live.",
+        ),
+        (
+            ServerNotLive("shutting down"),
+            grpc.StatusCode.UNAVAILABLE,
+            "Server is not live. shutting down",
+        ),
+        (
+            NotImplementedError("predict not implemented"),
+            grpc.StatusCode.UNIMPLEMENTED,
+            "predict not implemented",
+        ),
+        (
+            NotImplementedError(),
+            grpc.StatusCode.UNIMPLEMENTED,
+            "",
+        ),
+        (
+            ModelNotFound("missing"),
+            grpc.StatusCode.NOT_FOUND,
+            "Model with name missing does not exist.",
+        ),
+        (
+            InvalidInput("bad input"),
+            grpc.StatusCode.INVALID_ARGUMENT,
+            "bad input",
+        ),
+        (
+            InferenceError("inference failed"),
+            grpc.StatusCode.INVALID_ARGUMENT,
+            "inference failed",
+        ),
+        (
+            UnsupportedProtocol("v99"),
+            grpc.StatusCode.INVALID_ARGUMENT,
+            "Unsupported protocol v99.",
+        ),
+        (
+            RuntimeError("unexpected failure"),
+            grpc.StatusCode.INTERNAL,
+            "Internal server error",
+        ),
+    ],
+)
+async def test_exception_to_status_interceptor_maps_errors(
+    exc, expected_code, expected_details
+):
+    interceptor = ExceptionToStatusInterceptor()
+    context = AsyncMock()
+
+    await interceptor.handle_exception(
+        exc, None, context, "/inference.GRPCInferenceService/ModelInfer"
+    )
+
+    context.abort.assert_awaited_once_with(expected_code, expected_details)
+
+
+@pytest.mark.asyncio
+async def test_exception_to_status_interceptor_delegates_grpc_exception():
+    interceptor = ExceptionToStatusInterceptor()
+    context = AsyncMock()
+    exc = FailedPrecondition("precondition unmet")
+
+    with pytest.raises(FailedPrecondition):
+        await interceptor.handle_exception(
+            exc, None, context, "/inference.GRPCInferenceService/ModelInfer"
+        )
+
+    context.abort.assert_awaited_once_with(
+        grpc.StatusCode.FAILED_PRECONDITION, "precondition unmet"
+    )
+
+
+@pytest.mark.asyncio
+async def test_grpc_aio_server_maps_not_ready_and_unimplemented_errors():
+    class UnimplementedModel(Model):
+        def __init__(self, name: str):
+            super().__init__(name)
+            self.ready = True
+
+        async def predict(self, payload, headers=None, response_headers=None):
+            raise NotImplementedError("predict not implemented")
+
+    class UnavailableHealthDataPlane(DataPlane):
+        async def ready(self):
+            raise ServerNotReady("warming up")
+
+        async def live(self):
+            raise ServerNotLive("shutting down")
+
+    repo = ModelRepository()
+    repo.update(UnimplementedModel("unimpl"))
+    data_plane = UnavailableHealthDataPlane(repo)
+    aio_server = grpc.aio.server(interceptors=[ExceptionToStatusInterceptor()])
+    grpc_predict_v2_pb2_grpc.add_GRPCInferenceServiceServicer_to_server(
+        servicer.InferenceServicer(data_plane, ModelRepositoryExtension(repo)),
+        aio_server,
+    )
+    port = aio_server.add_insecure_port("127.0.0.1:0")
+    await aio_server.start()
+    try:
+        async with grpc.aio.insecure_channel(f"127.0.0.1:{port}") as channel:
+            stub = grpc_predict_v2_pb2_grpc.GRPCInferenceServiceStub(channel)
+
+            with pytest.raises(grpc.aio.AioRpcError) as load_err:
+                await stub.RepositoryModelLoad(
+                    grpc_predict_v2_pb2.RepositoryModelLoadRequest(model_name="m")
+                )
+            assert load_err.value.code() == grpc.StatusCode.UNAVAILABLE
+            assert load_err.value.details() == "Model with name m is not ready."
+
+            with pytest.raises(grpc.aio.AioRpcError) as infer_err:
+                await stub.ModelInfer(
+                    grpc_predict_v2_pb2.ModelInferRequest(model_name="unimpl")
+                )
+            assert infer_err.value.code() == grpc.StatusCode.UNIMPLEMENTED
+            assert infer_err.value.details() == "predict not implemented"
+
+            with pytest.raises(grpc.aio.AioRpcError) as ready_err:
+                await stub.ServerReady(grpc_predict_v2_pb2.ServerReadyRequest())
+            assert ready_err.value.code() == grpc.StatusCode.UNAVAILABLE
+            assert ready_err.value.details() == "Server is not ready. warming up"
+
+            with pytest.raises(grpc.aio.AioRpcError) as live_err:
+                await stub.ServerLive(grpc_predict_v2_pb2.ServerLiveRequest())
+            assert live_err.value.code() == grpc.StatusCode.UNAVAILABLE
+            assert live_err.value.details() == "Server is not live. shutting down"
+    finally:
+        await aio_server.stop(None)
