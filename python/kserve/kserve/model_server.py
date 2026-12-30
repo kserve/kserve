@@ -327,9 +327,14 @@ class ModelServer:
         if predictor_config is not None:
             _predictor_config = predictor_config
         else:
+            # The controller still passes the deprecated --protocol for
+            # ModelMesh transformers, so it applies unless --predictor_protocol is set.
+            predictor_protocol = args.predictor_protocol
+            if predictor_protocol == parser.get_default("predictor_protocol"):
+                predictor_protocol = args.protocol
             _predictor_config = PredictorConfig(
                 predictor_host=args.predictor_host,
-                predictor_protocol=args.predictor_protocol,
+                predictor_protocol=predictor_protocol,
                 predictor_use_ssl=args.predictor_use_ssl,
                 predictor_request_timeout_seconds=args.predictor_request_timeout_seconds,
                 predictor_request_retries=args.predictor_request_retries,
