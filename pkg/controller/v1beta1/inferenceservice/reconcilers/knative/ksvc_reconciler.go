@@ -314,6 +314,7 @@ func (r *KsvcReconciler) Reconcile(ctx context.Context) (*knservingv1.ServiceSta
 		}
 		return &existing.Status, errors.Wrapf(err, "fails to reconcile knative service")
 	}
+	r.Service.Generation = existing.Generation
 	return &existing.Status, nil
 }
 

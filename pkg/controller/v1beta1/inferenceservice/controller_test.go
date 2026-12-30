@@ -1808,6 +1808,184 @@ var _ = Describe("v1beta1 inference service controller", func() {
 		})
 	})
 
+	Context("When a scaled-to-zero InferenceService is reconciled and updated", func() {
+		It("Should keep model status UpToDate until spec generation changes", func() {
+			ctx := context.Background()
+			serviceName := "scaled-to-zero-model-status"
+			namespace := "default"
+			serviceKey := types.NamespacedName{Name: serviceName, Namespace: namespace}
+			predictorServiceKey := types.NamespacedName{
+				Name:      constants.PredictorServiceName(serviceName),
+				Namespace: namespace,
+			}
+
+			configMap := createInferenceServiceConfigMap(configs)
+			Expect(k8sClient.Create(ctx, configMap)).NotTo(HaveOccurred())
+			defer func() {
+				_ = k8sClient.Delete(ctx, configMap)
+			}()
+
+			servingRuntime := getServingRuntime("tf-serving", namespace)
+			Expect(k8sClient.Create(ctx, &servingRuntime)).NotTo(HaveOccurred())
+			defer func() {
+				_ = k8sClient.Delete(ctx, &servingRuntime)
+			}()
+
+			isvc := &v1beta1.InferenceService{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      serviceName,
+					Namespace: namespace,
+					Annotations: map[string]string{
+						constants.DeploymentMode: "Knative",
+					},
+				},
+				Spec: v1beta1.InferenceServiceSpec{
+					Predictor: v1beta1.PredictorSpec{
+						ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{
+							MinReplicas: ptr.To(int32(0)),
+							MaxReplicas: 3,
+						},
+						Tensorflow: &v1beta1.TFServingSpec{
+							PredictorExtensionSpec: v1beta1.PredictorExtensionSpec{
+								StorageURI:     ptr.To("s3://test/mnist/export"),
+								RuntimeVersion: ptr.To("1.13.0"),
+							},
+						},
+					},
+				},
+			}
+			isvc.DefaultInferenceService(nil, nil, &v1beta1.SecurityConfig{AutoMountServiceAccountToken: false}, nil, nil)
+			Expect(k8sClient.Create(ctx, isvc)).NotTo(HaveOccurred())
+			defer func() {
+				_ = k8sClient.Delete(ctx, isvc)
+				Eventually(func() bool {
+					return apierr.IsNotFound(k8sClient.Get(ctx, serviceKey, &v1beta1.InferenceService{}))
+				}, timeout, interval).Should(BeTrue())
+			}()
+
+			predictorService := &knservingv1.Service{}
+			Eventually(func() error {
+				return k8sClient.Get(ctx, predictorServiceKey, predictorService)
+			}, timeout, interval).Should(Succeed())
+			initialGen := predictorService.Generation
+			Expect(initialGen).To(BeNumerically(">", 0))
+
+			predictorURL, err := apis.ParseURL("http://" + constants.InferenceServiceHostName(predictorServiceKey.Name, namespace, domain))
+			Expect(err).NotTo(HaveOccurred())
+
+			readyConditions := duckv1.Conditions{
+				{Type: knservingv1.ServiceConditionReady, Status: corev1.ConditionTrue},
+				{Type: knservingv1.ServiceConditionRoutesReady, Status: corev1.ConditionTrue},
+				{Type: knservingv1.ServiceConditionConfigurationsReady, Status: corev1.ConditionTrue},
+			}
+
+			Expect(retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+				current := &knservingv1.Service{}
+				if err := k8sClient.Get(ctx, predictorServiceKey, current); err != nil {
+					return err
+				}
+				current.Status.ObservedGeneration = 0
+				current.Status.LatestCreatedRevisionName = "revision-v1"
+				current.Status.LatestReadyRevisionName = "revision-v1"
+				current.Status.URL = predictorURL
+				current.Status.Conditions = readyConditions
+				return k8sClient.Status().Update(ctx, current)
+			})).NotTo(HaveOccurred())
+
+			Eventually(func(g Gomega) {
+				current := &v1beta1.InferenceService{}
+				g.Expect(k8sClient.Get(ctx, serviceKey, current)).To(Succeed())
+				g.Expect(current.Status.Components[v1beta1.PredictorComponent].LatestReadyRevision).To(Equal("revision-v1"))
+				g.Expect(current.Status.ModelStatus.TransitionStatus).To(Equal(v1beta1.InProgress))
+				g.Expect(current.Status.ModelStatus.ModelRevisionStates).To(Equal(&v1beta1.ModelRevisionStates{
+					TargetModelState: v1beta1.Pending,
+				}))
+				g.Expect(current.Status.ModelStatus.ModelCopies).NotTo(BeNil())
+				g.Expect(current.Status.ModelStatus.ModelCopies.TotalCopies).To(Equal(0))
+			}, timeout, interval).Should(Succeed())
+
+			Expect(retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+				current := &knservingv1.Service{}
+				if err := k8sClient.Get(ctx, predictorServiceKey, current); err != nil {
+					return err
+				}
+				current.Status.ObservedGeneration = initialGen
+				current.Status.LatestCreatedRevisionName = "revision-v1"
+				current.Status.LatestReadyRevisionName = "revision-v1"
+				current.Status.URL = predictorURL
+				current.Status.Conditions = readyConditions
+				return k8sClient.Status().Update(ctx, current)
+			})).NotTo(HaveOccurred())
+
+			Eventually(func(g Gomega) {
+				current := &v1beta1.InferenceService{}
+				g.Expect(k8sClient.Get(ctx, serviceKey, current)).To(Succeed())
+				g.Expect(current.Status.ModelStatus.TransitionStatus).To(Equal(v1beta1.UpToDate))
+				g.Expect(current.Status.ModelStatus.ModelRevisionStates).To(Equal(&v1beta1.ModelRevisionStates{
+					ActiveModelState: v1beta1.Loaded,
+					TargetModelState: v1beta1.Loaded,
+				}))
+				g.Expect(current.Status.ModelStatus.ModelCopies).NotTo(BeNil())
+				g.Expect(current.Status.ModelStatus.ModelCopies.TotalCopies).To(Equal(0))
+			}, timeout, interval).Should(Succeed())
+
+			Expect(retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+				current := &v1beta1.InferenceService{}
+				if err := k8sClient.Get(ctx, serviceKey, current); err != nil {
+					return err
+				}
+				current.Spec.Predictor.Model.StorageURI = ptr.To("s3://test/mnist/export-v2")
+				return k8sClient.Update(ctx, current)
+			})).NotTo(HaveOccurred())
+
+			var updatedGen int64
+			Eventually(func(g Gomega) {
+				current := &knservingv1.Service{}
+				g.Expect(k8sClient.Get(ctx, predictorServiceKey, current)).To(Succeed())
+				g.Expect(current.Generation).To(BeNumerically(">", initialGen))
+				g.Expect(current.Status.ObservedGeneration).To(Equal(initialGen))
+				updatedGen = current.Generation
+			}, timeout, interval).Should(Succeed())
+
+			Eventually(func(g Gomega) {
+				current := &v1beta1.InferenceService{}
+				g.Expect(k8sClient.Get(ctx, serviceKey, current)).To(Succeed())
+				g.Expect(current.Status.ModelStatus.TransitionStatus).To(Equal(v1beta1.InProgress))
+				g.Expect(current.Status.ModelStatus.ModelRevisionStates).To(Equal(&v1beta1.ModelRevisionStates{
+					ActiveModelState: v1beta1.Loaded,
+					TargetModelState: v1beta1.Pending,
+				}))
+				g.Expect(current.Status.ModelStatus.ModelCopies).NotTo(BeNil())
+				g.Expect(current.Status.ModelStatus.ModelCopies.TotalCopies).To(Equal(0))
+			}, timeout, interval).Should(Succeed())
+
+			Expect(retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+				current := &knservingv1.Service{}
+				if err := k8sClient.Get(ctx, predictorServiceKey, current); err != nil {
+					return err
+				}
+				current.Status.ObservedGeneration = updatedGen
+				current.Status.LatestCreatedRevisionName = "revision-v2"
+				current.Status.LatestReadyRevisionName = "revision-v2"
+				current.Status.URL = predictorURL
+				current.Status.Conditions = readyConditions
+				return k8sClient.Status().Update(ctx, current)
+			})).NotTo(HaveOccurred())
+
+			Eventually(func(g Gomega) {
+				current := &v1beta1.InferenceService{}
+				g.Expect(k8sClient.Get(ctx, serviceKey, current)).To(Succeed())
+				g.Expect(current.Status.ModelStatus.TransitionStatus).To(Equal(v1beta1.UpToDate))
+				g.Expect(current.Status.ModelStatus.ModelRevisionStates).To(Equal(&v1beta1.ModelRevisionStates{
+					ActiveModelState: v1beta1.Loaded,
+					TargetModelState: v1beta1.Loaded,
+				}))
+				g.Expect(current.Status.ModelStatus.ModelCopies).NotTo(BeNil())
+				g.Expect(current.Status.ModelStatus.ModelCopies.TotalCopies).To(Equal(0))
+			}, timeout, interval).Should(Succeed())
+		})
+	})
+
 	Context("Inference Service with transforemer and predictor collocation", func() {
 		Context("When predictor and transformer are collocated", func() {
 			It("Should create knative service and ingress successfully", func() {
