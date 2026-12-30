@@ -358,6 +358,20 @@ func TestValidateTrafficFields_V1Alpha1(t *testing.T) {
 	}
 }
 
+func TestValidateOCIAdapterCachePolicy(t *testing.T) {
+	svc := newBaseLLMInferenceService()
+	uri, err := apis.ParseURL("oci://registry.example.com/finance@sha256:" + strings.Repeat("a", 64))
+	require.NoError(t, err)
+	svc.Spec.Model.LoRA = &LoRASpec{Adapters: []LLMModelSpec{{Name: ptr.To("finance"), URI: *uri}}}
+	validator := &LLMInferenceServiceValidator{}
+	_, err = validator.ValidateCreate(t.Context(), svc)
+	require.NoError(t, err)
+	svc.Annotations = map[string]string{constants.LocalModelCachePolicyAnnotationKey: constants.LocalModelCachePolicyCacheRequired}
+	_, err = validator.ValidateCreate(t.Context(), svc)
+	require.ErrorContains(t, err, constants.LocalModelCachePolicyAnnotationKey)
+	require.ErrorContains(t, err, "finance")
+}
+
 func TestValidateLoRAAdapters_V1Alpha1(t *testing.T) {
 	validator := &LLMInferenceServiceValidator{}
 

@@ -321,6 +321,9 @@ func setLoRALocalModelMetadata(
 			continue
 		}
 		adapterURI := adapter.URI.String()
+		if kservevalidation.IsOCIAdapterURI(adapterURI) {
+			continue
+		}
 		adapterSelection := v1alpha1.LocalModelCacheSelection{
 			StorageURI:      adapterURI,
 			NodeGroup:       nodeGroup,

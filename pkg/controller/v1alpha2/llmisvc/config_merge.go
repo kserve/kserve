@@ -1038,6 +1038,9 @@ func (r *LLMISVCReconciler) combineBaseRefsConfig(ctx context.Context, llmSvc *v
 	if err != nil {
 		return &CombinedConfig{Config: llmSvcCfg, AppliedConfigRefs: appliedRefs}, fmt.Errorf("failed to enumerate LoRA adapters: %w", err)
 	}
+	if errs := v1alpha2.ValidateLoRACachePolicy(llmSvcCfg.Spec.Model.LoRA, llmSvc.Annotations); len(errs) > 0 {
+		return &CombinedConfig{Config: llmSvcCfg, AppliedConfigRefs: appliedRefs}, errs.ToAggregate()
+	}
 	reconcilerConfig.ResolvedLoRAAdapters = loraAdapters
 
 	return &CombinedConfig{
