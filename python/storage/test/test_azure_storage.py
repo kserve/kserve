@@ -21,10 +21,10 @@ from kserve_storage import Storage
 STORAGE_MODULE = "kserve_storage.kserve_storage"
 
 
-def create_mock_item(path):
+def create_mock_item(path, size=1024):
     mock_obj = mock.MagicMock()
     mock_obj.name = path
-    mock_obj.size = 1024  # Mock non-zero size for regular files
+    mock_obj.size = size
 
     # For async streaming, we need to mock the chunks() method
     async def mock_chunks():
@@ -37,8 +37,11 @@ def create_mock_item(path):
     return mock_obj
 
 
-def create_mock_blob(mock_storage, paths):
-    mock_objs = [create_mock_item(path) for path in paths]
+def create_mock_blob(mock_storage, paths, empty_paths=()):
+    mock_objs = [
+        create_mock_item(path, size=0 if path in empty_paths else 1024)
+        for path in paths
+    ]
     mock_container = mock.MagicMock()
 
     # Mock async list_blobs (changed from walk_blobs)
@@ -51,19 +54,35 @@ def create_mock_blob(mock_storage, paths):
     mock_container.list_blobs = mock_list_blobs
 
     # Mock async download_blob returning a stream (no blob_name param needed)
-    async def mock_download_blob(max_concurrency=None):
-        # Return a stream-like object with chunks() method
+    async def mock_download_blob(max_concurrency=None, **kwargs):
+        # Return a stream-like object with chunks() method. A blob listed as empty streams nothing, so a test can
+        # tell a zero-byte file from a real one by what lands on disk.
         stream = mock.MagicMock()
+        blob_name = kwargs.get("blob_name") or getattr(
+            mock_download_blob, "blob_name", None
+        )
+        empty = blob_name in empty_paths
 
         async def mock_chunks():
+            if empty:
+                return
             yield b"test"
 
         stream.chunks = mock_chunks
         return stream
 
-    mock_blob_client = mock.MagicMock()
-    mock_blob_client.download_blob = mock_download_blob
-    mock_container.get_blob_client.return_value = mock_blob_client
+    def make_client(*args, **kwargs):
+        client = mock.MagicMock()
+        name = args[0] if args else kwargs.get("blob_name")
+        mock_download_blob.blob_name = name
+
+        async def download_blob(max_concurrency=None, **kw):
+            return await mock_download_blob(max_concurrency, blob_name=name)
+
+        client.download_blob = download_blob
+        return client
+
+    mock_container.get_blob_client.side_effect = make_client
 
     mock_svc = mock.MagicMock()
     mock_svc.get_container_client.return_value = mock_container
@@ -360,6 +379,66 @@ def test_blob_exact_file_does_not_match_sibling_file(mock_storage, mock_makedirs
     # then
     actual_calls = get_call_args(mock_container.get_blob_client.call_args_list)
     assert actual_calls == [("models/model.pt",)]
+
+
+@mock.patch(STORAGE_MODULE + ".os.makedirs")
+@mock.patch("azure.storage.blob.aio.BlobServiceClient")
+def test_blob_includes_zero_byte_files(mock_storage, mock_makedirs):  # pylint: disable=unused-argument
+    """Zero-byte blobs in the prefix are downloaded, not dropped.
+
+    Before this fix a prefix holding only empty blobs raised "No model found",
+    and an empty blob sitting next to real files was silently lost.
+    """
+    blob_path = "https://accountname.blob.core.windows.net/container/models/ensemble"
+    paths = ["models/ensemble/config.pbtxt", "models/ensemble/1/.gitkeep"]
+    _, mock_container = create_mock_blob(
+        mock_storage, paths, empty_paths=["models/ensemble/1/.gitkeep"]
+    )
+
+    Storage._download_azure_blob(blob_path, "some/dest/path")
+
+    actual_calls = get_call_args(mock_container.get_blob_client.call_args_list)
+    assert actual_calls == [
+        ("models/ensemble/1/.gitkeep",),
+        ("models/ensemble/config.pbtxt",),
+    ]
+
+
+@mock.patch("azure.storage.blob.aio.BlobServiceClient")
+def test_blob_skips_directory_markers(mock_storage, tmp_path):
+    """A directory marker is a zero-byte blob whose name ends in a slash.
+
+    Downloading one creates the directory and then opens it as a file, which
+    fails the whole download and takes the good files beside it with it. S3 has
+    always skipped this shape; Azure now does too.
+    """
+    blob_path = "https://accountname.blob.core.windows.net/container/models/ensemble"
+    paths = [
+        "models/ensemble/1/",
+        "models/ensemble/1/.gitkeep",
+        "models/ensemble/1/model.onnx",
+        "models/ensemble/config.pbtxt",
+    ]
+    _, mock_container = create_mock_blob(
+        mock_storage,
+        paths,
+        empty_paths=["models/ensemble/1/", "models/ensemble/1/.gitkeep"],
+    )
+
+    Storage._download_azure_blob(blob_path, str(tmp_path))
+
+    # The marker never reaches the downloader; the files beside it do.
+    actual_calls = get_call_args(mock_container.get_blob_client.call_args_list)
+    assert actual_calls == [
+        ("models/ensemble/1/.gitkeep",),
+        ("models/ensemble/1/model.onnx",),
+        ("models/ensemble/config.pbtxt",),
+    ]
+
+    # And what lands on disk is the two real files plus the empty one, with the marker directory holding them.
+    assert (tmp_path / "1" / ".gitkeep").read_bytes() == b""
+    assert (tmp_path / "1" / "model.onnx").read_bytes() == b"test"
+    assert (tmp_path / "config.pbtxt").read_bytes() == b"test"
 
 
 @mock.patch(STORAGE_MODULE + ".os.makedirs")

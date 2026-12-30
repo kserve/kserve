@@ -1004,7 +1004,7 @@ class Storage(object):
             bucket = s3.Bucket(bucket_name)
 
             for obj in bucket.objects.filter(Prefix=bucket_path):
-                if obj.key.endswith("/") or obj.size == 0:
+                if obj.key.endswith("/"):
                     logger.debug("Skipping: %s", obj.key)
                     continue
 
@@ -1472,22 +1472,25 @@ class Storage(object):
                 blobs = []
                 logger.info("Listing blobs with prefix: %s", prefix)
                 async for blob in container_client.list_blobs(name_starts_with=prefix):
+                    if blob.name.endswith("/"):
+                        # A directory marker: a zero-byte blob whose name ends in a slash. Downloading it creates
+                        # the directory and then opens it as a file, which fails the whole download. S3 skips it.
+                        logger.debug("Skipping: %s", blob.name)
+                        continue
+
                     if strict_prefix and not _is_under_prefix(blob.name, prefix):
                         logger.debug("Skipping %s outside of %s", blob.name, prefix)
                         continue
                     logger.info("Found blob: %s (%d bytes)", blob.name, blob.size)
-                    if blob.size > 0:
-                        relative_path = blob.name.replace(prefix, "", 1).lstrip("/")
-                        if not relative_path:
-                            relative_path = os.path.basename(prefix)
-                        if not _should_download(
-                            relative_path, allow_patterns, ignore_patterns
-                        ):
-                            logger.info(
-                                "Skipping %s due to file pattern filter", blob.name
-                            )
-                            continue
-                        blobs.append(blob)
+                    relative_path = blob.name.replace(prefix, "", 1).lstrip("/")
+                    if not relative_path:
+                        relative_path = os.path.basename(prefix)
+                    if not _should_download(
+                        relative_path, allow_patterns, ignore_patterns
+                    ):
+                        logger.info("Skipping %s due to file pattern filter", blob.name)
+                        continue
+                    blobs.append(blob)
 
                 if not blobs:
                     raise RuntimeError(
