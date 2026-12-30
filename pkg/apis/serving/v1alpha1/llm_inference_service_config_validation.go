@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
+	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/constants"
 )
 
@@ -57,7 +58,7 @@ func (l *LLMInferenceServiceConfigValidator) SetupWithManager(mgr ctrl.Manager) 
 
 func (l *LLMInferenceServiceConfigValidator) ValidateCreate(ctx context.Context, config *LLMInferenceServiceConfig) (admission.Warnings, error) {
 	warnings := admission.Warnings{}
-	return warnings, l.validate(ctx, config)
+	return warnings, l.validate(ctx, nil, config)
 }
 
 func (l *LLMInferenceServiceConfigValidator) ValidateUpdate(ctx context.Context, oldConfig, newConfig *LLMInferenceServiceConfig) (admission.Warnings, error) {
@@ -77,7 +78,7 @@ func (l *LLMInferenceServiceConfigValidator) ValidateUpdate(ctx context.Context,
 		warnings = append(warnings, warning)
 	}
 
-	return warnings, l.validate(ctx, newConfig)
+	return warnings, l.validate(ctx, oldConfig, newConfig)
 }
 
 func (l *LLMInferenceServiceConfigValidator) ValidateDelete(ctx context.Context, config *LLMInferenceServiceConfig) (admission.Warnings, error) {
@@ -97,7 +98,9 @@ func (l *LLMInferenceServiceConfigValidator) ValidateDelete(ctx context.Context,
 	return warnings, nil
 }
 
-func (l *LLMInferenceServiceConfigValidator) validate(ctx context.Context, config *LLMInferenceServiceConfig) error {
+// prev is nil on create. It is needed so checks that only reject new violations
+// can tell an edit of an already-violating config from a fresh one.
+func (l *LLMInferenceServiceConfigValidator) validate(ctx context.Context, prev, config *LLMInferenceServiceConfig) error {
 	logger := log.FromContext(ctx)
 	logger.Info("Validating LLMInferenceServiceConfig v1alpha1", "name", config.Name, "namespace", config.Namespace)
 
@@ -112,6 +115,7 @@ func (l *LLMInferenceServiceConfigValidator) validate(ctx context.Context, confi
 	}
 
 	allErrs = append(allErrs, l.validateScheduler(config)...)
+	allErrs = append(allErrs, l.validatePreciseRouting(prev, config)...)
 
 	if len(allErrs) > 0 {
 		return apierrors.NewInvalid(
@@ -144,4 +148,15 @@ func (l *LLMInferenceServiceConfigValidator) validateScheduler(config *LLMInfere
 	}
 
 	return allErrs
+}
+
+func (l *LLMInferenceServiceConfigValidator) validatePreciseRouting(prev, config *LLMInferenceServiceConfig) field.ErrorList {
+	var prevSpec *v1alpha2.LLMInferenceServiceSpec
+	if prev != nil {
+		converted := convertSpecToV1Alpha2(&prev.Spec)
+		prevSpec = &converted
+	}
+	hubSpec := convertSpecToV1Alpha2(&config.Spec)
+
+	return v1alpha2.ValidatePreciseRouting(prevSpec, &hubSpec, field.NewPath("spec"))
 }

@@ -10,7 +10,7 @@ spec:
           automountServiceAccountToken: false
           containers:
             - name: main
-              image: docker.io/vllm/vllm-openai-cpu:v0.31.0
+              image: docker.io/vllm/vllm-openai-cpu:v0.34.0
               imagePullPolicy: IfNotPresent
               command:
                 - "/bin/bash"
@@ -47,6 +47,8 @@ spec:
                 - name: KSERVE_TRACING_CONFIG_VERSION
                   value: "1"
                 - name: KSERVE_PULL_SECRETS_CONFIG_VERSION
+                  value: "1"
+                - name: KSERVE_PRECISE_ROUTING_CONFIG_VERSION
                   value: "1"
                 - name: HF_HOME
                   value: /tmp/hf
