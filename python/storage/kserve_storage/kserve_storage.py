@@ -29,6 +29,7 @@ import re
 import shutil
 import socket
 import ssl
+import sys
 import tarfile
 import tempfile
 import time
@@ -1101,6 +1102,12 @@ class Storage(object):
             RevisionNotFoundError,
             GatedRepoError,
             HfHubHTTPError,
+            are_progress_bars_disabled,
+        )
+        from kserve_storage.huggingface_progress import (
+            HuggingFaceLogProgress,
+            SilentSnapshotProgress,
+            get_huggingface_repo_files,
         )
 
         components = uri[len(_HF_PREFIX) :].split("/")
@@ -1140,7 +1147,18 @@ class Storage(object):
                 kwargs["allow_patterns"] = allow_patterns
             if ignore_patterns:
                 kwargs["ignore_patterns"] = ignore_patterns
-            snapshot_download(**kwargs)
+            if sys.stderr.isatty() or are_progress_bars_disabled():
+                snapshot_download(**kwargs)
+            else:
+                repo_files = get_huggingface_repo_files(
+                    repo_id,
+                    revision=revision,
+                    allow_patterns=allow_patterns,
+                    ignore_patterns=ignore_patterns,
+                )
+                # hf_transfer skips the snapshot progress bar entirely.
+                with HuggingFaceLogProgress(temp_dir, repo_files):
+                    snapshot_download(**kwargs, tqdm_class=SilentSnapshotProgress)
         except (
             RepositoryNotFoundError,
             RevisionNotFoundError,
