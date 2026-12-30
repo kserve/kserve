@@ -1228,20 +1228,24 @@ class Storage(object):
         try:
             bucket = storage_client.bucket(bucket_name)
             prefix = bucket_path
-            if not prefix.endswith("/"):
+            # An empty path (gs://bucket or gs://bucket/) means the whole bucket;
+            # a "/" prefix would match no objects.
+            if prefix and not prefix.endswith("/"):
                 prefix = prefix + "/"
             blobs = iter(bucket.list_blobs(prefix=prefix))
             first_blob = next(blobs, None)
             file_count = 0
 
-            if first_blob is None:
+            # With an empty path and no objects the bucket is empty; fall
+            # through to "No model found" instead of fetching a blob named "".
+            if first_blob is None and bucket_path:
                 blob = bucket.blob(bucket_path)
                 dest_path = os.path.join(temp_dir, os.path.basename(bucket_path))
                 logger.info("Downloading single file to: %s", dest_path)
                 blob.download_to_filename(dest_path)
                 file_count = 1
 
-            else:
+            elif first_blob is not None:
                 for blob in chain((first_blob,), blobs):
                     # Replace any prefix from the object key with temp_dir
                     subdir_object_key = blob.name.replace(bucket_path, "", 1).lstrip(
