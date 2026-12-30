@@ -512,12 +512,14 @@ class InferenceRESTClient:
             "{error_message}, '{0.status_code} {0.reason_phrase}' for url '{0.url}'"
         )
         error_message = ""
-        if (
-            "content-type" in response.headers
-            and response.headers["content-type"] == "application/json"
-        ):
-            error_message = response.json()
-            if "error" in error_message:
+        content_type = response.headers.get("content-type", "")
+        if content_type.split(";")[0].strip().lower() == "application/json":
+            try:
+                error_message = response.json()
+            except ValueError:
+                # The body may not be valid JSON, e.g. an error page from a proxy.
+                error_message = response.text
+            if isinstance(error_message, dict) and "error" in error_message:
                 error_message = error_message["error"]
         message = message.format(response, error_message=error_message)
         return httpx.HTTPStatusError(
