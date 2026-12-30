@@ -24,6 +24,7 @@ class Colors:
 
     BLUE = "\033[94m"
     GREEN = "\033[92m"
+    YELLOW = "\033[93m"
     RED = "\033[91m"
     RESET = "\033[0m"
 
@@ -44,6 +45,10 @@ def log_success(msg: str):
         msg: Message to log
     """
     print(f"{Colors.GREEN}[SUCCESS]{Colors.RESET} {msg}")
+
+
+def log_warning(msg: str):
+    print(f"{Colors.YELLOW}[WARNING]{Colors.RESET} {msg}", file=sys.stderr)
 
 
 def log_error(msg: str):

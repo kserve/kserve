@@ -19,10 +19,13 @@
 import sys
 from pathlib import Path
 
+import pytest
+
 # Add parent directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from pkg import script_builder  # noqa: E402
+import generator  # noqa: E402
+from pkg import bash_parser, script_builder  # noqa: E402
 
 
 def test_build_component_variables_basic():
@@ -103,12 +106,10 @@ def test_build_component_functions():
 
     result = script_builder.build_component_functions(components)
 
-    assert "# Component: cert-manager" in result
-    assert "install_cert_manager() {" in result
-    assert "uninstall_cert_manager() {" in result
-    assert "# Component: istio" in result
-    assert "install_istio() {" in result
-    assert "uninstall_istio() {" in result
+    for component in components:
+        assert f"# CLI/Component: {component['name']}" in result
+        assert component["install_code"] in result
+        assert component["uninstall_code"] in result
 
 
 def test_build_definition_global_env():
@@ -117,8 +118,8 @@ def test_build_definition_global_env():
 
     result = script_builder.build_definition_global_env(global_env)
 
-    assert 'export KSERVE_NAMESPACE="${KSERVE_NAMESPACE:-kserve}"' in result
-    assert 'export CERT_MANAGER_VERSION="${CERT_MANAGER_VERSION:-v1.13.0}"' in result
+    assert 'export KSERVE_NAMESPACE="kserve"' in result
+    assert 'export CERT_MANAGER_VERSION="v1.13.0"' in result
 
 
 def test_build_definition_global_env_empty():
@@ -127,31 +128,46 @@ def test_build_definition_global_env_empty():
     assert result == ""
 
 
-def test_build_tool_install_calls(tmp_path):
-    """Test building tool installation calls."""
-    # Create repo structure
-    repo_root = tmp_path
-    cli_dir = repo_root / "hack/setup/cli"
-    cli_dir.mkdir(parents=True)
-
-    # Create tool scripts
-    (cli_dir / "install-kubectl.sh").write_text("#!/bin/bash\n")
-    (cli_dir / "install-helm.sh").write_text("#!/bin/bash\n")
-
-    tools = ["kubectl", "helm", "nonexistent"]
-
-    result = script_builder.build_tool_install_calls(tools, repo_root)
-
-    assert "install-kubectl.sh" in result
-    assert "install-helm.sh" in result
-    assert "log_warning" in result
-    assert "Tool installation script not found: install-nonexistent.sh" in result
+def _install_calls(script: Path) -> list[str]:
+    main = bash_parser.extract_bash_function(script, "main")
+    return [
+        line.strip()
+        for line in main.splitlines()
+        if line.strip().startswith("install_")
+    ]
 
 
-def test_build_tool_install_calls_empty():
-    """Test building tool install calls with empty list."""
-    result = script_builder.build_tool_install_calls([], Path("/tmp"))
-    assert result == ""
+def test_generate_script_skips_missing_tool_and_installs_others_in_order(
+    tmp_path, capsys
+):
+    definition = tmp_path / "setup.definition"
+    definition.write_text("TOOLS: [helm, missing, yq]\nCOMPONENTS: [cert-manager]\n")
+
+    generator.generate_script(definition, tmp_path)
+
+    warning = capsys.readouterr().err
+    assert "[WARNING]" in warning
+    assert "Tool script not found" in warning
+    assert "install-missing.sh" in warning
+    script = tmp_path / "setup.sh"
+    assert bash_parser.extract_bash_function(script, "install_helm")
+    assert bash_parser.extract_bash_function(script, "install_yq")
+    assert _install_calls(script) == [
+        "install_helm",
+        "install_yq",
+        "install_cert_manager",
+    ]
+
+
+@pytest.mark.parametrize("tools", ["", "TOOLS: []"])
+def test_generate_script_without_tools(tmp_path, capsys, tools):
+    definition = tmp_path / "setup.definition"
+    definition.write_text(f"{tools}\nCOMPONENTS: [cert-manager]\n")
+
+    generator.generate_script(definition, tmp_path)
+
+    assert capsys.readouterr().err == ""
+    assert _install_calls(tmp_path / "setup.sh") == ["install_cert_manager"]
 
 
 def test_build_install_calls_basic():

@@ -447,6 +447,24 @@ command_exists() {
     command -v "$1" &>/dev/null
 }
 
+download_file() {
+    local url="$1" output="$2"
+
+    if command_exists curl; then
+        curl -fsSL --retry 5 --retry-delay 2 -o "${output}" "${url}"
+    elif command_exists wget; then
+        # BusyBox and older wget versions lack --retry-on-http-error.
+        if wget --help 2>&1 | grep -- '--retry-on-http-error' >/dev/null; then
+            wget -q --tries=6 --waitretry=2 --retry-on-http-error=408,429,500,502,503,504 -O "${output}" "${url}"
+        else
+            retry_command 6 2 wget -q -O "${output}" "${url}"
+        fi
+    else
+        log_error "Neither curl nor wget is available"
+        return 1
+    fi
+}
+
 # Retry a command with delay between attempts
 # Usage: retry_command <max_attempts> <delay_seconds> <command...>
 # Example: retry_command 3 5 kubectl apply -k "${RUNTIMES_DIR}"
@@ -645,6 +663,7 @@ SHELLCHECK_VERSION=v0.11.0
 CODESPELL_VERSION=2.4.3
 PINACT_VERSION=v3.9.0
 KIND_VERSION=v0.30.0
+CLOUD_PROVIDER_KIND_VERSION=v0.12.0
 CERT_MANAGER_VERSION=v1.17.0
 ENVOY_GATEWAY_VERSION=v1.8.1
 ENVOY_AI_GATEWAY_VERSION=v1.3.0
@@ -946,15 +965,11 @@ install_helm() {
         [[ -n "$current_version" ]] && log_info "Replacing Helm ${current_version} with ${HELM_VERSION} in ${BIN_DIR}..."
     fi
 
-    local temp_dir=$(mktemp -d)
-    local temp_file="${temp_dir}/${archive_name}"
+    local temp_dir temp_file
+    temp_dir=$(mktemp -d)
+    temp_file="${temp_dir}/${archive_name}"
 
-    if command -v wget &>/dev/null; then
-        wget -q "${download_url}" -O "${temp_file}"
-    elif command -v curl &>/dev/null; then
-        curl -sL "${download_url}" -o "${temp_file}"
-    else
-        log_error "Neither wget nor curl is available" >&2
+    if ! download_file "${download_url}" "${temp_file}"; then
         rm -rf "${temp_dir}"
         exit 1
     fi
@@ -1006,15 +1021,11 @@ install_kustomize() {
         [[ -n "$current_version" ]] && log_info "Upgrading Kustomize from ${current_version} to ${KUSTOMIZE_VERSION}..."
     fi
 
-    local temp_dir=$(mktemp -d)
-    local temp_file="${temp_dir}/${archive_name}"
+    local temp_dir temp_file
+    temp_dir=$(mktemp -d)
+    temp_file="${temp_dir}/${archive_name}"
 
-    if command -v wget &>/dev/null; then
-        wget -q "${download_url}" -O "${temp_file}"
-    elif command -v curl &>/dev/null; then
-        curl -sL "${download_url}" -o "${temp_file}"
-    else
-        log_error "Neither wget nor curl is available" >&2
+    if ! download_file "${download_url}" "${temp_file}"; then
         rm -rf "${temp_dir}"
         exit 1
     fi
@@ -1068,14 +1079,10 @@ install_yq() {
         [[ -n "$current_version" ]] && log_info "Upgrading yq from ${current_version} to ${YQ_VERSION}..."
     fi
 
-    local temp_file=$(mktemp)
+    local temp_file
+    temp_file=$(mktemp)
 
-    if command -v wget &>/dev/null; then
-        wget -q "${download_url}" -O "${temp_file}"
-    elif command -v curl &>/dev/null; then
-        curl -sL "${download_url}" -o "${temp_file}"
-    else
-        log_info "Neither wget nor curl is available" >&2
+    if ! download_file "${download_url}" "${temp_file}"; then
         rm -f "${temp_file}"
         exit 1
     fi

@@ -37,15 +37,11 @@ install() {
         [[ -n "$current_version" ]] && log_info "Replacing Helm ${current_version} with ${HELM_VERSION} in ${BIN_DIR}..."
     fi
 
-    local temp_dir=$(mktemp -d)
-    local temp_file="${temp_dir}/${archive_name}"
+    local temp_dir temp_file
+    temp_dir=$(mktemp -d)
+    temp_file="${temp_dir}/${archive_name}"
 
-    if command -v wget &>/dev/null; then
-        wget -q "${download_url}" -O "${temp_file}"
-    elif command -v curl &>/dev/null; then
-        curl -sL "${download_url}" -o "${temp_file}"
-    else
-        log_error "Neither wget nor curl is available" >&2
+    if ! download_file "${download_url}" "${temp_file}"; then
         rm -rf "${temp_dir}"
         exit 1
     fi
