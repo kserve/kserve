@@ -31,6 +31,7 @@ from kserve_storage import Storage
 from kserve_storage.kserve_storage import (
     _assert_http_storage_uri_allowed,
     _is_under_prefix,
+    _parse_host_http_headers,
     _parse_patterns_from_env,
     _pinned_http_get,
     _should_download,
@@ -150,6 +151,60 @@ def test_http_storage_uri_strips_sensitive_headers_on_cross_origin_redirect(
     redirected_headers = request.call_args_list[1].kwargs["headers"]
     assert redirected_headers == {"X-Model-Header": "preserved"}
     redirect.close.assert_called_once()
+
+
+def test_parse_host_http_headers_valid_dict():
+    headers = {"Authorization": "Bearer token", "X-Custom": "value"}
+    with mock.patch.dict(os.environ, {"example.com-headers": json.dumps(headers)}):
+        assert _parse_host_http_headers("example.com") == headers
+
+
+def test_parse_host_http_headers_defaults_when_unset():
+    with mock.patch.dict(os.environ, {}, clear=True):
+        assert _parse_host_http_headers("example.com") == {}
+
+
+@pytest.mark.parametrize("host", [None, ""])
+def test_parse_host_http_headers_ignores_missing_host(host):
+    with mock.patch.dict(os.environ, {"None-headers": "{bad json"}):
+        assert _parse_host_http_headers(host) == {}
+
+
+@pytest.mark.parametrize(
+    "raw_json",
+    ["{bad json", "not-json"],
+)
+def test_parse_host_http_headers_malformed_json(raw_json):
+    with mock.patch.dict(os.environ, {"example.com-headers": raw_json}):
+        with pytest.raises(
+            RuntimeError,
+            match=r"Invalid JSON in environment variable 'example\.com-headers'",
+        ):
+            _parse_host_http_headers("example.com")
+
+
+@pytest.mark.parametrize(
+    "raw_json,json_type",
+    [
+        ("[]", "list"),
+        ('"abc"', "str"),
+        ("123", "int"),
+        ("null", "NoneType"),
+    ],
+)
+def test_parse_host_http_headers_non_dict_json(raw_json, json_type):
+    with mock.patch.dict(os.environ, {"example.com-headers": raw_json}):
+        with pytest.raises(
+            RuntimeError,
+            match=rf"example\.com-headers.*JSON object.*{json_type}",
+        ):
+            _parse_host_http_headers("example.com")
+
+
+def test_download_from_uri_rejects_malformed_host_headers_env(tmp_path):
+    with mock.patch.dict(os.environ, {"example.com-headers": "{bad json"}):
+        with pytest.raises(RuntimeError, match=r"example\.com-headers"):
+            Storage._download_from_uri("https://example.com/model", str(tmp_path))
 
 
 def test_http_storage_uri_pins_validated_ip_against_dns_rebinding(monkeypatch):
