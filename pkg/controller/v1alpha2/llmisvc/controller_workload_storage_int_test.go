@@ -1877,6 +1877,15 @@ var _ = Describe("LLMInferenceService Controller - Storage configuration", func(
 			)))
 			validateNoStorageInitializer(expectedMainDeployment)
 
+			// The service sets spec.prefill, and the controller creates the prefill
+			// Deployment after the main one. Wait for it too, so prefill is bound
+			// while the cache is still Ready and is not treated as a new role.
+			prefill := getDeployment(ctx, svcName+"-kserve-prefill", testNs.Name)
+			Expect(prefill.Spec.Template.Spec.Volumes).To(ContainElement(And(
+				HaveField("Name", constants.PvcSourceMountName),
+				HaveField("VolumeSource.PersistentVolumeClaim.ClaimName", pvcRef),
+			)))
+
 			// when - the cache is degraded (e.g. node agents behind, re-import
 			// blocked) while the import record still attests the live claim
 			Eventually(markSharedCacheImported).WithContext(ctx).WithArguments(false).Should(Succeed())
