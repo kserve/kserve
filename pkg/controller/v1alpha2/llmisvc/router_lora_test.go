@@ -292,7 +292,7 @@ func TestApplyLoRARegexMatches(t *testing.T) {
 
 func TestLoraAdapterNames(t *testing.T) {
 	t.Parallel()
-	names := loraAdapterNames([]v1alpha2.LLMModelSpec{
+	names := loraAdapterNames([]v1alpha2.LoRAAdapterSpec{
 		{Name: ptr.To("b")},
 		{Name: nil},
 		{Name: ptr.To("")}, // an empty alternative would match the empty identity
@@ -308,8 +308,8 @@ func TestLoraAdapterNames(t *testing.T) {
 func TestApplyLoRAModelRouting(t *testing.T) {
 	t.Parallel()
 	const base = "publishers/ns/models/base-model"
-	adapters := &v1alpha2.LoRASpec{Adapters: []v1alpha2.LLMModelSpec{{Name: ptr.To("adapter-b")}, {Name: ptr.To("adapter-a")}}}
-	unnamed := &v1alpha2.LoRASpec{Adapters: []v1alpha2.LLMModelSpec{{Name: nil}, {Name: ptr.To("")}}}
+	adapters := &v1alpha2.LoRASpec{Adapters: []v1alpha2.LoRAAdapterSpec{{Name: ptr.To("adapter-b")}, {Name: ptr.To("adapter-a")}}}
+	unnamed := &v1alpha2.LoRASpec{Adapters: []v1alpha2.LoRAAdapterSpec{{Name: nil}, {Name: ptr.To("")}}}
 	modelRule := func() []gwapiv1.HTTPRouteRule {
 		return []gwapiv1.HTTPRouteRule{ruleWithMatches(exactPathWithHeaderMatch("/v1/completions", base))}
 	}

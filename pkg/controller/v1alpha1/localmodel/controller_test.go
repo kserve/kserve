@@ -612,7 +612,7 @@ var _ = Describe("CachedModel controller", func() {
 					Model: v1alpha2.LLMModelSpec{
 						URI: *baseModelURI,
 						LoRA: &v1alpha2.LoRASpec{
-							Adapters: []v1alpha2.LLMModelSpec{
+							Adapters: []v1alpha2.LoRAAdapterSpec{
 								{
 									Name: ptr.To("my-adapter"),
 									URI:  *adapterModelURI,
@@ -1465,7 +1465,7 @@ var _ = Describe("LocalModelNamespaceCache controller", func() {
 					Model: v1alpha2.LLMModelSpec{
 						URI: *baseModelURI,
 						LoRA: &v1alpha2.LoRASpec{
-							Adapters: []v1alpha2.LLMModelSpec{
+							Adapters: []v1alpha2.LoRAAdapterSpec{
 								{
 									Name: ptr.To("my-adapter"),
 									URI:  *adapterModelURI,

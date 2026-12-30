@@ -2480,7 +2480,7 @@ func TestFilterURLs(t *testing.T) {
 				} else if len(tt.loraAdapters) > 0 {
 					llmSvc.Spec.Model.LoRA = &v1alpha2.LoRASpec{}
 					for _, name := range tt.loraAdapters {
-						llmSvc.Spec.Model.LoRA.Adapters = append(llmSvc.Spec.Model.LoRA.Adapters, v1alpha2.LLMModelSpec{
+						llmSvc.Spec.Model.LoRA.Adapters = append(llmSvc.Spec.Model.LoRA.Adapters, v1alpha2.LoRAAdapterSpec{
 							Name: ptr.To(name),
 						})
 					}

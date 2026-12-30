@@ -75,7 +75,7 @@ func WithLoRAAdapters(adapterNames ...string) LLMInferenceServiceOption {
 			if err != nil {
 				panic(err)
 			}
-			llmSvc.Spec.Model.LoRA.Adapters = append(llmSvc.Spec.Model.LoRA.Adapters, v1alpha2.LLMModelSpec{
+			llmSvc.Spec.Model.LoRA.Adapters = append(llmSvc.Spec.Model.LoRA.Adapters, v1alpha2.LoRAAdapterSpec{
 				Name: ptr.To(name),
 				URI:  *adapterURL,
 			})

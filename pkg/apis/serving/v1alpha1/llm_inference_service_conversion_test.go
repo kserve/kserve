@@ -99,7 +99,7 @@ func TestLLMInferenceServiceConversion_PreservesLoRACriticalities(t *testing.T) 
 				Name:        &modelName,
 				Criticality: &modelCriticality,
 				LoRA: &LoRASpec{
-					Adapters: []LLMModelSpec{
+					Adapters: []LoRAAdapterSpec{
 						{
 							URI:         apis.URL{Scheme: "hf", Host: "adapter-1"},
 							Name:        &adapter1Name,
@@ -645,7 +645,7 @@ func TestLLMInferenceServiceConversion_PreservesLoRASpecFields(t *testing.T) {
 				URI:  apis.URL{Scheme: "hf", Host: "meta-llama/Llama-2-7b"},
 				Name: &modelName,
 				LoRA: &LoRASpec{
-					Adapters: []LLMModelSpec{
+					Adapters: []LoRAAdapterSpec{
 						{
 							URI:  apis.URL{Scheme: "hf", Host: "my-org/my-adapter"},
 							Name: &adapterName,
@@ -753,7 +753,7 @@ func TestLLMInferenceServiceConversion_NilLoRASpecFields(t *testing.T) {
 				URI:  apis.URL{Scheme: "hf", Host: "meta-llama/Llama-2-7b"},
 				Name: &modelName,
 				LoRA: &LoRASpec{
-					Adapters: []LLMModelSpec{
+					Adapters: []LoRAAdapterSpec{
 						{
 							URI:  apis.URL{Scheme: "hf", Host: "my-org/my-adapter"},
 							Name: &adapterName,
@@ -1430,7 +1430,7 @@ func TestLLMInferenceServiceConversion_PreservesConfidential(t *testing.T) {
 			ResourceId: ptr.To("kbs:///default/key/model"),
 		},
 		LoRA: &v1alpha2.LoRASpec{
-			Adapters: []v1alpha2.LLMModelSpec{{
+			Adapters: []v1alpha2.LoRAAdapterSpec{{
 				URI:          apis.URL{Scheme: "hf", Host: "my-org/my-adapter"},
 				Name:         &adapterName,
 				Confidential: &v1alpha2.ConfidentialSpec{Enabled: true},
