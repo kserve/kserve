@@ -194,7 +194,7 @@ func TestPresetFiles(t *testing.T) {
 							Containers: []corev1.Container{
 								{
 									Name:  "main",
-									Image: "vllm/vllm-openai:v0.34.0",
+									Image: "vllm/vllm-openai:v0.36.0",
 									Ports: []corev1.ContainerPort{
 										{
 											ContainerPort: 8001,
@@ -346,7 +346,7 @@ func TestPresetFiles(t *testing.T) {
 							Containers: []corev1.Container{
 								{
 									Name:  "main",
-									Image: "vllm/vllm-openai:v0.34.0",
+									Image: "vllm/vllm-openai:v0.36.0",
 									Ports: []corev1.ContainerPort{
 										{
 											ContainerPort: 8001,
@@ -486,7 +486,7 @@ func TestPresetFiles(t *testing.T) {
 							Containers: []corev1.Container{
 								{
 									Name:  "main",
-									Image: "vllm/vllm-openai:v0.34.0",
+									Image: "vllm/vllm-openai:v0.36.0",
 									Ports: []corev1.ContainerPort{
 										{
 											ContainerPort: 8000,
@@ -1484,19 +1484,19 @@ func TestPresetUpstreamVLLMMainContainersSetNonRootUID(t *testing.T) {
 
 		for podName, pod := range podSpecs(config) {
 			for _, container := range pod.Containers {
-				if container.Name != "main" || !strings.Contains(container.Image, "vllm-openai:v0.34.0") {
+				if container.Name != "main" || !strings.Contains(container.Image, "vllm-openai:v0.36.0") {
 					continue
 				}
 				checked++
 				if container.SecurityContext == nil || container.SecurityContext.RunAsUser == nil || *container.SecurityContext.RunAsUser != 2000 {
-					t.Errorf("%s %s main container uses upstream vLLM v0.34.0 without runAsUser 2000", entry.Name(), podName)
+					t.Errorf("%s %s main container uses upstream vLLM v0.36.0 without runAsUser 2000", entry.Name(), podName)
 				}
 			}
 		}
 	}
 
 	if checked == 0 {
-		t.Fatal("no upstream vLLM v0.34.0 main containers checked")
+		t.Fatal("no upstream vLLM v0.36.0 main containers checked")
 	}
 }
 

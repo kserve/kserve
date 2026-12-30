@@ -107,7 +107,7 @@ spec:
             drop:
               - ALL
           runAsNonRoot: true
-      - image: vllm/vllm-openai:v0.34.0
+      - image: vllm/vllm-openai:v0.36.0
         imagePullPolicy: IfNotPresent
         name: main
         ports:
@@ -469,7 +469,7 @@ spec:
           secretName: "{{ ChildName .ObjectMeta.Name `-kserve-self-signed-certs` }}"
   worker:
     containers:
-      - image: vllm/vllm-openai:v0.34.0
+      - image: vllm/vllm-openai:v0.36.0
         imagePullPolicy: IfNotPresent
         name: main
         ports:

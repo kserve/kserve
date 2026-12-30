@@ -6,7 +6,7 @@ metadata:
 spec:
   template:
     containers:
-      - image: vllm/vllm-openai:v0.34.0
+      - image: vllm/vllm-openai:v0.36.0
         name: main
         command: ["/bin/sh", "-c"]
         args:

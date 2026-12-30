@@ -18,7 +18,7 @@ spec:
   template:
     containers:
       - name: main
-        image: vllm/vllm-openai:v0.34.0
+        image: vllm/vllm-openai:v0.36.0
         env:
           - name: HF_TOKEN
             valueFrom:
@@ -71,7 +71,7 @@ spec:
     template:
       containers:
         - name: main
-          image: vllm/vllm-openai:v0.34.0
+          image: vllm/vllm-openai:v0.36.0
           env:
             - name: HF_TOKEN
               valueFrom:

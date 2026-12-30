@@ -2521,7 +2521,7 @@ spec:
         valueFrom:
           fieldRef:
             fieldPath: status.podIP
-      image: vllm/vllm-openai:v0.34.0
+      image: vllm/vllm-openai:v0.36.0
       imagePullPolicy: IfNotPresent
       lifecycle:
         preStop:
@@ -2969,7 +2969,7 @@ spec:
         valueFrom:
           fieldRef:
             fieldPath: status.podIP
-      image: vllm/vllm-openai:v0.34.0
+      image: vllm/vllm-openai:v0.36.0
       imagePullPolicy: IfNotPresent
       lifecycle:
         preStop:
@@ -3394,7 +3394,7 @@ spec:
             fieldPath: status.podIP
       - name: VLLM_RANDOMIZE_DP_DUMMY_INPUTS
         value: "1"
-      image: vllm/vllm-openai:v0.34.0
+      image: vllm/vllm-openai:v0.36.0
       imagePullPolicy: IfNotPresent
       lifecycle:
         preStop:
@@ -3768,7 +3768,7 @@ spec:
         value: /var/cache/vllm/vllm
       - name: FLASHINFER_WORKSPACE_BASE
         value: /var/cache/vllm/flashinfer
-      image: vllm/vllm-openai:v0.34.0
+      image: vllm/vllm-openai:v0.36.0
       imagePullPolicy: IfNotPresent
       lifecycle:
         preStop:
@@ -4256,7 +4256,7 @@ spec:
         value: /var/cache/vllm/vllm
       - name: FLASHINFER_WORKSPACE_BASE
         value: /var/cache/vllm/flashinfer
-      image: vllm/vllm-openai:v0.34.0
+      image: vllm/vllm-openai:v0.36.0
       imagePullPolicy: IfNotPresent
       lifecycle:
         preStop:
@@ -4751,7 +4751,7 @@ spec:
           valueFrom:
             fieldRef:
               fieldPath: status.podIP
-        image: vllm/vllm-openai:v0.34.0
+        image: vllm/vllm-openai:v0.36.0
         imagePullPolicy: IfNotPresent
         lifecycle:
           preStop:
@@ -5117,7 +5117,7 @@ spec:
           valueFrom:
             fieldRef:
               fieldPath: status.podIP
-        image: vllm/vllm-openai:v0.34.0
+        image: vllm/vllm-openai:v0.36.0
         imagePullPolicy: IfNotPresent
         lifecycle:
           preStop:
@@ -5473,7 +5473,7 @@ spec:
           valueFrom:
             fieldRef:
               fieldPath: status.podIP
-        image: vllm/vllm-openai:v0.34.0
+        image: vllm/vllm-openai:v0.36.0
         imagePullPolicy: IfNotPresent
         lifecycle:
           preStop:
@@ -5834,7 +5834,7 @@ spec:
           value: /var/cache/vllm/vllm
         - name: FLASHINFER_WORKSPACE_BASE
           value: /var/cache/vllm/flashinfer
-        image: vllm/vllm-openai:v0.34.0
+        image: vllm/vllm-openai:v0.36.0
         imagePullPolicy: IfNotPresent
         lifecycle:
           preStop:
@@ -6233,7 +6233,7 @@ spec:
           value: /var/cache/vllm/vllm
         - name: FLASHINFER_WORKSPACE_BASE
           value: /var/cache/vllm/flashinfer
-        image: vllm/vllm-openai:v0.34.0
+        image: vllm/vllm-openai:v0.36.0
         imagePullPolicy: IfNotPresent
         lifecycle:
           preStop:
@@ -7259,7 +7259,7 @@ spec:
         value: INFO
       - name: HF_HUB_CACHE
         value: /models
-      image: vllm/vllm-openai:v0.34.0
+      image: vllm/vllm-openai:v0.36.0
       imagePullPolicy: IfNotPresent
       lifecycle:
         preStop:
@@ -7382,7 +7382,7 @@ spec:
               value: /tmp/hf
             - name: DO_NOT_TRACK
               value: "1"
-            image: docker.io/vllm/vllm-openai-cpu:v0.31.0
+            image: docker.io/vllm/vllm-openai-cpu:v0.36.0
             imagePullPolicy: IfNotPresent
             name: main
             ports:
@@ -7746,7 +7746,7 @@ spec:
         value: INFO
       - name: HF_HUB_CACHE
         value: /models
-      image: vllm/vllm-openai:v0.34.0
+      image: vllm/vllm-openai:v0.36.0
       imagePullPolicy: IfNotPresent
       lifecycle:
         preStop:
@@ -8075,7 +8075,7 @@ spec:
         value: INFO
       - name: HF_HUB_CACHE
         value: /models
-      image: vllm/vllm-openai:v0.34.0
+      image: vllm/vllm-openai:v0.36.0
       imagePullPolicy: IfNotPresent
       lifecycle:
         preStop:
