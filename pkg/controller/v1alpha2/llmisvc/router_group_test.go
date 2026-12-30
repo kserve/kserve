@@ -653,6 +653,22 @@ func TestTrafficFieldsChanged(t *testing.T) {
 			want: false,
 		},
 		{
+			name: "recorded model name of a stopped member changed",
+			old: func() *v1alpha2.LLMInferenceService {
+				s := memberSvc("v1", "g", 9, true, now)
+				s.Spec.BaseRefs = []corev1.LocalObjectReference{{Name: "config"}}
+				s.Status.Annotations = map[string]string{constants.LLMStoppedModelNameAnnotationKey: "opt"}
+				return &s
+			}(),
+			new: func() *v1alpha2.LLMInferenceService {
+				s := memberSvc("v1", "g", 9, true, now)
+				s.Spec.BaseRefs = []corev1.LocalObjectReference{{Name: "config"}}
+				s.Status.Annotations = map[string]string{constants.LLMStoppedModelNameAnnotationKey: "bert"}
+				return &s
+			}(),
+			want: true,
+		},
+		{
 			name: "non-traffic change on grouped member",
 			old:  func() *v1alpha2.LLMInferenceService { s := memberSvc("v1", "g", 9, false, now); return &s }(),
 			new:  func() *v1alpha2.LLMInferenceService { s := memberSvc("v1", "g", 9, false, now); return &s }(),
@@ -704,6 +720,108 @@ func TestGroupBackendAfterPoolChange(t *testing.T) {
 			require.Len(t, refs, 1)
 			assert.Equal(t, want, refs[0].BackendObjectReference)
 			assert.Equal(t, ptr.To(int32(20)), refs[0].Weight)
+		})
+	}
+}
+
+func TestStoppedGroupMembersCompareMergedModelName(t *testing.T) {
+	const model = "llama-70b"
+	recorded := func(name string) map[string]string {
+		return map[string]string{constants.LLMStoppedModelNameAnnotationKey: name}
+	}
+	member := func(m v1alpha2.LLMInferenceService, storedModel string, observedGeneration int64, statusAnnotations map[string]string) *v1alpha2.LLMInferenceService {
+		m.Generation = 1
+		m.Spec.BaseRefs = []corev1.LocalObjectReference{{Name: "config"}}
+		m.Spec.Model.Name = ptr.To(storedModel)
+		m.Status.ObservedGeneration = observedGeneration
+		m.Status.Annotations = statusAnnotations
+		return &m
+	}
+	now := metav1.Now()
+	self := memberSvc("self", "g", 20, false, now)
+	withoutBaseRefs := memberSvc("without-baserefs", "g", 10, true, now)
+	withoutBaseRefs.Generation = 1
+	stopping := member(memberSvc("stopping", "g", 10, true, now), "stopping", 1, nil)
+	stopping.Status.Router = &v1alpha2.RouterStatus{}
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1alpha2.AddToScheme(scheme))
+	r := &LLMISVCReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).
+		WithIndex(&v1alpha2.LLMInferenceService{}, groupFieldIndex, groupIndexValue).
+		WithObjects(
+			&self,
+			&withoutBaseRefs,
+			stopping,
+			member(memberSvc("same", "g", 10, true, now), "same", 1, recorded(model)),
+			member(memberSvc("other", "g", 10, true, now), model, 1, recorded("bert")),
+			member(memberSvc("not-reconciled", "g", 10, true, now), "not-reconciled", 0, nil),
+			member(memberSvc("not-merged", "g", 10, true, now), "not-merged", 1, nil),
+			member(routableMember("running", "g", 10, now), model, 1, recorded("bert")),
+		).Build()}
+
+	matching, divergent, err := r.injectGroupBackendRefs(t.Context(), &self, &gwapiv1.HTTPRoute{})
+	require.NoError(t, err)
+
+	names := func(members []resolvedMember) []string {
+		got := make([]string, 0, len(members))
+		for _, m := range members {
+			got = append(got, m.name)
+		}
+		return got
+	}
+	assert.Equal(t, []string{"running", "same", "self", "without-baserefs"}, names(matching))
+	assert.Equal(t, []string{"not-merged", "other"}, names(divergent))
+}
+
+func TestReconcileBaseRefsRecordsStoppedModelName(t *testing.T) {
+	config := func(namespace, name string) *v1alpha2.LLMInferenceServiceConfig {
+		return &v1alpha2.LLMInferenceServiceConfig{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}}
+	}
+	shared := config("default", "shared")
+	shared.Spec.Model.Name = ptr.To("opt")
+
+	tests := []struct {
+		name   string
+		mutate func(*v1alpha2.LLMInferenceService)
+		want   string
+	}{
+		{name: "name from a baseRef", mutate: func(*v1alpha2.LLMInferenceService) {}, want: "opt"},
+		{
+			name: "a preset is missing",
+			mutate: func(m *v1alpha2.LLMInferenceService) {
+				m.Spec.Router.Scheduler = &v1alpha2.SchedulerSpec{}
+			},
+			want: "opt",
+		},
+		{
+			name: "the baseRef is missing",
+			mutate: func(m *v1alpha2.LLMInferenceService) {
+				m.Spec.BaseRefs[0].Name = "missing"
+			},
+			want: "previous",
+		},
+		{name: "running", mutate: func(m *v1alpha2.LLMInferenceService) { m.Annotations = nil }},
+		{name: "not in a group", mutate: func(m *v1alpha2.LLMInferenceService) { m.Spec.Router.Route.Group = nil }},
+		{name: "no baseRefs", mutate: func(m *v1alpha2.LLMInferenceService) { m.Spec.BaseRefs = nil }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			scheme := runtime.NewScheme()
+			require.NoError(t, v1alpha2.AddToScheme(scheme))
+			r := &LLMISVCReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+				shared, config(constants.KServeNamespace, configTemplateName), config(constants.KServeNamespace, configRouterRouteName),
+			).Build()}
+			m := memberSvc("svc", "g", 10, true, metav1.Now())
+			m.Spec.Router.Scheduler = nil
+			m.Spec.BaseRefs = []corev1.LocalObjectReference{{Name: "shared"}}
+			m.Status.Annotations = map[string]string{constants.LLMStoppedModelNameAnnotationKey: "previous"}
+			tt.mutate(&m)
+
+			_, err := r.reconcileBaseRefs(t.Context(), &m, &Config{})
+			require.NoError(t, err)
+			got, recorded := m.Status.Annotations[constants.LLMStoppedModelNameAnnotationKey]
+			assert.Equal(t, tt.want, got)
+			assert.Equal(t, tt.want != "", recorded)
 		})
 	}
 }

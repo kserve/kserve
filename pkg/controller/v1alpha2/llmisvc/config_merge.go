@@ -655,6 +655,7 @@ func (r *LLMISVCReconciler) combineBaseRefsConfig(ctx context.Context, llmSvc *v
 		// If original model name was defaulted check if it was not substituted by baseRef
 		llmSvc.Spec.Model.Name = resolvedSpec.Model.Name
 	}
+	recordStoppedModelName(llmSvc)
 
 	logger.V(2).Info("Resolved spec", "spec", resolvedSpec)
 
