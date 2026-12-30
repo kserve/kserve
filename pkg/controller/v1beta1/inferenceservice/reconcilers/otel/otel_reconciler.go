@@ -295,6 +295,7 @@ func (o *OtelReconciler) Reconcile(ctx context.Context) error {
 		log.Info("Updating OTel Collector resource", "name", desired.Name)
 		if err := o.client.Update(ctx, desired); err != nil {
 			log.Error(err, "Failed to update OTel Collector", "name", desired.Name)
+			return err
 		}
 	}
 	return nil
