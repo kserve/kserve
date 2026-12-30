@@ -37,3 +37,7 @@ jobs:
       - name: Check qpext licenses
         working-directory: qpext
         run: go-licenses check ./... --disallowed_types="forbidden,unknown"
+
+      - name: Check kserve-kueue licenses
+        working-directory: kserve-kueue
+        run: go-licenses check ./... --disallowed_types="forbidden,unknown"
