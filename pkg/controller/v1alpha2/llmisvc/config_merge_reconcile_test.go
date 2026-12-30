@@ -22,11 +22,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	admissionv1 "k8s.io/api/admission/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -41,6 +43,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
+	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 	"sigs.k8s.io/yaml"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
@@ -283,6 +287,88 @@ func TestCombineBaseRefsConfig_SchedulerVersionPrecedence(t *testing.T) {
 	}
 }
 
+// The rendered spec carries rules and a cap from presets, which reconcile
+// reports through the routing condition, so the webhook must not reject it.
+func TestReconcileBaseRefs_RenderedDryRunSkipsTheCapCheck(t *testing.T) {
+	for _, wva := range []bool{false, true} {
+		t.Run(fmt.Sprintf("wva=%v", wva), func(t *testing.T) {
+			scheme := runtime.NewScheme()
+			require.NoError(t, v1alpha2.AddToScheme(scheme))
+			llmSvc := &v1alpha2.LLMInferenceService{
+				ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: "test-ns", Annotations: map[string]string{"user": "set"}},
+				Spec: v1alpha2.LLMInferenceServiceSpec{
+					BaseRefs: []corev1.LocalObjectReference{{Name: "custom-config"}},
+					Model:    v1alpha2.LLMModelSpec{Name: ptr.To("test-model")},
+				},
+			}
+			if wva {
+				llmSvc.Spec.Scaling = &v1alpha2.ScalingSpec{
+					MinReplicas: ptr.To(int32(1)), MaxReplicas: 5,
+					WVA: &v1alpha2.WVASpec{VariantCost: "10.0", ActuatorSpec: v1alpha2.ActuatorSpec{HPA: &v1alpha2.HPAScalingSpec{}}},
+				}
+			}
+			customConfig := &v1alpha2.LLMInferenceServiceConfig{
+				ObjectMeta: metav1.ObjectMeta{Name: "custom-config", Namespace: llmSvc.Namespace},
+				Spec: v1alpha2.LLMInferenceServiceSpec{Router: &v1alpha2.RouterSpec{Route: &v1alpha2.GatewayRoutesSpec{HTTP: &v1alpha2.HTTPRouteSpec{
+					Spec: &gwapiv1.HTTPRouteSpec{Rules: []gwapiv1.HTTPRouteRule{{Matches: []gwapiv1.HTTPRouteMatch{{Path: &gwapiv1.HTTPPathMatch{Value: ptr.To("/a")}}}}}},
+				}}}},
+			}
+			objects := make([]client.Object, 0, 6)
+			objects = append(objects, llmSvc, customConfig)
+			for _, name := range []string{configTemplateName, configDecodeTemplateName, configPrefillTemplateName, configRouterRouteName} {
+				objects = append(objects, &v1alpha2.LLMInferenceServiceConfig{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: constants.KServeNamespace}})
+			}
+			capChecked := false
+			validator := &v1alpha2.LLMInferenceServiceValidator{
+				InlineRouteCap: func(context.Context, string, map[string]string, []corev1.LocalObjectReference, *gwapiv1.HTTPRouteSpec) error {
+					capChecked = true
+					return &v1alpha2.InlineRouteRejectedError{Err: errors.New("needs 2 HTTPRoutes")}
+				},
+			}
+			// The API server hands the webhook a dry-run request for a dry-run write.
+			dryRunRequest := func(ctx context.Context, dryRun []string) context.Context {
+				return admission.NewContextWithRequest(ctx, admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+					DryRun: ptr.To(slices.Contains(dryRun, metav1.DryRunAll)),
+				}})
+			}
+			var validated *v1alpha2.LLMInferenceService
+			fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).
+				WithInterceptorFuncs(interceptor.Funcs{
+					Create: func(ctx context.Context, _ client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+						o := &client.CreateOptions{}
+						o.ApplyOptions(opts)
+						validated = obj.(*v1alpha2.LLMInferenceService)
+						_, err := validator.ValidateCreate(dryRunRequest(ctx, o.DryRun), validated)
+						return err
+					},
+					Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+						o := &client.UpdateOptions{}
+						o.ApplyOptions(opts)
+						validated = obj.(*v1alpha2.LLMInferenceService)
+						previous := &v1alpha2.LLMInferenceService{}
+						require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(obj), previous))
+						_, err := validator.ValidateUpdate(dryRunRequest(ctx, o.DryRun), previous, validated)
+						return err
+					},
+				}).Build()
+			require.NoError(t, fakeClient.Get(t.Context(), client.ObjectKeyFromObject(llmSvc), llmSvc))
+			original := llmSvc.DeepCopy()
+			reconciler := &LLMISVCReconciler{Client: fakeClient, EventRecorder: record.NewFakeRecorder(10)}
+
+			_, err := reconciler.reconcileBaseRefs(t.Context(), llmSvc, &Config{})
+
+			require.NoError(t, err)
+			require.NotNil(t, validated)
+			assert.False(t, capChecked, "the rendered spec dry-run must skip the cap check")
+			assert.Equal(t, "true", validated.Annotations[constants.RenderedSpecValidationAnnotationKey])
+			assert.Equal(t, original.ObjectMeta, llmSvc.ObjectMeta, "the marker must not reach the service")
+			persisted := &v1alpha2.LLMInferenceService{}
+			require.NoError(t, fakeClient.Get(t.Context(), client.ObjectKeyFromObject(llmSvc), persisted))
+			assert.NotContains(t, persisted.Annotations, constants.RenderedSpecValidationAnnotationKey)
+		})
+	}
+}
+
 func TestReconcileBaseRefs_DryRunUpdateRetainsWVA(t *testing.T) {
 	for _, role := range []string{"main", "prefill"} {
 		t.Run(role, func(t *testing.T) {
@@ -345,7 +431,9 @@ func TestReconcileBaseRefs_DryRunUpdateRetainsWVA(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, combined)
 			require.NotNil(t, validated)
-			assert.Equal(t, original.ObjectMeta, validated.ObjectMeta)
+			wantMeta := original.ObjectMeta.DeepCopy()
+			metav1.SetMetaDataAnnotation(wantMeta, constants.RenderedSpecValidationAnnotationKey, "true")
+			assert.Equal(t, *wantMeta, validated.ObjectMeta)
 			assert.Equal(t, []string{metav1.DryRunAll}, updateOptions.DryRun)
 			assert.Equal(t, customConfig.Spec.Template, validated.Spec.Template, "validate the merged spec")
 			if role == "main" {

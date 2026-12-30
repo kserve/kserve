@@ -171,6 +171,11 @@ type Config struct {
 	// directly constructed Configs keep the byte-compatible default.
 	LoRAModelRoutingStrategy LoRAModelRoutingStrategy `json:"loraModelRoutingStrategy,omitempty"`
 
+	// HTTPRouteMaxShards is the cluster-wide default for managed HTTPRoutes per
+	// service; a service overrides it in either direction with
+	// AnnotationHTTPRouteMaxShards. The zero value behaves as
+	// constants.DefaultHTTPRouteMaxShards.
+	HTTPRouteMaxShards int `json:"httpRouteMaxShards,omitempty"`
 	// RouteRuleNaming is not validated at load; applyRouteRuleNaming rejects an
 	// unknown value per service.
 	RouteRuleNaming RouteRuleNaming `json:"routeRuleNaming,omitempty"`
@@ -219,6 +224,13 @@ func NewConfig(ingressConfig *v1beta1.IngressConfig, storageConfig *types.Storag
 		return nil, err
 	}
 
+	// Clamped rather than rejected: a failed load stops the reconcile of every
+	// service and denies every config write, for a key only sharded routes use.
+	maxShards := min(ingressConfig.HTTPRouteMaxShards, constants.MaxHTTPRouteMaxShards)
+	if maxShards < 1 {
+		maxShards = constants.DefaultHTTPRouteMaxShards
+	}
+
 	return &Config{
 		SystemNamespace:             constants.KServeNamespace,
 		IngressGatewayNamespace:     igwNs,
@@ -232,6 +244,7 @@ func NewConfig(ingressConfig *v1beta1.IngressConfig, storageConfig *types.Storag
 		ModelBasedRoutingHeaderName: ingressConfig.ModelBasedRoutingHeaderName,
 		ModelBasedRoutingMode:       parseModelBasedRoutingMode(ingressConfig.ModelBasedRoutingMode),
 		LoRAModelRoutingStrategy:    LoRAModelRoutingStrategy(ingressConfig.LoRAModelRoutingStrategy),
+		HTTPRouteMaxShards:          maxShards,
 		RouteRuleNaming:             RouteRuleNaming(ingressConfig.RouteRuleNaming),
 		StorageConfig:               storageConfig,
 		CredentialConfig:            credentialConfig,

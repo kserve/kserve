@@ -48,6 +48,7 @@ _LLMISVC_CORE_EXCLUDED = {
     "test_llm_shared_gateway_epp.py",
     "test_llm_modelexpress.py",
     "test_llm_disaggregated_set.py",
+    "test_llm_route_sharding.py",
 }
 
 
