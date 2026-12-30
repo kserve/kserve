@@ -17519,6 +17519,13 @@ spec:
                                   type: string
                                 schemaPath:
                                   type: string
+                                version:
+                                  minLength: 1
+                                  type: string
+                                  x-kubernetes-validations:
+                                  - message: storage.version is reserved until version-aware
+                                      downloads are supported
+                                    rule: "false"
                               type: object
                             storageUri:
                               type: string
@@ -19054,6 +19061,13 @@ spec:
                                   type: string
                                 schemaPath:
                                   type: string
+                                version:
+                                  minLength: 1
+                                  type: string
+                                  x-kubernetes-validations:
+                                  - message: storage.version is reserved until version-aware
+                                      downloads are supported
+                                    rule: "false"
                               type: object
                             storageUri:
                               type: string
@@ -19885,6 +19899,13 @@ spec:
                                   type: string
                                 schemaPath:
                                   type: string
+                                version:
+                                  minLength: 1
+                                  type: string
+                                  x-kubernetes-validations:
+                                  - message: storage.version is reserved until version-aware
+                                      downloads are supported
+                                    rule: "false"
                               type: object
                             storageUri:
                               type: string
@@ -20670,6 +20691,13 @@ spec:
                                   type: string
                                 schemaPath:
                                   type: string
+                                version:
+                                  minLength: 1
+                                  type: string
+                                  x-kubernetes-validations:
+                                  - message: storage.version is reserved until version-aware
+                                      downloads are supported
+                                    rule: "false"
                               type: object
                             storageUri:
                               type: string
@@ -21459,6 +21487,13 @@ spec:
                                   type: string
                                 schemaPath:
                                   type: string
+                                version:
+                                  minLength: 1
+                                  type: string
+                                  x-kubernetes-validations:
+                                  - message: storage.version is reserved until version-aware
+                                      downloads are supported
+                                    rule: "false"
                               type: object
                             storageUri:
                               type: string
@@ -22233,6 +22268,13 @@ spec:
                                   type: string
                                 schemaPath:
                                   type: string
+                                version:
+                                  minLength: 1
+                                  type: string
+                                  x-kubernetes-validations:
+                                  - message: storage.version is reserved until version-aware
+                                      downloads are supported
+                                    rule: "false"
                               type: object
                             storageUri:
                               type: string
@@ -23014,6 +23056,13 @@ spec:
                                   type: string
                                 schemaPath:
                                   type: string
+                                version:
+                                  minLength: 1
+                                  type: string
+                                  x-kubernetes-validations:
+                                  - message: storage.version is reserved until version-aware
+                                      downloads are supported
+                                    rule: "false"
                               type: object
                             storageUri:
                               type: string
@@ -23972,6 +24021,13 @@ spec:
                                   type: string
                                 schemaPath:
                                   type: string
+                                version:
+                                  minLength: 1
+                                  type: string
+                                  x-kubernetes-validations:
+                                  - message: storage.version is reserved until version-aware
+                                      downloads are supported
+                                    rule: "false"
                               type: object
                             storageUri:
                               type: string
@@ -24767,6 +24823,13 @@ spec:
                                   type: string
                                 schemaPath:
                                   type: string
+                                version:
+                                  minLength: 1
+                                  type: string
+                                  x-kubernetes-validations:
+                                  - message: storage.version is reserved until version-aware
+                                      downloads are supported
+                                    rule: "false"
                               type: object
                             storageUri:
                               type: string
@@ -25621,6 +25684,13 @@ spec:
                                   type: string
                                 schemaPath:
                                   type: string
+                                version:
+                                  minLength: 1
+                                  type: string
+                                  x-kubernetes-validations:
+                                  - message: storage.version is reserved until version-aware
+                                      downloads are supported
+                                    rule: "false"
                               type: object
                             storageUri:
                               type: string
@@ -31139,6 +31209,13 @@ spec:
                                   type: string
                                 schemaPath:
                                   type: string
+                                version:
+                                  minLength: 1
+                                  type: string
+                                  x-kubernetes-validations:
+                                  - message: storage.version is reserved until version-aware
+                                      downloads are supported
+                                    rule: "false"
                               type: object
                             storageUri:
                               type: string
@@ -32358,6 +32435,13 @@ spec:
                             type: string
                           schemaPath:
                             type: string
+                          version:
+                            minLength: 1
+                            type: string
+                            x-kubernetes-validations:
+                            - message: storage.version is reserved until version-aware
+                                downloads are supported
+                              rule: "false"
                         type: object
                       storageUri:
                         type: string
@@ -37690,6 +37774,13 @@ spec:
                             type: string
                           schemaPath:
                             type: string
+                          version:
+                            minLength: 1
+                            type: string
+                            x-kubernetes-validations:
+                            - message: storage.version is reserved until version-aware
+                                downloads are supported
+                              rule: "false"
                         type: object
                       storageUri:
                         type: string
@@ -39215,6 +39306,13 @@ spec:
                             type: string
                           schemaPath:
                             type: string
+                          version:
+                            minLength: 1
+                            type: string
+                            x-kubernetes-validations:
+                            - message: storage.version is reserved until version-aware
+                                downloads are supported
+                              rule: "false"
                         type: object
                       storageUri:
                         type: string
@@ -40036,6 +40134,13 @@ spec:
                             type: string
                           schemaPath:
                             type: string
+                          version:
+                            minLength: 1
+                            type: string
+                            x-kubernetes-validations:
+                            - message: storage.version is reserved until version-aware
+                                downloads are supported
+                              rule: "false"
                         type: object
                       storageUri:
                         type: string
@@ -40810,6 +40915,13 @@ spec:
                             type: string
                           schemaPath:
                             type: string
+                          version:
+                            minLength: 1
+                            type: string
+                            x-kubernetes-validations:
+                            - message: storage.version is reserved until version-aware
+                                downloads are supported
+                              rule: "false"
                         type: object
                       storageUri:
                         type: string
@@ -41587,6 +41699,13 @@ spec:
                             type: string
                           schemaPath:
                             type: string
+                          version:
+                            minLength: 1
+                            type: string
+                            x-kubernetes-validations:
+                            - message: storage.version is reserved until version-aware
+                                downloads are supported
+                              rule: "false"
                         type: object
                       storageUri:
                         type: string
@@ -42351,6 +42470,13 @@ spec:
                             type: string
                           schemaPath:
                             type: string
+                          version:
+                            minLength: 1
+                            type: string
+                            x-kubernetes-validations:
+                            - message: storage.version is reserved until version-aware
+                                downloads are supported
+                              rule: "false"
                         type: object
                       storageUri:
                         type: string
@@ -43122,6 +43248,13 @@ spec:
                             type: string
                           schemaPath:
                             type: string
+                          version:
+                            minLength: 1
+                            type: string
+                            x-kubernetes-validations:
+                            - message: storage.version is reserved until version-aware
+                                downloads are supported
+                              rule: "false"
                         type: object
                       storageUri:
                         type: string
@@ -44070,6 +44203,13 @@ spec:
                             type: string
                           schemaPath:
                             type: string
+                          version:
+                            minLength: 1
+                            type: string
+                            x-kubernetes-validations:
+                            - message: storage.version is reserved until version-aware
+                                downloads are supported
+                              rule: "false"
                         type: object
                       storageUri:
                         type: string
@@ -44855,6 +44995,13 @@ spec:
                             type: string
                           schemaPath:
                             type: string
+                          version:
+                            minLength: 1
+                            type: string
+                            x-kubernetes-validations:
+                            - message: storage.version is reserved until version-aware
+                                downloads are supported
+                              rule: "false"
                         type: object
                       storageUri:
                         type: string
@@ -45699,6 +45846,13 @@ spec:
                             type: string
                           schemaPath:
                             type: string
+                          version:
+                            minLength: 1
+                            type: string
+                            x-kubernetes-validations:
+                            - message: storage.version is reserved until version-aware
+                                downloads are supported
+                              rule: "false"
                         type: object
                       storageUri:
                         type: string
@@ -51207,6 +51361,13 @@ spec:
                             type: string
                           schemaPath:
                             type: string
+                          version:
+                            minLength: 1
+                            type: string
+                            x-kubernetes-validations:
+                            - message: storage.version is reserved until version-aware
+                                downloads are supported
+                              rule: "false"
                         type: object
                       storageUri:
                         type: string
