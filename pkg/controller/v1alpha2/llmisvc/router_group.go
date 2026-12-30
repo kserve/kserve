@@ -85,7 +85,14 @@ func (r *LLMISVCReconciler) injectGroupBackendRefs(
 		return nil, nil, err
 	}
 
-	selfModels := resolvedModelNames(llmSvc)
+	// Only llmSvc has the merged spec, but its status can be older than the listed one.
+	self := *llmSvc
+	for i := range members {
+		if members[i].Name == llmSvc.Name {
+			self.Status = members[i].Status
+		}
+	}
+	selfModels := resolvedModelNames(&self)
 	selfSpecName := ptr.Deref(llmSvc.Spec.Model.Name, llmSvc.Name)
 
 	for _, m := range resolved {
@@ -93,10 +100,16 @@ func (r *LLMISVCReconciler) injectGroupBackendRefs(
 			m.backendRef = groupOwnerBackendRef(llmSvc, route, m.backendRef)
 		}
 		switch {
+		case m.name == llmSvc.Name:
+			// The listed copy has the stored spec, which can lack the model name from a baseRef.
+			matching = append(matching, m)
+		case len(m.modelNames) == 0:
+			// Not known yet. Left out, like a running member that isn't routable.
+			continue
 		case m.stopped:
-			// Stopped members have no status.Addresses so their modelNames are
-			// spec-derived. Compare against self's spec model name rather than
-			// runtime-resolved names which may include runtime-only aliases.
+			// Stopped members have no status.Addresses. Compare against self's spec
+			// model name rather than runtime-resolved names which may include
+			// runtime-only aliases.
 			if slices.Contains(m.modelNames, selfSpecName) {
 				matching = append(matching, m)
 			} else {
@@ -182,7 +195,8 @@ func (r *LLMISVCReconciler) resolveGroupMembers(
 // served by a member. Prefers status.Addresses (which reflects baseRef merges)
 // over raw spec. Names are compared as declared, without the publisher prefix,
 // so a member without path URLs (AnnotationModelBasedRoutingOnly) compares
-// equal to peers serving the same models.
+// equal to peers serving the same models. A stopped member has no addresses.
+// With baseRefs its recorded model name is used, and nil returned without one.
 func resolvedModelNames(m *v1alpha2.LLMInferenceService) []string {
 	publisherPrefix := fullyQualifiedModelName(m.Namespace, "")
 	var names []string
@@ -195,7 +209,15 @@ func resolvedModelNames(m *v1alpha2.LLMInferenceService) []string {
 		return slices.Compact(names)
 	}
 
-	names = append(names, ptr.Deref(m.Spec.Model.Name, m.Name))
+	name := ptr.Deref(m.Spec.Model.Name, m.Name)
+	if utils.GetForceStopRuntime(m) && len(m.Spec.BaseRefs) > 0 {
+		recorded, ok := m.Status.Annotations[constants.LLMStoppedModelNameAnnotationKey]
+		if !ok {
+			return nil
+		}
+		name = recorded
+	}
+	names = append(names, name)
 	if m.Spec.Model.LoRA != nil {
 		for _, a := range m.Spec.Model.LoRA.Adapters {
 			if a.Name != nil {
@@ -205,6 +227,20 @@ func resolvedModelNames(m *v1alpha2.LLMInferenceService) []string {
 	}
 	slices.Sort(names)
 	return slices.Compact(names)
+}
+
+// recordStoppedModelName keeps the merged model name of a stopped member for its
+// peers, which only see the stored spec. Call once the baseRefs are merged, or
+// when they can't be merged and no name is recorded yet.
+func recordStoppedModelName(llmSvc *v1alpha2.LLMInferenceService) {
+	if !utils.GetForceStopRuntime(llmSvc) || !llmSvc.Spec.Router.HasGroup() || len(llmSvc.Spec.BaseRefs) == 0 {
+		delete(llmSvc.Status.Annotations, constants.LLMStoppedModelNameAnnotationKey)
+		return
+	}
+	if llmSvc.Status.Annotations == nil {
+		llmSvc.Status.Annotations = map[string]string{}
+	}
+	llmSvc.Status.Annotations[constants.LLMStoppedModelNameAnnotationKey] = ptr.Deref(llmSvc.Spec.Model.Name, llmSvc.Name)
 }
 
 // declaredModelNames recovers the model names as declared in the spec from the

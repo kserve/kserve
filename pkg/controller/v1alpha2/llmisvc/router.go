@@ -223,6 +223,7 @@ func (r *LLMISVCReconciler) reconcileHTTPRoutes(ctx context.Context, llmSvc *v1a
 
 	if utils.GetForceStopRuntime(llmSvc) || llmSvc.Spec.Router == nil || llmSvc.Spec.Router.Route == nil {
 		llmSvc.MarkGroupReadyUnset()
+		r.warnOnChange(llmSvc, reasonMemberDivergence, "")
 		llmSvc.MarkPerModelPathsDroppedUnset()
 		// Gateways referenced in the spec are still part of the routing topology here,
 		// so they are returned for condition evaluation even though no HTTPRoute exists.
@@ -266,6 +267,7 @@ func (r *LLMISVCReconciler) reconcileHTTPRoutes(ctx context.Context, llmSvc *v1a
 		}
 	} else {
 		llmSvc.MarkGroupReadyUnset()
+		r.warnOnChange(llmSvc, reasonMemberDivergence, "")
 		if llmSvc.Status.Router != nil {
 			llmSvc.Status.Router.Group = nil
 		}

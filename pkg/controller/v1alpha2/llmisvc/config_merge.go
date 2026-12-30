@@ -428,6 +428,10 @@ func (r *LLMISVCReconciler) reconcileBaseRefs(ctx context.Context, llmSvc *v1alp
 	result, err := r.combineBaseRefsConfig(ctx, llmSvc, config)
 	if err != nil {
 		if utils.GetForceStopRuntime(llmSvc) {
+			if _, recorded := llmSvc.Status.Annotations[constants.LLMStoppedModelNameAnnotationKey]; !recorded {
+				// Without a name, the peers leave this member out and don't report it.
+				recordStoppedModelName(llmSvc)
+			}
 			llmSvc.MarkPresetsCombinedNotReady("Stopped", "Service is stopped with warning: %v", err.Error())
 
 			return &v1alpha2.LLMInferenceServiceConfig{
@@ -655,6 +659,7 @@ func (r *LLMISVCReconciler) combineBaseRefsConfig(ctx context.Context, llmSvc *v
 		// If original model name was defaulted check if it was not substituted by baseRef
 		llmSvc.Spec.Model.Name = resolvedSpec.Model.Name
 	}
+	recordStoppedModelName(llmSvc)
 
 	logger.V(2).Info("Resolved spec", "spec", resolvedSpec)
 

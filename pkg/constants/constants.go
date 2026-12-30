@@ -562,6 +562,10 @@ const (
 	// reconciliation for telemetry scraping.
 	LLMAcceleratorAnnotationKey = "serving.kserve.io/accelerator-type"
 
+	// LLMStoppedModelNameAnnotationKey is the Status.Annotations key where a
+	// stopped routing group member with baseRefs keeps its model name for its peers.
+	LLMStoppedModelNameAnnotationKey = "internal." + KServeAPIGroupName + "/stopped-model-name"
+
 	// WellKnownConfigPinAnnotationPrefix is the key prefix shared by all
 	// config-pin annotations written to Status.Annotations by the
 	// WellKnownConfigResolver. Used as an allowlist when reading config

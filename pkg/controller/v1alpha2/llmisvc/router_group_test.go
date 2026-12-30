@@ -31,6 +31,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/tools/record"
 	"k8s.io/utils/ptr"
 	"knative.dev/pkg/apis"
 	duckv1 "knative.dev/pkg/apis/duck/v1"
@@ -458,6 +459,12 @@ func TestIsExpectedBackendRef(t *testing.T) {
 
 func TestTrafficFieldsChanged(t *testing.T) {
 	now := metav1.Now()
+	stoppedWithBaseRef := func(statusAnnotations map[string]string) *v1alpha2.LLMInferenceService {
+		s := memberSvc("v1", "g", 9, true, now)
+		s.Spec.BaseRefs = []corev1.LocalObjectReference{{Name: "config"}}
+		s.Status.Annotations = statusAnnotations
+		return &s
+	}
 	tests := []struct {
 		name string
 		old  *v1alpha2.LLMInferenceService
@@ -653,6 +660,18 @@ func TestTrafficFieldsChanged(t *testing.T) {
 			want: false,
 		},
 		{
+			name: "recorded model name of a stopped member changed",
+			old:  stoppedWithBaseRef(recordedModelName("opt")),
+			new:  stoppedWithBaseRef(recordedModelName("bert")),
+			want: true,
+		},
+		{
+			name: "model name of a stopped member recorded, same as in its spec",
+			old:  stoppedWithBaseRef(nil),
+			new:  stoppedWithBaseRef(recordedModelName("llama-70b")),
+			want: true,
+		},
+		{
 			name: "non-traffic change on grouped member",
 			old:  func() *v1alpha2.LLMInferenceService { s := memberSvc("v1", "g", 9, false, now); return &s }(),
 			new:  func() *v1alpha2.LLMInferenceService { s := memberSvc("v1", "g", 9, false, now); return &s }(),
@@ -704,6 +723,199 @@ func TestGroupBackendAfterPoolChange(t *testing.T) {
 			require.Len(t, refs, 1)
 			assert.Equal(t, want, refs[0].BackendObjectReference)
 			assert.Equal(t, ptr.To(int32(20)), refs[0].Weight)
+		})
+	}
+}
+
+func TestStoppedGroupMembersCompareMergedModelName(t *testing.T) {
+	const model = "llama-70b"
+	member := func(m v1alpha2.LLMInferenceService, storedModel string, statusAnnotations map[string]string) *v1alpha2.LLMInferenceService {
+		m.Spec.BaseRefs = []corev1.LocalObjectReference{{Name: "config"}}
+		m.Spec.Model.Name = ptr.To(storedModel)
+		m.Status.Annotations = statusAnnotations
+		return &m
+	}
+	now := metav1.Now()
+	self := memberSvc("self", "g", 20, false, now)
+	withoutBaseRefs := memberSvc("without-baserefs", "g", 10, true, now)
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1alpha2.AddToScheme(scheme))
+	r := &LLMISVCReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).
+		WithIndex(&v1alpha2.LLMInferenceService{}, groupFieldIndex, groupIndexValue).
+		WithObjects(
+			&self,
+			&withoutBaseRefs,
+			member(memberSvc("same", "g", 10, true, now), "same", recordedModelName(model)),
+			member(memberSvc("other", "g", 10, true, now), model, recordedModelName("bert")),
+			member(memberSvc("not-recorded", "g", 10, true, now), "not-recorded", nil),
+			member(routableMember("running", "g", 10, now), model, recordedModelName("bert")),
+		).Build()}
+
+	matching, divergent, err := r.injectGroupBackendRefs(t.Context(), &self, &gwapiv1.HTTPRoute{})
+	require.NoError(t, err)
+
+	names := func(members []resolvedMember) []string {
+		got := make([]string, 0, len(members))
+		for _, m := range members {
+			got = append(got, m.name)
+		}
+		return got
+	}
+	assert.Equal(t, []string{"running", "same", "self", "without-baserefs"}, names(matching))
+	assert.Equal(t, []string{"other"}, names(divergent))
+}
+
+func TestGroupMemberMatchesItself(t *testing.T) {
+	const model = "opt"
+	serving := func(m v1alpha2.LLMInferenceService, names ...string) v1alpha2.LLMInferenceService {
+		address := v1alpha2.SourcedAddress{Addressable: duckv1.Addressable{URL: apis.HTTP("gateway.example.com")}}
+		for _, name := range names {
+			address.Models = append(address.Models, v1alpha2.ModelSourcedAddressStatus{Name: fullyQualifiedModelName(m.Namespace, name)})
+		}
+		m.Status.Addresses = []v1alpha2.SourcedAddress{address}
+		return m
+	}
+	now := metav1.Now()
+	self, peer := memberSvc("member", "g", 20, false, now), routableMember("peer", "g", 80, now)
+
+	tests := []struct {
+		name                     string
+		listed, reconciled, peer v1alpha2.LLMInferenceService
+		want                     []gwapiv1.ObjectName
+	}{
+		{
+			name:   "service has no address",
+			listed: self, reconciled: self, peer: serving(peer, *self.Spec.Model.Name),
+			want: []gwapiv1.ObjectName{"member-inference-pool"},
+		},
+		{
+			name:   "service had no route, so its address lists no models",
+			listed: serving(self), reconciled: serving(self), peer: serving(peer, model),
+			want: []gwapiv1.ObjectName{"member-inference-pool", "peer-kserve-workload-svc"},
+		},
+		{
+			name:   "service was read before its last status write",
+			listed: serving(self, model), reconciled: serving(self, "renamed"), peer: serving(peer, model),
+			want: []gwapiv1.ObjectName{"member-inference-pool", "peer-kserve-workload-svc"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			scheme := runtime.NewScheme()
+			require.NoError(t, v1alpha2.AddToScheme(scheme))
+			r := &LLMISVCReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).
+				WithIndex(&v1alpha2.LLMInferenceService{}, groupFieldIndex, groupIndexValue).
+				WithObjects(&tt.listed, &tt.peer).Build()}
+			// The reconciled spec has the model name of a baseRef.
+			tt.reconciled.Spec.Model.Name = ptr.To(model)
+			route := &gwapiv1.HTTPRoute{Spec: gwapiv1.HTTPRouteSpec{Rules: []gwapiv1.HTTPRouteRule{{
+				BackendRefs: []gwapiv1.HTTPBackendRef{{BackendRef: gwapiv1.BackendRef{BackendObjectReference: gwapiv1.BackendObjectReference{
+					Kind: ptr.To(gwapiv1.Kind("InferencePool")), Name: "member-inference-pool",
+				}}}},
+			}}}}
+
+			_, _, err := r.injectGroupBackendRefs(t.Context(), &tt.reconciled, route)
+			require.NoError(t, err)
+
+			refs := route.Spec.Rules[0].BackendRefs
+			backends := make([]gwapiv1.ObjectName, 0, len(refs))
+			for _, ref := range refs {
+				backends = append(backends, ref.Name)
+			}
+			assert.Equal(t, tt.want, backends)
+		})
+	}
+}
+
+func TestMemberDivergenceWarnsOnce(t *testing.T) {
+	recorder := record.NewFakeRecorder(6)
+	r := &LLMISVCReconciler{
+		Client:        fake.NewClientBuilder().WithScheme(invalidRouteScheme(t)).WithObjects(testInferenceServiceConfigMap()).Build(),
+		EventRecorder: recorder,
+	}
+	self := memberSvc("self", "g", 20, false, metav1.Now())
+	divergent := []resolvedMember{{name: "other", modelNames: []string{"bert"}}}
+
+	r.applyGroupStatus(&self, nil, divergent)
+	r.applyGroupStatus(&self, nil, divergent)
+	assert.Len(t, recorder.Events, 1, "divergence unchanged")
+
+	r.applyGroupStatus(&self, nil, nil)
+	r.applyGroupStatus(&self, nil, divergent)
+	assert.Len(t, recorder.Events, 2, "divergence is back")
+
+	stopped := memberSvc("self", "g", 20, true, metav1.Now())
+	_, err := r.reconcileHTTPRoutes(t.Context(), &stopped, &Config{})
+	require.NoError(t, err)
+	r.applyGroupStatus(&self, nil, divergent)
+	assert.Len(t, recorder.Events, 3, "service was stopped")
+
+	notInGroup := self.DeepCopy()
+	notInGroup.Spec.Router.Route = &v1alpha2.GatewayRoutesSpec{}
+	_, err = r.reconcileHTTPRoutes(t.Context(), notInGroup, &Config{})
+	require.NoError(t, err)
+	r.applyGroupStatus(&self, nil, divergent)
+	assert.Len(t, recorder.Events, 4, "service left the group and came back")
+}
+
+func TestReconcileBaseRefsRecordsStoppedModelName(t *testing.T) {
+	config := func(namespace, name string) *v1alpha2.LLMInferenceServiceConfig {
+		return &v1alpha2.LLMInferenceServiceConfig{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}}
+	}
+	shared := config("default", "shared")
+	shared.Spec.Model.Name = ptr.To("opt")
+
+	tests := []struct {
+		name   string
+		mutate func(*v1alpha2.LLMInferenceService)
+		want   string
+	}{
+		{name: "name from a baseRef", mutate: func(*v1alpha2.LLMInferenceService) {}, want: "opt"},
+		{
+			name: "a preset is missing",
+			mutate: func(m *v1alpha2.LLMInferenceService) {
+				m.Spec.Router.Scheduler = &v1alpha2.SchedulerSpec{}
+			},
+			want: "opt",
+		},
+		{
+			name: "the baseRef is missing",
+			mutate: func(m *v1alpha2.LLMInferenceService) {
+				m.Spec.BaseRefs[0].Name = "missing"
+			},
+			want: "previous",
+		},
+		{
+			name: "the baseRef is missing and no name is recorded yet",
+			mutate: func(m *v1alpha2.LLMInferenceService) {
+				m.Spec.BaseRefs[0].Name = "missing"
+				m.Status.Annotations = nil
+			},
+			want: "llama-70b",
+		},
+		{name: "running", mutate: func(m *v1alpha2.LLMInferenceService) { m.Annotations = nil }},
+		{name: "not in a group", mutate: func(m *v1alpha2.LLMInferenceService) { m.Spec.Router.Route.Group = nil }},
+		{name: "no baseRefs", mutate: func(m *v1alpha2.LLMInferenceService) { m.Spec.BaseRefs = nil }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			scheme := runtime.NewScheme()
+			require.NoError(t, v1alpha2.AddToScheme(scheme))
+			r := &LLMISVCReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+				shared, config(constants.KServeNamespace, configTemplateName), config(constants.KServeNamespace, configRouterRouteName),
+			).Build()}
+			m := memberSvc("svc", "g", 10, true, metav1.Now())
+			m.Spec.Router.Scheduler = nil
+			m.Spec.BaseRefs = []corev1.LocalObjectReference{{Name: "shared"}}
+			m.Status.Annotations = recordedModelName("previous")
+			tt.mutate(&m)
+
+			_, err := r.reconcileBaseRefs(t.Context(), &m, &Config{})
+			require.NoError(t, err)
+			got, recorded := m.Status.Annotations[constants.LLMStoppedModelNameAnnotationKey]
+			assert.Equal(t, tt.want, got)
+			assert.Equal(t, tt.want != "", recorded)
 		})
 	}
 }
@@ -818,6 +1030,10 @@ func routableMember(name, group string, weight int32, ts metav1.Time) v1alpha2.L
 		},
 	}
 	return svc
+}
+
+func recordedModelName(name string) map[string]string {
+	return map[string]string{constants.LLMStoppedModelNameAnnotationKey: name}
 }
 
 // setRouteNotAccepted puts a member in the state its own reconcile leaves it in
