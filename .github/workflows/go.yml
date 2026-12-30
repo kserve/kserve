@@ -85,7 +85,12 @@ jobs:
             - name: Keep the restored Go cache whole
               run: mkdir -p ~/.cache/go-build && date +%s > ~/.cache/go-build/trim.txt
 
-            # test-only skips fmt, vet and manifests: precommit-check runs on
+            # The Helm chart render tests in pkg/testing shell out to helm;
+            # install it so they run instead of skipping.
+            - name: Set up Helm
+              uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+
+      # test-only skips fmt, vet and manifests: precommit-check runs on
             # every event this workflow runs on and fails on them. Keep the
             # two trigger lists in step.
             - name: Test
