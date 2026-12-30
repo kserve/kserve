@@ -37,6 +37,7 @@ func TestRouterlessStatusAddressIncludesWorkloadServicePort(t *testing.T) {
 	tests := []struct {
 		name        string
 		router      *v1alpha2.RouterSpec
+		annotations map[string]string
 		enableTLS   bool
 		expectedURL string
 	}{
@@ -57,6 +58,18 @@ func TestRouterlessStatusAddressIncludesWorkloadServicePort(t *testing.T) {
 			router:      &v1alpha2.RouterSpec{},
 			enableTLS:   true,
 			expectedURL: "https://test-svc-kserve-workload-svc.test-ns.svc.cluster.local:8000",
+		},
+		{
+			name:        "no router, TLS turned off for the service",
+			annotations: map[string]string{llmisvc.AnnotationDisableModelServerTLS: "true"},
+			enableTLS:   true,
+			expectedURL: "http://test-svc-kserve-workload-svc.test-ns.svc.cluster.local:8000",
+		},
+		{
+			name:        "no router, the annotation does not turn TLS on",
+			annotations: map[string]string{llmisvc.AnnotationDisableModelServerTLS: "false"},
+			enableTLS:   false,
+			expectedURL: "http://test-svc-kserve-workload-svc.test-ns.svc.cluster.local:8000",
 		},
 	}
 
@@ -88,6 +101,7 @@ func TestRouterlessStatusAddressIncludesWorkloadServicePort(t *testing.T) {
 					Router: tt.router,
 				},
 			}
+			llmSvc.Spec.Annotations = tt.annotations
 
 			_, err := llmisvc.UpdateRoutingStatusForTest(ctx, reconciler, llmSvc)
 			g.Expect(err).ToNot(HaveOccurred())

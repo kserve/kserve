@@ -24,6 +24,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"knative.dev/pkg/apis"
+
+	"github.com/kserve/kserve/pkg/constants"
 )
 
 // Adapters declared in an LLMInferenceServiceConfig are merged into the service spec
@@ -109,4 +111,52 @@ func TestValidateLoRAAdaptersFromConfig(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "spec.model.lora.adapters[0].name")
 	})
+}
+
+// A config's annotations are merged into the service spec, so the config
+// validator is the only place a value carried by a preset can be caught.
+func TestValidateDisableModelServerTLSAnnotationFromConfig(t *testing.T) {
+	t.Parallel()
+
+	validator := &LLMInferenceServiceConfigValidator{}
+	key := constants.DisableModelServerTLSAnnotationKey
+
+	for _, tt := range []struct {
+		name    string
+		spec    LLMInferenceServiceSpec
+		wantErr string
+	}{
+		{name: "absent"},
+		{name: "false", spec: LLMInferenceServiceSpec{WorkloadSpec: WorkloadSpec{Annotations: map[string]string{key: "false"}}}},
+		{name: "true", spec: LLMInferenceServiceSpec{WorkloadSpec: WorkloadSpec{Annotations: map[string]string{key: "true"}}}},
+		{
+			name:    "unsupported value",
+			spec:    LLMInferenceServiceSpec{WorkloadSpec: WorkloadSpec{Annotations: map[string]string{key: "off"}}},
+			wantErr: "spec.annotations[" + key + "]",
+		},
+		{
+			name:    "on the prefill annotations",
+			spec:    LLMInferenceServiceSpec{Prefill: &WorkloadSpec{Annotations: map[string]string{key: "true"}}},
+			wantErr: "spec.prefill.annotations[" + key + "]",
+		},
+		{
+			name:    "on the scheduler annotations",
+			spec:    LLMInferenceServiceSpec{Router: &RouterSpec{Scheduler: &SchedulerSpec{Annotations: map[string]string{key: "true"}}}},
+			wantErr: "spec.router.scheduler.annotations[" + key + "]",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			err := validator.validate(t.Context(), &LLMInferenceServiceConfig{
+				ObjectMeta: metav1.ObjectMeta{Name: "preset", Namespace: "default"},
+				Spec:       tt.spec,
+			})
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.wantErr)
+		})
+	}
 }
