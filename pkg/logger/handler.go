@@ -21,7 +21,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"slices"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -134,13 +133,9 @@ func (eh *LoggerHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	metadata := map[string][]string{}
-	if eh.metadataHeaders != nil {
-		// Loop over header names
-		for name, values := range r.Header {
-			// Loop over all values for the name.
-			if slices.Contains(eh.metadataHeaders, name) {
-				metadata[name] = values
-			}
+	for _, name := range eh.metadataHeaders {
+		if values := r.Header.Values(name); len(values) > 0 {
+			metadata[http.CanonicalHeaderKey(name)] = values
 		}
 	}
 
