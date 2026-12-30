@@ -89,7 +89,7 @@ func TokenizerLabels(llmSvc *v1alpha2.LLMInferenceService) map[string]string {
 
 // isTokenizerEnabled returns true if the standalone tokenizer should be deployed.
 // The tokenizer is inferred from plugin presence in the scheduler config:
-//   - token-producer plugin detected (primary trigger — directly calls the tokenizer)
+//   - token-producer without vLLM endpoint discovery (uses the managed tokenizer)
 //   - legacy precise-prefix-cache-scorer plugin detected (migration path — will be decomposed)
 //   - spec.router.scheduler.tokenizer is explicitly set (operational override)
 func isTokenizerEnabled(spec v1alpha2.LLMInferenceServiceSpec) bool {
@@ -99,7 +99,7 @@ func isTokenizerEnabled(spec v1alpha2.LLMInferenceServiceSpec) bool {
 	if spec.Router.Scheduler.Tokenizer != nil {
 		return true
 	}
-	return hasTokenProducerPlugin(spec) || hasPrecisePrefixCachePlugin(spec)
+	return hasTokenProducerRequiringManagedTokenizer(spec) || hasPrecisePrefixCachePlugin(spec)
 }
 
 // inlineSchedulerConfigBytes returns the raw EndpointPickerConfig YAML/JSON for
@@ -128,10 +128,10 @@ func inlineSchedulerConfigBytes(spec v1alpha2.LLMInferenceServiceSpec) ([]byte, 
 	return nil, false
 }
 
-// hasTokenProducerPlugin checks if the scheduler config contains the token-producer
-// plugin, which requires a standalone tokenizer deployment to serve tokenization
-// requests over HTTP (vLLM render endpoint).
-func hasTokenProducerPlugin(spec v1alpha2.LLMInferenceServiceSpec) bool {
+// hasTokenProducerRequiringManagedTokenizer checks whether any token-producer
+// plugin lacks a usable vLLM endpoint discovery configuration. Such a plugin
+// needs the standalone tokenizer deployment to serve tokenization requests.
+func hasTokenProducerRequiringManagedTokenizer(spec v1alpha2.LLMInferenceServiceSpec) bool {
 	raw, ok := inlineSchedulerConfigBytes(spec)
 	if !ok {
 		return false
@@ -140,7 +140,33 @@ func hasTokenProducerPlugin(spec v1alpha2.LLMInferenceServiceSpec) bool {
 	if err := yaml.Unmarshal(raw, &u.Object); err != nil {
 		return false
 	}
-	return hasPluginType(u.Object, tokenProducerPlugin)
+	plugins, found, err := unstructured.NestedSlice(u.Object, "plugins")
+	if err != nil || !found {
+		return false
+	}
+	for _, plugin := range plugins {
+		pluginMap, ok := plugin.(map[string]interface{})
+		if !ok || pluginMap["type"] != tokenProducerPlugin {
+			continue
+		}
+		parameters, _ := pluginMap["parameters"].(map[string]interface{})
+		vllm, _ := parameters["vllm"].(map[string]interface{})
+		if !hasUsableVLLMEndpointDiscovery(vllm) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasUsableVLLMEndpointDiscovery(vllm map[string]interface{}) bool {
+	endpointDiscovery, _ := vllm["endpointDiscovery"].(map[string]interface{})
+	portRules, _ := endpointDiscovery["portRules"].([]interface{})
+	for _, rule := range portRules {
+		if ruleMap, ok := rule.(map[string]interface{}); ok && len(ruleMap) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // hasPrecisePrefixCachePlugin checks if the scheduler config contains the legacy

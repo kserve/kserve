@@ -828,6 +828,140 @@ schedulingProfiles:
 					"TokenizerReady should be cleared after token-producer plugin is removed")
 			}).WithContext(ctx).Should(Succeed())
 		})
+
+		It("should switch between managed tokenizer and vLLM endpoint discovery", func(ctx SpecContext) {
+			svcName := "test-llm-tok-endpoint-discovery"
+			testNs := NewTestNamespace(ctx, envTest)
+			managedConfig := `
+apiVersion: inference.networking.x-k8s.io/v1alpha1
+kind: EndpointPickerConfig
+plugins:
+- type: token-producer
+- type: queue-scorer
+- type: max-score-picker
+schedulingProfiles:
+- name: default
+  plugins:
+  - pluginRef: queue-scorer
+    weight: 1
+  - pluginRef: max-score-picker
+    weight: 1
+`
+			discoveryConfig := `
+apiVersion: inference.networking.x-k8s.io/v1alpha1
+kind: EndpointPickerConfig
+plugins:
+- type: token-producer
+  parameters:
+    vllm:
+      endpointDiscovery:
+        portRules:
+        - basePort: 8000
+          selector:
+            matchLabels:
+              llm-d.ai/role: prefill
+- type: queue-scorer
+- type: max-score-picker
+schedulingProfiles:
+- name: default
+  plugins:
+  - pluginRef: queue-scorer
+    weight: 1
+  - pluginRef: max-score-picker
+    weight: 1
+`
+			llmSvc := LLMInferenceService(svcName,
+				InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
+				WithModelURI("hf://facebook/opt-125m"),
+				WithManagedRoute(),
+				WithManagedGateway(),
+				WithManagedScheduler(),
+				WithSchedulerConfigInline(managedConfig),
+			)
+
+			Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
+			defer func() {
+				testNs.DeleteAndWait(ctx, llmSvc)
+			}()
+
+			tokenizerName := kmeta.ChildName(svcName, "-tokenizer")
+			Eventually(func(g Gomega, ctx context.Context) {
+				dep := &appsv1.Deployment{}
+				g.Expect(envTest.Get(ctx, types.NamespacedName{
+					Name:      tokenizerName,
+					Namespace: testNs.Name,
+				}, dep)).To(Succeed())
+			}).WithContext(ctx).Should(Succeed())
+			ensureTokenizerDeploymentReady(ctx, envTest.Client, llmSvc)
+			Eventually(func(g Gomega, ctx context.Context) {
+				current := &v1alpha2.LLMInferenceService{}
+				g.Expect(envTest.Get(ctx, client.ObjectKeyFromObject(llmSvc), current)).To(Succeed())
+				g.Expect(current.Status).To(HaveCondition(string(v1alpha2.TokenizerReady), "True"))
+			}).WithContext(ctx).Should(Succeed())
+
+			// Switching to endpoint discovery must remove the managed tokenizer
+			// and clear its readiness condition without waiting for endpoint health.
+			Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				current := &v1alpha2.LLMInferenceService{}
+				Expect(envTest.Get(ctx, client.ObjectKeyFromObject(llmSvc), current)).To(Succeed())
+				current.Spec.Router.Scheduler.Config.Inline.Raw = []byte(discoveryConfig)
+				return envTest.Update(ctx, current)
+			})).To(Succeed())
+			Eventually(func(g Gomega, ctx context.Context) {
+				dep := &appsv1.Deployment{}
+				err := envTest.Get(ctx, types.NamespacedName{
+					Name:      tokenizerName,
+					Namespace: testNs.Name,
+				}, dep)
+				g.Expect(errors.IsNotFound(err)).To(BeTrue(), "managed tokenizer Deployment should be deleted")
+
+				svc := &corev1.Service{}
+				err = envTest.Get(ctx, types.NamespacedName{
+					Name:      tokenizerName,
+					Namespace: testNs.Name,
+				}, svc)
+				g.Expect(errors.IsNotFound(err)).To(BeTrue(), "managed tokenizer Service should be deleted")
+
+				current := &v1alpha2.LLMInferenceService{}
+				g.Expect(envTest.Get(ctx, client.ObjectKeyFromObject(llmSvc), current)).To(Succeed())
+				g.Expect(current.Status.GetCondition(v1alpha2.TokenizerReady)).To(BeNil(),
+					"TokenizerReady should be cleared when switching to endpoint discovery")
+			}).WithContext(ctx).Should(Succeed())
+
+			Eventually(func(g Gomega, ctx context.Context) {
+				scheduler := &appsv1.Deployment{}
+				g.Expect(envTest.Get(ctx, types.NamespacedName{
+					Name:      kmeta.ChildName(svcName, "-kserve-router-scheduler"),
+					Namespace: testNs.Name,
+				}, scheduler)).To(Succeed())
+				configText, found := getSchedulerConfigText(scheduler)
+				g.Expect(found).To(BeTrue())
+				g.Expect(configText).To(ContainSubstring("endpointDiscovery:"))
+				g.Expect(configText).NotTo(ContainSubstring(tokenizerName))
+			}).WithContext(ctx).Should(Succeed())
+
+			// Switching back to a token-producer without endpoint discovery
+			// restores the managed tokenizer and its readiness gate.
+			Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				current := &v1alpha2.LLMInferenceService{}
+				Expect(envTest.Get(ctx, client.ObjectKeyFromObject(llmSvc), current)).To(Succeed())
+				current.Spec.Router.Scheduler.Config.Inline.Raw = []byte(managedConfig)
+				return envTest.Update(ctx, current)
+			})).To(Succeed())
+			Eventually(func(g Gomega, ctx context.Context) {
+				dep := &appsv1.Deployment{}
+				g.Expect(envTest.Get(ctx, types.NamespacedName{
+					Name:      tokenizerName,
+					Namespace: testNs.Name,
+				}, dep)).To(Succeed())
+			}).WithContext(ctx).Should(Succeed())
+			ensureTokenizerDeploymentReady(ctx, envTest.Client, llmSvc)
+			Eventually(func(g Gomega, ctx context.Context) {
+				current := &v1alpha2.LLMInferenceService{}
+				g.Expect(envTest.Get(ctx, client.ObjectKeyFromObject(llmSvc), current)).To(Succeed())
+				g.Expect(current.Status).To(HaveCondition(string(v1alpha2.TokenizerReady), "True"))
+			}).WithContext(ctx).Should(Succeed())
+		})
 	})
 
 	Context("ForceStop handling", func() {
