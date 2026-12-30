@@ -1,5 +1,5 @@
-ARG PYTHON_VERSION=3.11
-ARG BASE_IMAGE=registry.access.redhat.com/ubi9/python-311:1
+ARG PYTHON_VERSION=3.12
+ARG BASE_IMAGE=registry.access.redhat.com/ubi10/python-312-minimal:10.2
 ARG VENV_PATH=/prod_venv
 
 FROM ${BASE_IMAGE} AS builder
@@ -7,18 +7,20 @@ FROM ${BASE_IMAGE} AS builder
 # Switch to root to install system dependencies
 USER 0
 
-# Install system dependencies
-RUN dnf install -y python3.11-devel gcc gcc-c++ make && \
-    dnf clean all
+# Install system dependencies. The minimal image ships microdnf only, without
+# a compiler or the tools the uv installer needs.
+RUN microdnf install -y --setopt=install_weak_deps=0 \
+        python3.12-devel gcc gcc-c++ make curl tar gzip && \
+    microdnf clean all
 
 # Install uv
 RUN curl -LsSf https://astral.sh/uv/install.sh | sh && \
     ln -s /root/.local/bin/uv /usr/local/bin/uv
 
-# Create virtual environment with Python 3.11
+# Create virtual environment with Python 3.12
 ARG VENV_PATH
 ENV VIRTUAL_ENV=${VENV_PATH}
-RUN uv venv --python python3.11 $VIRTUAL_ENV
+RUN uv venv --python python3.12 $VIRTUAL_ENV
 ENV PATH="$VIRTUAL_ENV/bin:$PATH"
 
 # ========== Copy all source code first ==========
@@ -48,8 +50,8 @@ FROM ${BASE_IMAGE} AS prod
 USER 0
 
 # Install runtime dependencies (libgomp for lightgbm, xgboost, etc.)
-RUN dnf install -y libgomp && \
-    dnf clean all
+RUN microdnf install -y --setopt=install_weak_deps=0 libgomp && \
+    microdnf clean all
 
 # Activate virtual env
 ARG VENV_PATH
