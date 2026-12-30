@@ -31301,6 +31301,23 @@ spec:
                 properties:
                   exporter:
                     type: string
+                  exporterCertificate:
+                    properties:
+                      key:
+                        type: string
+                      name:
+                        default: ""
+                        type: string
+                      optional:
+                        type: boolean
+                    required:
+                    - key
+                    type: object
+                    x-kubernetes-map-type: atomic
+                    x-kubernetes-validations:
+                    - message: exporterCertificate.name and key must not be empty
+                      rule: has(self.name) && self.name.size() > 0 && has(self.key)
+                        && self.key.size() > 0
                   exporterEndpoint:
                     type: string
                   sampler:
@@ -57125,6 +57142,23 @@ spec:
                 properties:
                   exporter:
                     type: string
+                  exporterCertificate:
+                    properties:
+                      key:
+                        type: string
+                      name:
+                        default: ""
+                        type: string
+                      optional:
+                        type: boolean
+                    required:
+                    - key
+                    type: object
+                    x-kubernetes-map-type: atomic
+                    x-kubernetes-validations:
+                    - message: exporterCertificate.name and key must not be empty
+                      rule: has(self.name) && self.name.size() > 0 && has(self.key)
+                        && self.key.size() > 0
                   exporterEndpoint:
                     type: string
                   sampler:
@@ -83677,6 +83711,23 @@ spec:
                 properties:
                   exporter:
                     type: string
+                  exporterCertificate:
+                    properties:
+                      key:
+                        type: string
+                      name:
+                        default: ""
+                        type: string
+                      optional:
+                        type: boolean
+                    required:
+                    - key
+                    type: object
+                    x-kubernetes-map-type: atomic
+                    x-kubernetes-validations:
+                    - message: exporterCertificate.name and key must not be empty
+                      rule: has(self.name) && self.name.size() > 0 && has(self.key)
+                        && self.key.size() > 0
                   exporterEndpoint:
                     type: string
                   sampler:
@@ -87921,6 +87972,11 @@ spec:
                 type: object
             type: object
         type: object
+        x-kubernetes-validations:
+        - message: tracing.exporterEndpoint must use HTTPS when exporterCertificate
+            is configured
+          rule: '!has(self.spec.tracing) || !has(self.spec.tracing.exporterCertificate)
+            || !has(self.spec.tracing.exporterEndpoint) || self.spec.tracing.exporterEndpoint.startsWith(''https://'')'
     served: true
     storage: false
     subresources:
@@ -110539,6 +110595,23 @@ spec:
                 properties:
                   exporter:
                     type: string
+                  exporterCertificate:
+                    properties:
+                      key:
+                        type: string
+                      name:
+                        default: ""
+                        type: string
+                      optional:
+                        type: boolean
+                    required:
+                    - key
+                    type: object
+                    x-kubernetes-map-type: atomic
+                    x-kubernetes-validations:
+                    - message: exporterCertificate.name and key must not be empty
+                      rule: has(self.name) && self.name.size() > 0 && has(self.key)
+                        && self.key.size() > 0
                   exporterEndpoint:
                     type: string
                   sampler:
@@ -114818,6 +114891,11 @@ spec:
                 type: object
             type: object
         type: object
+        x-kubernetes-validations:
+        - message: tracing.exporterEndpoint must use HTTPS when exporterCertificate
+            is configured
+          rule: '!has(self.spec.tracing) || !has(self.spec.tracing.exporterCertificate)
+            || !has(self.spec.tracing.exporterEndpoint) || self.spec.tracing.exporterEndpoint.startsWith(''https://'')'
     served: true
     storage: true
     subresources:

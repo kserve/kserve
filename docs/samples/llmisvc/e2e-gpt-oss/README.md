@@ -308,6 +308,28 @@ spec:
     samplerArg: "0.05"
 ```
 
+For a collector using a private CA, use an HTTPS endpoint and reference the
+ConfigMap key containing the PEM-encoded CA bundle:
+
+```yaml
+spec:
+  tracing:
+    exporterEndpoint: "https://otel-collector.kserve-lab.svc.cluster.local:4317"
+    exporterCertificate:
+      name: otel-collector-ca
+      key: ca.crt
+```
+
+KServe mounts the selected key read-only at
+`/var/run/kserve/tracing-certificate/ca.crt` in tracing components and configures
+their exporters to use it. The ConfigMap must be in the LLMInferenceService's
+namespace. Unless `optional` is set to `true`, a missing ConfigMap or key prevents
+the pod from starting and appears as a Kubernetes `FailedMount` event. KServe
+also sets `OTEL_EXPORTER_OTLP_CERTIFICATE` for vLLM-based containers that need
+the generic OTLP certificate variable, which may affect other OTLP signals from
+those containers. Existing certificate environment variables take precedence;
+KServe does not validate the PEM contents or whether the collector trusts the CA.
+
 KServe configures tracing for the EPP, inference server, routing sidecar (when
 present), and standalone HTTP tokenizer (when enabled). Traces use the service
 names `inference-scheduler`, `inference-server-decode`,
