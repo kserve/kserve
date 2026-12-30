@@ -98,7 +98,9 @@ async def test_warning_is_actionable_without_request_data(monkeypatch, warnings)
     message = warnings.records[0].getMessage()
     assert "identified-model" in message and "Echo.predict" in message
     assert "200.000 ms" in message and "100.000 ms" in message
-    assert "thread-safe" in message and "https://" in message
+    assert "thread-safe blocking I/O" in message
+    assert "offload_sync_predict=True" in message
+    assert "https://" in message
     assert "secret-payload" not in message and "secret-header" not in message
 
 

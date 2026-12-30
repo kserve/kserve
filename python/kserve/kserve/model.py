@@ -293,8 +293,9 @@ class Model(InferenceModel):
                     logger.warning(
                         "Synchronous predict for model %s (%s) occupied the event-loop "
                         "thread for %.3f ms (threshold: %.3f ms). Consider an async "
-                        "handler or explicit thread offloading for thread-safe blocking "
-                        "I/O. See https://github.com/kserve/kserve/tree/master/docs/"
+                        "handler or offload_sync_predict=True for thread-safe "
+                        "blocking I/O. See "
+                        "https://github.com/kserve/kserve/tree/master/docs/"
                         "samples/sync-predict-diagnostics",
                         self.name,
                         handler,
