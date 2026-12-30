@@ -94,11 +94,14 @@ func checkLLMConversions(t *testing.T, objects func() (conversion.Convertible, c
 			checkConversion(t, want, conversionFields(t, restored))
 
 			// A symmetric swap passes the round trip. Check the first conversion too.
-			// The pool spec changes shape and is checked by the full round trip above.
+			// The pool spec changes shape, and what v1alpha1 addresses can't hold moves to an
+			// annotation. The full round trip above checks both.
 			var mid map[string]any
 			require.NoError(t, json.Unmarshal(data, &mid))
 			for _, obj := range []map[string]any{want, mid} {
 				unstructured.RemoveNestedField(obj, "spec", "router", "scheduler", "pool", "spec")
+				unstructured.RemoveNestedField(obj, "status", "addresses")
+				unstructured.RemoveNestedField(obj, "status", "annotations")
 			}
 			checkConversion(t, want, mid)
 		})
@@ -191,12 +194,6 @@ func conversionFiller(seed int64) *randfill.Filler {
 				if ref.PortNumber == nil || *ref.PortNumber == 0 {
 					ref.PortNumber = new(pool.PortNumber(9002))
 				}
-			},
-			// v1alpha1 embeds Knative's AddressStatus. Its addresses have no origin or models.
-			func(s *v1alpha2.SourcedAddress, c randfill.Continue) {
-				c.FillNoCustom(s)
-				s.Models = nil
-				s.Origin = nil
 			},
 		)
 }

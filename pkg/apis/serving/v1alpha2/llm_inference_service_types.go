@@ -905,12 +905,11 @@ type GroupMemberStatus struct {
 	// Name of the group member (LLMInferenceService name).
 	Name string `json:"name"`
 
-	// Weight is the effective traffic weight for this member.
+	// Weight is the configured traffic weight for this member.
 	Weight int32 `json:"weight"`
 
 	// Stopped is true when the member has the force-stop annotation set.
-	// A stopped member remains in the group but receives no traffic (weight
-	// is overridden to 0 regardless of the spec value).
+	// A stopped member remains in the group but is omitted from peer routes.
 	// +optional
 	Stopped bool `json:"stopped,omitempty"`
 
@@ -969,8 +968,8 @@ type SourcedAddress struct {
 	// usually a Gateway. Other kinds are possible, so match on group, kind,
 	// namespace and name. An origin does not mean that the Gateway accepted the
 	// route (see status.router.gateways). Nil for the in-cluster address of a
-	// service without a route, which points at the workload Service, and when the
-	// address was converted from an older API version.
+	// service without a route, which points at the workload Service. Can also be
+	// nil after a write through v1alpha1, until the next reconcile.
 	// +optional
 	Origin *gwapiv1.ObjectReference `json:"origin,omitempty"`
 

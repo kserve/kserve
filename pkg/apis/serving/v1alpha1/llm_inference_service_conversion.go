@@ -18,7 +18,10 @@ package v1alpha1
 
 import (
 	"encoding/json"
+	"maps"
+	"slices"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/conversion"
 	igwapiv1 "sigs.k8s.io/gateway-api-inference-extension/api/v1"
@@ -33,6 +36,9 @@ const (
 	ModelCriticalityAnnotationKey = "internal.serving.kserve.io/model-criticality"
 	// LoRACriticalitiesAnnotationKey stores LoRA adapter criticalities as JSON when converting to v1alpha2.
 	LoRACriticalitiesAnnotationKey = "internal.serving.kserve.io/lora-criticalities"
+	// AddressSourcesAnnotationKey stores status.addresses as JSON in status.annotations when
+	// converting to v1alpha1, whose addresses have no origin or models.
+	AddressSourcesAnnotationKey = "internal.serving.kserve.io/address-sources"
 )
 
 // Compile-time interface compliance checks.
@@ -65,6 +71,7 @@ func (src *LLMInferenceService) ConvertTo(dstRaw conversion.Hub) error {
 			Addressable: addr,
 		})
 	}
+	restoreAddressSources(&dst.Status)
 	dst.Status.Router = convertRouterStatusToV1Alpha2(src.Status.Router)
 	if ws := src.Status.Workloads; ws != nil {
 		dst.Status.Workloads = &v1alpha2.WorkloadStatus{
@@ -96,7 +103,6 @@ func (dst *LLMInferenceService) ConvertFrom(srcRaw conversion.Hub) error {
 	// Restore criticality values from annotations
 	restoreCriticalityFromAnnotations(&dst.ObjectMeta, &dst.Spec.Model)
 
-	// Knative's AddressStatus has no fields for per-address origin or models.
 	dst.Status = LLMInferenceServiceStatus{
 		URL:    src.Status.URL,
 		Status: src.Status.Status,
@@ -105,6 +111,7 @@ func (dst *LLMInferenceService) ConvertFrom(srcRaw conversion.Hub) error {
 	for _, sa := range src.Status.Addresses {
 		dst.Status.Addresses = append(dst.Status.Addresses, sa.Addressable)
 	}
+	saveAddressSources(&dst.Status, src.Status.Addresses)
 	dst.Status.Router = convertRouterStatusFromV1Alpha2(src.Status.Router)
 	if ws := src.Status.Workloads; ws != nil {
 		dst.Status.Workloads = &WorkloadStatus{
@@ -888,5 +895,42 @@ func restoreCriticalityFromAnnotations(meta *metav1.ObjectMeta, model *LLMModelS
 	// Clean up empty annotations map
 	if len(meta.Annotations) == 0 {
 		meta.Annotations = nil
+	}
+}
+
+// saveAddressSources stores addresses in an annotation when v1alpha1 can't hold all of their
+// fields. It returns no error, because a failed conversion makes the object unreadable.
+func saveAddressSources(dst *LLMInferenceServiceStatus, addresses []v1alpha2.SourcedAddress) {
+	dst.Annotations = maps.Clone(dst.Annotations) // shared with the v1alpha2 object
+	delete(dst.Annotations, AddressSourcesAnnotationKey)
+
+	losesFields := func(a v1alpha2.SourcedAddress) bool {
+		return !equality.Semantic.DeepEqual(a, v1alpha2.SourcedAddress{Addressable: a.Addressable})
+	}
+	if !slices.ContainsFunc(addresses, losesFields) {
+		return
+	}
+	if data, err := json.Marshal(addresses); err == nil {
+		if dst.Annotations == nil {
+			dst.Annotations = make(map[string]string)
+		}
+		dst.Annotations[AddressSourcesAnnotationKey] = string(data)
+	}
+}
+
+// restoreAddressSources puts the stored addresses back, unless a v1alpha1 client changed the list.
+func restoreAddressSources(dst *v1alpha2.LLMInferenceServiceStatus) {
+	data := dst.Annotations[AddressSourcesAnnotationKey]
+	dst.Annotations = maps.Clone(dst.Annotations) // shared with the v1alpha1 object
+	delete(dst.Annotations, AddressSourcesAnnotationKey)
+
+	var saved []v1alpha2.SourcedAddress
+	if err := json.Unmarshal([]byte(data), &saved); err != nil {
+		return // No key, or a client changed it.
+	}
+	if slices.EqualFunc(saved, dst.Addresses, func(a, b v1alpha2.SourcedAddress) bool {
+		return equality.Semantic.DeepEqual(a.Addressable, b.Addressable)
+	}) {
+		dst.Addresses = saved
 	}
 }
