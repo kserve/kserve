@@ -14,14 +14,48 @@
 
 from __future__ import absolute_import
 
-from .model import Model
-from .predictor_config import PredictorConfig
-from .model_server import ModelServer
-from .inference_client import InferenceGRPCClient, InferenceRESTClient, RESTConfig
-from .protocol.infer_type import InferRequest, InferInput, InferResponse, InferOutput
-from .model_repository import ModelRepository
-from .constants import constants
-from .utils import utils
+try:
+    from .model import Model
+    from .predictor_config import PredictorConfig
+    from .model_server import ModelServer
+    from .inference_client import InferenceGRPCClient, InferenceRESTClient, RESTConfig
+    from .protocol.infer_type import (
+        InferRequest,
+        InferInput,
+        InferResponse,
+        InferOutput,
+    )
+    from .model_repository import ModelRepository
+    from .utils import utils
+except ModuleNotFoundError as e:
+    # A missing KServe module is a real bug. A missing third party module means the
+    # server dependencies are not installed, so only the client API is available.
+    if (e.name or "").split(".")[0] == __name__:
+        raise
+    _server_import_error = e
+    _SERVER_API = {
+        "Model",
+        "PredictorConfig",
+        "ModelServer",
+        "InferenceGRPCClient",
+        "InferenceRESTClient",
+        "RESTConfig",
+        "InferRequest",
+        "InferInput",
+        "InferResponse",
+        "InferOutput",
+        "ModelRepository",
+        "utils",
+    }
+
+    def __getattr__(name):
+        if name in _SERVER_API:
+            raise ImportError(
+                f"kserve.{name} needs the model server dependencies, "
+                f"but {_server_import_error.name!r} is not installed"
+            ) from _server_import_error
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 # import client apis into kserve package
 from .api.kserve_client import KServeClient
