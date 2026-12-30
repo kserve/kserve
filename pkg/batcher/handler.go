@@ -37,14 +37,16 @@ const (
 	MaxLatency   = 5000
 )
 
+// Request keeps each instance as raw JSON: the batcher only regroups instances, and decoding
+// them would turn every number into a float64 and change integers above 2^53.
 type Request struct {
-	Instances []interface{} `json:"instances"`
+	Instances []json.RawMessage `json:"instances"`
 }
 
 type Input struct {
 	ContextInput *context.Context
 	Path         string
-	Instances    *[]interface{}
+	Instances    *[]json.RawMessage
 	ChannelOut   *chan Response
 }
 
@@ -54,9 +56,9 @@ type InputInfo struct {
 }
 
 type Response struct {
-	Message     string        `json:"message"`
-	BatchID     string        `json:"batchId"`
-	Predictions []interface{} `json:"predictions"`
+	Message     string            `json:"message"`
+	BatchID     string            `json:"batchId"`
+	Predictions []json.RawMessage `json:"predictions"`
 	// StatusCode is the HTTP status of the response. It is not part of the body.
 	StatusCode int `json:"-"`
 }
@@ -66,14 +68,14 @@ type ResponseError struct {
 }
 
 type PredictionResponse struct {
-	Predictions []interface{} `json:"predictions"`
+	Predictions []json.RawMessage `json:"predictions"`
 }
 
 type BatcherInfo struct {
 	Path               string
 	BatchID            string
 	Request            *http.Request
-	Instances          []interface{}
+	Instances          []json.RawMessage
 	PredictionResponse PredictionResponse
 	ContextMap         map[*context.Context]InputInfo
 	Start              time.Time
@@ -92,7 +94,7 @@ func GenerateUUID() string {
 func (batcherInfo *BatcherInfo) InitializeInfo() {
 	batcherInfo.BatchID = ""
 	batcherInfo.CurrentInputLen = 0
-	batcherInfo.Instances = make([]interface{}, 0)
+	batcherInfo.Instances = make([]json.RawMessage, 0)
 	batcherInfo.PredictionResponse = PredictionResponse{}
 	batcherInfo.ContextMap = make(map[*context.Context]InputInfo)
 	batcherInfo.Start = GetNowTime()
@@ -149,7 +151,7 @@ func (handler *BatchHandler) batchPredict() {
 				}
 			} else {
 				for _, v := range handler.batcherInfo.ContextMap {
-					predictions := make([]interface{}, 0, len(v.Index))
+					predictions := make([]json.RawMessage, 0, len(v.Index))
 					for _, i := range v.Index {
 						predictions = append(predictions, handler.batcherInfo.PredictionResponse.Predictions[i])
 					}

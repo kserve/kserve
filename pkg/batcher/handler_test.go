@@ -268,6 +268,30 @@ func TestBatcherResponseStatus(t *testing.T) {
 	}
 }
 
+// Tests that instances and predictions pass through a batch with their exact values
+func TestBatcherKeepsNumbers(t *testing.T) {
+	g := gomega.NewGomegaWithT(t)
+
+	logger, _ := pkglogging.NewLogger("", "INFO")
+	var received []byte
+	predictor := http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
+		received, _ = io.ReadAll(req.Body)
+		_, _ = rw.Write([]byte(`{"predictions": [{"item_id": 7241088123456789123, "score": 1.0}, null]}`))
+	})
+	batchHandler := New(2, 5000, predictor, logger)
+
+	// Both values are integers that a float64 cannot represent.
+	r := httptest.NewRequest(http.MethodPost, "/v1/models/test:predict",
+		bytes.NewReader([]byte(`{"instances": [{"user_id": 9007199254740993}, null]}`)))
+	w := httptest.NewRecorder()
+	batchHandler.ServeHTTP(w, r)
+
+	g.Expect(w.Code).To(gomega.Equal(http.StatusOK))
+	// Compare text, not decoded JSON, which would round both sides to the same float64.
+	g.Expect(string(received)).To(gomega.Equal(`{"instances":[{"user_id":9007199254740993},null]}`))
+	g.Expect(w.Body.String()).To(gomega.ContainSubstring(`"predictions":[{"item_id":7241088123456789123,"score":1.0},null]`))
+}
+
 // Tests that the inference logger, which wraps the batcher in the agent, logs batched responses
 func TestBatcherResponseIsLogged(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
