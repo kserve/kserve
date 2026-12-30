@@ -20,6 +20,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"strconv"
+	"time"
 )
 
 // logRecord is a flattened tabular representation of LogRequest used by
@@ -40,6 +41,8 @@ type logRecord struct {
 	Annotations      string `parquet:"annotations"      csv:"annotations"`
 	CertName         string `parquet:"certName"         csv:"certName"`
 	TlsSkipVerify    bool   `parquet:"tlsSkipVerify"    csv:"tlsSkipVerify"`
+	OccurrenceTime   string `parquet:"occurrenceTime"   csv:"occurrenceTime"`
+	StatusCode       int    `parquet:"statusCode"       csv:"statusCode"`
 }
 
 // logRecordColumns returns the CSV header row as a slice of column names
@@ -60,6 +63,8 @@ func logRecordColumns() []string {
 		"annotations",
 		"certName",
 		"tlsSkipVerify",
+		"occurrenceTime",
+		"statusCode",
 	}
 }
 
@@ -70,6 +75,8 @@ func logRecordColumns() []string {
 // - Annotations: json.Marshal(map), empty string if nil
 // - All other string fields: direct copy
 // - TlsSkipVerify: direct copy
+// - OccurrenceTime: RFC 3339 with nanoseconds, empty string when unset
+// - StatusCode: direct copy
 func toLogRecord(req LogRequest) logRecord {
 	record := logRecord{
 		ContentType:      req.ContentType,
@@ -81,6 +88,13 @@ func toLogRecord(req LogRequest) logRecord {
 		Endpoint:         req.Endpoint,
 		CertName:         req.CertName,
 		TlsSkipVerify:    req.TlsSkipVerify,
+		StatusCode:       req.StatusCode,
+	}
+
+	// OccurrenceTime is written the way the JSON marshaller writes it (RFC 3339
+	// with nanoseconds), and as an empty string when the record carries no time.
+	if !req.OccurrenceTime.IsZero() {
+		record.OccurrenceTime = req.OccurrenceTime.Format(time.RFC3339Nano)
 	}
 
 	// Convert URL to string
@@ -133,5 +147,7 @@ func logRecordToStrings(record logRecord) []string {
 		record.Annotations,
 		record.CertName,
 		strconv.FormatBool(record.TlsSkipVerify),
+		record.OccurrenceTime,
+		strconv.Itoa(record.StatusCode),
 	}
 }
