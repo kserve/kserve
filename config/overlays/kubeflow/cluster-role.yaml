@@ -26,7 +26,7 @@ rules:
   - servingruntimes
   - trainedmodels
   - llminferenceservices
-  - lllminferenceserviceconfigs
+  - llminferenceserviceconfigs
   verbs:
   - get
   - list
@@ -72,7 +72,7 @@ rules:
   - servingruntimes
   - trainedmodels
   - llminferenceservices
-  - lllminferenceserviceconfigs
+  - llminferenceserviceconfigs
   verbs:
   - get
   - list
