@@ -18,7 +18,9 @@ import pytest
 from kubernetes import client as k8s_client
 
 from .utils import (
+    KC_MOUNT_TYPE,
     _load_k8s_config,
+    wait_for_kernelcache_ready,
     wait_for_kernelcache_nodes,
     wait_for_runtime_image_prefetch_jobs,
     verify_runtime_image_available_on_node,
@@ -51,9 +53,13 @@ def test_kernelcache_basic(
       [TEST VERIFIES] KernelCache CR has a non-empty artifact imageReference.
       [TEST VERIFIES] KernelCache CR verification.verified == True.
 
-    Phase 3 - Runtime image prefetch:
+    Phase 3 - Runtime image prefetch (oci mount type):
       [TEST VERIFIES] One completed runtime image prefetch Job exists per worker node.
       [TEST VERIFIES] The prefetched image can start with imagePullPolicy=Never.
+
+    Phase 3 - In-pod extraction (extract mount type):
+      [TEST VERIFIES] The KC becomes Ready with status.mountType=extract without
+      node preparation (no prefetch jobs run for extract caches).
     """
     # ── Phase 1: KernelCacheNode creation ─────────────────────────────────────
     _load_k8s_config()
@@ -88,6 +94,12 @@ def test_kernelcache_basic(
     assert image_ref, (
         f"KernelCache {kc_session['kc_name']} has empty spec.artifact.imageReference"
     )
+
+    if KC_MOUNT_TYPE == "extract":
+        wait_for_kernelcache_ready(
+            kc_session["kc_namespace"], kc_session["kc_name"], "extract", timeout=300
+        )
+        return
 
     runtime_image = kc["spec"]["artifact"]["identity"]["factors"]["runtimeImage"]
     wait_for_runtime_image_prefetch_jobs(

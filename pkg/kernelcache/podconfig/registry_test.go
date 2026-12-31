@@ -24,6 +24,7 @@ import (
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
 	kernelcacheutil "github.com/kserve/kserve/pkg/kernelcache"
+	"github.com/kserve/kserve/pkg/kernelcache/registryauth"
 )
 
 func TestCaptureRegistryProjection(t *testing.T) {
@@ -156,4 +157,50 @@ func TestCaptureRegistryInsecureWithoutAuthentication(t *testing.T) {
 
 	require.NoError(t, ApplyCaptureRegistry(&corev1.PodSpec{}, &container, cfg, ""))
 	require.Equal(t, []corev1.EnvVar{{Name: kernelcacheutil.RegistryInsecureEnv, Value: "true"}}, container.Env)
+}
+
+func TestPullRegistryMountsCAWithoutDeferredAccess(t *testing.T) {
+	cfg := captureRegistryTestConfig()
+	cfg.CAConfigMapRef = &v1beta1.KernelCacheConfigMapKeyRef{Name: "registry-ca", Key: "bundle"}
+	pod := corev1.PodSpec{}
+	container := corev1.Container{Name: "extractor"}
+
+	require.NoError(t, ApplyPullRegistry(&pod, &container, cfg, ""))
+	require.NoError(t, ApplyPullRegistry(&pod, &container, cfg, ""))
+	require.Len(t, pod.Volumes, 1)
+	require.Len(t, pod.Volumes[0].Projected.Sources, 1)
+	require.Nil(t, pod.Volumes[0].Projected.Sources[0].Secret)
+	require.Equal(t, "registry-ca", pod.Volumes[0].Projected.Sources[0].ConfigMap.Name)
+	require.Equal(t, []corev1.VolumeMount{{Name: registryVolume, MountPath: registryPath, ReadOnly: true}}, container.VolumeMounts)
+	require.Equal(t, []corev1.EnvVar{{Name: "MCV_REGISTRY_CA_FILE", Value: registryPath + "/ca.crt"}}, container.Env)
+}
+
+func TestPullRegistryInsecure(t *testing.T) {
+	container := corev1.Container{}
+
+	require.NoError(t, ApplyPullRegistry(&corev1.PodSpec{}, &container, v1beta1.KernelCacheRegistryConfig{Insecure: true}, ""))
+	require.Equal(t, []corev1.EnvVar{{Name: kernelcacheutil.RegistryInsecureEnv, Value: "true"}}, container.Env)
+}
+
+func TestPullRegistryMountsPodAccessSecret(t *testing.T) {
+	cfg := captureRegistryTestConfig()
+	pod := corev1.PodSpec{ServiceAccountName: "runtime"}
+	container := corev1.Container{Name: "kernel-cache-extractor"}
+
+	require.NoError(t, ApplyPullRegistry(&pod, &container, cfg, "mcv-registry-pod"))
+	require.NoError(t, ApplyPullRegistry(&pod, &container, cfg, "mcv-registry-pod"))
+	require.Equal(t, "runtime", pod.ServiceAccountName)
+	require.Len(t, pod.Volumes, 1)
+	sources := pod.Volumes[0].Projected.Sources
+	require.Len(t, sources, 2)
+	require.Equal(t, "mcv-registry-pod", sources[0].Secret.Name)
+	require.True(t, *sources[0].Secret.Optional)
+	require.Equal(t, []corev1.KeyToPath{{Key: registryauth.AccessKey, Path: registryauth.AccessKey}}, sources[0].Secret.Items)
+	require.Equal(t, "registry-ca", sources[1].ConfigMap.Name)
+	require.Equal(t, []corev1.VolumeMount{{Name: registryVolume, MountPath: registryPath, ReadOnly: true}}, container.VolumeMounts)
+	require.Equal(t, []corev1.EnvVar{
+		{Name: "MCV_REGISTRY_ACCESS_FILE", Value: registryPath + "/" + registryauth.AccessKey},
+		{Name: "MCV_REGISTRY_ALLOWED_ENDPOINT", Value: "registry.example:5000"},
+		{Name: "MCV_REGISTRY_CA_FILE", Value: registryPath + "/ca.crt"},
+	}, container.Env)
 }

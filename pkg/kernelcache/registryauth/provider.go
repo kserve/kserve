@@ -40,6 +40,20 @@ const (
 	AccessKey                     = "access.json"
 	ControllerPushRoleBindingName = "kernel-cache-controller-registry-push"
 	ControllerPullRoleBindingName = "kernel-cache-controller-registry-pull"
+
+	// ExtractPullServiceAccountName and ExtractPullRoleBindingName name the
+	// managed pull identity shared by the extractor init containers in one
+	// workload namespace.
+	ExtractPullServiceAccountName = "kernel-cache-extractor-sa"
+	ExtractPullRoleBindingName    = "kernel-cache-extractor-rb"
+	// ExtractPullTokenRequesterBindingName binds the token requester ClusterRole
+	// for extractor pull tokens. It is separate from the capture token requester
+	// binding, which the capture controller removes from namespaces without a
+	// capture workload.
+	ExtractPullTokenRequesterBindingName = "kernel-cache-extractor-token-requester" // #nosec G101 -- this is an RBAC binding name, not a credential
+	// ExtractPullLabel marks Secrets, ServiceAccounts and RoleBindings created
+	// for extractor pull access.
+	ExtractPullLabel = "internal.serving.kserve.io/kernelcache-extract-pull"
 )
 
 const (

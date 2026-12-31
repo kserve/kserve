@@ -1067,7 +1067,7 @@
           "$ref": "#/definitions/v1alpha1.KernelCacheArtifact"
         },
         "mountType": {
-          "description": "MountType selects the cache delivery mode. OCI is the only supported mode.",
+          "description": "MountType selects the cache delivery mode. oci mounts the artifact with ImageVolume. extract unpacks it into an emptyDir inside the pod, for clusters without ImageVolume. The default is oci.",
           "type": "string"
         },
         "nodeGroupRef": {

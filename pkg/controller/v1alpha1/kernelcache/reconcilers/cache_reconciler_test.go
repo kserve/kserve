@@ -362,3 +362,304 @@ func TestKernelCacheNodeGroupNameUsesDefault(t *testing.T) {
 		t.Fatalf("expected explicit group, got %q", got)
 	}
 }
+
+func TestKernelCacheReconcilerMarksExtractReadyWithoutNodePreparation(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := rbacv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := batchv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+
+	cache := &v1alpha1.KernelCache{
+		ObjectMeta: metav1.ObjectMeta{Name: "cache", Namespace: "team"},
+		Spec: v1alpha1.KernelCacheSpec{
+			MountType: v1alpha1.KernelCacheMountTypeExtract,
+			Artifact: v1alpha1.KernelCacheArtifact{
+				ImageReference: "registry.example/cache@sha256:" + strings.Repeat("a", 64),
+				Identity: v1alpha1.KernelCacheIdentity{Factors: map[string]string{
+					"runtimeImage": "registry.example/vllm@sha256:" + strings.Repeat("b", 64),
+				}},
+			},
+		},
+	}
+	configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: constants.InferenceServiceConfigMapName, Namespace: constants.KServeNamespace}, Data: map[string]string{
+		"kernelcache": `{"enabled":true,"jobNamespace":"jobs","prefetchImage":"example/prefetch:latest","artifactSecurity":{"mode":"none"}}`,
+	}}
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(cache).WithObjects(cache, configMap).Build()
+	reconciler := &KernelCacheReconciler{Client: k8sClient}
+
+	if _, err := reconciler.Reconcile(t.Context(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(cache)}); err != nil {
+		t.Fatal(err)
+	}
+
+	updated := &v1alpha1.KernelCache{}
+	if err := k8sClient.Get(t.Context(), client.ObjectKeyFromObject(cache), updated); err != nil {
+		t.Fatal(err)
+	}
+	if updated.Status.State != v1alpha1.KernelCacheStateReady || updated.Status.MountType != v1alpha1.KernelCacheMountTypeExtract {
+		t.Fatalf("unexpected KernelCache status: %#v", updated.Status)
+	}
+	if updated.Status.Counts == nil || updated.Status.Counts.NodeCount != 0 || updated.Status.Counts.NodesReady != 0 {
+		t.Fatalf("unexpected KernelCache counts: %#v", updated.Status.Counts)
+	}
+	ready := false
+	for _, condition := range updated.Status.Conditions {
+		if condition.Type == kernelCacheReadyConditionType && condition.Status == metav1.ConditionTrue && condition.Reason == reasonCacheReady {
+			ready = true
+		}
+	}
+	if !ready {
+		t.Fatalf("expected Ready condition, got %#v", updated.Status.Conditions)
+	}
+
+	jobs := &batchv1.JobList{}
+	if err := k8sClient.List(t.Context(), jobs); err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs.Items) != 0 {
+		t.Fatalf("expected no prefetch Jobs, got %d", len(jobs.Items))
+	}
+}
+
+func TestKernelCacheReconcilerVerifiesExtractCacheBeforeReady(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		trusted      bool
+		wantState    v1alpha1.KernelCacheState
+		wantReason   string
+		wantVerified v1alpha1.KernelCacheArtifactSecurityState
+	}{
+		{name: "trusted signature", trusted: true, wantState: v1alpha1.KernelCacheStateReady, wantReason: reasonCacheReady, wantVerified: v1alpha1.KernelCacheArtifactSecurityStateSucceeded},
+		{name: "untrusted signature", trusted: false, wantState: v1alpha1.KernelCacheStateError, wantReason: reasonVerificationFailed, wantVerified: v1alpha1.KernelCacheArtifactSecurityStateFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			scheme := runtime.NewScheme()
+			if err := v1alpha1.AddToScheme(scheme); err != nil {
+				t.Fatal(err)
+			}
+			if err := corev1.AddToScheme(scheme); err != nil {
+				t.Fatal(err)
+			}
+			if err := batchv1.AddToScheme(scheme); err != nil {
+				t.Fatal(err)
+			}
+
+			trustedCA := securityfixture.NewCA(t)
+			signingCA := trustedCA
+			if !tc.trusted {
+				signingCA = securityfixture.NewCA(t, securityfixture.WithCACommonName("kserve-kernelcache-untrusted-test-ca"))
+			}
+			leafKey, leafPEM := signingCA.IssueLeaf(t)
+			host := securityfixture.StartRegistry(t)
+			ref, digest := securityfixture.PushImage(t, host, "kc/extract")
+			securityfixture.Sign(t, ref, digest, leafKey, leafPEM, signingCA.CertPEM)
+
+			cache := &v1alpha1.KernelCache{
+				ObjectMeta: metav1.ObjectMeta{Name: "cache", Namespace: "team"},
+				Spec: v1alpha1.KernelCacheSpec{
+					MountType: v1alpha1.KernelCacheMountTypeExtract,
+					Artifact: v1alpha1.KernelCacheArtifact{
+						ImageReference: host + "/kc/extract@" + digest,
+						Identity: v1alpha1.KernelCacheIdentity{Factors: map[string]string{
+							"runtimeImage": "registry.example/vllm@sha256:" + strings.Repeat("b", 64),
+						}},
+					},
+				},
+			}
+			trustBundle := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "kernel-cache-ca", Namespace: "kserve"},
+				Data:       map[string][]byte{"ca.crt": trustedCA.CertPEM},
+			}
+			configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: constants.InferenceServiceConfigMapName, Namespace: constants.KServeNamespace}, Data: map[string]string{
+				"kernelcache": `{"enabled":true,"jobNamespace":"jobs","prefetchImage":"example/prefetch:latest","artifactSecurity":{"mode":"cert","cert":{"signingProfileRef":"kserve/kernel-cache-signer","trustBundle":"kserve/kernel-cache-ca","subjectRegexp":"^spiffe://kserve-test/.*$"}}}`,
+			}}
+			k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(cache).WithObjects(cache, trustBundle, configMap).Build()
+			reconciler := &KernelCacheReconciler{Client: k8sClient}
+
+			if _, err := reconciler.Reconcile(t.Context(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(cache)}); err != nil {
+				t.Fatal(err)
+			}
+
+			updated := &v1alpha1.KernelCache{}
+			if err := k8sClient.Get(t.Context(), client.ObjectKeyFromObject(cache), updated); err != nil {
+				t.Fatal(err)
+			}
+			if updated.Status.State != tc.wantState || updated.Status.MountType != v1alpha1.KernelCacheMountTypeExtract {
+				t.Fatalf("unexpected KernelCache status: %#v", updated.Status)
+			}
+			if updated.Status.Verification == nil || updated.Status.Verification.State != tc.wantVerified || updated.Status.Verification.Verified != tc.trusted {
+				t.Fatalf("unexpected verification status: %#v", updated.Status.Verification)
+			}
+			foundReason := false
+			for _, condition := range updated.Status.Conditions {
+				if condition.Type == kernelCacheReadyConditionType && condition.Reason == tc.wantReason {
+					foundReason = true
+				}
+			}
+			if !foundReason {
+				t.Fatalf("expected Ready condition reason %q, got %#v", tc.wantReason, updated.Status.Conditions)
+			}
+
+			jobs := &batchv1.JobList{}
+			if err := k8sClient.List(t.Context(), jobs); err != nil {
+				t.Fatal(err)
+			}
+			if len(jobs.Items) != 0 {
+				t.Fatalf("expected no prefetch Jobs, got %d", len(jobs.Items))
+			}
+		})
+	}
+}
+
+func TestKernelCacheReconcilerRejectsUnknownMountType(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+
+	cache := &v1alpha1.KernelCache{
+		ObjectMeta: metav1.ObjectMeta{Name: "cache", Namespace: "team"},
+		Spec: v1alpha1.KernelCacheSpec{
+			MountType: "hostPath",
+			Artifact: v1alpha1.KernelCacheArtifact{
+				ImageReference: "registry.example/cache@sha256:" + strings.Repeat("a", 64),
+			},
+		},
+	}
+	configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: constants.InferenceServiceConfigMapName, Namespace: constants.KServeNamespace}, Data: map[string]string{
+		"kernelcache": `{"enabled":true,"artifactSecurity":{"mode":"none"}}`,
+	}}
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(cache).WithObjects(cache, configMap).Build()
+	reconciler := &KernelCacheReconciler{Client: k8sClient}
+
+	if _, err := reconciler.Reconcile(t.Context(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(cache)}); err != nil {
+		t.Fatal(err)
+	}
+
+	updated := &v1alpha1.KernelCache{}
+	if err := k8sClient.Get(t.Context(), client.ObjectKeyFromObject(cache), updated); err != nil {
+		t.Fatal(err)
+	}
+	if updated.Status.State != v1alpha1.KernelCacheStateError || updated.Status.MountType != "hostPath" {
+		t.Fatalf("unexpected KernelCache status: %#v", updated.Status)
+	}
+}
+
+func TestKernelCacheReconcilerRejectsExtractWithMultipleOCIPaths(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+
+	cache := &v1alpha1.KernelCache{
+		ObjectMeta: metav1.ObjectMeta{Name: "cache", Namespace: "team"},
+		Spec: v1alpha1.KernelCacheSpec{
+			MountType: v1alpha1.KernelCacheMountTypeExtract,
+			Artifact: v1alpha1.KernelCacheArtifact{
+				ImageReference: "registry.example/cache@sha256:" + strings.Repeat("a", 64),
+				CachePaths: []v1alpha1.KernelCachePath{
+					{ContainerPath: "/cache/vllm", OCIPath: "io.vllm.cache"},
+					{ContainerPath: "/cache/triton", OCIPath: "io.triton.cache"},
+				},
+				Identity: v1alpha1.KernelCacheIdentity{Factors: map[string]string{
+					"runtimeImage": "registry.example/vllm@sha256:" + strings.Repeat("b", 64),
+				}},
+			},
+		},
+	}
+	configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: constants.InferenceServiceConfigMapName, Namespace: constants.KServeNamespace}, Data: map[string]string{
+		"kernelcache": `{"enabled":true,"jobNamespace":"jobs","prefetchImage":"example/prefetch:latest","artifactSecurity":{"mode":"none"}}`,
+	}}
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(cache).WithObjects(cache, configMap).Build()
+	reconciler := &KernelCacheReconciler{Client: k8sClient}
+
+	if _, err := reconciler.Reconcile(t.Context(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(cache)}); err != nil {
+		t.Fatal(err)
+	}
+
+	updated := &v1alpha1.KernelCache{}
+	if err := k8sClient.Get(t.Context(), client.ObjectKeyFromObject(cache), updated); err != nil {
+		t.Fatal(err)
+	}
+	if updated.Status.State != v1alpha1.KernelCacheStateError {
+		t.Fatalf("expected Error state, got %#v", updated.Status)
+	}
+	found := false
+	for _, condition := range updated.Status.Conditions {
+		if condition.Reason == reasonConfigError && strings.Contains(condition.Message, "single ociPath") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected ConfigError condition naming the ociPath limit, got %#v", updated.Status.Conditions)
+	}
+}
+
+func TestKernelCacheReconcilerMarksExtractReadyWithServiceAccountTokenRegistry(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := batchv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+
+	cache := &v1alpha1.KernelCache{
+		ObjectMeta: metav1.ObjectMeta{Name: "cache", Namespace: "team"},
+		Spec: v1alpha1.KernelCacheSpec{
+			MountType: v1alpha1.KernelCacheMountTypeExtract,
+			Artifact: v1alpha1.KernelCacheArtifact{
+				ImageReference: "registry.example:5000/cache@sha256:" + strings.Repeat("a", 64),
+				Identity: v1alpha1.KernelCacheIdentity{Factors: map[string]string{
+					"runtimeImage": "registry.example/vllm@sha256:" + strings.Repeat("b", 64),
+				}},
+			},
+		},
+	}
+	configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: constants.InferenceServiceConfigMapName, Namespace: constants.KServeNamespace}, Data: map[string]string{
+		"kernelcache": `{"enabled":true,"jobNamespace":"jobs","prefetchImage":"example/prefetch:latest","artifactSecurity":{"mode":"none"},` +
+			`"registry":{"endpoint":"registry.example:5000","auth":{"type":"serviceAccountToken",` +
+			`"pushRoleRef":{"kind":"ClusterRole","name":"registry-pusher"},"pullRoleRef":{"kind":"ClusterRole","name":"registry-puller"}}}}`,
+	}}
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(cache).WithObjects(cache, configMap).Build()
+	reconciler := &KernelCacheReconciler{Client: k8sClient}
+
+	if _, err := reconciler.Reconcile(t.Context(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(cache)}); err != nil {
+		t.Fatal(err)
+	}
+
+	updated := &v1alpha1.KernelCache{}
+	if err := k8sClient.Get(t.Context(), client.ObjectKeyFromObject(cache), updated); err != nil {
+		t.Fatal(err)
+	}
+	// Extractor pull credentials come from a Pod-scoped access Secret, so a
+	// registry that uses serviceAccountToken auth does not block extract caches.
+	if updated.Status.State != v1alpha1.KernelCacheStateReady || updated.Status.MountType != v1alpha1.KernelCacheMountTypeExtract {
+		t.Fatalf("expected Ready state for extract mount type, got %#v", updated.Status)
+	}
+
+	jobs := &batchv1.JobList{}
+	if err := k8sClient.List(t.Context(), jobs); err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs.Items) != 0 {
+		t.Fatalf("expected no prefetch Jobs, got %d", len(jobs.Items))
+	}
+}
