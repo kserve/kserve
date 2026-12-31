@@ -20,6 +20,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"strconv"
+	"time"
 )
 
 // logRecord is a flattened tabular representation of LogRequest used by
@@ -40,6 +41,8 @@ type logRecord struct {
 	Annotations      string `parquet:"annotations"      csv:"annotations"`
 	CertName         string `parquet:"certName"         csv:"certName"`
 	TlsSkipVerify    bool   `parquet:"tlsSkipVerify"    csv:"tlsSkipVerify"`
+	OccurrenceTime   string `parquet:"occurrenceTime"   csv:"occurrenceTime"`
+	StatusCode       int    `parquet:"statusCode"       csv:"statusCode"`
 }
 
 // logRecordColumns returns the CSV header row as a slice of column names
@@ -60,6 +63,8 @@ func logRecordColumns() []string {
 		"annotations",
 		"certName",
 		"tlsSkipVerify",
+		"occurrenceTime",
+		"statusCode",
 	}
 }
 
@@ -70,6 +75,8 @@ func logRecordColumns() []string {
 // - Annotations: json.Marshal(map), empty string if nil
 // - All other string fields: direct copy
 // - TlsSkipVerify: direct copy
+// - OccurrenceTime: RFC 3339 with nanoseconds, empty string if zero
+// - StatusCode: direct copy, 0 when the event carries no status
 func toLogRecord(req LogRequest) logRecord {
 	record := logRecord{
 		ContentType:      req.ContentType,
@@ -81,6 +88,11 @@ func toLogRecord(req LogRequest) logRecord {
 		Endpoint:         req.Endpoint,
 		CertName:         req.CertName,
 		TlsSkipVerify:    req.TlsSkipVerify,
+		StatusCode:       req.StatusCode,
+	}
+
+	if !req.OccurrenceTime.IsZero() {
+		record.OccurrenceTime = req.OccurrenceTime.Format(time.RFC3339Nano)
 	}
 
 	// Convert URL to string
@@ -116,8 +128,13 @@ func toLogRecord(req LogRequest) logRecord {
 }
 
 // logRecordToStrings converts a logRecord to a slice of strings for CSV writing.
-// The order matches logRecordColumns(). Boolean values are represented as "true" or "false".
+// The order matches logRecordColumns(). Boolean values are represented as "true" or "false",
+// and a zero StatusCode as an empty string.
 func logRecordToStrings(record logRecord) []string {
+	statusCode := ""
+	if record.StatusCode != 0 {
+		statusCode = strconv.Itoa(record.StatusCode)
+	}
 	return []string{
 		record.Url,
 		record.Bytes,
@@ -133,5 +150,7 @@ func logRecordToStrings(record logRecord) []string {
 		record.Annotations,
 		record.CertName,
 		strconv.FormatBool(record.TlsSkipVerify),
+		record.OccurrenceTime,
+		statusCode,
 	}
 }
