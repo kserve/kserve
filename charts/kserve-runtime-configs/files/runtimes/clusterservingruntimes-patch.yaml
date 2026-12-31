@@ -435,7 +435,7 @@ metadata:
   annotations:
     serving.kserve.io/server-type: huggingfaceserver
 spec:
-  disabled: {{ .Values.kserve.servingruntime.huggingfaceserver.disabled }}
+  disabled: {{ .Values.kserve.servingruntime.huggingfaceserver_multinode.disabled }}
   containers:
     - name: kserve-container
       image: "{{ .Values.kserve.servingruntime.huggingfaceserver.image }}:{{ .Values.kserve.servingruntime.huggingfaceserver.tag | default .Values.kserve.version }}-gpu"

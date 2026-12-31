@@ -10,6 +10,7 @@
 #   - Required fields are present
 #   - No syntax errors in Go templates
 #   - The llmisvc CRD charts point the conversion webhook at the release namespace or webhookNamespace
+#   - The huggingfaceserver runtimes are disabled independently of each other
 #
 # Usage: bash hack/setup/scripts/lint-helm.sh
 #
@@ -47,6 +48,20 @@ for chart in charts/kserve-llmisvc-crd charts/kserve-llmisvc-crd-minimal; do
   expect_llmisvc_webhook_ns "$chart" llmisvc-a --namespace llmisvc-a
   expect_llmisvc_webhook_ns "$chart" llmisvc-b --namespace llmisvc-a --set webhookNamespace=llmisvc-b
 done
+
+# expect_only_disabled <servingruntime value> <runtime name>
+expect_only_disabled() {
+  local value=$1 runtime=$2 disabled
+  disabled=$(helm template t charts/kserve-runtime-configs --set kserve.servingruntime.enabled=true \
+    --set "kserve.servingruntime.${value}.disabled=true" |
+    awk '/^  name: /{name=$2} /^  disabled: true$/{print name}')
+  if [[ "$disabled" != "$runtime" ]]; then
+    echo "✗ ${value}.disabled=true disables '${disabled//$'\n'/ }', not only ${runtime}"
+    exit_code=1
+  fi
+}
+expect_only_disabled huggingfaceserver kserve-huggingfaceserver
+expect_only_disabled huggingfaceserver_multinode kserve-huggingfaceserver-multinode
 
 if [ $exit_code -eq 0 ]; then
   echo "✓ All charts passed lint"
