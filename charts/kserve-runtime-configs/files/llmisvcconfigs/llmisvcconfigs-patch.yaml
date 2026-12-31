@@ -9,7 +9,7 @@ spec:
       - name: pvc-evictor
         image: "{{ include "kserve-runtime-configs.image" (dict "image" .Values.kserve.llmd.kvCacheEvictor.image "tag" .Values.kserve.llmd.kvCacheEvictor.tag) }}"
       - name: main
-        image: "{{ include "kserve-runtime-configs.image" (dict "image" .Values.kserve.llmd.llmdCuda.image "tag" .Values.kserve.llmd.llmdCuda.tag) }}"
+        image: "{{ include "kserve-runtime-configs.image" (dict "image" .Values.kserve.llmd.vllmOpenai.image "tag" .Values.kserve.llmd.vllmOpenai.tag) }}"
     initContainers:
       - name: llm-d-routing-sidecar
         image: "{{ include "kserve-runtime-configs.image" (dict "image" .Values.kserve.llmd.llmdRouterDisaggSidecar.image "tag" .Values.kserve.llmd.llmdRouterDisaggSidecar.tag) }}"
@@ -25,14 +25,14 @@ spec:
       - name: pvc-evictor
         image: "{{ include "kserve-runtime-configs.image" (dict "image" .Values.kserve.llmd.kvCacheEvictor.image "tag" .Values.kserve.llmd.kvCacheEvictor.tag) }}"
       - name: main
-        image: "{{ include "kserve-runtime-configs.image" (dict "image" .Values.kserve.llmd.llmdCuda.image "tag" .Values.kserve.llmd.llmdCuda.tag) }}"
+        image: "{{ include "kserve-runtime-configs.image" (dict "image" .Values.kserve.llmd.vllmOpenai.image "tag" .Values.kserve.llmd.vllmOpenai.tag) }}"
     initContainers:
       - name: llm-d-routing-sidecar
         image: "{{ include "kserve-runtime-configs.image" (dict "image" .Values.kserve.llmd.llmdRouterDisaggSidecar.image "tag" .Values.kserve.llmd.llmdRouterDisaggSidecar.tag) }}"
   worker:
     containers:
       - name: main
-        image: "{{ include "kserve-runtime-configs.image" (dict "image" .Values.kserve.llmd.llmdCuda.image "tag" .Values.kserve.llmd.llmdCuda.tag) }}"
+        image: "{{ include "kserve-runtime-configs.image" (dict "image" .Values.kserve.llmd.vllmOpenai.image "tag" .Values.kserve.llmd.vllmOpenai.tag) }}"
 
 ---
 apiVersion: serving.kserve.io/v1alpha2
@@ -78,7 +78,7 @@ spec:
     template:
       containers:
         - name: main
-          image: "{{ include "kserve-runtime-configs.image" (dict "image" .Values.kserve.llmd.llmdCuda.image "tag" .Values.kserve.llmd.llmdCuda.tag) }}"
+          image: "{{ include "kserve-runtime-configs.image" (dict "image" .Values.kserve.llmd.vllmOpenai.image "tag" .Values.kserve.llmd.vllmOpenai.tag) }}"
 
 ---
 apiVersion: serving.kserve.io/v1alpha2
@@ -90,11 +90,11 @@ spec:
     template:
       containers:
         - name: main
-          image: "{{ include "kserve-runtime-configs.image" (dict "image" .Values.kserve.llmd.llmdCuda.image "tag" .Values.kserve.llmd.llmdCuda.tag) }}"
+          image: "{{ include "kserve-runtime-configs.image" (dict "image" .Values.kserve.llmd.vllmOpenai.image "tag" .Values.kserve.llmd.vllmOpenai.tag) }}"
     worker:
       containers:
         - name: main
-          image: "{{ include "kserve-runtime-configs.image" (dict "image" .Values.kserve.llmd.llmdCuda.image "tag" .Values.kserve.llmd.llmdCuda.tag) }}"
+          image: "{{ include "kserve-runtime-configs.image" (dict "image" .Values.kserve.llmd.vllmOpenai.image "tag" .Values.kserve.llmd.vllmOpenai.tag) }}"
 
 ---
 apiVersion: serving.kserve.io/v1alpha2
@@ -150,7 +150,7 @@ spec:
       - name: pvc-evictor
         image: "{{ include "kserve-runtime-configs.image" (dict "image" .Values.kserve.llmd.kvCacheEvictor.image "tag" .Values.kserve.llmd.kvCacheEvictor.tag) }}"
       - name: main
-        image: "{{ include "kserve-runtime-configs.image" (dict "image" .Values.kserve.llmd.llmdCuda.image "tag" .Values.kserve.llmd.llmdCuda.tag) }}"
+        image: "{{ include "kserve-runtime-configs.image" (dict "image" .Values.kserve.llmd.vllmOpenai.image "tag" .Values.kserve.llmd.vllmOpenai.tag) }}"
 
 ---
 apiVersion: serving.kserve.io/v1alpha2
@@ -163,9 +163,9 @@ spec:
       - name: pvc-evictor
         image: "{{ include "kserve-runtime-configs.image" (dict "image" .Values.kserve.llmd.kvCacheEvictor.image "tag" .Values.kserve.llmd.kvCacheEvictor.tag) }}"
       - name: main
-        image: "{{ include "kserve-runtime-configs.image" (dict "image" .Values.kserve.llmd.llmdCuda.image "tag" .Values.kserve.llmd.llmdCuda.tag) }}"
+        image: "{{ include "kserve-runtime-configs.image" (dict "image" .Values.kserve.llmd.vllmOpenai.image "tag" .Values.kserve.llmd.vllmOpenai.tag) }}"
   worker:
     containers:
       - name: main
-        image: "{{ include "kserve-runtime-configs.image" (dict "image" .Values.kserve.llmd.llmdCuda.image "tag" .Values.kserve.llmd.llmdCuda.tag) }}"
+        image: "{{ include "kserve-runtime-configs.image" (dict "image" .Values.kserve.llmd.vllmOpenai.image "tag" .Values.kserve.llmd.vllmOpenai.tag) }}"
 {{- end }}

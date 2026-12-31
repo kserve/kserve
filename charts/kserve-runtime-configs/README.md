@@ -36,8 +36,6 @@ $ helm install kserve-runtime-configs oci://ghcr.io/kserve/charts/kserve-runtime
 | kserve.inferenceservice.resources.requests.memory | string | `"2Gi"` |  |
 | kserve.llmd.kvCacheEvictor.image | string | `"ghcr.io/llm-d-incubation/kv-cache-evictor"` |  |
 | kserve.llmd.kvCacheEvictor.tag | string | `"sha256:3a3d2458d89fc40392b47b6e209c60932311c92933d8682505073dcd29b4e499"` |  |
-| kserve.llmd.llmdCuda.image | string | `"vllm/vllm-openai"` |  |
-| kserve.llmd.llmdCuda.tag | string | `"v0.34.0"` |  |
 | kserve.llmd.llmdRouterDisaggSidecar.image | string | `"ghcr.io/llm-d/llm-d-router-disagg-sidecar"` |  |
 | kserve.llmd.llmdRouterDisaggSidecar.tag | string | `"v1.1.0"` |  |
 | kserve.llmd.llmdRouterEndpointPicker.image | string | `"ghcr.io/llm-d/llm-d-router-endpoint-picker"` |  |
