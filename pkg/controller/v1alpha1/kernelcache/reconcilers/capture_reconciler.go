@@ -303,6 +303,10 @@ func (r *KernelCacheCaptureReconciler) markCaptureProducerGone(ctx context.Conte
 }
 
 func (r *KernelCacheCaptureReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	// Capture results are processed only for InferenceServices.
+	if hasISVC, err := hasCRD(mgr, v1beta1.SchemeGroupVersion.WithKind("InferenceService")); err != nil || !hasISVC {
+		return err
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&v1beta1.InferenceService{}).
 		Watches(&v1alpha1.KernelCacheCapture{}, handler.EnqueueRequestsFromMapFunc(r.captureSourceRequests)).
