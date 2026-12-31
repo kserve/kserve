@@ -71,6 +71,9 @@ from kserve.protocol.rest.openai.types import (
 from kserve import context as kserve_context
 
 
+DEFAULT_MAX_QUEUE_SIZE = 64
+
+
 def _set_future_result(future: asyncio.Future, result: Any) -> None:
     if not future.done():
         future.set_result(result)
@@ -121,7 +124,10 @@ class HuggingfaceEncoderModel(Model, OpenAIEncoderModel):  # pylint:disable=c-ex
         return_probabilities: bool = False,
         request_logger: Optional[RequestLogger] = None,
         return_raw_logits: bool = False,
+        max_queue_size: int = DEFAULT_MAX_QUEUE_SIZE,  # 0 disables the limit.
     ):
+        if max_queue_size < 0:
+            raise ValueError("max_queue_size must be >= 0")
         super().__init__(model_name)
         self._device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.model_id_or_path = model_id_or_path
@@ -138,6 +144,7 @@ class HuggingfaceEncoderModel(Model, OpenAIEncoderModel):  # pylint:disable=c-ex
         self.return_probabilities = return_probabilities
         self.return_raw_logits = return_raw_logits
         self.request_logger = request_logger
+        self.max_queue_size = max_queue_size
         self._request_queue = None
         self._worker_lock = Lock()
         self._inference_lock = Lock()
@@ -280,6 +287,15 @@ class HuggingfaceEncoderModel(Model, OpenAIEncoderModel):  # pylint:disable=c-ex
     ) -> None:
         with self._worker_lock:
             request_queue = self._ensure_worker_locked()
+            # Keep the underlying queue unbounded so stop() can always enqueue None without blocking.
+            if self.max_queue_size > 0 and request_queue.qsize() >= self.max_queue_size:
+                raise OpenAIError(
+                    response=create_error_response(
+                        f"Inference queue is full (max_queue_size={self.max_queue_size})",
+                        status_code=HTTPStatus.TOO_MANY_REQUESTS,
+                        err_type="server_busy",
+                    )
+                )
             request_queue.put((input_batch, loop, future))
 
     def _predict_local(self, input_batch: BatchEncoding) -> Tensor:
@@ -294,29 +310,37 @@ class HuggingfaceEncoderModel(Model, OpenAIEncoderModel):  # pylint:disable=c-ex
         except Exception as e:
             raise OpenAIError from e
 
+    def _process_one_request(
+        self,
+        req: Tuple[BatchEncoding, asyncio.AbstractEventLoop, asyncio.Future],
+    ) -> None:
+        """Run one forward pass in its own frame so outputs release before the next dequeue."""
+        input_batch, loop, future = req
+        if future.cancelled():
+            return
+        try:
+            # Serialize forward passes even if stop() overlaps with a concurrent restart.
+            with self._inference_lock:
+                outputs = self._predict_local(input_batch)
+        except BaseException as exc:
+            try:
+                loop.call_soon_threadsafe(_set_future_exception, future, exc)
+            except RuntimeError:
+                pass
+        else:
+            try:
+                loop.call_soon_threadsafe(_set_future_result, future, outputs)
+            except RuntimeError:
+                pass
+
     def _process_requests(self, request_queue: queue.Queue) -> None:
         """Run local encoder forward passes serially off the event loop."""
         while True:
             req = request_queue.get()
             if req is None:
                 break
-            input_batch, loop, future = req
-            if future.cancelled():
-                continue
-            try:
-                # Serialize forward passes even if stop() overlaps with a concurrent restart.
-                with self._inference_lock:
-                    outputs = self._predict_local(input_batch)
-            except BaseException as exc:
-                try:
-                    loop.call_soon_threadsafe(_set_future_exception, future, exc)
-                except RuntimeError:
-                    pass
-            else:
-                try:
-                    loop.call_soon_threadsafe(_set_future_result, future, outputs)
-                except RuntimeError:
-                    pass
+            self._process_one_request(req)
+            del req
 
     def preprocess(
         self,
@@ -771,6 +795,8 @@ class HuggingfaceEncoderModel(Model, OpenAIEncoderModel):  # pylint:disable=c-ex
                 ),
             )
 
+        except OpenAIError:
+            raise
         except Exception as e:
             raise OpenAIError(f"Error during embedding creation: {e}") from e
 

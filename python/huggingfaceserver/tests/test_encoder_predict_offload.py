@@ -13,7 +13,10 @@
 # limitations under the License.
 
 import asyncio
+import gc
 import threading
+import weakref
+from http import HTTPStatus
 from types import SimpleNamespace
 
 import pytest
@@ -21,6 +24,11 @@ import torch
 from transformers import BatchEncoding, PretrainedConfig
 
 from kserve import context as kserve_context
+from kserve.errors import ModelNotFound
+from kserve.model import BaseKServeModel
+from kserve.model_repository import ModelRepository
+from kserve.protocol.model_repository_extension import ModelRepositoryExtension
+from kserve.protocol.rest.openai.errors import OpenAIError
 
 from huggingfaceserver import encoder_model as encoder_model_mod
 from huggingfaceserver.encoder_model import HuggingfaceEncoderModel
@@ -35,7 +43,7 @@ class _StubModel:
         return self._fn(**kwargs)
 
 
-def _make_encoder(task: MLTask, fn) -> HuggingfaceEncoderModel:
+def _make_encoder(task: MLTask, fn, **kwargs) -> HuggingfaceEncoderModel:
     arch = (
         "BertModel"
         if task == MLTask.text_embedding
@@ -46,6 +54,7 @@ def _make_encoder(task: MLTask, fn) -> HuggingfaceEncoderModel:
         model_id_or_path="unused",
         model_config=PretrainedConfig(architectures=[arch]),
         task=task,
+        **kwargs,
     )
     model._device = torch.device("cpu")
     model._model = _StubModel(fn)
@@ -394,3 +403,297 @@ async def test_worker_start_failure_leaves_clean_state(monkeypatch):
     assert encoder._worker_thread is None
     assert encoder._request_queue is None
     encoder.stop()
+
+
+@pytest.mark.asyncio
+async def test_worker_releases_output_tensor_after_completion():
+    def _forward(**kwargs):
+        return SimpleNamespace(last_hidden_state=kwargs["input_ids"].float().clone())
+
+    encoder = _make_encoder(MLTask.text_embedding, _forward)
+    try:
+        out = await encoder.predict(
+            BatchEncoding({"input_ids": torch.tensor([[1, 2, 3]])}), {}
+        )
+        out_ref = weakref.ref(out)
+        worker = encoder._worker_thread
+        assert worker is not None and worker.is_alive()
+
+        del out
+        # Poll until the worker exits _process_one_request and parks in queue.get().
+        for _ in range(200):
+            gc.collect()
+            if out_ref() is None:
+                break
+            await asyncio.sleep(0.005)
+        assert out_ref() is None
+        assert worker.is_alive()
+    finally:
+        encoder.stop()
+
+
+@pytest.mark.asyncio
+async def test_model_repository_unload_does_not_block_event_loop():
+    entered = threading.Event()
+    release = threading.Event()
+
+    def _forward(**kwargs):
+        entered.set()
+        assert release.wait(timeout=5.0)
+        return SimpleNamespace(last_hidden_state=kwargs["input_ids"].float())
+
+    encoder = _make_encoder(MLTask.text_embedding, _forward)
+    repo = ModelRepository()
+    repo.update(encoder)
+    ext = ModelRepositoryExtension(repo)
+    try:
+        predict_task = asyncio.create_task(
+            encoder.predict(BatchEncoding({"input_ids": torch.tensor([[7]])}), {})
+        )
+        await asyncio.to_thread(entered.wait, 5.0)
+        assert entered.is_set()
+
+        unload_task = asyncio.create_task(ext.unload("test-encoder"))
+        await asyncio.sleep(0)
+
+        async def _liveness():
+            await asyncio.sleep(0)
+            return {"status": "alive"}
+
+        assert await asyncio.wait_for(_liveness(), timeout=1.0) == {"status": "alive"}
+        assert not unload_task.done()
+
+        release.set()
+        out = await asyncio.wait_for(predict_task, timeout=5.0)
+        await asyncio.wait_for(unload_task, timeout=5.0)
+        assert int(out.item()) == 7
+        assert "test-encoder" not in repo.get_models()
+
+        with pytest.raises(ModelNotFound):
+            await ext.unload("missing-model")
+    finally:
+        release.set()
+        encoder.stop()
+
+
+@pytest.mark.asyncio
+async def test_predict_queue_limit_rejects_excess_and_stop_drains():
+    with pytest.raises(ValueError, match="max_queue_size"):
+        _make_encoder(
+            MLTask.text_embedding,
+            lambda **kwargs: SimpleNamespace(
+                last_hidden_state=kwargs["input_ids"].float()
+            ),
+            max_queue_size=-1,
+        )
+
+    first_entered = threading.Event()
+    release_first = threading.Event()
+
+    def _forward(**kwargs):
+        if int(kwargs["input_ids"].item()) == 0:
+            first_entered.set()
+            assert release_first.wait(timeout=5.0)
+        return SimpleNamespace(last_hidden_state=kwargs["input_ids"].float())
+
+    encoder = _make_encoder(MLTask.text_embedding, _forward, max_queue_size=1)
+    try:
+        t0 = asyncio.create_task(
+            encoder.predict(BatchEncoding({"input_ids": torch.tensor([[0]])}), {})
+        )
+        await asyncio.to_thread(first_entered.wait, 5.0)
+        assert first_entered.is_set()
+
+        t1 = asyncio.create_task(
+            encoder.predict(BatchEncoding({"input_ids": torch.tensor([[1]])}), {})
+        )
+        await asyncio.sleep(0)
+
+        with pytest.raises(OpenAIError) as exc_info:
+            await asyncio.wait_for(
+                encoder.predict(BatchEncoding({"input_ids": torch.tensor([[2]])}), {}),
+                timeout=1.0,
+            )
+        assert int(exc_info.value.response.error.code) == HTTPStatus.TOO_MANY_REQUESTS
+
+        stop_task = asyncio.create_task(asyncio.to_thread(encoder.stop))
+        await asyncio.sleep(0.02)
+        release_first.set()
+        r0, r1 = await asyncio.wait_for(asyncio.gather(t0, t1), timeout=5.0)
+        await asyncio.wait_for(stop_task, timeout=5.0)
+        assert int(r0.item()) == 0
+        assert int(r1.item()) == 1
+        assert encoder._worker_thread is None
+    finally:
+        release_first.set()
+        encoder.stop()
+
+
+@pytest.mark.asyncio
+async def test_create_embedding_preserves_429_when_queue_full():
+    first_entered = threading.Event()
+    release_first = threading.Event()
+
+    def _forward(**kwargs):
+        if int(kwargs["input_ids"].item()) == 0:
+            first_entered.set()
+            assert release_first.wait(timeout=5.0)
+        return SimpleNamespace(last_hidden_state=kwargs["input_ids"].float())
+
+    encoder = _make_encoder(MLTask.text_embedding, _forward, max_queue_size=1)
+    encoder._tokenizer = lambda instances, **kw: BatchEncoding(
+        {"input_ids": torch.tensor([[0]]), "attention_mask": torch.tensor([[1]])}
+    )
+    try:
+        t0 = asyncio.create_task(
+            encoder.predict(BatchEncoding({"input_ids": torch.tensor([[0]])}), {})
+        )
+        await asyncio.to_thread(first_entered.wait, 5.0)
+        assert first_entered.is_set()
+        t1 = asyncio.create_task(
+            encoder.predict(BatchEncoding({"input_ids": torch.tensor([[1]])}), {})
+        )
+        await asyncio.sleep(0)
+
+        with pytest.raises(OpenAIError) as exc_info:
+            await encoder.create_embedding(
+                SimpleNamespace(input=["overflow"], model="test-encoder")
+            )
+        assert int(exc_info.value.response.error.code) == HTTPStatus.TOO_MANY_REQUESTS
+
+        release_first.set()
+        await asyncio.wait_for(asyncio.gather(t0, t1), timeout=5.0)
+    finally:
+        release_first.set()
+        encoder.stop()
+
+
+@pytest.mark.asyncio
+async def test_predict_queue_limit_zero_is_unbounded():
+    first_entered = threading.Event()
+    release_first = threading.Event()
+
+    def _forward(**kwargs):
+        if int(kwargs["input_ids"].item()) == 0:
+            first_entered.set()
+            assert release_first.wait(timeout=5.0)
+        return SimpleNamespace(last_hidden_state=kwargs["input_ids"].float())
+
+    encoder = _make_encoder(MLTask.text_embedding, _forward, max_queue_size=0)
+    try:
+        t0 = asyncio.create_task(
+            encoder.predict(BatchEncoding({"input_ids": torch.tensor([[0]])}), {})
+        )
+        await asyncio.to_thread(first_entered.wait, 5.0)
+        assert first_entered.is_set()
+        queued = [
+            asyncio.create_task(
+                encoder.predict(BatchEncoding({"input_ids": torch.tensor([[i]])}), {})
+            )
+            for i in range(1, 5)
+        ]
+        await asyncio.sleep(0)
+        release_first.set()
+        results = await asyncio.wait_for(asyncio.gather(t0, *queued), timeout=5.0)
+        assert [int(r.item()) for r in results] == [0, 1, 2, 3, 4]
+    finally:
+        release_first.set()
+        encoder.stop()
+
+
+@pytest.mark.asyncio
+async def test_unload_concurrency_index_and_stop_engine_loop_affinity():
+    stop_entered = threading.Event()
+    release_stop = threading.Event()
+    healthy_entered = asyncio.Event()
+    release_healthy = asyncio.Event()
+    stop_calls = []
+    stop_engine_threads = []
+    loop_thread_id = threading.get_ident()
+
+    class _TrackedModel:
+        def __init__(self, name, *, pause_healthy: bool = False):
+            self.name = name
+            self.ready = True
+            self.engine = True
+            self._pause_healthy = pause_healthy
+
+        def stop(self):
+            stop_calls.append(self.name)
+            stop_entered.set()
+            assert release_stop.wait(timeout=5.0)
+
+        def stop_engine(self):
+            stop_engine_threads.append(threading.get_ident())
+
+        async def healthy(self):
+            if self._pause_healthy:
+                healthy_entered.set()
+                await release_healthy.wait()
+            return self.ready
+
+    class _DefaultStopModel(BaseKServeModel):
+        def __init__(self, name):
+            super().__init__(name)
+            self.ready = True
+
+    repo = ModelRepository()
+    repo.update(_TrackedModel("m1"))
+    repo.update(_TrackedModel("m2", pause_healthy=True))
+    repo.update(_TrackedModel("m3"))
+    default_model = _DefaultStopModel("m_default")
+    repo.update(default_model)
+    instance_stopped = []
+
+    async def _always_ready():
+        return True
+
+    instance_model = SimpleNamespace(
+        name="m_instance",
+        engine=False,
+        healthy=_always_ready,
+        stop=lambda: instance_stopped.append(threading.get_ident()),
+    )
+    repo.update(instance_model)
+    ext = ModelRepositoryExtension(repo)
+    try:
+        unload_1 = asyncio.create_task(ext.unload("m1"))
+        await asyncio.to_thread(stop_entered.wait, 5.0)
+        assert stop_entered.is_set()
+
+        # Duplicate concurrent unload must see m1 already popped and raise ModelNotFound.
+        with pytest.raises(ModelNotFound):
+            await ext.unload("m1")
+
+        # Mutate repo.models while index() is suspended across await is_model_ready().
+        index_task = asyncio.create_task(ext.index())
+        await asyncio.wait_for(healthy_entered.wait(), timeout=5.0)
+        unload_3 = asyncio.create_task(ext.unload("m3"))
+        await asyncio.sleep(0)
+        release_healthy.set()
+        listing = await asyncio.wait_for(index_task, timeout=5.0)
+        assert [entry["name"] for entry in listing] == [
+            "m2",
+            "m3",
+            "m_default",
+            "m_instance",
+        ]
+
+        release_stop.set()
+        await asyncio.wait_for(asyncio.gather(unload_1, unload_3), timeout=5.0)
+        assert sorted(stop_calls) == ["m1", "m3"]
+        assert stop_engine_threads == [loop_thread_id, loop_thread_id]
+        assert "m1" not in repo.get_models()
+        assert "m3" not in repo.get_models()
+
+        await ext.unload("m_default")
+        assert default_model.ready is False
+        assert "m_default" not in repo.get_models()
+
+        await ext.unload("m_instance")
+        assert len(instance_stopped) == 1
+        assert instance_stopped[0] != loop_thread_id
+        assert "m_instance" not in repo.get_models()
+    finally:
+        release_healthy.set()
+        release_stop.set()

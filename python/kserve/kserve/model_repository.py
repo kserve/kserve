@@ -78,12 +78,10 @@ class ModelRepository:
         pass
 
     def unload(self, name: str):
-        if name in self.models:
-            model = self.models[name]
-            if callable(getattr(model, "stop", None)):
-                model.stop()
-            if model.engine:
-                model.stop_engine()
-            del self.models[name]
-        else:
+        model = self.models.pop(name, None)
+        if model is None:
             raise KeyError(f"model with name {name} does not exist")
+        if callable(getattr(model, "stop", None)):
+            model.stop()
+        if model.engine:
+            model.stop_engine()

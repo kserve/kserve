@@ -12,11 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import asyncio
 import inspect
 import sys
 from typing import Dict, List, Optional
 
 from ..errors import ModelNotFound, ModelNotReady
+from ..model import BaseKServeModel
 from ..model_repository import ModelRepository
 
 
@@ -49,7 +51,8 @@ class ModelRepositoryExtension:
                 }
         """
         model_list = []
-        for model_name in self._model_registry.get_models().keys():
+        # Snapshot keys so concurrent unloads cannot mutate the live dict view across awaits.
+        for model_name in list(self._model_registry.get_models().keys()):
             model_ready = await self._model_registry.is_model_ready(model_name)
             if model_ready or not filter_ready:
                 # If model is ready or filter_ready is set to False
@@ -100,7 +103,28 @@ class ModelRepositoryExtension:
         Raises:
             ModelNotFound: Exception if the requested model is not found.
         """
+        if type(self._model_registry).unload is ModelRepository.unload:
+            # Pop on the event loop so concurrent unloads cannot double-stop and new lookups stop immediately.
+            model = self._model_registry.models.pop(model_name, None)
+            if model is None:
+                raise ModelNotFound(model_name)
+            stop_fn = getattr(model, "stop", None)
+            if callable(stop_fn):
+                if inspect.iscoroutinefunction(stop_fn):
+                    await stop_fn()
+                elif getattr(stop_fn, "__func__", None) is BaseKServeModel.stop:
+                    stop_fn()
+                else:
+                    await asyncio.to_thread(stop_fn)
+            # Keep stop_engine() on the event loop for engines with loop affinity (e.g. AsyncLLM).
+            if getattr(model, "engine", False):
+                model.stop_engine()
+            return
+
         try:
-            self._model_registry.unload(model_name)
+            if inspect.iscoroutinefunction(self._model_registry.unload):
+                await self._model_registry.unload(model_name)
+            else:
+                self._model_registry.unload(model_name)
         except KeyError:
             raise ModelNotFound(model_name)
