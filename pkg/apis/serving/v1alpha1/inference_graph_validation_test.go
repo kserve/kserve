@@ -200,6 +200,102 @@ func TestInferenceGraph_ValidateCreate(t *testing.T) {
 			errMatcher:      gomega.MatchError(nil),
 			warningsMatcher: gomega.BeEmpty(),
 		},
+		"splitter weight above 100": {
+			ig: makeTestInferenceGraph(),
+			nodes: map[string]InferenceRouter{
+				GraphRootNodeName: {
+					RouterType: "Splitter",
+					Steps: []InferenceStep{
+						{
+							Weight: proto.Int64(150),
+							InferenceTarget: InferenceTarget{
+								ServiceName: "service1",
+							},
+						},
+						{
+							Weight: proto.Int64(-50),
+							InferenceTarget: InferenceTarget{
+								ServiceName: "service2",
+							},
+						},
+					},
+				},
+			},
+			errMatcher:      gomega.MatchError(fmt.Errorf(InvalidWeightRangeError, "foo-bar", GraphRootNodeName, "service1", int64(150))),
+			warningsMatcher: gomega.BeEmpty(),
+		},
+		"splitter weight below 0": {
+			ig: makeTestInferenceGraph(),
+			nodes: map[string]InferenceRouter{
+				GraphRootNodeName: {
+					RouterType: "Splitter",
+					Steps: []InferenceStep{
+						{
+							Weight: proto.Int64(-50),
+							InferenceTarget: InferenceTarget{
+								ServiceName: "service1",
+							},
+						},
+						{
+							Weight: proto.Int64(150),
+							InferenceTarget: InferenceTarget{
+								ServiceName: "service2",
+							},
+						},
+					},
+				},
+			},
+			errMatcher:      gomega.MatchError(fmt.Errorf(InvalidWeightRangeError, "foo-bar", GraphRootNodeName, "service1", int64(-50))),
+			warningsMatcher: gomega.BeEmpty(),
+		},
+		"splitter weights 101 and -1": {
+			ig: makeTestInferenceGraph(),
+			nodes: map[string]InferenceRouter{
+				GraphRootNodeName: {
+					RouterType: "Splitter",
+					Steps: []InferenceStep{
+						{
+							Weight: proto.Int64(101),
+							InferenceTarget: InferenceTarget{
+								ServiceName: "service1",
+							},
+						},
+						{
+							Weight: proto.Int64(-1),
+							InferenceTarget: InferenceTarget{
+								ServiceName: "service2",
+							},
+						},
+					},
+				},
+			},
+			errMatcher:      gomega.MatchError(fmt.Errorf(InvalidWeightRangeError, "foo-bar", GraphRootNodeName, "service1", int64(101))),
+			warningsMatcher: gomega.BeEmpty(),
+		},
+		"splitter weights 0 and 100": {
+			ig: makeTestInferenceGraph(),
+			nodes: map[string]InferenceRouter{
+				GraphRootNodeName: {
+					RouterType: "Splitter",
+					Steps: []InferenceStep{
+						{
+							Weight: proto.Int64(0),
+							InferenceTarget: InferenceTarget{
+								ServiceName: "service1",
+							},
+						},
+						{
+							Weight: proto.Int64(100),
+							InferenceTarget: InferenceTarget{
+								ServiceName: "service2",
+							},
+						},
+					},
+				},
+			},
+			errMatcher:      gomega.MatchError(nil),
+			warningsMatcher: gomega.BeEmpty(),
+		},
 		"step inference target not provided": {
 			ig: makeTestInferenceGraph(),
 			nodes: map[string]InferenceRouter{
