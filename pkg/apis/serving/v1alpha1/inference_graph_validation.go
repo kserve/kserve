@@ -36,6 +36,8 @@ const (
 	WeightNotProvidedError = "InferenceGraph[%s] Node[%s] Route[%s] missing the 'Weight'"
 	// InvalidWeightError defines the error message for sum of traffic weight is not 100
 	InvalidWeightError = "InferenceGraph[%s] Node[%s] splitter node: the sum of traffic weights for all routing targets should be 100"
+	// InvalidWeightRangeError defines the error message for a splitter route weight outside 0-100
+	InvalidWeightRangeError = "InferenceGraph[%s] Node[%s] Route[%s] weight %d is invalid: each splitter route weight must be between 0 and 100"
 	// DuplicateStepNameError defines the error message for more than one step contains same name
 	DuplicateStepNameError = "Node \"%s\" of InferenceGraph \"%s\" contains more than one step with name \"%s\""
 	// TargetNotProvidedError defines the error message for inference graph target not specified
@@ -186,6 +188,9 @@ func validateInferenceGraphSplitterWeight(ig *InferenceGraph) error {
 			for _, route := range node.Steps {
 				if route.Weight == nil {
 					return fmt.Errorf(WeightNotProvidedError, ig.Name, name, route.ServiceName)
+				}
+				if *route.Weight < 0 || *route.Weight > 100 {
+					return fmt.Errorf(InvalidWeightRangeError, ig.Name, name, route.ServiceName, *route.Weight)
 				}
 				weight += int(*route.Weight)
 			}
