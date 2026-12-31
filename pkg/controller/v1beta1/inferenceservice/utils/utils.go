@@ -371,6 +371,7 @@ func MergePodSpec(runtimePodSpec *v1alpha1.ServingRuntimePodSpec, predictorPodSp
 		Tolerations:      runtimePodSpec.Tolerations,
 		Volumes:          runtimePodSpec.Volumes,
 		ImagePullSecrets: runtimePodSpec.ImagePullSecrets,
+		HostIPC:          runtimePodSpec.HostIPC,
 		SchedulerName:    runtimePodSpec.SchedulerName,
 		RuntimeClassName: runtimePodSpec.RuntimeClassName,
 		ResourceClaims:   runtimePodSpec.ResourceClaims,
@@ -624,6 +625,11 @@ func MergeServingRuntimeAndInferenceServiceSpecs(srContainers []corev1.Container
 			Message: errMsg,
 		})
 		return 0, nil, nil, errors.New(errMsg)
+	}
+	// PodSpec's omitempty drops an explicit false during the strategic merge.
+	// Apply the predictor's override only to its own pod, never to worker pods.
+	if targetContainerName == constants.InferenceServiceContainerName && isvc.Spec.Predictor.HostIPCOverride != nil {
+		mergedPodSpec.HostIPC = *isvc.Spec.Predictor.HostIPCOverride
 	}
 	return containerIndexInSR, mergedContainer, mergedPodSpec, nil
 }

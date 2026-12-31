@@ -1372,6 +1372,11 @@ func (in *PredictorSpec) DeepCopyInto(out *PredictorSpec) {
 		*out = new(WorkerSpec)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.HostIPCOverride != nil {
+		in, out := &in.HostIPCOverride, &out.HostIPCOverride
+		*out = new(bool)
+		**out = **in
+	}
 	in.PodSpec.DeepCopyInto(&out.PodSpec)
 	in.ComponentExtensionSpec.DeepCopyInto(&out.ComponentExtensionSpec)
 }

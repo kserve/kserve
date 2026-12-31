@@ -148,6 +148,9 @@ func (p *Predictor) buildPredictorResources(ctx context.Context, isvc *v1beta1.I
 			return nil, errors.New(msg)
 		}
 		podSpec = corev1.PodSpec(isvc.Spec.Predictor.PodSpec)
+		if hostIPC := isvc.Spec.Predictor.HostIPCOverride; hostIPC != nil {
+			podSpec.HostIPC = *hostIPC
+		}
 		if len(podSpec.Containers) == 0 {
 			podSpec.Containers = []corev1.Container{*predContainer}
 		} else {
