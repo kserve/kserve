@@ -91,6 +91,7 @@ func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMIn
 		v1alpha2.ValidateRouteRuleNamingAnnotation(llmSvc.Spec.Annotations, field.NewPath("spec", "annotations")),
 		kservevalidation.ValidateDisaggregatedSetAnnotation(llmSvc.Spec.Annotations, field.NewPath("spec", "annotations")),
 		kservevalidation.ValidateLocalModelCachePolicyAnnotation(llmSvc.Annotations, field.NewPath("metadata", "annotations")),
+		v1alpha2.ValidateConfigRendererAnnotation(llmSvc.GetAnnotations(), field.NewPath("metadata", "annotations")),
 		l.validateImmutable(prev, llmSvc),
 	)
 
