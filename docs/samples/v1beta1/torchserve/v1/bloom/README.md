@@ -1,15 +1,16 @@
 # TorchServe example with Huggingface BLOOM model
-In this example we will show how to serve [Large Huggingface models with TorchServe](https://github.com/pytorch/serve/tree/master/examples/Huggingface_Largemodels)
+In this example we will show how to serve [Large Huggingface models with TorchServe](https://github.com/pytorch/serve/blob/master/examples/large_models/Huggingface_accelerate/Readme.md)
 on KServe.
 
 ## Model archive file creation
 
-Clone [pytorch/serve](https://github.com/pytorch/serve) repository,
-navigate to `examples/Huggingface_Largemodels` and follow the steps for creating the MAR file including serialized model and other dependent files.
+Clone the [pytorch/serve](https://github.com/pytorch/serve) repository and navigate
+to `examples/large_models/Huggingface_accelerate`. Follow the steps for creating
+the MAR file including the serialized model and dependencies.
 
 The above Torchserve example works on shard version of Huggingface models.
 
-For sharding the Huggingface models you can use the following script, and then [compress the model](https://github.com/pytorch/serve/tree/master/examples/Huggingface_Largemodels#step-2-compress-downloaded-model)
+For sharding the Huggingface models you can use the following script, and then [compress the model](https://github.com/pytorch/serve/blob/master/examples/large_models/Huggingface_accelerate/Readme.md#step-2-compress-downloaded-model)
 
 ```python
 from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -111,7 +112,7 @@ local-pv-2a85b8ac                          116Gi      RWO            Delete     
 kubectl apply -f pvc-pod.yaml
 ```
 
-Refer: [Bloom Model Example](https://github.com/pytorch/serve/tree/master/examples/Huggingface_Largemodels)
+Refer: [Bloom Model Example](https://github.com/pytorch/serve/blob/master/examples/large_models/Huggingface_accelerate/Readme.md)
 
 Move the config.properties and MAR file to PVC in the below structure.
 
@@ -184,4 +185,4 @@ Expected Output
 Accepted
 ```
 
-**__Note__** For larger models use `A100 80g` GPU instances. 
+**__Note__** For larger models use `A100 80g` GPU instances.

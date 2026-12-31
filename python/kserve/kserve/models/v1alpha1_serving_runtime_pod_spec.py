@@ -145,7 +145,7 @@ class V1alpha1ServingRuntimePodSpec(object):
     def annotations(self):
         """Gets the annotations of this V1alpha1ServingRuntimePodSpec.  # noqa: E501
 
-        Annotations that will be add to the pod. More info: http://kubernetes.io/docs/user-guide/annotations  # noqa: E501
+        Annotations that will be add to the pod. More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/annotations/  # noqa: E501
 
         :return: The annotations of this V1alpha1ServingRuntimePodSpec.  # noqa: E501
         :rtype: dict(str, str)
@@ -156,7 +156,7 @@ class V1alpha1ServingRuntimePodSpec(object):
     def annotations(self, annotations):
         """Sets the annotations of this V1alpha1ServingRuntimePodSpec.
 
-        Annotations that will be add to the pod. More info: http://kubernetes.io/docs/user-guide/annotations  # noqa: E501
+        Annotations that will be add to the pod. More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/annotations/  # noqa: E501
 
         :param annotations: The annotations of this V1alpha1ServingRuntimePodSpec.  # noqa: E501
         :type: dict(str, str)
@@ -239,7 +239,7 @@ class V1alpha1ServingRuntimePodSpec(object):
     def labels(self):
         """Gets the labels of this V1alpha1ServingRuntimePodSpec.  # noqa: E501
 
-        Labels that will be add to the pod. More info: http://kubernetes.io/docs/user-guide/labels  # noqa: E501
+        Labels that will be add to the pod. More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/labels/  # noqa: E501
 
         :return: The labels of this V1alpha1ServingRuntimePodSpec.  # noqa: E501
         :rtype: dict(str, str)
@@ -250,7 +250,7 @@ class V1alpha1ServingRuntimePodSpec(object):
     def labels(self, labels):
         """Sets the labels of this V1alpha1ServingRuntimePodSpec.
 
-        Labels that will be add to the pod. More info: http://kubernetes.io/docs/user-guide/labels  # noqa: E501
+        Labels that will be add to the pod. More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/labels/  # noqa: E501
 
         :param labels: The labels of this V1alpha1ServingRuntimePodSpec.  # noqa: E501
         :type: dict(str, str)
