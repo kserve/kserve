@@ -22,6 +22,9 @@ import os
 from kserve.errors import ModelMissingError
 
 import pytest
+import numpy as np
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.multioutput import MultiOutputClassifier
 
 _MODEL_DIR = os.path.join(os.path.dirname(__file__), "example_models")
 JOBLIB_FILE = [os.path.join(_MODEL_DIR, "joblib", "model"), "model.joblib"]
@@ -31,6 +34,48 @@ PICKLE_FILES = [
 ]
 MULTI_DIR = os.path.join(_MODEL_DIR, "multi", "model")
 MIXEDTYPE_DIR = os.path.join(_MODEL_DIR, "mixedtype", "model")
+
+
+@pytest.mark.parametrize("kind", ["single", "equal", "unequal"])
+@pytest.mark.parametrize("batch_size", [1, 7])
+@pytest.mark.parametrize("binary", [False, True])
+def test_probability_output_shapes(tmp_path, monkeypatch, kind, batch_size, binary):
+    x, y = datasets.load_iris(return_X_y=True)
+    base = RandomForestClassifier(n_estimators=4, random_state=7, n_jobs=1)
+    estimator = base if kind == "single" else MultiOutputClassifier(base, n_jobs=1)
+    targets = (
+        y
+        if kind == "single"
+        else np.column_stack([y, (y + 1) % 3 if kind == "equal" else y > 0])
+    )
+    estimator.fit(x, targets)
+    joblib.dump(estimator, tmp_path / "model.joblib")
+    monkeypatch.setenv("PREDICT_PROBA", "true")
+    model = SKLearnModel("multi", str(tmp_path))
+    model.load()
+    data = x[:batch_size]
+    expected = estimator.predict_proba(data)
+    request = InferRequest(
+        model_name="multi",
+        request_id="probability-test",
+        infer_inputs=[
+            InferInput(name="input", shape=list(data.shape), datatype="FP64", data=data)
+        ],
+        parameters={"binary_data_output": binary},
+    )
+    response = model.predict(request)
+    assert response.id == "probability-test"
+    serialized, header_length = response.to_rest()
+    assert isinstance(serialized, bytes if binary else dict)
+    assert (header_length is not None) == binary
+    arrays = expected if kind == "unequal" else [np.array(expected)]
+    assert len(response.outputs) == len(arrays)
+    for i, (output, reference) in enumerate(zip(response.outputs, arrays, strict=True)):
+        assert output.name == f"output-{i}"
+        np.testing.assert_allclose(output.as_numpy(), reference)
+    v1 = model.predict({"instances": data.tolist()})["predictions"]
+    for actual, reference in zip(v1, expected, strict=True):
+        np.testing.assert_allclose(actual, reference)
 
 
 def create_v2_request(request, model_name=None):

@@ -242,7 +242,23 @@ def get_predict_response(
         return {"predictions": infer_outputs}
     elif isinstance(payload, InferRequest):
         infer_outputs = []
-        if isinstance(result, pd.DataFrame):
+        if (
+            isinstance(result, list)
+            and result
+            and all(isinstance(item, np.ndarray) for item in result)
+            and any(item.shape != result[0].shape for item in result[1:])
+        ):
+            for index, array in enumerate(result):
+                infer_output = InferOutput(
+                    name=f"output-{index}",
+                    shape=list(array.shape),
+                    datatype=from_np_dtype(array.dtype),
+                )
+                infer_output.set_data_from_numpy(
+                    array, binary_data=payload.use_binary_outputs
+                )
+                infer_outputs.append(infer_output)
+        elif isinstance(result, pd.DataFrame):
             for col in result.columns:
                 infer_output = InferOutput(
                     name=col,
