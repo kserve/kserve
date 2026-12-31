@@ -631,7 +631,8 @@ async def test_infer_injects_active_trace_context_without_mutating_headers(
 
 
 @pytest.mark.asyncio
-async def test_infer_does_not_create_trace_context_without_active_span():
+@pytest.mark.parametrize("endpoint", ["infer", "explain"])
+async def test_rest_client_does_not_create_trace_context_without_active_span(endpoint):
     captured_headers = {}
 
     async def handler(request):
@@ -645,7 +646,8 @@ async def test_infer_does_not_create_trace_context_without_active_span():
         )
     )
     try:
-        await client.infer(
+        send = client.explain if endpoint == "explain" else client.infer
+        await send(
             "http://test-server",
             data={"instances": [1]},
             model_name="model",
@@ -654,6 +656,45 @@ async def test_infer_does_not_create_trace_context_without_active_span():
         await client.close()
 
     assert "traceparent" not in captured_headers
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "headers", [None, {"TraceParent": _traceparent(0x1, 0x2), "TraceState": "old=1"}]
+)
+async def test_explain_injects_active_trace_context(headers):
+    captured_headers = {}
+
+    async def handler(request):
+        captured_headers.update(request.headers)
+        return httpx.Response(200, json={"explanations": [1]})
+
+    client = InferenceRESTClient(
+        RESTConfig(transport=httpx.MockTransport(handler), protocol="v1")
+    )
+    active_trace_id = 0xAABB
+    active_span_id = 0xCCDD
+    span = NonRecordingSpan(
+        SpanContext(
+            trace_id=active_trace_id,
+            span_id=active_span_id,
+            is_remote=False,
+            trace_flags=TraceFlags(TraceFlags.SAMPLED),
+        )
+    )
+
+    try:
+        with trace.use_span(span):
+            await client.explain(
+                "http://test-server", "model", {"instances": [1]}, headers=headers
+            )
+    finally:
+        await client.close()
+
+    assert captured_headers.get("traceparent") == _traceparent(
+        active_trace_id, active_span_id
+    )
+    assert "tracestate" not in captured_headers
 
 
 class FlakyLiveServicer(grpc_predict_v2_pb2_grpc.GRPCInferenceServiceServicer):
