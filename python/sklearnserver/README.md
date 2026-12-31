@@ -19,6 +19,17 @@ __main__.py: error: the following arguments are required: --model_dir
 
 You can now point to your `joblib` or `pkl` model file and use the server to load the model and test for prediction. Models can be on local filesystem, S3 compatible object storage, Azure Blob Storage, or Google Cloud Storage. If both joblib and pickle formats are presented, joblib model will get loaded. Please follow [this sample](https://github.com/kserve/kserve/tree/master/docs/samples/v1beta1/sklearn/v1) to test your server by generating your own model.
 
+## Multi-output probabilities
+
+Set `PREDICT_PROBA=true` to serve an estimator's `predict_proba` result. When
+multi-output probability matrices have different shapes, V2 returns one tensor
+per target named `output-0`, `output-1`, and so on, in the estimator's target
+order. Each tensor retains its own batch/class shape and numeric datatype.
+
+V1 responses, ordinary predictions, and equally shaped probability matrices
+retain their existing representation. V2 single-output and equally shaped
+results continue to use one `output-0` tensor.
+
 ## Development
 
 Install the development dependencies with:
