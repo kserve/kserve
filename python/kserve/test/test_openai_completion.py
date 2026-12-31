@@ -385,6 +385,43 @@ class TestOpenAIProxyModelCompletion:
         assert err_info.value.response == res
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("chat", [False, True])
+    async def test_streamed_upstream_status_code_error(
+        self,
+        completion_request: CompletionRequest,
+        chat_completion_request: ChatCompletionRequest,
+        chat: bool,
+    ):
+        res = ErrorResponse(
+            error=Error(
+                code="400", message="Bad request", type="BadRequest", param=None
+            )
+        )
+        streams = []
+
+        class ErrorStream(httpx.AsyncByteStream):
+            closed = False
+
+            async def __aiter__(self):
+                yield res.model_dump_json().encode()
+
+            async def aclose(self):
+                self.closed = True
+
+        def handler(request):
+            streams.append(ErrorStream())
+            return httpx.Response(status_code=400, stream=streams[-1])
+
+        request = chat_completion_request if chat else completion_request
+        request.stream = True
+        async with mocked_openai_proxy_model(handler) as model:
+            create = model.create_chat_completion if chat else model.create_completion
+            with pytest.raises(OpenAIError) as err_info:
+                await create(request)
+        assert err_info.value.response == res
+        assert streams[0].closed
+
+    @pytest.mark.asyncio
     async def test_completion_upstream_timeout(
         self,
         completion_request: CompletionRequest,
