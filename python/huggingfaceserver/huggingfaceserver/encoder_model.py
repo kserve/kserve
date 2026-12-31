@@ -104,6 +104,7 @@ class HuggingfaceEncoderModel(Model, OpenAIEncoderModel):  # pylint:disable=c-ex
     _worker_lock: Lock
     _inference_lock: Lock
     _worker_thread: Optional[Thread]
+    _stopping: bool
 
     def __init__(
         self,
@@ -149,6 +150,7 @@ class HuggingfaceEncoderModel(Model, OpenAIEncoderModel):  # pylint:disable=c-ex
         self._worker_lock = Lock()
         self._inference_lock = Lock()
         self._worker_thread = None
+        self._stopping = False
 
         if model_config:
             self.model_config = model_config
@@ -237,13 +239,20 @@ class HuggingfaceEncoderModel(Model, OpenAIEncoderModel):  # pylint:disable=c-ex
             logger.info(
                 f"Successfully loaded huggingface model from path {model_id_or_path}"
             )
-            self._ensure_worker()
-        self.ready = True
+        with self._worker_lock:
+            if predictor_config is None or predictor_config.predictor_host is None:
+                self._ensure_worker_locked()
+            self._stopping = False
+            self.ready = True
         return self.ready
 
     def stop(self) -> None:
         """Stop the background inference worker thread after draining queued requests."""
         with self._worker_lock:
+            # Mark stopping and unready before releasing the lock so requests via a separate
+            # registry (e.g. OpenAI) cannot spawn a replacement worker during drain.
+            self._stopping = True
+            self.ready = False
             request_queue = self._request_queue
             thread = self._worker_thread
             self._request_queue = None
@@ -252,9 +261,6 @@ class HuggingfaceEncoderModel(Model, OpenAIEncoderModel):  # pylint:disable=c-ex
                 request_queue.put(None)
         if thread is not None and thread is not current_thread():
             thread.join()
-        with self._worker_lock:
-            if self._worker_thread is None:
-                self.ready = False
 
     def _ensure_worker_locked(self) -> queue.Queue:
         if (
@@ -275,10 +281,6 @@ class HuggingfaceEncoderModel(Model, OpenAIEncoderModel):  # pylint:disable=c-ex
             self._worker_thread = thread
         return self._request_queue
 
-    def _ensure_worker(self) -> queue.Queue:
-        with self._worker_lock:
-            return self._ensure_worker_locked()
-
     def _submit_request(
         self,
         input_batch: BatchEncoding,
@@ -286,6 +288,14 @@ class HuggingfaceEncoderModel(Model, OpenAIEncoderModel):  # pylint:disable=c-ex
         future: asyncio.Future,
     ) -> None:
         with self._worker_lock:
+            if self._stopping:
+                raise OpenAIError(
+                    response=create_error_response(
+                        "Model is stopped or shutting down",
+                        status_code=HTTPStatus.SERVICE_UNAVAILABLE,
+                        err_type="server_unavailable",
+                    )
+                )
             request_queue = self._ensure_worker_locked()
             # Keep the underlying queue unbounded so stop() can always enqueue None without blocking.
             if self.max_queue_size > 0 and request_queue.qsize() >= self.max_queue_size:

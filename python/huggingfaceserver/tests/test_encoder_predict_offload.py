@@ -13,7 +13,9 @@
 # limitations under the License.
 
 import asyncio
+import contextlib
 import gc
+import sys
 import threading
 import weakref
 from http import HTTPStatus
@@ -21,6 +23,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from fastapi import FastAPI
 from transformers import BatchEncoding, PretrainedConfig
 
 from kserve import context as kserve_context
@@ -28,6 +31,7 @@ from kserve.errors import ModelNotFound
 from kserve.model import BaseKServeModel
 from kserve.model_repository import ModelRepository
 from kserve.protocol.model_repository_extension import ModelRepositoryExtension
+from kserve.protocol.rest.openai import config as openai_config_mod
 from kserve.protocol.rest.openai.errors import OpenAIError
 
 from huggingfaceserver import encoder_model as encoder_model_mod
@@ -38,9 +42,40 @@ from huggingfaceserver.task import MLTask
 class _StubModel:
     def __init__(self, fn):
         self._fn = fn
+        self._no_split_modules = None
+
+    def eval(self):
+        return self
+
+    def resize_token_embeddings(self, _size):
+        return None
 
     def __call__(self, **kwargs):
         return self._fn(**kwargs)
+
+
+def _stub_load_deps(monkeypatch, forward_fn) -> None:
+    stub_model = _StubModel(forward_fn)
+    stub_model_cls = SimpleNamespace(
+        from_config=lambda *_args, **_kwargs: stub_model,
+        from_pretrained=lambda *_args, **_kwargs: stub_model,
+    )
+    stub_tokenizer = SimpleNamespace(pad_token="[PAD]")
+    monkeypatch.setattr(encoder_model_mod, "init_empty_weights", contextlib.nullcontext)
+    monkeypatch.setattr(
+        encoder_model_mod,
+        "_get_and_verify_max_len",
+        lambda _cfg, max_len: max_len or 16,
+    )
+    monkeypatch.setattr(
+        encoder_model_mod, "get_model_class_for_task", lambda _task: stub_model_cls
+    )
+    monkeypatch.setattr(
+        encoder_model_mod.AutoTokenizer,
+        "from_pretrained",
+        staticmethod(lambda *_args, **_kwargs: stub_tokenizer),
+    )
+    monkeypatch.setattr(kserve_context, "get_predictor_config", lambda: None)
 
 
 def _make_encoder(task: MLTask, fn, **kwargs) -> HuggingfaceEncoderModel:
@@ -150,7 +185,7 @@ async def test_predict_serializes_concurrent_calls_on_single_worker():
 
 
 @pytest.mark.asyncio
-async def test_predict_error_keeps_worker_alive_and_stop_allows_restart():
+async def test_predict_error_keeps_worker_alive_and_stop_allows_restart(monkeypatch):
     calls = []
 
     def _forward(**kwargs):
@@ -160,6 +195,7 @@ async def test_predict_error_keeps_worker_alive_and_stop_allows_restart():
             raise RuntimeError("boom")
         return SimpleNamespace(last_hidden_state=kwargs["input_ids"].float())
 
+    _stub_load_deps(monkeypatch, _forward)
     encoder = _make_encoder(MLTask.text_embedding, _forward)
     try:
         # Pre-existing `raise OpenAIError from e` in _predict_local raises TypeError
@@ -176,6 +212,16 @@ async def test_predict_error_keeps_worker_alive_and_stop_allows_restart():
         encoder.stop()
         assert encoder._worker_thread is None
         assert encoder._request_queue is None
+        assert encoder.ready is False
+
+        with pytest.raises(OpenAIError) as stop_exc:
+            await encoder.predict(BatchEncoding({"input_ids": torch.tensor([[2]])}), {})
+        assert int(stop_exc.value.response.error.code) == HTTPStatus.SERVICE_UNAVAILABLE
+        assert encoder._worker_thread is None
+
+        assert encoder.load() is True
+        assert encoder._stopping is False
+        assert encoder.ready is True
 
         out_after_restart = await encoder.predict(
             BatchEncoding({"input_ids": torch.tensor([[2]])}), {}
@@ -284,7 +330,7 @@ async def test_predict_base_exception_keeps_worker_alive():
 
 
 @pytest.mark.asyncio
-async def test_stop_is_idempotent_and_drains_queued_requests():
+async def test_stop_is_idempotent_and_drains_queued_requests(monkeypatch):
     first_entered = threading.Event()
     release_first = threading.Event()
 
@@ -294,10 +340,15 @@ async def test_stop_is_idempotent_and_drains_queued_requests():
             assert release_first.wait(timeout=5.0)
         return SimpleNamespace(last_hidden_state=kwargs["input_ids"].float())
 
+    _stub_load_deps(monkeypatch, _forward)
     encoder = _make_encoder(MLTask.text_embedding, _forward)
-    # Stopping before any worker starts must be a safe no-op.
+    # Stopping before any worker starts must be a safe no-op and block new requests until reload.
     encoder.stop()
     encoder.stop()
+    with pytest.raises(OpenAIError) as stop_exc:
+        await encoder.predict(BatchEncoding({"input_ids": torch.tensor([[0]])}), {})
+    assert int(stop_exc.value.response.error.code) == HTTPStatus.SERVICE_UNAVAILABLE
+    assert encoder.load() is True
     try:
         t0 = asyncio.create_task(
             encoder.predict(BatchEncoding({"input_ids": torch.tensor([[0]])}), {})
@@ -371,14 +422,31 @@ async def test_stop_and_concurrent_restart_serialize_model_calls():
             await asyncio.sleep(0.005)
         assert encoder._worker_thread is None
 
+        # While stop() drains t0, requests arriving (e.g. via OpenAI registry) must be
+        # rejected with 503 and must not spawn a replacement worker.
+        with pytest.raises(OpenAIError) as drain_exc:
+            await encoder.predict(BatchEncoding({"input_ids": torch.tensor([[1]])}), {})
+        assert (
+            int(drain_exc.value.response.error.code) == HTTPStatus.SERVICE_UNAVAILABLE
+        )
+        assert encoder._worker_thread is None
+        assert encoder.ready is False
+
+        # Even if a concurrent reload resets _stopping while t0 is still draining,
+        # _inference_lock must still serialize self._model calls.
+        with encoder._worker_lock:
+            encoder._stopping = False
+            encoder._ensure_worker_locked()
+            encoder.ready = True
+
         t1 = asyncio.create_task(
             encoder.predict(BatchEncoding({"input_ids": torch.tensor([[1]])}), {})
         )
         await asyncio.sleep(0)
-        encoder.ready = True
         release_first.set()
         r0, r1 = await asyncio.wait_for(asyncio.gather(t0, t1), timeout=5.0)
         await asyncio.to_thread(stop_thread.join, 5.0)
+        assert not stop_thread.is_alive()
         assert int(r0.item()) == 0
         assert int(r1.item()) == 1
         assert max_in_flight == 1
@@ -697,3 +765,156 @@ async def test_unload_concurrency_index_and_stop_engine_loop_affinity():
     finally:
         release_healthy.set()
         release_stop.set()
+
+
+@pytest.mark.asyncio
+async def test_load_worker_start_failure_after_stop_keeps_stopping_set(monkeypatch):
+    def _forward(**kwargs):
+        return SimpleNamespace(last_hidden_state=kwargs["input_ids"].float())
+
+    _stub_load_deps(monkeypatch, _forward)
+    encoder = _make_encoder(MLTask.text_embedding, _forward)
+    orig_start = encoder_model_mod.Thread.start
+    try:
+        assert encoder.load() is True
+        assert encoder.ready is True
+        assert encoder._stopping is False
+        assert encoder._worker_thread is not None and encoder._worker_thread.is_alive()
+
+        out = await encoder.predict(
+            BatchEncoding({"input_ids": torch.tensor([[3]])}), {}
+        )
+        assert int(out.item()) == 3
+
+        encoder.stop()
+        assert encoder._stopping is True
+        assert encoder.ready is False
+        assert encoder._worker_thread is None
+
+        def _boom(self):
+            raise RuntimeError("thread limit")
+
+        monkeypatch.setattr(encoder_model_mod.Thread, "start", _boom)
+        with pytest.raises(RuntimeError, match="thread limit"):
+            encoder.load()
+        assert encoder._stopping is True
+        assert encoder.ready is False
+        assert encoder._worker_thread is None
+        assert encoder._request_queue is None
+
+        with pytest.raises(OpenAIError) as stop_exc:
+            await encoder.predict(BatchEncoding({"input_ids": torch.tensor([[4]])}), {})
+        assert int(stop_exc.value.response.error.code) == HTTPStatus.SERVICE_UNAVAILABLE
+
+        monkeypatch.setattr(encoder_model_mod.Thread, "start", orig_start)
+        assert encoder.load() is True
+        assert encoder._stopping is False
+        assert encoder.ready is True
+        assert encoder._worker_thread is not None and encoder._worker_thread.is_alive()
+
+        out2 = await encoder.predict(
+            BatchEncoding({"input_ids": torch.tensor([[4]])}), {}
+        )
+        assert int(out2.item()) == 4
+    finally:
+        monkeypatch.setattr(encoder_model_mod.Thread, "start", orig_start)
+        encoder.stop()
+
+
+@pytest.mark.asyncio
+async def test_openai_registry_reflects_unload_immediately_while_stop_drains(
+    monkeypatch,
+):
+    entered = threading.Event()
+    release = threading.Event()
+    load_calls = 0
+
+    def _forward(**kwargs):
+        entered.set()
+        assert release.wait(timeout=5.0)
+        return SimpleNamespace(last_hidden_state=kwargs["input_ids"].float())
+
+    encoder = _make_encoder(MLTask.text_embedding, _forward)
+    encoder.ready = True
+
+    def _spy_load():
+        nonlocal load_calls
+        load_calls += 1
+        return True
+
+    monkeypatch.setattr(encoder, "load", _spy_load)
+
+    class _PlainModel(BaseKServeModel):
+        def __init__(self, name):
+            super().__init__(name)
+
+    repo = ModelRepository()
+    repo.update(encoder)
+    repo.update(_PlainModel("plain"))
+    ext = ModelRepositoryExtension(repo)
+
+    captured = {}
+
+    def _capture_register(_app, dataplane):
+        captured["dataplane"] = dataplane
+
+    monkeypatch.setitem(
+        sys.modules,
+        "kserve.protocol.rest.openai.endpoints",
+        SimpleNamespace(register_openai_endpoints=_capture_register),
+    )
+    openai_config_mod.maybe_register_openai_endpoints(FastAPI(), repo)
+    openai_dp = captured["dataplane"]
+
+    assert openai_dp.model_registry.get_model("test-encoder") is encoder
+    assert openai_dp.model_registry.get_model("plain") is None
+    assert await openai_dp.models() == [encoder]
+    with pytest.raises(NotImplementedError):
+        openai_dp.model_registry.update(encoder)
+    with pytest.raises(NotImplementedError):
+        openai_dp.model_registry.unload("test-encoder")
+
+    try:
+        predict_task = asyncio.create_task(
+            encoder.predict(BatchEncoding({"input_ids": torch.tensor([[9]])}), {})
+        )
+        await asyncio.to_thread(entered.wait, 5.0)
+        assert entered.is_set()
+
+        unload_task = asyncio.create_task(ext.unload("test-encoder"))
+        await asyncio.sleep(0)
+        assert not unload_task.done()
+
+        with pytest.raises(ModelNotFound):
+            await openai_dp.model_ready("test-encoder")
+        with pytest.raises(ModelNotFound):
+            await openai_dp.get_model("test-encoder")
+        assert await openai_dp.models() == []
+        assert load_calls == 0
+
+        # Wait until the offloaded stop() enters drain before testing a pre-unload reference.
+        for _ in range(100):
+            if encoder._worker_thread is None:
+                break
+            await asyncio.sleep(0.005)
+        assert encoder._worker_thread is None
+        assert encoder._stopping is True
+
+        # Even a caller holding a pre-unload reference must get 503 and spawn no worker.
+        with pytest.raises(OpenAIError) as stop_exc:
+            await encoder.predict(
+                BatchEncoding({"input_ids": torch.tensor([[10]])}), {}
+            )
+        assert int(stop_exc.value.response.error.code) == HTTPStatus.SERVICE_UNAVAILABLE
+        assert encoder._worker_thread is None
+
+        release.set()
+        out = await asyncio.wait_for(predict_task, timeout=5.0)
+        await asyncio.wait_for(unload_task, timeout=5.0)
+        assert int(out.item()) == 9
+        assert load_calls == 0
+        assert encoder.ready is False
+        assert encoder._worker_thread is None
+    finally:
+        release.set()
+        encoder.stop()
