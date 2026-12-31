@@ -1350,3 +1350,162 @@ func TestGraphHandlerContentType(t *testing.T) {
 		})
 	}
 }
+
+func TestEnsemblePreservesLargeIntegerIDs(t *testing.T) {
+	t.Run("preserves large integers, repeated fields last-wins, and normal numbers", func(t *testing.T) {
+		model1 := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+			_, _ = rw.Write([]byte(`{"predictions":[{"id":9007199254740993,"score":0.25,"count":42}]}`))
+		}))
+		defer model1.Close()
+
+		model2 := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+			_, _ = rw.Write([]byte(`{"id":7,"id":8,"ratio":1.5}`))
+		}))
+		defer model2.Close()
+
+		graphSpec := v1alpha1.InferenceGraphSpec{
+			Nodes: map[string]v1alpha1.InferenceRouter{
+				v1alpha1.GraphRootNodeName: {
+					RouterType: v1alpha1.Ensemble,
+					Steps: []v1alpha1.InferenceStep{
+						{
+							StepName:        "model1",
+							InferenceTarget: v1alpha1.InferenceTarget{ServiceURL: model1.URL},
+						},
+						{
+							StepName:        "model2",
+							InferenceTarget: v1alpha1.InferenceTarget{ServiceURL: model2.URL},
+						},
+					},
+				},
+			},
+		}
+
+		res, statusCode, err := routeStep(v1alpha1.GraphRootNodeName, graphSpec, []byte(`{"instances":["test"]}`), http.Header{})
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusOK, statusCode)
+		assert.Equal(t,
+			`{"model1":{"predictions":[{"count":42,"id":9007199254740993,"score":0.25}]},"model2":{"id":8,"ratio":1.5}}`,
+			string(res),
+		)
+	})
+
+	t.Run("rejects trailing JSON data", func(t *testing.T) {
+		model1 := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+			_, _ = rw.Write([]byte(`{"predictions":[{"id":9007199254740993}]}{"extra":1}`))
+		}))
+		defer model1.Close()
+
+		graphSpec := v1alpha1.InferenceGraphSpec{
+			Nodes: map[string]v1alpha1.InferenceRouter{
+				v1alpha1.GraphRootNodeName: {
+					RouterType: v1alpha1.Ensemble,
+					Steps: []v1alpha1.InferenceStep{
+						{
+							StepName:        "model1",
+							InferenceTarget: v1alpha1.InferenceTarget{ServiceURL: model1.URL},
+						},
+					},
+				},
+			},
+		}
+
+		_, statusCode, err := routeStep(v1alpha1.GraphRootNodeName, graphSpec, []byte(`{"instances":["test"]}`), http.Header{})
+		require.Error(t, err)
+		assert.Equal(t, http.StatusInternalServerError, statusCode)
+	})
+}
+
+func TestSequenceMapPredictionsPreservesLargeIntegerIDs(t *testing.T) {
+	t.Run("preserves large integers, repeated fields last-wins, and normal numbers", func(t *testing.T) {
+		model1 := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+			_, _ = rw.Write([]byte(`{"predictions":[{"id":9007199254740993,"score":0.25,"count":42},{"id":7,"id":8}]}`))
+		}))
+		defer model1.Close()
+
+		var model2Received []byte
+		model2 := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
+			var err error
+			model2Received, err = io.ReadAll(req.Body)
+			if err != nil {
+				rw.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			_, _ = rw.Write(model2Received)
+		}))
+		defer model2.Close()
+
+		graphSpec := v1alpha1.InferenceGraphSpec{
+			Nodes: map[string]v1alpha1.InferenceRouter{
+				v1alpha1.GraphRootNodeName: {
+					RouterType: v1alpha1.Sequence,
+					Steps: []v1alpha1.InferenceStep{
+						{
+							StepName:        "model1",
+							InferenceTarget: v1alpha1.InferenceTarget{ServiceURL: model1.URL},
+						},
+						{
+							StepName:                  "model2",
+							InferenceTarget:           v1alpha1.InferenceTarget{ServiceURL: model2.URL},
+							Data:                      "$response",
+							MapPredictionsToInstances: true,
+						},
+					},
+				},
+			},
+		}
+
+		res, statusCode, err := routeStep(v1alpha1.GraphRootNodeName, graphSpec, []byte(`{"instances":["test"]}`), http.Header{})
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusOK, statusCode)
+		expected := `{"instances":[{"count":42,"id":9007199254740993,"score":0.25},{"id":8}]}`
+		assert.Equal(t, expected, string(model2Received))
+		assert.Equal(t, expected, string(res))
+	})
+
+	t.Run("does not remap payload with trailing JSON data", func(t *testing.T) {
+		rawPayload := `{"predictions":[{"id":9007199254740993}]}{"extra":1}`
+		model1 := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+			_, _ = rw.Write([]byte(rawPayload))
+		}))
+		defer model1.Close()
+
+		var model2Received []byte
+		model2 := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
+			var err error
+			model2Received, err = io.ReadAll(req.Body)
+			if err != nil {
+				rw.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			_, _ = rw.Write([]byte(`{"ok":true}`))
+		}))
+		defer model2.Close()
+
+		graphSpec := v1alpha1.InferenceGraphSpec{
+			Nodes: map[string]v1alpha1.InferenceRouter{
+				v1alpha1.GraphRootNodeName: {
+					RouterType: v1alpha1.Sequence,
+					Steps: []v1alpha1.InferenceStep{
+						{
+							StepName:        "model1",
+							InferenceTarget: v1alpha1.InferenceTarget{ServiceURL: model1.URL},
+						},
+						{
+							StepName:                  "model2",
+							InferenceTarget:           v1alpha1.InferenceTarget{ServiceURL: model2.URL},
+							Data:                      "$response",
+							MapPredictionsToInstances: true,
+						},
+					},
+				},
+			},
+		}
+
+		res, statusCode, err := routeStep(v1alpha1.GraphRootNodeName, graphSpec, []byte(`{"instances":["test"]}`), http.Header{})
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusOK, statusCode)
+		assert.Equal(t, rawPayload, string(model2Received))
+		assert.Equal(t, `{"ok":true}`, string(res))
+	})
+}

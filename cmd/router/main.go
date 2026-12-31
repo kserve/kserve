@@ -241,6 +241,24 @@ type sequenceReqRes struct {
 	Instances   []interface{} `json:"instances,omitempty"`
 }
 
+// decodeJSON decodes a single JSON value while preserving numbers as json.Number
+// so integers exceeding float64 precision are not rounded on re-marshal.
+func decodeJSON(data []byte, dst interface{}) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	var trailing json.RawMessage
+	if err := dec.Decode(&trailing); err != io.EOF {
+		if err == nil {
+			return errors.New("unexpected trailing JSON data")
+		}
+		return err
+	}
+	return nil
+}
+
 func routeStep(nodeName string, graph v1alpha1.InferenceGraphSpec, input []byte, headers http.Header) ([]byte, int, error) {
 	defer timeTrack(time.Now(), "node", nodeName)
 	currentNode := graph.Nodes[nodeName]
@@ -283,7 +301,7 @@ func routeStep(nodeName string, graph v1alpha1.InferenceGraphSpec, input []byte,
 				output, statusCode, err := executeStep(step, graph, input, headers)
 				if err == nil {
 					var res map[string]interface{}
-					if err = json.Unmarshal(output, &res); err == nil {
+					if err = decodeJSON(output, &res); err == nil {
 						resultChan <- EnsembleStepOutput{
 							StepResponse:   res,
 							StepStatusCode: statusCode,
@@ -338,7 +356,7 @@ func routeStep(nodeName string, graph v1alpha1.InferenceGraphSpec, input []byte,
 
 			if step.MapPredictionsToInstances {
 				decoded := sequenceReqRes{}
-				err = json.Unmarshal(request, &decoded)
+				err = decodeJSON(request, &decoded)
 
 				// If unmarshaling succeeds and Predictions is non-empty,
 				// move Predictions to Instances and re-marshal the request.
