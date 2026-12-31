@@ -12,10 +12,39 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from typing import Optional
+
 from fastapi import FastAPI
 
 from ....model import Model
 from ....model_repository import ModelRepository
+
+
+class _OpenAIModelRepository(ModelRepository):
+    """Read-through view exposing only OpenAI models from a backing ModelRepository."""
+
+    def __init__(self, repository: ModelRepository):
+        self._repository = repository
+        self.models_dir = repository.models_dir
+
+    @property
+    def models(self) -> dict[str, Model]:
+        return get_open_ai_models(self._repository)
+
+    def get_model(self, name: str) -> Optional[Model]:
+        from .openai_model import OpenAIModel
+
+        model = self._repository.get_model(name)
+        return model if isinstance(model, OpenAIModel) else None
+
+    def get_models(self) -> dict[str, Model]:
+        return get_open_ai_models(self._repository)
+
+    def update(self, model: Model, name: Optional[str] = None):
+        raise NotImplementedError("OpenAI model repository view is read-only")
+
+    def unload(self, name: str):
+        raise NotImplementedError("OpenAI model repository view is read-only")
 
 
 def get_open_ai_models(repository: ModelRepository) -> dict[str, Model]:
@@ -37,10 +66,8 @@ def maybe_register_openai_endpoints(app: FastAPI, model_registry: ModelRepositor
     from .dataplane import OpenAIDataPlane
     from .endpoints import register_openai_endpoints
 
-    # Create a model repository with just the OpenAI models
-    openai_model_registry = ModelRepository()
-    for name, model in open_ai_models.items():
-        openai_model_registry.update(model, name)
+    # Expose a live filtered view so unloads from the main registry take effect immediately.
+    openai_model_registry = _OpenAIModelRepository(model_registry)
 
     # Add the OpenAI completion and chat completion endpoints.
     register_openai_endpoints(app, OpenAIDataPlane(openai_model_registry))

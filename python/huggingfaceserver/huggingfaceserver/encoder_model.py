@@ -11,8 +11,11 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import asyncio
 import base64
 import pathlib
+import queue
+from threading import Lock, Thread, current_thread
 from typing import Any, Dict, AsyncGenerator, List, Optional, Tuple, Union
 from fastapi import Request
 
@@ -68,6 +71,19 @@ from kserve.protocol.rest.openai.types import (
 from kserve import context as kserve_context
 
 
+DEFAULT_MAX_QUEUE_SIZE = 64
+
+
+def _set_future_result(future: asyncio.Future, result: Any) -> None:
+    if not future.done():
+        future.set_result(result)
+
+
+def _set_future_exception(future: asyncio.Future, exc: BaseException) -> None:
+    if not future.done():
+        future.set_exception(exc)
+
+
 class HuggingfaceEncoderModel(Model, OpenAIEncoderModel):  # pylint:disable=c-extension-no-member
     task: MLTask
     model_config: PretrainedConfig
@@ -84,6 +100,11 @@ class HuggingfaceEncoderModel(Model, OpenAIEncoderModel):  # pylint:disable=c-ex
     _tokenizer: PreTrainedTokenizerBase
     _model: Optional[PreTrainedModel] = None
     _device: torch.device
+    _request_queue: Optional[queue.Queue]
+    _worker_lock: Lock
+    _inference_lock: Lock
+    _worker_thread: Optional[Thread]
+    _stopping: bool
 
     def __init__(
         self,
@@ -104,7 +125,10 @@ class HuggingfaceEncoderModel(Model, OpenAIEncoderModel):  # pylint:disable=c-ex
         return_probabilities: bool = False,
         request_logger: Optional[RequestLogger] = None,
         return_raw_logits: bool = False,
+        max_queue_size: int = DEFAULT_MAX_QUEUE_SIZE,  # 0 disables the limit.
     ):
+        if max_queue_size < 0:
+            raise ValueError("max_queue_size must be >= 0")
         super().__init__(model_name)
         self._device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.model_id_or_path = model_id_or_path
@@ -121,6 +145,12 @@ class HuggingfaceEncoderModel(Model, OpenAIEncoderModel):  # pylint:disable=c-ex
         self.return_probabilities = return_probabilities
         self.return_raw_logits = return_raw_logits
         self.request_logger = request_logger
+        self.max_queue_size = max_queue_size
+        self._request_queue = None
+        self._worker_lock = Lock()
+        self._inference_lock = Lock()
+        self._worker_thread = None
+        self._stopping = False
 
         if model_config:
             self.model_config = model_config
@@ -209,8 +239,118 @@ class HuggingfaceEncoderModel(Model, OpenAIEncoderModel):  # pylint:disable=c-ex
             logger.info(
                 f"Successfully loaded huggingface model from path {model_id_or_path}"
             )
-        self.ready = True
+        with self._worker_lock:
+            if predictor_config is None or predictor_config.predictor_host is None:
+                self._ensure_worker_locked()
+            self._stopping = False
+            self.ready = True
         return self.ready
+
+    def stop(self) -> None:
+        """Stop the background inference worker thread after draining queued requests."""
+        with self._worker_lock:
+            # Mark stopping and unready before releasing the lock so requests via a separate
+            # registry (e.g. OpenAI) cannot spawn a replacement worker during drain.
+            self._stopping = True
+            self.ready = False
+            request_queue = self._request_queue
+            thread = self._worker_thread
+            self._request_queue = None
+            self._worker_thread = None
+            if request_queue is not None and thread is not None and thread.is_alive():
+                request_queue.put(None)
+        if thread is not None and thread is not current_thread():
+            thread.join()
+
+    def _ensure_worker_locked(self) -> queue.Queue:
+        if (
+            self._request_queue is None
+            or self._worker_thread is None
+            or not self._worker_thread.is_alive()
+        ):
+            # Pair each worker thread with its own queue so stop()/restart cannot steal sentinels.
+            request_queue: queue.Queue = queue.Queue()
+            thread = Thread(
+                target=self._process_requests,
+                args=(request_queue,),
+                name="hf-encoder-worker",
+                daemon=True,
+            )
+            thread.start()
+            self._request_queue = request_queue
+            self._worker_thread = thread
+        return self._request_queue
+
+    def _submit_request(
+        self,
+        input_batch: BatchEncoding,
+        loop: asyncio.AbstractEventLoop,
+        future: asyncio.Future,
+    ) -> None:
+        with self._worker_lock:
+            if self._stopping:
+                raise OpenAIError(
+                    response=create_error_response(
+                        "Model is stopped or shutting down",
+                        status_code=HTTPStatus.SERVICE_UNAVAILABLE,
+                        err_type="server_unavailable",
+                    )
+                )
+            request_queue = self._ensure_worker_locked()
+            # Keep the underlying queue unbounded so stop() can always enqueue None without blocking.
+            if self.max_queue_size > 0 and request_queue.qsize() >= self.max_queue_size:
+                raise OpenAIError(
+                    response=create_error_response(
+                        f"Inference queue is full (max_queue_size={self.max_queue_size})",
+                        status_code=HTTPStatus.TOO_MANY_REQUESTS,
+                        err_type="server_busy",
+                    )
+                )
+            request_queue.put((input_batch, loop, future))
+
+    def _predict_local(self, input_batch: BatchEncoding) -> Tensor:
+        input_batch = input_batch.to(self._device)
+        try:
+            with torch.no_grad():
+                outputs = self._model(**input_batch, return_dict=True)
+                if self.task == MLTask.text_embedding:
+                    # last_hidden_state contains all token embeddings
+                    return outputs.last_hidden_state
+                return outputs.logits
+        except Exception as e:
+            raise OpenAIError from e
+
+    def _process_one_request(
+        self,
+        req: Tuple[BatchEncoding, asyncio.AbstractEventLoop, asyncio.Future],
+    ) -> None:
+        """Run one forward pass in its own frame so outputs release before the next dequeue."""
+        input_batch, loop, future = req
+        if future.cancelled():
+            return
+        try:
+            # Serialize forward passes even if stop() overlaps with a concurrent restart.
+            with self._inference_lock:
+                outputs = self._predict_local(input_batch)
+        except BaseException as exc:
+            try:
+                loop.call_soon_threadsafe(_set_future_exception, future, exc)
+            except RuntimeError:
+                pass
+        else:
+            try:
+                loop.call_soon_threadsafe(_set_future_result, future, outputs)
+            except RuntimeError:
+                pass
+
+    def _process_requests(self, request_queue: queue.Queue) -> None:
+        """Run local encoder forward passes serially off the event loop."""
+        while True:
+            req = request_queue.get()
+            if req is None:
+                break
+            self._process_one_request(req)
+            del req
 
     def preprocess(
         self,
@@ -301,18 +441,10 @@ class HuggingfaceEncoderModel(Model, OpenAIEncoderModel):  # pylint:disable=c-ex
             # like NVIDIA triton inference server
             return await super().predict(input_batch, context)
         else:
-            input_batch = input_batch.to(self._device)
-            try:
-                with torch.no_grad():
-                    outputs = self._model(**input_batch, return_dict=True)
-                    if self.task == MLTask.text_embedding:
-                        # last_hidden_state contains all token embeddings
-                        outputs = outputs.last_hidden_state
-                    else:
-                        outputs = outputs.logits
-                    return outputs
-            except Exception as e:
-                raise OpenAIError from e
+            loop = asyncio.get_running_loop()
+            future: asyncio.Future = loop.create_future()
+            self._submit_request(input_batch, loop, future)
+            return await future
 
     def postprocess(
         self, outputs: Union[Tensor, InferResponse], context: Dict[str, Any]
@@ -673,6 +805,8 @@ class HuggingfaceEncoderModel(Model, OpenAIEncoderModel):  # pylint:disable=c-ex
                 ),
             )
 
+        except OpenAIError:
+            raise
         except Exception as e:
             raise OpenAIError(f"Error during embedding creation: {e}") from e
 
