@@ -656,7 +656,7 @@ PROMETHEUS_ADAPTER_VERSION=5.3.0
 JAEGER_VERSION=4.7.0
 KSERVE_VERSION=v0.22.0-rc1
 ISTIO_VERSION=1.31.2
-KEDA_VERSION=2.20.2
+KEDA_VERSION=2.21.1
 OPENTELEMETRY_OPERATOR_VERSION=0.114.1
 LWS_VERSION=v1.0.0
 GATEWAY_API_VERSION=v1.6.2
@@ -2847,15 +2847,51 @@ spec:
           fi
         fi
 
+
+        # The vLLM Rust frontend, forced on with VLLM_USE_RUST_FRONTEND (parsed by
+        # vLLM as bool(int(value)); any non-zero integer selects it), exits at startup
+        # when it receives an argument on its unsupported list instead of ignoring it.
+        # --root-path is redundant for these pods: the router's catch-all rule rewrites
+        # the /<namespace>/<name> prefix away before requests reach the pod.
+        # Python-frontend launches keep the full argument set.
+        ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
+        SSL_REFRESH_ARGS="--enable-ssl-refresh"
+        RUST_FRONTEND_ENV="$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-0}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+        # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
+        # octal and fails the launch, while vLLM's int() parse is decimal.
+        if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
+          ROOT_PATH_ARGS=""
+          echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
+          # The Rust frontend reloads certificates since vLLM 0.36.0 (vllm-project/vllm#47362).
+          if [[ ! "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] || [ "$(printf '%s\n%s\n' "0.36.0" "${VLLM_VERSION}" | sort -V | head -1)" != "0.36.0" ]; then
+            SSL_REFRESH_ARGS=""
+            echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend reloads certificates only since vLLM 0.36.0" >&2
+          fi
+          # The Rust frontend has no tracing (vllm-project/vllm#44757). The controller adds these
+          # flags for spec.tracing when it cannot see the variable: envFrom, valueFrom, image ENV.
+          KEPT_ARGS=()
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              --otlp[-_]traces[-_]endpoint*|--collect[-_]detailed[-_]traces*)
+                echo "[rust-frontend] warning: skipping ${1%%=*}: the Rust frontend does not support tracing, so vLLM sends no traces" >&2
+                while [ $# -gt 1 ] && [[ "$2" != -* ]]; do shift; done
+                ;;
+              *) KEPT_ARGS+=("$1") ;;
+            esac
+            shift
+          done
+          set -- "${KEPT_ARGS[@]}"
+        fi
+
         eval "exec vllm serve ${KSERVE_MODEL_ARGS:-/mnt/models} \
           --served-model-name "{{ .Spec.Model.Name }}" "publishers/{{ .ObjectMeta.Namespace }}/models/{{ .Spec.Model.Name }}" \
           --port 8001 \
-          --root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }} \
+          ${ROOT_PATH_ARGS} \
           ${ACCESS_LOG_ARGS} \
           ${SHUTDOWN_TIMEOUT_ARGS} \
           ${KV_TRANSFER_ARGS} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Tensor }} --tensor-parallel-size {{ .Spec.Parallelism.Tensor }}{{- end }} \
-          {{ if .GlobalConfig.EnableTLS }}--enable-ssl-refresh{{- end }} \
+          {{ if .GlobalConfig.EnableTLS }}${SSL_REFRESH_ARGS}{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
           {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}${TLS_CIPHER_ARGS}{{- end }} \
@@ -3241,6 +3277,42 @@ spec:
           fi
         fi
 
+
+        # The vLLM Rust frontend, forced on with VLLM_USE_RUST_FRONTEND (parsed by
+        # vLLM as bool(int(value)); any non-zero integer selects it), exits at startup
+        # when it receives an argument on its unsupported list instead of ignoring it.
+        # --root-path is redundant for these pods: the router's catch-all rule rewrites
+        # the /<namespace>/<name> prefix away before requests reach the pod.
+        # Python-frontend launches keep the full argument set.
+        ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
+        SSL_REFRESH_ARGS="--enable-ssl-refresh"
+        RUST_FRONTEND_ENV="$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-0}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+        # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
+        # octal and fails the launch, while vLLM's int() parse is decimal.
+        if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
+          ROOT_PATH_ARGS=""
+          echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
+          # The Rust frontend reloads certificates since vLLM 0.36.0 (vllm-project/vllm#47362).
+          if [[ ! "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] || [ "$(printf '%s\n%s\n' "0.36.0" "${VLLM_VERSION}" | sort -V | head -1)" != "0.36.0" ]; then
+            SSL_REFRESH_ARGS=""
+            echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend reloads certificates only since vLLM 0.36.0" >&2
+          fi
+          # The Rust frontend has no tracing (vllm-project/vllm#44757). The controller adds these
+          # flags for spec.tracing when it cannot see the variable: envFrom, valueFrom, image ENV.
+          KEPT_ARGS=()
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              --otlp[-_]traces[-_]endpoint*|--collect[-_]detailed[-_]traces*)
+                echo "[rust-frontend] warning: skipping ${1%%=*}: the Rust frontend does not support tracing, so vLLM sends no traces" >&2
+                while [ $# -gt 1 ] && [[ "$2" != -* ]]; do shift; done
+                ;;
+              *) KEPT_ARGS+=("$1") ;;
+            esac
+            shift
+          done
+          set -- "${KEPT_ARGS[@]}"
+        fi
+
         {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}TLS_CIPHER_ARGS=""
         if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.15.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.15.0" ]; then
           TLS_CIPHER_HELP="$(vllm serve --help=all 2>&1 || true)"
@@ -3255,7 +3327,7 @@ spec:
           ${KSERVE_MODEL_ARGS:-/mnt/models} \
           --served-model-name "{{ .Spec.Model.Name }}" "publishers/{{ .ObjectMeta.Namespace }}/models/{{ .Spec.Model.Name }}" \
           --port 8001 \
-          --root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }} \
+          ${ROOT_PATH_ARGS} \
           --api-server-count ${VLLM_API_SERVER_COUNT:-8} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Expert -}}--enable-expert-parallel{{- end }} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Tensor -}}--tensor-parallel-size {{ .Spec.Parallelism.Tensor }}{{- end }} \
@@ -3267,7 +3339,7 @@ spec:
           ${ACCESS_LOG_ARGS} \
           ${SHUTDOWN_TIMEOUT_ARGS} \
           ${KV_TRANSFER_ARGS} \
-          {{ if .GlobalConfig.EnableTLS }}--enable-ssl-refresh{{- end }} \
+          {{ if .GlobalConfig.EnableTLS }}${SSL_REFRESH_ARGS}{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
           {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}${TLS_CIPHER_ARGS}{{- end }} \
@@ -3628,6 +3700,42 @@ spec:
           fi
         fi
 
+
+        # The vLLM Rust frontend, forced on with VLLM_USE_RUST_FRONTEND (parsed by
+        # vLLM as bool(int(value)); any non-zero integer selects it), exits at startup
+        # when it receives an argument on its unsupported list instead of ignoring it.
+        # --root-path is redundant for these pods: the router's catch-all rule rewrites
+        # the /<namespace>/<name> prefix away before requests reach the pod.
+        # Python-frontend launches keep the full argument set.
+        ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
+        SSL_REFRESH_ARGS="--enable-ssl-refresh"
+        RUST_FRONTEND_ENV="$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-0}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+        # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
+        # octal and fails the launch, while vLLM's int() parse is decimal.
+        if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
+          ROOT_PATH_ARGS=""
+          echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
+          # The Rust frontend reloads certificates since vLLM 0.36.0 (vllm-project/vllm#47362).
+          if [[ ! "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] || [ "$(printf '%s\n%s\n' "0.36.0" "${VLLM_VERSION}" | sort -V | head -1)" != "0.36.0" ]; then
+            SSL_REFRESH_ARGS=""
+            echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend reloads certificates only since vLLM 0.36.0" >&2
+          fi
+          # The Rust frontend has no tracing (vllm-project/vllm#44757). The controller adds these
+          # flags for spec.tracing when it cannot see the variable: envFrom, valueFrom, image ENV.
+          KEPT_ARGS=()
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              --otlp[-_]traces[-_]endpoint*|--collect[-_]detailed[-_]traces*)
+                echo "[rust-frontend] warning: skipping ${1%%=*}: the Rust frontend does not support tracing, so vLLM sends no traces" >&2
+                while [ $# -gt 1 ] && [[ "$2" != -* ]]; do shift; done
+                ;;
+              *) KEPT_ARGS+=("$1") ;;
+            esac
+            shift
+          done
+          set -- "${KEPT_ARGS[@]}"
+        fi
+
         {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}TLS_CIPHER_ARGS=""
         if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.15.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.15.0" ]; then
           TLS_CIPHER_HELP="$(vllm serve --help=all 2>&1 || true)"
@@ -3642,7 +3750,7 @@ spec:
           ${KSERVE_MODEL_ARGS:-/mnt/models} \
           --served-model-name "{{ .Spec.Model.Name }}" "publishers/{{ .ObjectMeta.Namespace }}/models/{{ .Spec.Model.Name }}" \
           --port 8001 \
-          --root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }} \
+          ${ROOT_PATH_ARGS} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Expert }}--enable-expert-parallel{{- end }} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Tensor }}--tensor-parallel-size {{ .Spec.Parallelism.Tensor }}{{- end }} \
           --data-parallel-size {{ or (and .Spec.Parallelism .Spec.Parallelism.Data) 1 }} \
@@ -3654,7 +3762,7 @@ spec:
           ${ACCESS_LOG_ARGS} \
           ${SHUTDOWN_TIMEOUT_ARGS} \
           ${KV_TRANSFER_ARGS} \
-          {{ if .GlobalConfig.EnableTLS }}--enable-ssl-refresh{{- end }} \
+          {{ if .GlobalConfig.EnableTLS }}${SSL_REFRESH_ARGS}{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
           {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}${TLS_CIPHER_ARGS}{{- end }} \
@@ -3960,11 +4068,47 @@ spec:
           fi
         fi
 
+
+        # The vLLM Rust frontend, forced on with VLLM_USE_RUST_FRONTEND (parsed by
+        # vLLM as bool(int(value)); any non-zero integer selects it), exits at startup
+        # when it receives an argument on its unsupported list instead of ignoring it.
+        # --root-path is redundant for these pods: the router's catch-all rule rewrites
+        # the /<namespace>/<name> prefix away before requests reach the pod.
+        # Python-frontend launches keep the full argument set.
+        ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
+        SSL_REFRESH_ARGS="--enable-ssl-refresh"
+        RUST_FRONTEND_ENV="$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-0}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+        # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
+        # octal and fails the launch, while vLLM's int() parse is decimal.
+        if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
+          ROOT_PATH_ARGS=""
+          echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
+          # The Rust frontend reloads certificates since vLLM 0.36.0 (vllm-project/vllm#47362).
+          if [[ ! "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] || [ "$(printf '%s\n%s\n' "0.36.0" "${VLLM_VERSION}" | sort -V | head -1)" != "0.36.0" ]; then
+            SSL_REFRESH_ARGS=""
+            echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend reloads certificates only since vLLM 0.36.0" >&2
+          fi
+          # The Rust frontend has no tracing (vllm-project/vllm#44757). The controller adds these
+          # flags for spec.tracing when it cannot see the variable: envFrom, valueFrom, image ENV.
+          KEPT_ARGS=()
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              --otlp[-_]traces[-_]endpoint*|--collect[-_]detailed[-_]traces*)
+                echo "[rust-frontend] warning: skipping ${1%%=*}: the Rust frontend does not support tracing, so vLLM sends no traces" >&2
+                while [ $# -gt 1 ] && [[ "$2" != -* ]]; do shift; done
+                ;;
+              *) KEPT_ARGS+=("$1") ;;
+            esac
+            shift
+          done
+          set -- "${KEPT_ARGS[@]}"
+        fi
+
         eval "exec vllm serve \
           ${KSERVE_MODEL_ARGS:-/mnt/models} \
           --served-model-name "{{ .Spec.Model.Name }}" "publishers/{{ .ObjectMeta.Namespace }}/models/{{ .Spec.Model.Name }}" \
           --port 8200 \
-          --root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }} \
+          ${ROOT_PATH_ARGS} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Expert -}}--enable-expert-parallel{{- end }} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Tensor -}}--tensor-parallel-size {{ .Spec.Parallelism.Tensor }}{{- end }} \
           --data-parallel-size {{ or (and .Spec.Parallelism .Spec.Parallelism.Data) 1 }} \
@@ -3975,7 +4119,7 @@ spec:
           ${ACCESS_LOG_ARGS} \
           ${SHUTDOWN_TIMEOUT_ARGS} \
           ${KV_TRANSFER_ARGS} \
-          {{ if .GlobalConfig.EnableTLS }}--enable-ssl-refresh{{- end }} \
+          {{ if .GlobalConfig.EnableTLS }}${SSL_REFRESH_ARGS}{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
           ${VLLM_ADDITIONAL_ARGS} \
@@ -4412,11 +4556,47 @@ spec:
           fi
         fi
 
+
+        # The vLLM Rust frontend, forced on with VLLM_USE_RUST_FRONTEND (parsed by
+        # vLLM as bool(int(value)); any non-zero integer selects it), exits at startup
+        # when it receives an argument on its unsupported list instead of ignoring it.
+        # --root-path is redundant for these pods: the router's catch-all rule rewrites
+        # the /<namespace>/<name> prefix away before requests reach the pod.
+        # Python-frontend launches keep the full argument set.
+        ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
+        SSL_REFRESH_ARGS="--enable-ssl-refresh"
+        RUST_FRONTEND_ENV="$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-0}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+        # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
+        # octal and fails the launch, while vLLM's int() parse is decimal.
+        if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
+          ROOT_PATH_ARGS=""
+          echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
+          # The Rust frontend reloads certificates since vLLM 0.36.0 (vllm-project/vllm#47362).
+          if [[ ! "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] || [ "$(printf '%s\n%s\n' "0.36.0" "${VLLM_VERSION}" | sort -V | head -1)" != "0.36.0" ]; then
+            SSL_REFRESH_ARGS=""
+            echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend reloads certificates only since vLLM 0.36.0" >&2
+          fi
+          # The Rust frontend has no tracing (vllm-project/vllm#44757). The controller adds these
+          # flags for spec.tracing when it cannot see the variable: envFrom, valueFrom, image ENV.
+          KEPT_ARGS=()
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              --otlp[-_]traces[-_]endpoint*|--collect[-_]detailed[-_]traces*)
+                echo "[rust-frontend] warning: skipping ${1%%=*}: the Rust frontend does not support tracing, so vLLM sends no traces" >&2
+                while [ $# -gt 1 ] && [[ "$2" != -* ]]; do shift; done
+                ;;
+              *) KEPT_ARGS+=("$1") ;;
+            esac
+            shift
+          done
+          set -- "${KEPT_ARGS[@]}"
+        fi
+
         eval "exec vllm serve \
           ${KSERVE_MODEL_ARGS:-/mnt/models} \
           --served-model-name "{{ .Spec.Model.Name }}" "publishers/{{ .ObjectMeta.Namespace }}/models/{{ .Spec.Model.Name }}" \
           --port 8200 \
-          --root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }} \
+          ${ROOT_PATH_ARGS} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Expert }}--enable-expert-parallel{{- end }} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Tensor }}--tensor-parallel-size {{ .Spec.Parallelism.Tensor }}{{- end }} \
           --data-parallel-size {{ or (and .Spec.Parallelism .Spec.Parallelism.Data) 1 }} \
@@ -4427,7 +4607,7 @@ spec:
           ${ACCESS_LOG_ARGS} \
           ${SHUTDOWN_TIMEOUT_ARGS} \
           ${KV_TRANSFER_ARGS} \
-          {{ if .GlobalConfig.EnableTLS }}--enable-ssl-refresh{{- end }} \
+          {{ if .GlobalConfig.EnableTLS }}${SSL_REFRESH_ARGS}{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
           ${VLLM_ADDITIONAL_ARGS} \
@@ -4897,15 +5077,51 @@ spec:
             fi
           fi
 
+
+          # The vLLM Rust frontend, forced on with VLLM_USE_RUST_FRONTEND (parsed by
+          # vLLM as bool(int(value)); any non-zero integer selects it), exits at startup
+          # when it receives an argument on its unsupported list instead of ignoring it.
+          # --root-path is redundant for these pods: the router's catch-all rule rewrites
+          # the /<namespace>/<name> prefix away before requests reach the pod.
+          # Python-frontend launches keep the full argument set.
+          ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
+          SSL_REFRESH_ARGS="--enable-ssl-refresh"
+          RUST_FRONTEND_ENV="$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-0}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+          # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
+          # octal and fails the launch, while vLLM's int() parse is decimal.
+          if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
+            ROOT_PATH_ARGS=""
+            echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
+            # The Rust frontend reloads certificates since vLLM 0.36.0 (vllm-project/vllm#47362).
+            if [[ ! "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] || [ "$(printf '%s\n%s\n' "0.36.0" "${VLLM_VERSION}" | sort -V | head -1)" != "0.36.0" ]; then
+              SSL_REFRESH_ARGS=""
+              echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend reloads certificates only since vLLM 0.36.0" >&2
+            fi
+            # The Rust frontend has no tracing (vllm-project/vllm#44757). The controller adds these
+            # flags for spec.tracing when it cannot see the variable: envFrom, valueFrom, image ENV.
+            KEPT_ARGS=()
+            while [ $# -gt 0 ]; do
+              case "$1" in
+                --otlp[-_]traces[-_]endpoint*|--collect[-_]detailed[-_]traces*)
+                  echo "[rust-frontend] warning: skipping ${1%%=*}: the Rust frontend does not support tracing, so vLLM sends no traces" >&2
+                  while [ $# -gt 1 ] && [[ "$2" != -* ]]; do shift; done
+                  ;;
+                *) KEPT_ARGS+=("$1") ;;
+              esac
+              shift
+            done
+            set -- "${KEPT_ARGS[@]}"
+          fi
+
           eval "exec vllm serve ${KSERVE_MODEL_ARGS:-/mnt/models} \
             --served-model-name "{{ .Spec.Model.Name }}" \
             --port 8000 \
-            --root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }} \
+            ${ROOT_PATH_ARGS} \
             ${ACCESS_LOG_ARGS} \
             ${SHUTDOWN_TIMEOUT_ARGS} \
             ${KV_TRANSFER_ARGS} \
             {{- if and .Spec.Prefill .Spec.Prefill.Parallelism .Spec.Prefill.Parallelism.Tensor }} --tensor-parallel-size {{ .Spec.Prefill.Parallelism.Tensor }}{{- end }} \
-            {{ if .GlobalConfig.EnableTLS }}--enable-ssl-refresh{{- end }} \
+            {{ if .GlobalConfig.EnableTLS }}${SSL_REFRESH_ARGS}{{- end }} \
             {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
             {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
             {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}${TLS_CIPHER_ARGS}{{- end }} \
@@ -5209,6 +5425,42 @@ spec:
             fi
           fi
 
+
+          # The vLLM Rust frontend, forced on with VLLM_USE_RUST_FRONTEND (parsed by
+          # vLLM as bool(int(value)); any non-zero integer selects it), exits at startup
+          # when it receives an argument on its unsupported list instead of ignoring it.
+          # --root-path is redundant for these pods: the router's catch-all rule rewrites
+          # the /<namespace>/<name> prefix away before requests reach the pod.
+          # Python-frontend launches keep the full argument set.
+          ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
+          SSL_REFRESH_ARGS="--enable-ssl-refresh"
+          RUST_FRONTEND_ENV="$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-0}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+          # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
+          # octal and fails the launch, while vLLM's int() parse is decimal.
+          if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
+            ROOT_PATH_ARGS=""
+            echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
+            # The Rust frontend reloads certificates since vLLM 0.36.0 (vllm-project/vllm#47362).
+            if [[ ! "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] || [ "$(printf '%s\n%s\n' "0.36.0" "${VLLM_VERSION}" | sort -V | head -1)" != "0.36.0" ]; then
+              SSL_REFRESH_ARGS=""
+              echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend reloads certificates only since vLLM 0.36.0" >&2
+            fi
+            # The Rust frontend has no tracing (vllm-project/vllm#44757). The controller adds these
+            # flags for spec.tracing when it cannot see the variable: envFrom, valueFrom, image ENV.
+            KEPT_ARGS=()
+            while [ $# -gt 0 ]; do
+              case "$1" in
+                --otlp[-_]traces[-_]endpoint*|--collect[-_]detailed[-_]traces*)
+                  echo "[rust-frontend] warning: skipping ${1%%=*}: the Rust frontend does not support tracing, so vLLM sends no traces" >&2
+                  while [ $# -gt 1 ] && [[ "$2" != -* ]]; do shift; done
+                  ;;
+                *) KEPT_ARGS+=("$1") ;;
+              esac
+              shift
+            done
+            set -- "${KEPT_ARGS[@]}"
+          fi
+
           {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}TLS_CIPHER_ARGS=""
           if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.15.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.15.0" ]; then
             TLS_CIPHER_HELP="$(vllm serve --help=all 2>&1 || true)"
@@ -5223,7 +5475,7 @@ spec:
             ${KSERVE_MODEL_ARGS:-/mnt/models} \
             --served-model-name "{{ .Spec.Model.Name }}" "publishers/{{ .ObjectMeta.Namespace }}/models/{{ .Spec.Model.Name }}" \
             --port 8000 \
-            --root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }} \
+            ${ROOT_PATH_ARGS} \
             --api-server-count ${VLLM_API_SERVER_COUNT:-8} \
             {{- if and .Spec.Prefill .Spec.Prefill.Parallelism .Spec.Prefill.Parallelism.Expert -}}--enable-expert-parallel{{- end }} \
             {{- if and .Spec.Prefill .Spec.Prefill.Parallelism .Spec.Prefill.Parallelism.Tensor -}}--tensor-parallel-size {{ .Spec.Prefill.Parallelism.Tensor }}{{- end }} \
@@ -5235,7 +5487,7 @@ spec:
             ${ACCESS_LOG_ARGS} \
             ${SHUTDOWN_TIMEOUT_ARGS} \
             ${KV_TRANSFER_ARGS} \
-            {{ if .GlobalConfig.EnableTLS }}--enable-ssl-refresh{{- end }} \
+            {{ if .GlobalConfig.EnableTLS }}${SSL_REFRESH_ARGS}{{- end }} \
             {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
             {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
             {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}${TLS_CIPHER_ARGS}{{- end }} \
@@ -5529,6 +5781,42 @@ spec:
             fi
           fi
 
+
+          # The vLLM Rust frontend, forced on with VLLM_USE_RUST_FRONTEND (parsed by
+          # vLLM as bool(int(value)); any non-zero integer selects it), exits at startup
+          # when it receives an argument on its unsupported list instead of ignoring it.
+          # --root-path is redundant for these pods: the router's catch-all rule rewrites
+          # the /<namespace>/<name> prefix away before requests reach the pod.
+          # Python-frontend launches keep the full argument set.
+          ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
+          SSL_REFRESH_ARGS="--enable-ssl-refresh"
+          RUST_FRONTEND_ENV="$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-0}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+          # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
+          # octal and fails the launch, while vLLM's int() parse is decimal.
+          if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
+            ROOT_PATH_ARGS=""
+            echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
+            # The Rust frontend reloads certificates since vLLM 0.36.0 (vllm-project/vllm#47362).
+            if [[ ! "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] || [ "$(printf '%s\n%s\n' "0.36.0" "${VLLM_VERSION}" | sort -V | head -1)" != "0.36.0" ]; then
+              SSL_REFRESH_ARGS=""
+              echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend reloads certificates only since vLLM 0.36.0" >&2
+            fi
+            # The Rust frontend has no tracing (vllm-project/vllm#44757). The controller adds these
+            # flags for spec.tracing when it cannot see the variable: envFrom, valueFrom, image ENV.
+            KEPT_ARGS=()
+            while [ $# -gt 0 ]; do
+              case "$1" in
+                --otlp[-_]traces[-_]endpoint*|--collect[-_]detailed[-_]traces*)
+                  echo "[rust-frontend] warning: skipping ${1%%=*}: the Rust frontend does not support tracing, so vLLM sends no traces" >&2
+                  while [ $# -gt 1 ] && [[ "$2" != -* ]]; do shift; done
+                  ;;
+                *) KEPT_ARGS+=("$1") ;;
+              esac
+              shift
+            done
+            set -- "${KEPT_ARGS[@]}"
+          fi
+
           {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}TLS_CIPHER_ARGS=""
           if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.15.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.15.0" ]; then
             TLS_CIPHER_HELP="$(vllm serve --help=all 2>&1 || true)"
@@ -5543,7 +5831,7 @@ spec:
             ${KSERVE_MODEL_ARGS:-/mnt/models} \
             --served-model-name "{{ .Spec.Model.Name }}" "publishers/{{ .ObjectMeta.Namespace }}/models/{{ .Spec.Model.Name }}" \
             --port 8000 \
-            --root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }} \
+            ${ROOT_PATH_ARGS} \
             {{- if and .Spec.Prefill .Spec.Prefill.Parallelism .Spec.Prefill.Parallelism.Expert }}--enable-expert-parallel{{- end }} \
             {{- if and .Spec.Prefill .Spec.Prefill.Parallelism .Spec.Prefill.Parallelism.Tensor }}--tensor-parallel-size {{ .Spec.Prefill.Parallelism.Tensor }}{{- end }} \
             --data-parallel-size {{ or (and .Spec.Prefill .Spec.Prefill.Parallelism .Spec.Prefill.Parallelism.Data) 1 }} \
@@ -5555,7 +5843,7 @@ spec:
             ${ACCESS_LOG_ARGS} \
             ${SHUTDOWN_TIMEOUT_ARGS} \
             ${KV_TRANSFER_ARGS} \
-            {{ if .GlobalConfig.EnableTLS }}--enable-ssl-refresh{{- end }} \
+            {{ if .GlobalConfig.EnableTLS }}${SSL_REFRESH_ARGS}{{- end }} \
             {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
             {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
             {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}${TLS_CIPHER_ARGS}{{- end }} \
@@ -5844,11 +6132,47 @@ spec:
             fi
           fi
 
+
+          # The vLLM Rust frontend, forced on with VLLM_USE_RUST_FRONTEND (parsed by
+          # vLLM as bool(int(value)); any non-zero integer selects it), exits at startup
+          # when it receives an argument on its unsupported list instead of ignoring it.
+          # --root-path is redundant for these pods: the router's catch-all rule rewrites
+          # the /<namespace>/<name> prefix away before requests reach the pod.
+          # Python-frontend launches keep the full argument set.
+          ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
+          SSL_REFRESH_ARGS="--enable-ssl-refresh"
+          RUST_FRONTEND_ENV="$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-0}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+          # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
+          # octal and fails the launch, while vLLM's int() parse is decimal.
+          if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
+            ROOT_PATH_ARGS=""
+            echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
+            # The Rust frontend reloads certificates since vLLM 0.36.0 (vllm-project/vllm#47362).
+            if [[ ! "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] || [ "$(printf '%s\n%s\n' "0.36.0" "${VLLM_VERSION}" | sort -V | head -1)" != "0.36.0" ]; then
+              SSL_REFRESH_ARGS=""
+              echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend reloads certificates only since vLLM 0.36.0" >&2
+            fi
+            # The Rust frontend has no tracing (vllm-project/vllm#44757). The controller adds these
+            # flags for spec.tracing when it cannot see the variable: envFrom, valueFrom, image ENV.
+            KEPT_ARGS=()
+            while [ $# -gt 0 ]; do
+              case "$1" in
+                --otlp[-_]traces[-_]endpoint*|--collect[-_]detailed[-_]traces*)
+                  echo "[rust-frontend] warning: skipping ${1%%=*}: the Rust frontend does not support tracing, so vLLM sends no traces" >&2
+                  while [ $# -gt 1 ] && [[ "$2" != -* ]]; do shift; done
+                  ;;
+                *) KEPT_ARGS+=("$1") ;;
+              esac
+              shift
+            done
+            set -- "${KEPT_ARGS[@]}"
+          fi
+
           eval "exec vllm serve \
             ${KSERVE_MODEL_ARGS:-/mnt/models} \
             --served-model-name "{{ .Spec.Model.Name }}" "publishers/{{ .ObjectMeta.Namespace }}/models/{{ .Spec.Model.Name }}" \
             --port 8000 \
-            --root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }} \
+            ${ROOT_PATH_ARGS} \
             {{- if and .Spec.Prefill .Spec.Prefill.Parallelism .Spec.Prefill.Parallelism.Expert -}}--enable-expert-parallel{{- end }} \
             {{- if and .Spec.Prefill .Spec.Prefill.Parallelism .Spec.Prefill.Parallelism.Tensor -}}--tensor-parallel-size {{ .Spec.Prefill.Parallelism.Tensor }}{{- end }} \
             --data-parallel-size {{ or (and .Spec.Prefill .Spec.Prefill.Parallelism .Spec.Prefill.Parallelism.Data) 1 }} \
@@ -5859,7 +6183,7 @@ spec:
             ${ACCESS_LOG_ARGS} \
             ${SHUTDOWN_TIMEOUT_ARGS} \
             ${KV_TRANSFER_ARGS} \
-            {{ if .GlobalConfig.EnableTLS }}--enable-ssl-refresh{{- end }} \
+            {{ if .GlobalConfig.EnableTLS }}${SSL_REFRESH_ARGS}{{- end }} \
             {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
             {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
             ${VLLM_ADDITIONAL_ARGS} \
@@ -6207,11 +6531,47 @@ spec:
             fi
           fi
 
+
+          # The vLLM Rust frontend, forced on with VLLM_USE_RUST_FRONTEND (parsed by
+          # vLLM as bool(int(value)); any non-zero integer selects it), exits at startup
+          # when it receives an argument on its unsupported list instead of ignoring it.
+          # --root-path is redundant for these pods: the router's catch-all rule rewrites
+          # the /<namespace>/<name> prefix away before requests reach the pod.
+          # Python-frontend launches keep the full argument set.
+          ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
+          SSL_REFRESH_ARGS="--enable-ssl-refresh"
+          RUST_FRONTEND_ENV="$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-0}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+          # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
+          # octal and fails the launch, while vLLM's int() parse is decimal.
+          if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
+            ROOT_PATH_ARGS=""
+            echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
+            # The Rust frontend reloads certificates since vLLM 0.36.0 (vllm-project/vllm#47362).
+            if [[ ! "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] || [ "$(printf '%s\n%s\n' "0.36.0" "${VLLM_VERSION}" | sort -V | head -1)" != "0.36.0" ]; then
+              SSL_REFRESH_ARGS=""
+              echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend reloads certificates only since vLLM 0.36.0" >&2
+            fi
+            # The Rust frontend has no tracing (vllm-project/vllm#44757). The controller adds these
+            # flags for spec.tracing when it cannot see the variable: envFrom, valueFrom, image ENV.
+            KEPT_ARGS=()
+            while [ $# -gt 0 ]; do
+              case "$1" in
+                --otlp[-_]traces[-_]endpoint*|--collect[-_]detailed[-_]traces*)
+                  echo "[rust-frontend] warning: skipping ${1%%=*}: the Rust frontend does not support tracing, so vLLM sends no traces" >&2
+                  while [ $# -gt 1 ] && [[ "$2" != -* ]]; do shift; done
+                  ;;
+                *) KEPT_ARGS+=("$1") ;;
+              esac
+              shift
+            done
+            set -- "${KEPT_ARGS[@]}"
+          fi
+
           eval "exec vllm serve \
             ${KSERVE_MODEL_ARGS:-/mnt/models} \
             --served-model-name "{{ .Spec.Model.Name }}" "publishers/{{ .ObjectMeta.Namespace }}/models/{{ .Spec.Model.Name }}" \
             --port 8000 \
-            --root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }} \
+            ${ROOT_PATH_ARGS} \
             {{- if and .Spec.Prefill .Spec.Prefill.Parallelism .Spec.Prefill.Parallelism.Expert }}--enable-expert-parallel{{- end }} \
             {{- if and .Spec.Prefill .Spec.Prefill.Parallelism .Spec.Prefill.Parallelism.Tensor }}--tensor-parallel-size {{ .Spec.Prefill.Parallelism.Tensor }}{{- end }} \
             --data-parallel-size {{ or (and .Spec.Prefill .Spec.Prefill.Parallelism .Spec.Prefill.Parallelism.Data) 1 }} \
@@ -6222,7 +6582,7 @@ spec:
             ${ACCESS_LOG_ARGS} \
             ${SHUTDOWN_TIMEOUT_ARGS} \
             ${KV_TRANSFER_ARGS} \
-            {{ if .GlobalConfig.EnableTLS }}--enable-ssl-refresh{{- end }} \
+            {{ if .GlobalConfig.EnableTLS }}${SSL_REFRESH_ARGS}{{- end }} \
             {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
             {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
             ${VLLM_ADDITIONAL_ARGS} \
@@ -7196,6 +7556,42 @@ spec:
         fi
         echo "[access-log-detect] selected ACCESS_LOG_ARGS='${ACCESS_LOG_ARGS}'"
 
+
+        # The vLLM Rust frontend, forced on with VLLM_USE_RUST_FRONTEND (parsed by
+        # vLLM as bool(int(value)); any non-zero integer selects it), exits at startup
+        # when it receives an argument on its unsupported list instead of ignoring it.
+        # --root-path is redundant for these pods: the router's catch-all rule rewrites
+        # the /<namespace>/<name> prefix away before requests reach the pod.
+        # Python-frontend launches keep the full argument set.
+        ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
+        SSL_REFRESH_ARGS="--enable-ssl-refresh"
+        RUST_FRONTEND_ENV="$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-0}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+        # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
+        # octal and fails the launch, while vLLM's int() parse is decimal.
+        if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
+          ROOT_PATH_ARGS=""
+          echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
+          # The Rust frontend reloads certificates since vLLM 0.36.0 (vllm-project/vllm#47362).
+          if [[ ! "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] || [ "$(printf '%s\n%s\n' "0.36.0" "${VLLM_VERSION}" | sort -V | head -1)" != "0.36.0" ]; then
+            SSL_REFRESH_ARGS=""
+            echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend reloads certificates only since vLLM 0.36.0" >&2
+          fi
+          # The Rust frontend has no tracing (vllm-project/vllm#44757). The controller adds these
+          # flags for spec.tracing when it cannot see the variable: envFrom, valueFrom, image ENV.
+          KEPT_ARGS=()
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              --otlp[-_]traces[-_]endpoint*|--collect[-_]detailed[-_]traces*)
+                echo "[rust-frontend] warning: skipping ${1%%=*}: the Rust frontend does not support tracing, so vLLM sends no traces" >&2
+                while [ $# -gt 1 ] && [[ "$2" != -* ]]; do shift; done
+                ;;
+              *) KEPT_ARGS+=("$1") ;;
+            esac
+            shift
+          done
+          set -- "${KEPT_ARGS[@]}"
+        fi
+
         {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}# Probe the flag itself because product images may report a product version.
         TLS_CIPHER_ARGS=""
         # --ssl-ciphers was added in vLLM 0.15.0; keep the probe for product builds with differing flags.
@@ -7232,12 +7628,12 @@ spec:
         eval "exec vllm serve ${KSERVE_MODEL_ARGS:-/mnt/models} \
           --served-model-name "{{ .Spec.Model.Name }}" "publishers/{{ .ObjectMeta.Namespace }}/models/{{ .Spec.Model.Name }}" \
           --port 8000 \
-          --root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }} \
+          ${ROOT_PATH_ARGS} \
           ${ACCESS_LOG_ARGS} \
           ${SHUTDOWN_TIMEOUT_ARGS} \
           ${KV_TRANSFER_ARGS} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Tensor }} --tensor-parallel-size {{ .Spec.Parallelism.Tensor }}{{- end }} \
-          {{ if .GlobalConfig.EnableTLS }}--enable-ssl-refresh{{- end }} \
+          {{ if .GlobalConfig.EnableTLS }}${SSL_REFRESH_ARGS}{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
           {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}${TLS_CIPHER_ARGS}{{- end }} \
@@ -7662,6 +8058,42 @@ spec:
           fi
         fi
 
+
+        # The vLLM Rust frontend, forced on with VLLM_USE_RUST_FRONTEND (parsed by
+        # vLLM as bool(int(value)); any non-zero integer selects it), exits at startup
+        # when it receives an argument on its unsupported list instead of ignoring it.
+        # --root-path is redundant for these pods: the router's catch-all rule rewrites
+        # the /<namespace>/<name> prefix away before requests reach the pod.
+        # Python-frontend launches keep the full argument set.
+        ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
+        SSL_REFRESH_ARGS="--enable-ssl-refresh"
+        RUST_FRONTEND_ENV="$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-0}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+        # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
+        # octal and fails the launch, while vLLM's int() parse is decimal.
+        if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
+          ROOT_PATH_ARGS=""
+          echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
+          # The Rust frontend reloads certificates since vLLM 0.36.0 (vllm-project/vllm#47362).
+          if [[ ! "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] || [ "$(printf '%s\n%s\n' "0.36.0" "${VLLM_VERSION}" | sort -V | head -1)" != "0.36.0" ]; then
+            SSL_REFRESH_ARGS=""
+            echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend reloads certificates only since vLLM 0.36.0" >&2
+          fi
+          # The Rust frontend has no tracing (vllm-project/vllm#44757). The controller adds these
+          # flags for spec.tracing when it cannot see the variable: envFrom, valueFrom, image ENV.
+          KEPT_ARGS=()
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              --otlp[-_]traces[-_]endpoint*|--collect[-_]detailed[-_]traces*)
+                echo "[rust-frontend] warning: skipping ${1%%=*}: the Rust frontend does not support tracing, so vLLM sends no traces" >&2
+                while [ $# -gt 1 ] && [[ "$2" != -* ]]; do shift; done
+                ;;
+              *) KEPT_ARGS+=("$1") ;;
+            esac
+            shift
+          done
+          set -- "${KEPT_ARGS[@]}"
+        fi
+
         {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}TLS_CIPHER_ARGS=""
         if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.15.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.15.0" ]; then
           TLS_CIPHER_HELP="$(vllm serve --help=all 2>&1 || true)"
@@ -7676,7 +8108,7 @@ spec:
           ${KSERVE_MODEL_ARGS:-/mnt/models} \
           --served-model-name "{{ .Spec.Model.Name }}" "publishers/{{ .ObjectMeta.Namespace }}/models/{{ .Spec.Model.Name }}" \
           --port 8000 \
-          --root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }} \
+          ${ROOT_PATH_ARGS} \
           --api-server-count ${VLLM_API_SERVER_COUNT:-8} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Expert -}}--enable-expert-parallel{{- end }} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Tensor -}}--tensor-parallel-size {{ .Spec.Parallelism.Tensor }}{{- end }} \
@@ -7688,7 +8120,7 @@ spec:
           ${ACCESS_LOG_ARGS} \
           ${SHUTDOWN_TIMEOUT_ARGS} \
           ${KV_TRANSFER_ARGS} \
-          {{ if .GlobalConfig.EnableTLS }}--enable-ssl-refresh{{- end }} \
+          {{ if .GlobalConfig.EnableTLS }}${SSL_REFRESH_ARGS}{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
           {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}${TLS_CIPHER_ARGS}{{- end }} \
@@ -7965,11 +8397,47 @@ spec:
           fi
         fi
 
+
+        # The vLLM Rust frontend, forced on with VLLM_USE_RUST_FRONTEND (parsed by
+        # vLLM as bool(int(value)); any non-zero integer selects it), exits at startup
+        # when it receives an argument on its unsupported list instead of ignoring it.
+        # --root-path is redundant for these pods: the router's catch-all rule rewrites
+        # the /<namespace>/<name> prefix away before requests reach the pod.
+        # Python-frontend launches keep the full argument set.
+        ROOT_PATH_ARGS="--root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }}"
+        SSL_REFRESH_ARGS="--enable-ssl-refresh"
+        RUST_FRONTEND_ENV="$(printf '%s' "${VLLM_USE_RUST_FRONTEND:-0}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+        # Matched as a decimal integer, never evaluated: $(( )) reads 08 and 09 as
+        # octal and fails the launch, while vLLM's int() parse is decimal.
+        if [[ "$RUST_FRONTEND_ENV" =~ ^[+-]?[0-9]+$ ]] && [[ ! "$RUST_FRONTEND_ENV" =~ ^[+-]?0+$ ]]; then
+          ROOT_PATH_ARGS=""
+          echo "[rust-frontend] skipping --root-path: the router rewrites the path prefix before it reaches the pod" >&2
+          # The Rust frontend reloads certificates since vLLM 0.36.0 (vllm-project/vllm#47362).
+          if [[ ! "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] || [ "$(printf '%s\n%s\n' "0.36.0" "${VLLM_VERSION}" | sort -V | head -1)" != "0.36.0" ]; then
+            SSL_REFRESH_ARGS=""
+            echo "[rust-frontend] skipping --enable-ssl-refresh: the Rust frontend reloads certificates only since vLLM 0.36.0" >&2
+          fi
+          # The Rust frontend has no tracing (vllm-project/vllm#44757). The controller adds these
+          # flags for spec.tracing when it cannot see the variable: envFrom, valueFrom, image ENV.
+          KEPT_ARGS=()
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              --otlp[-_]traces[-_]endpoint*|--collect[-_]detailed[-_]traces*)
+                echo "[rust-frontend] warning: skipping ${1%%=*}: the Rust frontend does not support tracing, so vLLM sends no traces" >&2
+                while [ $# -gt 1 ] && [[ "$2" != -* ]]; do shift; done
+                ;;
+              *) KEPT_ARGS+=("$1") ;;
+            esac
+            shift
+          done
+          set -- "${KEPT_ARGS[@]}"
+        fi
+
         eval "exec vllm serve \
           ${KSERVE_MODEL_ARGS:-/mnt/models} \
           --served-model-name "{{ .Spec.Model.Name }}" "publishers/{{ .ObjectMeta.Namespace }}/models/{{ .Spec.Model.Name }}" \
           --port 8000 \
-          --root-path /{{ .ObjectMeta.Namespace }}/{{ .ObjectMeta.Name }} \
+          ${ROOT_PATH_ARGS} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Expert }}--enable-expert-parallel{{- end }} \
           {{- if and .Spec.Parallelism .Spec.Parallelism.Tensor }}--tensor-parallel-size {{ .Spec.Parallelism.Tensor }}{{- end }} \
           --data-parallel-size {{ or (and .Spec.Parallelism .Spec.Parallelism.Data) 1 }} \
@@ -7981,7 +8449,7 @@ spec:
           ${ACCESS_LOG_ARGS} \
           ${SHUTDOWN_TIMEOUT_ARGS} \
           ${KV_TRANSFER_ARGS} \
-          {{ if .GlobalConfig.EnableTLS }}--enable-ssl-refresh{{- end }} \
+          {{ if .GlobalConfig.EnableTLS }}${SSL_REFRESH_ARGS}{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
           {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}${TLS_CIPHER_ARGS}{{- end }} \
@@ -9585,6 +10053,7 @@ spec:
                         - message: horizontalPodAutoscalerConfig.name must not be
                             set; the controller manages the HPA name
                           rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig)
+                            || !has(self.advanced.horizontalPodAutoscalerConfig.name)
                             || size(self.advanced.horizontalPodAutoscalerConfig.name)
                             == 0'
                       maxReplicas:
@@ -9805,6 +10274,7 @@ spec:
                             - message: horizontalPodAutoscalerConfig.name must not
                                 be set; the controller manages the HPA name
                               rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig)
+                                || !has(self.advanced.horizontalPodAutoscalerConfig.name)
                                 || size(self.advanced.horizontalPodAutoscalerConfig.name)
                                 == 0'
                           variantCost:
@@ -9815,11 +10285,16 @@ spec:
                         x-kubernetes-validations:
                         - message: scalingModifiers must not be set; WVA controls
                             the scaling metric formula and logic
-                          rule: '!has(self.keda) || !has(self.keda.advanced) || (size(self.keda.advanced.scalingModifiers.formula)
-                            == 0 && size(self.keda.advanced.scalingModifiers.target)
-                            == 0 && size(self.keda.advanced.scalingModifiers.activationTarget)
-                            == 0 && size(self.keda.advanced.scalingModifiers.metricType)
-                            == 0)'
+                          rule: '!has(self.keda) || !has(self.keda.advanced) || !has(self.keda.advanced.scalingModifiers)
+                            || ((!has(self.keda.advanced.scalingModifiers.formula)
+                            || size(self.keda.advanced.scalingModifiers.formula) ==
+                            0) && (!has(self.keda.advanced.scalingModifiers.target)
+                            || size(self.keda.advanced.scalingModifiers.target) ==
+                            0) && (!has(self.keda.advanced.scalingModifiers.activationTarget)
+                            || size(self.keda.advanced.scalingModifiers.activationTarget)
+                            == 0) && (!has(self.keda.advanced.scalingModifiers.metricType)
+                            || size(self.keda.advanced.scalingModifiers.metricType)
+                            == 0))'
                         - message: hpa and keda are mutually exclusive; choose one
                             actuator backend
                           rule: '!(has(self.hpa) && has(self.keda))'
@@ -26663,6 +27138,7 @@ spec:
                     - message: horizontalPodAutoscalerConfig.name must not be set;
                         the controller manages the HPA name
                       rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig)
+                        || !has(self.advanced.horizontalPodAutoscalerConfig.name)
                         || size(self.advanced.horizontalPodAutoscalerConfig.name)
                         == 0'
                   maxReplicas:
@@ -26883,6 +27359,7 @@ spec:
                         - message: horizontalPodAutoscalerConfig.name must not be
                             set; the controller manages the HPA name
                           rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig)
+                            || !has(self.advanced.horizontalPodAutoscalerConfig.name)
                             || size(self.advanced.horizontalPodAutoscalerConfig.name)
                             == 0'
                       variantCost:
@@ -26893,11 +27370,15 @@ spec:
                     x-kubernetes-validations:
                     - message: scalingModifiers must not be set; WVA controls the
                         scaling metric formula and logic
-                      rule: '!has(self.keda) || !has(self.keda.advanced) || (size(self.keda.advanced.scalingModifiers.formula)
-                        == 0 && size(self.keda.advanced.scalingModifiers.target) ==
-                        0 && size(self.keda.advanced.scalingModifiers.activationTarget)
-                        == 0 && size(self.keda.advanced.scalingModifiers.metricType)
-                        == 0)'
+                      rule: '!has(self.keda) || !has(self.keda.advanced) || !has(self.keda.advanced.scalingModifiers)
+                        || ((!has(self.keda.advanced.scalingModifiers.formula) ||
+                        size(self.keda.advanced.scalingModifiers.formula) == 0) &&
+                        (!has(self.keda.advanced.scalingModifiers.target) || size(self.keda.advanced.scalingModifiers.target)
+                        == 0) && (!has(self.keda.advanced.scalingModifiers.activationTarget)
+                        || size(self.keda.advanced.scalingModifiers.activationTarget)
+                        == 0) && (!has(self.keda.advanced.scalingModifiers.metricType)
+                        || size(self.keda.advanced.scalingModifiers.metricType) ==
+                        0))'
                     - message: hpa and keda are mutually exclusive; choose one actuator
                         backend
                       rule: '!(has(self.hpa) && has(self.keda))'
@@ -34743,6 +35224,21 @@ spec:
               observedGeneration:
                 format: int64
                 type: integer
+              referencedBy:
+                items:
+                  properties:
+                    name:
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                    namespace:
+                      maxLength: 63
+                      minLength: 1
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
             type: object
         type: object
     served: true
@@ -35350,6 +35846,7 @@ spec:
                         - message: horizontalPodAutoscalerConfig.name must not be
                             set; the controller manages the HPA name
                           rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig)
+                            || !has(self.advanced.horizontalPodAutoscalerConfig.name)
                             || size(self.advanced.horizontalPodAutoscalerConfig.name)
                             == 0'
                       maxReplicas:
@@ -35570,6 +36067,7 @@ spec:
                             - message: horizontalPodAutoscalerConfig.name must not
                                 be set; the controller manages the HPA name
                               rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig)
+                                || !has(self.advanced.horizontalPodAutoscalerConfig.name)
                                 || size(self.advanced.horizontalPodAutoscalerConfig.name)
                                 == 0'
                           variantCost:
@@ -35580,11 +36078,16 @@ spec:
                         x-kubernetes-validations:
                         - message: scalingModifiers must not be set; WVA controls
                             the scaling metric formula and logic
-                          rule: '!has(self.keda) || !has(self.keda.advanced) || (size(self.keda.advanced.scalingModifiers.formula)
-                            == 0 && size(self.keda.advanced.scalingModifiers.target)
-                            == 0 && size(self.keda.advanced.scalingModifiers.activationTarget)
-                            == 0 && size(self.keda.advanced.scalingModifiers.metricType)
-                            == 0)'
+                          rule: '!has(self.keda) || !has(self.keda.advanced) || !has(self.keda.advanced.scalingModifiers)
+                            || ((!has(self.keda.advanced.scalingModifiers.formula)
+                            || size(self.keda.advanced.scalingModifiers.formula) ==
+                            0) && (!has(self.keda.advanced.scalingModifiers.target)
+                            || size(self.keda.advanced.scalingModifiers.target) ==
+                            0) && (!has(self.keda.advanced.scalingModifiers.activationTarget)
+                            || size(self.keda.advanced.scalingModifiers.activationTarget)
+                            == 0) && (!has(self.keda.advanced.scalingModifiers.metricType)
+                            || size(self.keda.advanced.scalingModifiers.metricType)
+                            == 0))'
                         - message: hpa and keda are mutually exclusive; choose one
                             actuator backend
                           rule: '!(has(self.hpa) && has(self.keda))'
@@ -52459,6 +52962,7 @@ spec:
                     - message: horizontalPodAutoscalerConfig.name must not be set;
                         the controller manages the HPA name
                       rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig)
+                        || !has(self.advanced.horizontalPodAutoscalerConfig.name)
                         || size(self.advanced.horizontalPodAutoscalerConfig.name)
                         == 0'
                   maxReplicas:
@@ -52679,6 +53183,7 @@ spec:
                         - message: horizontalPodAutoscalerConfig.name must not be
                             set; the controller manages the HPA name
                           rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig)
+                            || !has(self.advanced.horizontalPodAutoscalerConfig.name)
                             || size(self.advanced.horizontalPodAutoscalerConfig.name)
                             == 0'
                       variantCost:
@@ -52689,11 +53194,15 @@ spec:
                     x-kubernetes-validations:
                     - message: scalingModifiers must not be set; WVA controls the
                         scaling metric formula and logic
-                      rule: '!has(self.keda) || !has(self.keda.advanced) || (size(self.keda.advanced.scalingModifiers.formula)
-                        == 0 && size(self.keda.advanced.scalingModifiers.target) ==
-                        0 && size(self.keda.advanced.scalingModifiers.activationTarget)
-                        == 0 && size(self.keda.advanced.scalingModifiers.metricType)
-                        == 0)'
+                      rule: '!has(self.keda) || !has(self.keda.advanced) || !has(self.keda.advanced.scalingModifiers)
+                        || ((!has(self.keda.advanced.scalingModifiers.formula) ||
+                        size(self.keda.advanced.scalingModifiers.formula) == 0) &&
+                        (!has(self.keda.advanced.scalingModifiers.target) || size(self.keda.advanced.scalingModifiers.target)
+                        == 0) && (!has(self.keda.advanced.scalingModifiers.activationTarget)
+                        || size(self.keda.advanced.scalingModifiers.activationTarget)
+                        == 0) && (!has(self.keda.advanced.scalingModifiers.metricType)
+                        || size(self.keda.advanced.scalingModifiers.metricType) ==
+                        0))'
                     - message: hpa and keda are mutually exclusive; choose one actuator
                         backend
                       rule: '!(has(self.hpa) && has(self.keda))'
@@ -61205,6 +61714,7 @@ spec:
                         - message: horizontalPodAutoscalerConfig.name must not be
                             set; the controller manages the HPA name
                           rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig)
+                            || !has(self.advanced.horizontalPodAutoscalerConfig.name)
                             || size(self.advanced.horizontalPodAutoscalerConfig.name)
                             == 0'
                       maxReplicas:
@@ -61425,6 +61935,7 @@ spec:
                             - message: horizontalPodAutoscalerConfig.name must not
                                 be set; the controller manages the HPA name
                               rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig)
+                                || !has(self.advanced.horizontalPodAutoscalerConfig.name)
                                 || size(self.advanced.horizontalPodAutoscalerConfig.name)
                                 == 0'
                           variantCost:
@@ -61435,11 +61946,16 @@ spec:
                         x-kubernetes-validations:
                         - message: scalingModifiers must not be set; WVA controls
                             the scaling metric formula and logic
-                          rule: '!has(self.keda) || !has(self.keda.advanced) || (size(self.keda.advanced.scalingModifiers.formula)
-                            == 0 && size(self.keda.advanced.scalingModifiers.target)
-                            == 0 && size(self.keda.advanced.scalingModifiers.activationTarget)
-                            == 0 && size(self.keda.advanced.scalingModifiers.metricType)
-                            == 0)'
+                          rule: '!has(self.keda) || !has(self.keda.advanced) || !has(self.keda.advanced.scalingModifiers)
+                            || ((!has(self.keda.advanced.scalingModifiers.formula)
+                            || size(self.keda.advanced.scalingModifiers.formula) ==
+                            0) && (!has(self.keda.advanced.scalingModifiers.target)
+                            || size(self.keda.advanced.scalingModifiers.target) ==
+                            0) && (!has(self.keda.advanced.scalingModifiers.activationTarget)
+                            || size(self.keda.advanced.scalingModifiers.activationTarget)
+                            == 0) && (!has(self.keda.advanced.scalingModifiers.metricType)
+                            || size(self.keda.advanced.scalingModifiers.metricType)
+                            == 0))'
                         - message: hpa and keda are mutually exclusive; choose one
                             actuator backend
                           rule: '!(has(self.hpa) && has(self.keda))'
@@ -78979,6 +79495,7 @@ spec:
                     - message: horizontalPodAutoscalerConfig.name must not be set;
                         the controller manages the HPA name
                       rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig)
+                        || !has(self.advanced.horizontalPodAutoscalerConfig.name)
                         || size(self.advanced.horizontalPodAutoscalerConfig.name)
                         == 0'
                   maxReplicas:
@@ -79199,6 +79716,7 @@ spec:
                         - message: horizontalPodAutoscalerConfig.name must not be
                             set; the controller manages the HPA name
                           rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig)
+                            || !has(self.advanced.horizontalPodAutoscalerConfig.name)
                             || size(self.advanced.horizontalPodAutoscalerConfig.name)
                             == 0'
                       variantCost:
@@ -79209,11 +79727,15 @@ spec:
                     x-kubernetes-validations:
                     - message: scalingModifiers must not be set; WVA controls the
                         scaling metric formula and logic
-                      rule: '!has(self.keda) || !has(self.keda.advanced) || (size(self.keda.advanced.scalingModifiers.formula)
-                        == 0 && size(self.keda.advanced.scalingModifiers.target) ==
-                        0 && size(self.keda.advanced.scalingModifiers.activationTarget)
-                        == 0 && size(self.keda.advanced.scalingModifiers.metricType)
-                        == 0)'
+                      rule: '!has(self.keda) || !has(self.keda.advanced) || !has(self.keda.advanced.scalingModifiers)
+                        || ((!has(self.keda.advanced.scalingModifiers.formula) ||
+                        size(self.keda.advanced.scalingModifiers.formula) == 0) &&
+                        (!has(self.keda.advanced.scalingModifiers.target) || size(self.keda.advanced.scalingModifiers.target)
+                        == 0) && (!has(self.keda.advanced.scalingModifiers.activationTarget)
+                        || size(self.keda.advanced.scalingModifiers.activationTarget)
+                        == 0) && (!has(self.keda.advanced.scalingModifiers.metricType)
+                        || size(self.keda.advanced.scalingModifiers.metricType) ==
+                        0))'
                     - message: hpa and keda are mutually exclusive; choose one actuator
                         backend
                       rule: '!(has(self.hpa) && has(self.keda))'
@@ -79250,6 +79772,8 @@ spec:
                   enabled:
                     type: boolean
                 type: object
+              suspend:
+                type: boolean
               template:
                 properties:
                   activeDeadlineSeconds:
@@ -87094,6 +87618,30 @@ spec:
                 additionalProperties:
                   type: string
                 type: object
+              appliedConfigs:
+                items:
+                  properties:
+                    name:
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                    namespace:
+                      maxLength: 63
+                      minLength: 1
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                    source:
+                      enum:
+                      - Preset
+                      - UserRef
+                      - ServingRuntime
+                      type: string
+                  required:
+                  - name
+                  - source
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
               conditions:
                 items:
                   properties:
@@ -87183,8 +87731,76 @@ spec:
                       type: object
                     type: array
                     x-kubernetes-list-type: atomic
+                  group:
+                    properties:
+                      members:
+                        items:
+                          properties:
+                            backendRef:
+                              properties:
+                                group:
+                                  default: ""
+                                  maxLength: 253
+                                  pattern: ^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                  type: string
+                                kind:
+                                  default: Service
+                                  maxLength: 63
+                                  minLength: 1
+                                  pattern: ^[a-zA-Z]([-a-zA-Z0-9]*[a-zA-Z0-9])?$
+                                  type: string
+                                name:
+                                  maxLength: 253
+                                  minLength: 1
+                                  type: string
+                                namespace:
+                                  maxLength: 63
+                                  minLength: 1
+                                  pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                                  type: string
+                                port:
+                                  format: int32
+                                  maximum: 65535
+                                  minimum: 1
+                                  type: integer
+                              required:
+                              - name
+                              type: object
+                              x-kubernetes-validations:
+                              - message: Must have port for Service reference
+                                rule: '(size(self.group) == 0 && self.kind == ''Service'')
+                                  ? has(self.port) : true'
+                            name:
+                              type: string
+                            stopped:
+                              type: boolean
+                            weight:
+                              format: int32
+                              type: integer
+                          required:
+                          - name
+                          - weight
+                          type: object
+                        type: array
+                        x-kubernetes-list-map-keys:
+                        - name
+                        x-kubernetes-list-type: map
+                      name:
+                        type: string
+                    required:
+                    - name
+                    type: object
                   scheduler:
                     properties:
+                      features:
+                        properties:
+                          flowControl:
+                            enum:
+                            - Enabled
+                            - Disabled
+                            - Unknown
+                            type: string
+                        type: object
                       inferencePool:
                         properties:
                           group:
@@ -87239,6 +87855,70 @@ spec:
                 type: object
               url:
                 type: string
+              workloads:
+                properties:
+                  prefill:
+                    properties:
+                      apiGroup:
+                        type: string
+                      kind:
+                        type: string
+                      name:
+                        type: string
+                      readyReplicas:
+                        format: int32
+                        type: integer
+                    required:
+                    - kind
+                    - name
+                    type: object
+                    x-kubernetes-map-type: atomic
+                  primary:
+                    properties:
+                      apiGroup:
+                        type: string
+                      kind:
+                        type: string
+                      name:
+                        type: string
+                      readyReplicas:
+                        format: int32
+                        type: integer
+                    required:
+                    - kind
+                    - name
+                    type: object
+                    x-kubernetes-map-type: atomic
+                  scheduler:
+                    properties:
+                      apiGroup:
+                        type: string
+                      kind:
+                        type: string
+                      name:
+                        type: string
+                      readyReplicas:
+                        format: int32
+                        type: integer
+                    required:
+                    - kind
+                    - name
+                    type: object
+                    x-kubernetes-map-type: atomic
+                  service:
+                    properties:
+                      apiGroup:
+                        type: string
+                      kind:
+                        type: string
+                      name:
+                        type: string
+                    required:
+                    - kind
+                    - name
+                    type: object
+                    x-kubernetes-map-type: atomic
+                type: object
             type: object
         type: object
     served: true
@@ -87853,6 +88533,7 @@ spec:
                         - message: horizontalPodAutoscalerConfig.name must not be
                             set; the controller manages the HPA name
                           rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig)
+                            || !has(self.advanced.horizontalPodAutoscalerConfig.name)
                             || size(self.advanced.horizontalPodAutoscalerConfig.name)
                             == 0'
                       maxReplicas:
@@ -88073,6 +88754,7 @@ spec:
                             - message: horizontalPodAutoscalerConfig.name must not
                                 be set; the controller manages the HPA name
                               rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig)
+                                || !has(self.advanced.horizontalPodAutoscalerConfig.name)
                                 || size(self.advanced.horizontalPodAutoscalerConfig.name)
                                 == 0'
                           variantCost:
@@ -88083,11 +88765,16 @@ spec:
                         x-kubernetes-validations:
                         - message: scalingModifiers must not be set; WVA controls
                             the scaling metric formula and logic
-                          rule: '!has(self.keda) || !has(self.keda.advanced) || (size(self.keda.advanced.scalingModifiers.formula)
-                            == 0 && size(self.keda.advanced.scalingModifiers.target)
-                            == 0 && size(self.keda.advanced.scalingModifiers.activationTarget)
-                            == 0 && size(self.keda.advanced.scalingModifiers.metricType)
-                            == 0)'
+                          rule: '!has(self.keda) || !has(self.keda.advanced) || !has(self.keda.advanced.scalingModifiers)
+                            || ((!has(self.keda.advanced.scalingModifiers.formula)
+                            || size(self.keda.advanced.scalingModifiers.formula) ==
+                            0) && (!has(self.keda.advanced.scalingModifiers.target)
+                            || size(self.keda.advanced.scalingModifiers.target) ==
+                            0) && (!has(self.keda.advanced.scalingModifiers.activationTarget)
+                            || size(self.keda.advanced.scalingModifiers.activationTarget)
+                            == 0) && (!has(self.keda.advanced.scalingModifiers.metricType)
+                            || size(self.keda.advanced.scalingModifiers.metricType)
+                            == 0))'
                         - message: hpa and keda are mutually exclusive; choose one
                             actuator backend
                           rule: '!(has(self.hpa) && has(self.keda))'
@@ -105670,6 +106357,7 @@ spec:
                     - message: horizontalPodAutoscalerConfig.name must not be set;
                         the controller manages the HPA name
                       rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig)
+                        || !has(self.advanced.horizontalPodAutoscalerConfig.name)
                         || size(self.advanced.horizontalPodAutoscalerConfig.name)
                         == 0'
                   maxReplicas:
@@ -105890,6 +106578,7 @@ spec:
                         - message: horizontalPodAutoscalerConfig.name must not be
                             set; the controller manages the HPA name
                           rule: '!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig)
+                            || !has(self.advanced.horizontalPodAutoscalerConfig.name)
                             || size(self.advanced.horizontalPodAutoscalerConfig.name)
                             == 0'
                       variantCost:
@@ -105900,11 +106589,15 @@ spec:
                     x-kubernetes-validations:
                     - message: scalingModifiers must not be set; WVA controls the
                         scaling metric formula and logic
-                      rule: '!has(self.keda) || !has(self.keda.advanced) || (size(self.keda.advanced.scalingModifiers.formula)
-                        == 0 && size(self.keda.advanced.scalingModifiers.target) ==
-                        0 && size(self.keda.advanced.scalingModifiers.activationTarget)
-                        == 0 && size(self.keda.advanced.scalingModifiers.metricType)
-                        == 0)'
+                      rule: '!has(self.keda) || !has(self.keda.advanced) || !has(self.keda.advanced.scalingModifiers)
+                        || ((!has(self.keda.advanced.scalingModifiers.formula) ||
+                        size(self.keda.advanced.scalingModifiers.formula) == 0) &&
+                        (!has(self.keda.advanced.scalingModifiers.target) || size(self.keda.advanced.scalingModifiers.target)
+                        == 0) && (!has(self.keda.advanced.scalingModifiers.activationTarget)
+                        || size(self.keda.advanced.scalingModifiers.activationTarget)
+                        == 0) && (!has(self.keda.advanced.scalingModifiers.metricType)
+                        || size(self.keda.advanced.scalingModifiers.metricType) ==
+                        0))'
                     - message: hpa and keda are mutually exclusive; choose one actuator
                         backend
                       rule: '!(has(self.hpa) && has(self.keda))'
@@ -105941,6 +106634,8 @@ spec:
                   enabled:
                     type: boolean
                 type: object
+              suspend:
+                type: boolean
               template:
                 properties:
                   activeDeadlineSeconds:
@@ -114697,13 +115392,18 @@ data:
            # using a source URL with an "oci://" schema.
            "enableModelcar": false,
 
-           # enableOciModelSupport enables any OCI-backed model storage path (modelcar, native ImageVolume, or fetch).
+           # enableOciModelSupport enables any OCI-backed model storage path (modelcar, native ImageVolume, fetch, or csi).
            # This is the newer master switch; enableModelcar is kept as a backcompat alias for the "modelcar" mode.
            "enableOciModelSupport": false,
 
            # ociModelMode selects the materialization strategy when a storageUri uses oci:// without an explicit
-           # suffix. Valid values: "modelcar" (default sidecar), "native" (K8s ImageVolume), "fetch" (init-container).
+           # suffix. Valid values: "modelcar" (default sidecar), "native" (K8s ImageVolume), "fetch" (init-container),
+           # "csi" (ModelPack model CSI driver volume).
            "ociModelMode": "modelcar",
+
+           # ociCsiDriverName is the name of the CSI driver that serves oci+csi:// and ociModelMode csi volumes.
+           # Empty means model.csi.modelpack.org.
+           # "ociCsiDriverName": "",
 
            # cpuModelcar is the cpu request and limit that is used for the passive modelcar container. It can be
            # set very low, but should be allowed by any Kubernetes LimitRange that might apply.

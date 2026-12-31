@@ -31,6 +31,12 @@ spec:
   # Traffic reaches these pods through the shared InferencePool
   # managed by the NVIDIA LLMInferenceService's scheduler/EPP.
   template:
+    # vLLM runs as UID 2000. Unless the node's container runtime has
+    # device_ownership_from_security_context on, add the host's group IDs for
+    # /dev/kfd and /dev/dri/renderD*, which this command prints on the node:
+    #   stat -c '%g %n' /dev/kfd /dev/dri/renderD*
+    # securityContext:
+    #   supplementalGroups: [44, 992]  # example values, use your node's
     containers:
       - name: main
         image: docker.io/vllm/vllm-openai-rocm:v0.34.0

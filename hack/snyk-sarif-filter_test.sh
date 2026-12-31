@@ -44,4 +44,21 @@ if jq -f "$here/snyk-sarif-filter.jq" <<< '{' >/dev/null 2>&1; then
   exit 1
 fi
 
+cat >"$work/sanitize.sarif" <<'EOF'
+{"runs": [{"tool": {"driver": {"rules": [
+  {"id": "license", "properties": {"security-severity": "undefined"}},
+  {"id": "unknown", "properties": {"security-severity": "null"}},
+  {"id": "cve", "properties": {"security-severity": "7.5"}}
+]}}, "results": [
+  {"ruleId": "cve", "fixes": [{"artifactChanges": [{"replacements": [{"insertedContent": {"text": false}}]}]}]}
+]}]}
+EOF
+"$here/snyk-sarif-sanitize.sh" "$work/sanitize.sarif"
+actual=$(jq -c '[.runs[0].tool.driver.rules[].properties."security-severity"], (.runs[0].results[0] | has("fixes"))' "$work/sanitize.sarif")
+expected=$'["0","0","7.5"]\nfalse'
+if [[ "$actual" != "$expected" ]]; then
+  echo "sanitize: expected $expected, got $actual" >&2
+  exit 1
+fi
+
 echo "Snyk SARIF filter tests passed"
