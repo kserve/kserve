@@ -174,6 +174,7 @@ $ helm install kserve-resources oci://ghcr.io/kserve/charts/kserve-resources --v
 | kserve.storage.s3.endpoint | string | `""` |  |
 | kserve.storage.s3.region | string | `""` |  |
 | kserve.storage.s3.secretAccessKeyName | string | `"AWS_SECRET_ACCESS_KEY"` |  |
+| kserve.storage.s3.sessionTokenName | string | `"AWS_SESSION_TOKEN"` | Secret key for the optional session token that accompanies temporary AWS credentials. |
 | kserve.storage.s3.useAnonymousCredential | string | `""` |  |
 | kserve.storage.s3.useHttps | string | `""` |  |
 | kserve.storage.s3.useVirtualBucket | string | `""` |  |

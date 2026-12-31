@@ -30,6 +30,7 @@ import (
 	"github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8sfake "k8s.io/client-go/kubernetes/fake"
 	knservingv1 "knative.dev/serving/pkg/apis/serving/v1"
 )
 
@@ -304,6 +305,83 @@ func TestS3CredentialBuilder(t *testing.T) {
 		}
 		g.Expect(c.Delete(t.Context(), scenario.serviceAccount)).NotTo(gomega.HaveOccurred())
 		g.Expect(c.Delete(t.Context(), scenario.secret)).NotTo(gomega.HaveOccurred())
+	}
+}
+
+func TestS3SessionTokenSource(t *testing.T) {
+	static := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "static", Namespace: "test"},
+		Data:       map[string][]byte{s3.AWSAccessKeyIdName: {}, s3.AWSSecretAccessKeyName: {}},
+	}
+	temporary := static.DeepCopy()
+	temporary.Name = "temporary"
+	temporary.Data[s3.AWSSessionTokenName] = []byte("test-value")
+
+	ref := func(name, secret, key string) corev1.EnvVar {
+		return corev1.EnvVar{
+			Name: name,
+			ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+				LocalObjectReference: corev1.LocalObjectReference{Name: secret},
+				Key:                  key,
+			}},
+		}
+	}
+	staticID := ref(s3.AWSAccessKeyId, static.Name, s3.AWSAccessKeyIdName)
+	staticKey := ref(s3.AWSSecretAccessKey, static.Name, s3.AWSSecretAccessKeyName)
+	id := ref(s3.AWSAccessKeyId, temporary.Name, s3.AWSAccessKeyIdName)
+	key := ref(s3.AWSSecretAccessKey, temporary.Name, s3.AWSSecretAccessKeyName)
+	token := ref(s3.AWSSessionToken, temporary.Name, s3.AWSSessionTokenName)
+	otherID := ref(s3.AWSAccessKeyId, temporary.Name, "other-id")
+	presetID := corev1.EnvVar{Name: s3.AWSAccessKeyId, Value: "preset"}
+	presetToken := corev1.EnvVar{Name: s3.AWSSessionToken, Value: "preset"}
+
+	for _, tc := range []struct {
+		name    string
+		secrets []string
+		preset  []corev1.EnvVar
+		want    []corev1.EnvVar
+	}{
+		{
+			name: "static credentials first", secrets: []string{static.Name, temporary.Name},
+			want: []corev1.EnvVar{staticID, staticKey},
+		},
+		{
+			name: "temporary credentials first", secrets: []string{temporary.Name, static.Name},
+			want: []corev1.EnvVar{id, key, token},
+		},
+		{
+			name: "preset ID selects the second Secret", secrets: []string{static.Name, temporary.Name},
+			preset: []corev1.EnvVar{id}, want: []corev1.EnvVar{id, key, token},
+		},
+		{
+			name: "preset secret key selects the second Secret", secrets: []string{temporary.Name, static.Name},
+			preset: []corev1.EnvVar{staticKey}, want: []corev1.EnvVar{staticKey, staticID},
+		},
+		{
+			name: "different ID in the same Secret", secrets: []string{temporary.Name},
+			preset: []corev1.EnvVar{otherID, key}, want: []corev1.EnvVar{otherID, key},
+		},
+		{
+			name: "preserve literal ID", secrets: []string{temporary.Name},
+			preset: []corev1.EnvVar{presetID}, want: []corev1.EnvVar{presetID},
+		},
+		{
+			name: "preserve explicit token", secrets: []string{temporary.Name},
+			preset: []corev1.EnvVar{presetToken}, want: []corev1.EnvVar{presetToken, id, key},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := gomega.NewGomegaWithT(t)
+			sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "sa", Namespace: "test"}}
+			for _, name := range tc.secrets {
+				sa.Secrets = append(sa.Secrets, corev1.ObjectReference{Name: name})
+			}
+			builder := NewCredentialBuilderFromConfig(nil, k8sfake.NewClientset(static, temporary), CredentialConfig{})
+			container := &corev1.Container{Env: tc.preset}
+			var volumes []corev1.Volume
+			g.Expect(builder.CreateSecretVolumeAndEnvFromServiceAccount(t.Context(), sa, nil, container, &volumes)).To(gomega.Succeed())
+			g.Expect(container.Env).To(gomega.Equal(tc.want))
+		})
 	}
 }
 

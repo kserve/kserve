@@ -57,6 +57,8 @@ kserve:
     s3:
       accessKeyIdName: AWS_ACCESS_KEY_ID
       secretAccessKeyName: AWS_SECRET_ACCESS_KEY
+      # -- Secret key for the optional session token that accompanies temporary AWS credentials.
+      sessionTokenName: AWS_SESSION_TOKEN
       endpoint: ''
       useHttps: ''
       region: ''

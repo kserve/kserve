@@ -115430,6 +115430,7 @@ data:
           "s3": {
               "s3AccessKeyIDName": "AWS_ACCESS_KEY_ID",
               "s3SecretAccessKeyName": "AWS_SECRET_ACCESS_KEY",
+              "s3SessionTokenName": "AWS_SESSION_TOKEN",
               "s3Endpoint": "",
               "s3UseHttps": "",
               "s3Region": "",
@@ -115448,9 +115449,8 @@ data:
      # AWS Cli: https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-envvars.html
      # Boto: https://boto3.amazonaws.com/v1/documentation/api/latest/guide/configuration.html#using-environment-variables
      #
-     # The `s3AccessKeyIDName` and `s3SecretAccessKeyName` fields are only used from this configmap when static credentials (IAM User Access Key Secret)
-     # are used as the authentication method for AWS S3.
-     # The rest of the fields are used in both authentication methods (IAM Role for Service Account & IAM User Access Key Secret) if a non-empty value is provided.
+     # The three credential key names apply only to S3 credentials supplied in a Secret.
+     # Other non-empty settings also apply to IAM roles for service accounts.
      credentials: |-
        {
           # storageSpecSecretName contains the secret name which has the credentials for downloading the model.
@@ -115475,6 +115475,11 @@ data:
 
               # s3SecretAccessKeyName specifies the s3 secret access key name
               "s3SecretAccessKeyName": "AWS_SECRET_ACCESS_KEY",
+
+              # s3SessionTokenName names the optional Secret key for temporary AWS STS credentials.
+              # The storage initializer receives AWS_SESSION_TOKEN only when the same Secret
+              # supplies the token and both access keys.
+              "s3SessionTokenName": "AWS_SESSION_TOKEN",
 
               # s3Endpoint specifies the s3 endpoint
               "s3Endpoint": "",
@@ -115984,6 +115989,7 @@ data:
        "s3": {
            "s3AccessKeyIDName": "AWS_ACCESS_KEY_ID",
            "s3SecretAccessKeyName": "AWS_SECRET_ACCESS_KEY",
+           "s3SessionTokenName": "AWS_SESSION_TOKEN",
            "s3Endpoint": "",
            "s3UseHttps": "",
            "s3Region": "",

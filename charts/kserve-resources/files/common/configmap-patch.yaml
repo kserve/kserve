@@ -42,6 +42,7 @@ data:
        "s3": {
            "s3AccessKeyIDName": "{{ .Values.kserve.storage.s3.accessKeyIdName }}",
            "s3SecretAccessKeyName": "{{ .Values.kserve.storage.s3.secretAccessKeyName }}",
+           "s3SessionTokenName": "{{ .Values.kserve.storage.s3.sessionTokenName }}",
            "s3Endpoint": "{{ .Values.kserve.storage.s3.endpoint }}",
            "s3UseHttps": "{{ .Values.kserve.storage.s3.useHttps }}",
            "s3Region": "{{ .Values.kserve.storage.s3.region }}",

@@ -345,9 +345,7 @@ func (c *CredentialBuilder) mountSecretCredential(ctx context.Context, secretNam
 	}
 	if _, ok := secret.Data[s3SecretAccessKeyName]; ok {
 		log.Info("Setting secret envs for s3", "S3Secret", secret.Name)
-		envs := s3.BuildSecretEnvs(secret, &c.config.S3)
-		// Merge envs here to override values possibly present from IAM Role annotations with values from secret annotations
-		container.Env = utils.MergeEnvs(container.Env, envs)
+		container.Env = s3.MergeSecretEnvs(container.Env, secret, &c.config.S3)
 	} else if _, ok := secret.Data[gcsCredentialFileName]; ok {
 		log.Info("Setting secret volume for gcs", "GCSSecret", secret.Name)
 		volume, volumeMount := gcs.BuildSecretVolume(secret)
