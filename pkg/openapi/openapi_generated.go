@@ -4776,6 +4776,13 @@ func schema_pkg_apis_serving_v1beta1_ComponentExtensionSpec(ref common.Reference
 							Ref:         ref("k8s.io/api/apps/v1.DeploymentStrategy"),
 						},
 					},
+					"minReadySeconds": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Minimum number of seconds a newly created pod must be ready without any of its containers crashing before it is considered available, so a rollout keeps the old pod until then. Only applicable for raw deployment mode.",
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
 				},
 			},
 		},
@@ -7439,6 +7446,13 @@ func schema_pkg_apis_serving_v1beta1_ExplainerSpec(ref common.ReferenceCallback)
 						SchemaProps: spec.SchemaProps{
 							Description: "The deployment strategy to use to replace existing pods with new ones. Only applicable for raw deployment mode.",
 							Ref:         ref("k8s.io/api/apps/v1.DeploymentStrategy"),
+						},
+					},
+					"minReadySeconds": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Minimum number of seconds a newly created pod must be ready without any of its containers crashing before it is considered available, so a rollout keeps the old pod until then. Only applicable for raw deployment mode.",
+							Type:        []string{"integer"},
+							Format:      "int32",
 						},
 					},
 					"storageUris": {
@@ -12701,6 +12715,13 @@ func schema_pkg_apis_serving_v1beta1_PredictorSpec(ref common.ReferenceCallback)
 							Ref:         ref("k8s.io/api/apps/v1.DeploymentStrategy"),
 						},
 					},
+					"minReadySeconds": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Minimum number of seconds a newly created pod must be ready without any of its containers crashing before it is considered available, so a rollout keeps the old pod until then. Only applicable for raw deployment mode.",
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
 				},
 			},
 		},
@@ -14560,6 +14581,13 @@ func schema_pkg_apis_serving_v1beta1_TransformerSpec(ref common.ReferenceCallbac
 						SchemaProps: spec.SchemaProps{
 							Description: "The deployment strategy to use to replace existing pods with new ones. Only applicable for raw deployment mode.",
 							Ref:         ref("k8s.io/api/apps/v1.DeploymentStrategy"),
+						},
+					},
+					"minReadySeconds": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Minimum number of seconds a newly created pod must be ready without any of its containers crashing before it is considered available, so a rollout keeps the old pod until then. Only applicable for raw deployment mode.",
+							Type:        []string{"integer"},
+							Format:      "int32",
 						},
 					},
 					"storageUris": {
