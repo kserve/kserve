@@ -87,7 +87,7 @@ _PVC_PREFIX = "/mnt/pvc"
 _HF_PREFIX = "hf://"
 _MS_PREFIX = "modelscope://"
 _OCI_PREFIX = "oci://"
-_GIT_RE = r"https://.+\.git"
+_GIT_RE = r"^https://[^/?#]+/[^?#]*\.git/?(?:[?#]|$)"
 _SHARED_ADDRESS_SPACE = ipaddress.ip_network("100.64.0.0/10")
 _SENSITIVE_REDIRECT_HEADERS = {"authorization", "cookie", "proxy-authorization"}
 
