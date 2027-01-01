@@ -99,4 +99,49 @@ var _ = Describe("Downloader", func() {
 			Expect(err).Should(HaveOccurred())
 		})
 	})
+
+	Context("When the success file cannot be stat'ed for a reason other than ENOENT", func() {
+		It("Should return the error instead of reporting the model as downloaded", func() {
+			// Put a regular file where the model directory should be, so the
+			// stat of the success file inside it fails with ENOTDIR rather
+			// than ENOENT.
+			require := func(err error) {
+				Expect(err).ShouldNot(HaveOccurred())
+			}
+			require(os.MkdirAll(modelDir, 0o750))
+			blocker := modelDir + "/test"
+			require(os.WriteFile(blocker, []byte("not a directory"), 0o600))
+			defer func() { _ = os.Remove(blocker) }()
+
+			modelConfig := modelconfig.ModelConfig{
+				Name: "model1",
+				Spec: v1alpha1.ModelSpec{
+					StorageURI: "s3://models/model1",
+					Framework:  "sklearn",
+				},
+			}
+
+			err := downloader.DownloadModel(modelConfig.Name, &modelConfig.Spec)
+			Expect(err).Should(HaveOccurred())
+			Expect(err.Error()).Should(ContainSubstring("failed to stat model success file"))
+		})
+	})
+
+	Context("When the success file does not exist", func() {
+		It("Should still attempt the download", func() {
+			modelConfig := modelconfig.ModelConfig{
+				Name: "model1",
+				Spec: v1alpha1.ModelSpec{
+					StorageURI: "sss://models/model1",
+					Framework:  "sklearn",
+				},
+			}
+
+			err := downloader.DownloadModel(modelConfig.Name, &modelConfig.Spec)
+			Expect(err).Should(HaveOccurred())
+			// The failure is the unsupported protocol, which is only reached
+			// when the ENOENT branch still calls download().
+			Expect(err.Error()).Should(ContainSubstring("failed to download model"))
+		})
+	})
 })
