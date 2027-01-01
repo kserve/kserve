@@ -2,14 +2,14 @@
 
 Helm chart for deploying kserve resources
 
-![Version: v0.22.0-rc0](https://img.shields.io/badge/Version-v0.22.0--rc0-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: v0.22.0-rc0](https://img.shields.io/badge/AppVersion-v0.22.0--rc0-informational?style=flat-square)
+![Version: v0.22.0-rc1](https://img.shields.io/badge/Version-v0.22.0--rc1-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: v0.22.0-rc1](https://img.shields.io/badge/AppVersion-v0.22.0--rc1-informational?style=flat-square)
 
 ## Installing the Chart
 
 To install the chart, run the following:
 
 ```console
-$ helm install kserve-resources oci://ghcr.io/kserve/charts/kserve-resources --version v0.22.0-rc0
+$ helm install kserve-resources oci://ghcr.io/kserve/charts/kserve-resources --version v0.22.0-rc1
 ```
 
 ## Values
@@ -162,6 +162,7 @@ $ helm install kserve-resources oci://ghcr.io/kserve/charts/kserve-resources --v
 | kserve.storage.enableOciModelSupport | bool | `false` |  |
 | kserve.storage.image | string | `"kserve/storage-initializer"` |  |
 | kserve.storage.memoryModelcar | string | `"15Mi"` |  |
+| kserve.storage.ociCsiDriverName | string | `""` |  |
 | kserve.storage.ociModelMode | string | `""` |  |
 | kserve.storage.resources.limits.cpu | string | `"1"` |  |
 | kserve.storage.resources.limits.memory | string | `"1Gi"` |  |
@@ -182,4 +183,4 @@ $ helm install kserve-resources oci://ghcr.io/kserve/charts/kserve-resources --v
 | kserve.storage.tag | string | `""` |  |
 | kserve.storage.uidModelcar | int | `1010` |  |
 | kserve.storagecontainer.enabled | string | `""` |  |
-| kserve.version | string | `"v0.22.0-rc0"` |  |
+| kserve.version | string | `"v0.22.0-rc1"` |  |

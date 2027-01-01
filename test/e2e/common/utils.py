@@ -27,7 +27,6 @@ import portforward
 import requests
 from kubernetes import client as k8s_client
 from kubernetes.stream import stream as k8s_stream
-from orjson import orjson
 
 from httpx import HTTPStatusError
 
@@ -324,7 +323,7 @@ async def explain_response(
             response = await client.explain(
                 url, model_name=service_name, data=data, headers=headers
             )
-        except (RuntimeError, orjson.JSONDecodeError) as e:
+        except (RuntimeError, json.JSONDecodeError) as e:
             logger.info("Explain error -------")
             pods = kfs_client.core_api.list_namespaced_pod(
                 namespace,

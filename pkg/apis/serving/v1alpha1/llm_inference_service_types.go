@@ -85,6 +85,20 @@ type LLMInferenceServiceConfig struct {
 
 // LLMInferenceServiceSpec defines the desired state of LLMInferenceService.
 type LLMInferenceServiceSpec struct {
+	// Suspend controls whether KServe creates serving workloads for this LLMInferenceService.
+	// When true, the controller does not create the decode, prefill, scheduler or tokenizer
+	// workloads and removes any that already exist. When false or unset, the service reconciles
+	// normally.
+	//
+	// This field is the suspension point used by external queueing systems (for example Kueue)
+	// that admit an LLMInferenceService against a quota. Suspension is all-or-nothing: a single
+	// value covers every workload the service manages, including the prefill workload in a
+	// disaggregated setup.
+	//
+	// Not part of the `LLMInferenceServiceConfig` schema.
+	// +optional
+	Suspend *bool `json:"suspend,omitempty"`
+
 	// Model specification, including its URI, potential LoRA adapters, and storage details.
 	// It's optional for `LLMInferenceServiceConfig` kind.
 	// +optional
@@ -129,6 +143,9 @@ type LLMInferenceServiceSpec struct {
 	// Tracing configuration for distributed tracing across all managed components.
 	// When present (even as `{}`), distributed tracing is enabled with defaults.
 	// When omitted, no tracing instrumentation is injected.
+	// An inference server container that forces the vLLM Rust frontend with VLLM_USE_RUST_FRONTEND sends no traces,
+	// because that frontend does not support tracing (https://github.com/vllm-project/vllm/issues/44757).
+	// Set the variable to 0 to get them.
 	// +optional
 	Tracing *TracingSpec `json:"tracing,omitempty"`
 
@@ -370,7 +387,7 @@ type LoRASpec struct {
 
 // StorageInitializerSpec defines the configuration for the storage initializer.
 // The storage initializer is an initContainer responsible for downloading model artifacts
-// from remote storage (s3://, hf://) before the main container starts.
+// from remote storage (s3://, hf://, modelscope://) before the main container starts.
 //
 // Example - Disable storage initializer:
 //
@@ -383,7 +400,7 @@ type LoRASpec struct {
 //	  enabled: true
 type StorageInitializerSpec struct {
 	// Enabled controls whether the storage-initializer initContainer is created.
-	// When nil or true, storage-initializer is created for applicable URIs (s3://, hf://).
+	// When nil or true, storage-initializer is created for applicable URIs (s3://, hf://, modelscope://).
 	// When explicitly set to false, storage-initializer creation is skipped.
 	// This is useful when models are pre-loaded via alternative mechanisms (e.g., custom init containers, modelcars).
 	// Default: true (nil is treated as true for backward compatibility)
@@ -578,7 +595,7 @@ type ScalingSpec struct {
 
 // WVASpec is the deprecated Workload Variant Autoscaler configuration retained for upgrade compatibility.
 // New WVA configuration is rejected and existing WVA configuration is not reconciled.
-// +kubebuilder:validation:XValidation:rule="!has(self.keda) || !has(self.keda.advanced) || (size(self.keda.advanced.scalingModifiers.formula) == 0 && size(self.keda.advanced.scalingModifiers.target) == 0 && size(self.keda.advanced.scalingModifiers.activationTarget) == 0 && size(self.keda.advanced.scalingModifiers.metricType) == 0)",message="scalingModifiers must not be set; WVA controls the scaling metric formula and logic"
+// +kubebuilder:validation:XValidation:rule="!has(self.keda) || !has(self.keda.advanced) || !has(self.keda.advanced.scalingModifiers) || ((!has(self.keda.advanced.scalingModifiers.formula) || size(self.keda.advanced.scalingModifiers.formula) == 0) && (!has(self.keda.advanced.scalingModifiers.target) || size(self.keda.advanced.scalingModifiers.target) == 0) && (!has(self.keda.advanced.scalingModifiers.activationTarget) || size(self.keda.advanced.scalingModifiers.activationTarget) == 0) && (!has(self.keda.advanced.scalingModifiers.metricType) || size(self.keda.advanced.scalingModifiers.metricType) == 0))",message="scalingModifiers must not be set; WVA controls the scaling metric formula and logic"
 type WVASpec struct {
 	// VariantCost specifies the cost per replica for this variant (used in saturation analysis).
 	// Must be a non-negative numeric string (e.g., "10", "10.0", "0.5").
@@ -615,7 +632,7 @@ type HPAScalingSpec struct {
 
 // KEDAScalingSpec configures the KEDA ScaledObject for autoscaling.
 // The fields are directly from the upstream KEDA ScaledObject API.
-// +kubebuilder:validation:XValidation:rule="!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig) || size(self.advanced.horizontalPodAutoscalerConfig.name) == 0",message="horizontalPodAutoscalerConfig.name must not be set; the controller manages the HPA name"
+// +kubebuilder:validation:XValidation:rule="!has(self.advanced) || !has(self.advanced.horizontalPodAutoscalerConfig) || !has(self.advanced.horizontalPodAutoscalerConfig.name) || size(self.advanced.horizontalPodAutoscalerConfig.name) == 0",message="horizontalPodAutoscalerConfig.name must not be set; the controller manages the HPA name"
 type KEDAScalingSpec struct {
 	// PollingInterval is the interval in seconds to check each trigger on.
 	// Must be at least 1 second.
@@ -749,20 +766,22 @@ type GatewayObjectReference struct {
 	SectionName *gwapiv1.SectionName `json:"sectionName,omitempty"`
 }
 
-// ObservedGateway is a Gateway reference with the listeners and HTTPRoutes
-// bound to this service through it. Used in status to record observed routing topology.
+// ObservedGateway is a Gateway this service is configured to use, with the
+// listeners it targets and the HTTPRoutes of the service that name the Gateway as
+// a parent. Used in status to record observed routing topology.
 type ObservedGateway struct {
 	// Embedded ObjectReference carries group, kind, name, namespace of the Gateway.
 	gwapiv1.ObjectReference `json:",inline"`
 
-	// Listeners lists the SectionNames of the Gateway listeners that accepted
-	// routes from this service. Nil means the route targets all listeners
-	// (no SectionName was specified on the parentRef).
+	// Listeners lists the SectionNames of the Gateway listeners this service
+	// targets, whether or not they accepted its routes. Nil means all listeners
+	// (no SectionName was specified on the parentRef or gateway ref).
 	// +optional
 	// +listType=atomic
 	Listeners []gwapiv1.SectionName `json:"listeners,omitempty"`
 
-	// HTTPRoutes lists the HTTPRoutes bound to this service through this Gateway.
+	// HTTPRoutes lists the HTTPRoutes of this service that name this Gateway as a
+	// parent, whether or not the Gateway accepted them.
 	// +optional
 	// +listType=atomic
 	HTTPRoutes []gwapiv1.ObjectReference `json:"httpRoutes,omitempty"`
@@ -778,14 +797,62 @@ type ObservedSchedulerStatus struct {
 	// Service is the EPP Service observed for this service.
 	// +optional
 	Service *gwapiv1.ObjectReference `json:"service,omitempty"`
+
+	// Features reports EPP features as configured in the scheduler Deployment
+	// the controller manages. Unset when the service references an
+	// InferencePool instead of managing one.
+	// +optional
+	Features *SchedulerFeatures `json:"features,omitempty"`
 }
 
+// SchedulerFeatures reports EPP features as configured in the scheduler
+// Deployment, not as running: the SchedulerWorkloadReady condition says
+// whether the EPP runs. Like the rest of ObservedSchedulerStatus, it reflects
+// the last successful routing reconciliation and can lag the Deployment while
+// the Ready condition is False.
+type SchedulerFeatures struct {
+	// FlowControl reports whether the EPP starts with the flowControl feature
+	// gate. Only then does it queue requests and serve them by
+	// InferenceObjective priority; without it, priorities of 0 and above are
+	// treated the same. Read from featureGates in the scheduler config, then
+	// --feature-gates on the "main" container, the last entry naming the gate
+	// deciding. Absent until a controller that reports it reconciles the
+	// service; older controllers do not maintain it.
+	// +optional
+	FlowControl FlowControlState `json:"flowControl,omitempty"`
+}
+
+// FlowControlState is the state of the EPP flowControl feature gate. Treat a
+// value this list does not name as Unknown.
+// +kubebuilder:validation:Enum=Enabled;Disabled;Unknown
+type FlowControlState string
+
+const (
+	// FlowControlEnabled indicates the last setting of the gate turns it on.
+	FlowControlEnabled FlowControlState = "Enabled"
+	// FlowControlDisabled indicates nothing sets the gate, which the EPP
+	// versions KServe ships leave off, or the last setting turns it off.
+	FlowControlDisabled FlowControlState = "Disabled"
+	// FlowControlUnknown indicates the controller cannot determine the setting
+	// from the Deployment, for example when the config comes from
+	// --config-file, a value is a $(VAR) reference, the EPP runs from a shell
+	// script, or a value is one the EPP rejects at start-up.
+	FlowControlUnknown FlowControlState = "Unknown"
+)
+
 // RouterStatus records the networking resources observed during the last
-// successful routing reconciliation. Nil when routing is not configured or
-// the service is stopped.
+// successful routing reconciliation.
+// Nil when the service is stopped or has no route, no gateway refs and no scheduler.
 type RouterStatus struct {
-	// Gateways lists the Gateway resources observed as attached to this service,
-	// each with the listeners and HTTPRoutes bound through them.
+	// Gateways lists the Gateways this service is configured to use: the parents
+	// of its HTTPRoutes or, without spec.router.route, the Gateways in
+	// spec.router.gateway.refs. Being listed does not mean that a Gateway accepted
+	// the service: after it rejects a route, the Gateway and the route stay listed.
+	// The HTTPRoutesReady condition is True only when every listed Gateway has
+	// accepted its routes. Without a route, httpRoutes is empty and HTTPRoutesReady
+	// does not apply. InferencePoolReady is then True only when the listed Gateways
+	// that report on the InferencePool, at least one, have all accepted it; it does
+	// not say which ones did.
 	// +optional
 	// +listType=atomic
 	Gateways []ObservedGateway `json:"gateways,omitempty"`
@@ -794,12 +861,136 @@ type RouterStatus struct {
 	// Nil when the scheduler is not configured.
 	// +optional
 	Scheduler *ObservedSchedulerStatus `json:"scheduler,omitempty"`
+
+	// Group reports the observed routing group topology.
+	// Nil when this LLMISVC is not part of a routing group.
+	// +optional
+	Group *GroupStatus `json:"group,omitempty"`
+}
+
+// GroupStatus reports the observed state of the routing group this LLMISVC belongs to.
+type GroupStatus struct {
+	// Name of the routing group.
+	Name string `json:"name"`
+
+	// Members lists all observed members of the group with their weights
+	// and resolved backend references.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	Members []GroupMemberStatus `json:"members,omitempty"`
+}
+
+// GroupMemberStatus reports the observed state of a single group member.
+type GroupMemberStatus struct {
+	// Name of the group member (LLMInferenceService name).
+	Name string `json:"name"`
+
+	// Weight is the configured traffic weight for this member.
+	Weight int32 `json:"weight"`
+
+	// Stopped is true when the member has the force-stop annotation set.
+	// A stopped member remains in the group but is omitted from peer routes.
+	// +optional
+	Stopped bool `json:"stopped,omitempty"`
+
+	// BackendRef is the resolved backend for this member
+	// (InferencePool or Service).
+	// +optional
+	BackendRef *gwapiv1.BackendObjectReference `json:"backendRef,omitempty"`
+}
+
+// ObservedWorkloadStatus identifies a workload resource and its observed replica state.
+type ObservedWorkloadStatus struct {
+	corev1.TypedLocalObjectReference `json:",inline"`
+
+	// ReadyReplicas is the number of pods available to serve traffic.
+	// Copied from the workload's status on each reconcile.
+	// +optional
+	ReadyReplicas *int32 `json:"readyReplicas,omitempty"`
+}
+
+// WorkloadStatus records the workload resources observed during the last
+// successful reconciliation. Nil when no workload resources have been
+// created yet, or when the service is stopped.
+// +optional
+type WorkloadStatus struct {
+	// Primary is the main inference workload (Deployment or LeaderWorkerSet).
+	// When disaggregated serving is configured, this workload handles
+	// the decode phase; otherwise it handles both prefill and decode.
+	// A service on the DisaggregatedSet backend references its
+	// DisaggregatedSet here, with the ready replicas of the decode role.
+	// +optional
+	Primary *ObservedWorkloadStatus `json:"primary,omitempty"`
+
+	// Prefill is the prefill workload in disaggregated serving mode.
+	// Nil when disaggregated serving is not configured.
+	// A service on the DisaggregatedSet backend references the same
+	// DisaggregatedSet as Primary, with the ready replicas of the prefill role.
+	// +optional
+	Prefill *ObservedWorkloadStatus `json:"prefill,omitempty"`
+
+	// Service is the Kubernetes Service fronting the primary inference workload.
+	// +optional
+	Service *corev1.TypedLocalObjectReference `json:"service,omitempty"`
+
+	// Scheduler is the EPP scheduler Deployment.
+	// Nil when the scheduler is not configured.
+	// +optional
+	Scheduler *ObservedWorkloadStatus `json:"scheduler,omitempty"`
 }
 
 // LLMInferenceServiceConfigStatus defines the observed state of LLMInferenceServiceConfig.
 type LLMInferenceServiceConfigStatus struct {
 	// Conditions of the resource.
 	duckv1.Status `json:",inline"`
+
+	// ReferencedBy lists the LLMInferenceService instances that reference this config,
+	// including implicit references to well-known defaults.
+	// +optional
+	// +listType=atomic
+	ReferencedBy []UntypedObjectReference `json:"referencedBy,omitempty"`
+}
+
+// AppliedConfigSource identifies how a configuration was selected for merging.
+// +kubebuilder:validation:Enum=Preset;UserRef;ServingRuntime
+type AppliedConfigSource string
+
+const (
+	// AppliedConfigSourcePreset indicates the config is one KServe both selected
+	// and ships: chosen by the controller from the deployment pattern (single-node,
+	// multi-node, disaggregated, scheduler, router) and resolved from the KServe
+	// namespace.
+	AppliedConfigSourcePreset AppliedConfigSource = "Preset"
+	// AppliedConfigSourceUserRef indicates the config is not one KServe ships. That
+	// covers a config referenced via spec.baseRefs, and also one resolved from the
+	// service's own namespace under a well-known preset name - answering to the
+	// name is not evidence of provenance, and such a copy is not trusted with the
+	// settings a shipped preset contributes to the controller.
+	AppliedConfigSourceUserRef AppliedConfigSource = "UserRef"
+	// AppliedConfigSourceServingRuntime indicates the container spec was
+	// contributed by a ServingRuntime or ClusterServingRuntime resolved from
+	// spec.runtime, applied as the lowest-priority layer.
+	AppliedConfigSourceServingRuntime AppliedConfigSource = "ServingRuntime"
+)
+
+// AppliedConfigRef identifies a resource that contributed to the final merged
+// configuration during reconciliation.
+type AppliedConfigRef struct {
+	// Name of the LLMInferenceServiceConfig, ServingRuntime, or ClusterServingRuntime
+	// resource that was applied.
+	// +required
+	Name gwapiv1.ObjectName `json:"name"`
+	// Namespace where the LLMInferenceServiceConfig or ServingRuntime was resolved
+	// from. Omitted for cluster-scoped resources such as ClusterServingRuntime.
+	// +optional
+	Namespace gwapiv1.Namespace `json:"namespace,omitempty"`
+	// Source indicates where this config came from: one KServe ships and selected
+	// itself, one the service referenced, or a container spec contributed by a
+	// ServingRuntime. A config resolved outside the KServe namespace reports
+	// UserRef even when it answers to a well-known preset name.
+	// +required
+	Source AppliedConfigSource `json:"source"`
 }
 
 // LLMInferenceServiceStatus defines the observed state of LLMInferenceService.
@@ -818,9 +1009,24 @@ type LLMInferenceServiceStatus struct {
 	duckv1.AddressStatus `json:",inline,omitempty"`
 
 	// Router records the observed networking topology for this service.
-	// Nil when routing is not configured or the service is stopped.
+	// Nil when the service is stopped or has no route, no gateway refs and no scheduler.
 	// +optional
 	Router *RouterStatus `json:"router,omitempty"`
+
+	// Workloads records the observed workload resources for this service.
+	// +optional
+	Workloads *WorkloadStatus `json:"workloads,omitempty"`
+
+	// AppliedConfigRefs records which resources were applied during the last
+	// successful reconciliation, in merge precedence order.
+	// Well-known configs (determined by the deployment pattern) appear first with
+	// lower precedence, followed by explicitly referenced baseRefs with higher
+	// precedence. The service's own spec always takes the highest precedence but
+	// is not listed here.
+	// +optional
+	// Atomic because the controller always writes the full list and ordering encodes merge precedence.
+	// +listType=atomic
+	AppliedConfigRefs []AppliedConfigRef `json:"appliedConfigs,omitempty"`
 }
 
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object

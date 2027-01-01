@@ -2,7 +2,7 @@ version: "2"
 
 run:
   timeout: 6m
-  go: "1.26"
+  go: "1.27"
   tests: true
 
 issues:
@@ -161,6 +161,9 @@ linters:
     # Reports unused function parameters and results in your code.
     - unparam
 
+    # Checks Go code for unused constants, variables, functions and types.
+    - unused
+
     # A linter that detect the possibility to use variables/constants from the
     # Go standard library.
     - usestdlibvars
@@ -225,6 +228,17 @@ linters:
           alias: "runtime"
         - pkg: "sigs.k8s.io/gateway-api/apis/v1"
           alias: "gwapiv1"
+    recvcheck:
+      # recvcheck v0.3 swapped its built-in exclusions from Marshal* to
+      # Unmarshal* methods. Keep the Marshal* exclusions of v0.2 so value
+      # receivers on marshalers stay allowed, as with the previous linter.
+      exclusions:
+        - "*.MarshalText"
+        - "*.MarshalJSON"
+        - "*.MarshalYAML"
+        - "*.MarshalXML"
+        - "*.MarshalBinary"
+        - "*.GobEncode"
 
   exclusions:
     generated: lax

@@ -16,10 +16,15 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package main
+package inferenceservice
 
-import ctrl "sigs.k8s.io/controller-runtime"
+import (
+	"k8s.io/client-go/rest"
 
-// customizeManagerOptions is a hook for distribution-specific manager configuration
-// such as adding extra cache watches or modifying controller options.
-func customizeManagerOptions(_ *ctrl.Options) error { return nil }
+	"github.com/kserve/kserve/pkg/controller/manageropts"
+)
+
+// PlatformOptions returns the manager options a distribution build adds.
+// Callers must apply them after setting their cache and client options, so an
+// option can change those.
+func PlatformOptions(_ *rest.Config) []manageropts.Option { return nil }

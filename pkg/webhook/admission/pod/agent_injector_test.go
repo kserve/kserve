@@ -19,6 +19,7 @@ package pod
 import (
 	"encoding/json"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/onsi/gomega"
@@ -354,6 +355,136 @@ func TestAgentInjector(t *testing.T) {
 								"default",
 								LoggerArgumentComponent,
 								"predictor",
+								LoggerArgumentTlsSkipVerify,
+								"false",
+								constants.AgentComponentPortArgName,
+								constants.InferenceServiceDefaultHttpPort,
+							},
+							Ports: []corev1.ContainerPort{
+								{
+									Name:          "agent-port",
+									ContainerPort: constants.InferenceServiceDefaultAgentPort,
+									Protocol:      "TCP",
+								},
+							},
+							Env:       []corev1.EnvVar{{Name: "SERVING_READINESS_PROBE", Value: "{\"tcpSocket\":{\"port\":8080},\"timeoutSeconds\":1,\"periodSeconds\":10,\"successThreshold\":1,\"failureThreshold\":3}"}},
+							Resources: agentResourceRequirement,
+							ReadinessProbe: &corev1.Probe{
+								ProbeHandler: corev1.ProbeHandler{
+									HTTPGet: &corev1.HTTPGetAction{
+										HTTPHeaders: []corev1.HTTPHeader{
+											{
+												Name:  "K-Network-Probe",
+												Value: "queue",
+											},
+										},
+										Port:   intstr.FromInt(9081),
+										Path:   "/",
+										Scheme: "HTTP",
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		"AddLoggerWithLogAllResponses": {
+			original: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "deployment",
+					Namespace: "default",
+					Annotations: map[string]string{
+						constants.LoggerInternalAnnotationKey:                "true",
+						constants.LoggerSinkUrlInternalAnnotationKey:         "http://httpbin.org/",
+						constants.LoggerModeInternalAnnotationKey:            string(v1beta1.LogAll),
+						constants.LoggerLogAllResponsesInternalAnnotationKey: "true",
+					},
+					Labels: map[string]string{
+						"serving.kserve.io/inferenceservice": "sklearn",
+						constants.KServiceModelLabel:         "sklearn",
+						constants.KServiceEndpointLabel:      "default",
+						constants.KServiceComponentLabel:     "predictor",
+					},
+				},
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{
+						{
+							Name: "sklearn",
+							ReadinessProbe: &corev1.Probe{
+								ProbeHandler: corev1.ProbeHandler{
+									TCPSocket: &corev1.TCPSocketAction{
+										Port: intstr.IntOrString{
+											IntVal: 8080,
+										},
+									},
+								},
+								InitialDelaySeconds: 0,
+								TimeoutSeconds:      1,
+								PeriodSeconds:       10,
+								SuccessThreshold:    1,
+								FailureThreshold:    3,
+							},
+						},
+						{
+							Name: "queue-proxy",
+							Env:  []corev1.EnvVar{{Name: "SERVING_READINESS_PROBE", Value: "{\"tcpSocket\":{\"port\":8080},\"timeoutSeconds\":1,\"periodSeconds\":10,\"successThreshold\":1,\"failureThreshold\":3}"}},
+						},
+					},
+				},
+			},
+			expected: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "deployment",
+					Annotations: map[string]string{
+						constants.LoggerInternalAnnotationKey:                "true",
+						constants.LoggerSinkUrlInternalAnnotationKey:         "http://httpbin.org/",
+						constants.LoggerModeInternalAnnotationKey:            string(v1beta1.LogAll),
+						constants.LoggerLogAllResponsesInternalAnnotationKey: "true",
+					},
+				},
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{
+						{
+							Name: "sklearn",
+							ReadinessProbe: &corev1.Probe{
+								ProbeHandler: corev1.ProbeHandler{
+									TCPSocket: &corev1.TCPSocketAction{
+										Port: intstr.IntOrString{
+											IntVal: 8080,
+										},
+									},
+								},
+								InitialDelaySeconds: 0,
+								TimeoutSeconds:      1,
+								PeriodSeconds:       10,
+								SuccessThreshold:    1,
+								FailureThreshold:    3,
+							},
+						},
+						{
+							Name: "queue-proxy",
+							Env:  []corev1.EnvVar{{Name: "SERVING_READINESS_PROBE", Value: "{\"tcpSocket\":{\"port\":8080},\"timeoutSeconds\":1,\"periodSeconds\":10,\"successThreshold\":1,\"failureThreshold\":3}"}},
+						},
+						{
+							Name:  constants.AgentContainerName,
+							Image: loggerConfig.Image,
+							Args: []string{
+								LoggerArgumentLogUrl,
+								"http://httpbin.org/",
+								LoggerArgumentSourceUri,
+								"deployment",
+								LoggerArgumentMode,
+								"all",
+								LoggerArgumentInferenceService,
+								"sklearn",
+								LoggerArgumentNamespace,
+								"default",
+								LoggerArgumentEndpoint,
+								"default",
+								LoggerArgumentComponent,
+								"predictor",
+								LoggerArgumentLogAllResponses + "=true",
 								LoggerArgumentTlsSkipVerify,
 								"false",
 								constants.AgentComponentPortArgName,
@@ -1202,7 +1333,7 @@ func TestAgentInjector(t *testing.T) {
 						{
 							Name: "queue-proxy",
 							Env: []corev1.EnvVar{
-								{Name: "SERVING_READINESS_PROBE", Value: "{\"tcpSocket\":{\"port\":8080},\"timeoutSeconds\":1,\"periodSeconds\":10,\"successThreshold\":1,\"failureThreshold\":3}"},
+								{Name: "SERVING_READINESS_PROBE", Value: "{\"httpGet\":{\"path\":\"/\",\"port\":9081,\"scheme\":\"HTTP\",\"httpHeaders\":[{\"name\":\"K-Network-Probe\",\"value\":\"queue\"}]},\"timeoutSeconds\":1,\"periodSeconds\":10,\"successThreshold\":1,\"failureThreshold\":3}"},
 								{Name: "USER_PORT", Value: constants.InferenceServiceDefaultAgentPortStr},
 							},
 						},
@@ -1891,6 +2022,196 @@ func TestAgentInjector(t *testing.T) {
 	}
 }
 
+func TestAgentInjectorQueueProxyReadinessProbe(t *testing.T) {
+	tcpProbe := `{"tcpSocket":{"port":8080},"timeoutSeconds":1,"periodSeconds":10,"successThreshold":1,"failureThreshold":3}`
+	httpProbe := `{"httpGet":{"path":"/v2/health/ready","port":8080,"host":"127.0.0.1","scheme":"HTTP"},"timeoutSeconds":5,"periodSeconds":10,"successThreshold":1,"failureThreshold":3}`
+	httpsProbe := `{"httpGet":{"path":"/healthz","port":8080,"host":"127.0.0.1","scheme":"HTTPS"},"timeoutSeconds":5,"periodSeconds":10,"successThreshold":1,"failureThreshold":3}`
+	multiProbes := `[{"tcpSocket":{"port":8080},"timeoutSeconds":1,"periodSeconds":10,"successThreshold":1,"failureThreshold":3},{"httpGet":{"path":"/ready","port":8090,"scheme":"HTTP"},"timeoutSeconds":1,"periodSeconds":10,"successThreshold":1,"failureThreshold":3}]`
+
+	scenarios := map[string]struct {
+		queueProxyEnv          []corev1.EnvVar
+		expectedProbe          string
+		expectedHTTP2Detection string
+	}{
+		"TCPSocketProbeBecomesHTTPGetOnAgentPort": {
+			queueProxyEnv: []corev1.EnvVar{
+				{Name: "SERVING_READINESS_PROBE", Value: tcpProbe},
+				{Name: "USER_PORT", Value: "8080"},
+			},
+			expectedProbe: `{"httpGet":{"path":"/","port":9081,"scheme":"HTTP","httpHeaders":[{"name":"K-Network-Probe","value":"queue"}]},"timeoutSeconds":1,"periodSeconds":10,"successThreshold":1,"failureThreshold":3}`,
+		},
+		"HTTPGetProbeMovedToAgentPort": {
+			queueProxyEnv: []corev1.EnvVar{
+				{Name: "USER_PORT", Value: "8080"},
+				{Name: "SERVING_READINESS_PROBE", Value: httpProbe},
+			},
+			expectedProbe: `{"httpGet":{"path":"/v2/health/ready","port":9081,"host":"127.0.0.1","scheme":"HTTP","httpHeaders":[{"name":"K-Network-Probe","value":"queue"}]},"timeoutSeconds":5,"periodSeconds":10,"successThreshold":1,"failureThreshold":3}`,
+		},
+		"HTTPSProbeBecomesHTTPOnAgentPort": {
+			queueProxyEnv: []corev1.EnvVar{
+				{Name: "USER_PORT", Value: "8080"},
+				{Name: "SERVING_READINESS_PROBE", Value: httpsProbe},
+			},
+			expectedProbe: `{"httpGet":{"path":"/healthz","port":9081,"host":"127.0.0.1","scheme":"HTTP","httpHeaders":[{"name":"K-Network-Probe","value":"queue"}]},"timeoutSeconds":5,"periodSeconds":10,"successThreshold":1,"failureThreshold":3}`,
+		},
+		"HTTPGetProbeKeepsExistingHeaders": {
+			queueProxyEnv: []corev1.EnvVar{
+				{Name: "USER_PORT", Value: "8080"},
+				{Name: "SERVING_READINESS_PROBE", Value: `{"httpGet":{"path":"/healthz","port":8080,"scheme":"HTTP","httpHeaders":[{"name":"X-Custom","value":"1"},{"name":"K-Network-Probe","value":"stale"}]},"timeoutSeconds":5,"periodSeconds":10,"successThreshold":1,"failureThreshold":3}`},
+			},
+			expectedProbe: `{"httpGet":{"path":"/healthz","port":9081,"scheme":"HTTP","httpHeaders":[{"name":"X-Custom","value":"1"},{"name":"K-Network-Probe","value":"queue"}]},"timeoutSeconds":5,"periodSeconds":10,"successThreshold":1,"failureThreshold":3}`,
+		},
+		"MultiContainerProbesOnlyUserPortMoved": {
+			queueProxyEnv: []corev1.EnvVar{
+				{Name: "SERVING_READINESS_PROBE", Value: multiProbes},
+				{Name: "USER_PORT", Value: "8080"},
+			},
+			expectedProbe: `[{"httpGet":{"path":"/","port":9081,"scheme":"HTTP","httpHeaders":[{"name":"K-Network-Probe","value":"queue"}]},"timeoutSeconds":1,"periodSeconds":10,"successThreshold":1,"failureThreshold":3},{"httpGet":{"path":"/ready","port":8090,"scheme":"HTTP"},"timeoutSeconds":1,"periodSeconds":10,"successThreshold":1,"failureThreshold":3}]`,
+		},
+		"MultiContainerHTTPGetOnUserPortWithSidecarExec": {
+			queueProxyEnv: []corev1.EnvVar{
+				{Name: "USER_PORT", Value: "8080"},
+				{Name: "SERVING_READINESS_PROBE", Value: `[{"httpGet":{"path":"/v2/health/ready","port":8080,"scheme":"HTTP"},"timeoutSeconds":1,"periodSeconds":10,"successThreshold":1,"failureThreshold":3},{"exec":{"command":["cat","/tmp/ready"]},"timeoutSeconds":1,"periodSeconds":10,"successThreshold":1,"failureThreshold":3}]`},
+			},
+			expectedProbe: `[{"httpGet":{"path":"/v2/health/ready","port":9081,"scheme":"HTTP","httpHeaders":[{"name":"K-Network-Probe","value":"queue"}]},"timeoutSeconds":1,"periodSeconds":10,"successThreshold":1,"failureThreshold":3},{"exec":{"command":["cat","/tmp/ready"]},"timeoutSeconds":1,"periodSeconds":10,"successThreshold":1,"failureThreshold":3}]`,
+		},
+		"MultiContainerNullEntryUnchanged": {
+			queueProxyEnv: []corev1.EnvVar{
+				{Name: "USER_PORT", Value: "8000"},
+				{Name: "SERVING_READINESS_PROBE", Value: `[null,{"tcpSocket":{"port":8080}}]`},
+			},
+			expectedProbe: `[null,{"tcpSocket":{"port":8080}}]`,
+		},
+		"MultiContainerNullEntryKeptWhenRetargeting": {
+			queueProxyEnv: []corev1.EnvVar{
+				{Name: "USER_PORT", Value: "8080"},
+				{Name: "SERVING_READINESS_PROBE", Value: `[null,{"tcpSocket":{"port":8080}}]`},
+			},
+			expectedProbe: `[null,{"httpGet":{"path":"/","port":9081,"scheme":"HTTP","httpHeaders":[{"name":"K-Network-Probe","value":"queue"}]}}]`,
+		},
+		"MalformedJSONUnchanged": {
+			queueProxyEnv: []corev1.EnvVar{
+				{Name: "USER_PORT", Value: "8080"},
+				{Name: "SERVING_READINESS_PROBE", Value: `{"tcpSocket":{"port":8080}`},
+			},
+			expectedProbe: `{"tcpSocket":{"port":8080}`,
+		},
+		"MalformedJSONListUnchanged": {
+			queueProxyEnv: []corev1.EnvVar{
+				{Name: "USER_PORT", Value: "8080"},
+				{Name: "SERVING_READINESS_PROBE", Value: `[{"tcpSocket":{"port":8080}}`},
+			},
+			expectedProbe: `[{"tcpSocket":{"port":8080}}`,
+		},
+		"ExecProbeUnchanged": {
+			queueProxyEnv: []corev1.EnvVar{
+				{Name: "USER_PORT", Value: "8080"},
+				{Name: "SERVING_READINESS_PROBE", Value: `{"exec":{"command":["cat","/tmp/ready"]},"periodSeconds":10}`},
+			},
+			expectedProbe: `{"exec":{"command":["cat","/tmp/ready"]},"periodSeconds":10}`,
+		},
+		"GRPCProbeUnchanged": {
+			queueProxyEnv: []corev1.EnvVar{
+				{Name: "USER_PORT", Value: "8080"},
+				{Name: "SERVING_READINESS_PROBE", Value: `{"grpc":{"port":8080,"service":null},"periodSeconds":10}`},
+				{Name: "ENABLE_HTTP2_AUTO_DETECTION", Value: "true"},
+			},
+			expectedProbe:          `{"grpc":{"port":8080,"service":null},"periodSeconds":10}`,
+			expectedHTTP2Detection: "true",
+		},
+		"HTTP2AutoDetectionDisabledWhenRetargeting": {
+			queueProxyEnv: []corev1.EnvVar{
+				{Name: "USER_PORT", Value: "8080"},
+				{Name: "SERVING_READINESS_PROBE", Value: tcpProbe},
+				{Name: "ENABLE_HTTP2_AUTO_DETECTION", Value: "true"},
+			},
+			expectedProbe:          `{"httpGet":{"path":"/","port":9081,"scheme":"HTTP","httpHeaders":[{"name":"K-Network-Probe","value":"queue"}]},"timeoutSeconds":1,"periodSeconds":10,"successThreshold":1,"failureThreshold":3}`,
+			expectedHTTP2Detection: "false",
+		},
+		"EmptyProbeUnchanged": {
+			queueProxyEnv: []corev1.EnvVar{
+				{Name: "USER_PORT", Value: "8080"},
+				{Name: "SERVING_READINESS_PROBE", Value: ""},
+			},
+			expectedProbe: "",
+		},
+		"ProbeOnOtherPortUnchanged": {
+			queueProxyEnv: []corev1.EnvVar{
+				{Name: "SERVING_READINESS_PROBE", Value: tcpProbe},
+				{Name: "USER_PORT", Value: "8000"},
+			},
+			expectedProbe: tcpProbe,
+		},
+		"NoUserPortUnchanged": {
+			queueProxyEnv: []corev1.EnvVar{
+				{Name: "SERVING_READINESS_PROBE", Value: tcpProbe},
+			},
+			expectedProbe: tcpProbe,
+		},
+	}
+
+	clientset := fakeclientset.NewSimpleClientset()
+	credentialBuilder := credentials.NewCredentialBuilder(c, clientset, &corev1.ConfigMap{
+		Data: map[string]string{},
+	})
+	injector := &AgentInjector{
+		credentialBuilder,
+		agentConfig,
+		loggerConfig,
+		batcherTestConfig,
+	}
+	findEnv := func(env []corev1.EnvVar, name string) string {
+		for _, e := range env {
+			if e.Name == name {
+				return e.Value
+			}
+		}
+		return ""
+	}
+
+	for name, scenario := range scenarios {
+		t.Run(name, func(t *testing.T) {
+			originalProbe := findEnv(scenario.queueProxyEnv, "SERVING_READINESS_PROBE")
+			originalHTTP2Detection := findEnv(scenario.queueProxyEnv, "ENABLE_HTTP2_AUTO_DETECTION")
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "deployment",
+					Namespace: "default",
+					Annotations: map[string]string{
+						constants.LoggerInternalAnnotationKey: "true",
+					},
+				},
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{
+						{Name: constants.InferenceServiceContainerName},
+						{Name: "queue-proxy", Env: scenario.queueProxyEnv},
+					},
+				},
+			}
+			if err := injector.InjectAgent(pod); err != nil {
+				t.Fatalf("InjectAgent failed: %v", err)
+			}
+			if len(pod.Spec.Containers) != 3 || pod.Spec.Containers[2].Name != constants.AgentContainerName {
+				t.Fatalf("expected the agent container to be injected, got %d containers", len(pod.Spec.Containers))
+			}
+			if got := findEnv(pod.Spec.Containers[1].Env, "SERVING_READINESS_PROBE"); got != scenario.expectedProbe {
+				t.Errorf("queue-proxy SERVING_READINESS_PROBE = %s, want %s", got, scenario.expectedProbe)
+			}
+			// The agent still probes the user container on its own port.
+			if got := findEnv(pod.Spec.Containers[2].Env, "SERVING_READINESS_PROBE"); got != originalProbe {
+				t.Errorf("agent SERVING_READINESS_PROBE = %s, want %s", got, originalProbe)
+			}
+			if got := findEnv(pod.Spec.Containers[1].Env, "ENABLE_HTTP2_AUTO_DETECTION"); got != scenario.expectedHTTP2Detection {
+				t.Errorf("queue-proxy ENABLE_HTTP2_AUTO_DETECTION = %q, want %q", got, scenario.expectedHTTP2Detection)
+			}
+			// The agent keeps the setting for its own probe of the user container.
+			if got := findEnv(pod.Spec.Containers[2].Env, "ENABLE_HTTP2_AUTO_DETECTION"); got != originalHTTP2Detection {
+				t.Errorf("agent ENABLE_HTTP2_AUTO_DETECTION = %q, want %q", got, originalHTTP2Detection)
+			}
+		})
+	}
+}
+
 func TestGetLoggerConfigs(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
 	url := "s3://bucket/logger"
@@ -2129,6 +2450,36 @@ func TestGetLoggerConfigs(t *testing.T) {
 						},
 						ServiceAccountName: &serviceAccountName,
 					},
+				}),
+				gomega.BeNil(),
+			},
+		},
+		{
+			name: "Log all responses enabled in the configmap",
+			configMap: &corev1.ConfigMap{
+				TypeMeta:   metav1.TypeMeta{},
+				ObjectMeta: metav1.ObjectMeta{},
+				Data: map[string]string{
+					LoggerConfigMapKeyName: `{
+						"Image":           "gcr.io/kfserving/logger:latest",
+						"CpuRequest":      "100m",
+						"CpuLimit":        "1",
+						"MemoryRequest":   "200Mi",
+						"MemoryLimit":     "1Gi",
+						"logAllResponses": true
+					}`,
+				},
+				BinaryData: map[string][]byte{},
+			},
+			pod: pod,
+			matchers: []types.GomegaMatcher{
+				gomega.Equal(&LoggerConfig{
+					Image:           "gcr.io/kfserving/logger:latest",
+					CpuRequest:      "100m",
+					CpuLimit:        "1",
+					MemoryRequest:   "200Mi",
+					MemoryLimit:     "1Gi",
+					LogAllResponses: true,
 				}),
 				gomega.BeNil(),
 			},
@@ -2388,4 +2739,98 @@ func marshalReadinessProbe(probe *corev1.Probe) (string, error) {
 	}
 
 	return string(probeJson), nil
+}
+
+func TestInjectAgentLogAllResponsesPrecedence(t *testing.T) {
+	clientset := fakeclientset.NewSimpleClientset()
+	credentialBuilder := credentials.NewCredentialBuilder(c, clientset, &corev1.ConfigMap{
+		Data: map[string]string{},
+	})
+
+	cases := map[string]struct {
+		configMapValue bool
+		annotation     *string
+		expectedArg    string
+	}{
+		"neither the annotation nor the configmap enable it": {
+			expectedArg: "",
+		},
+		"configmap enables it when the annotation is absent": {
+			configMapValue: true,
+			expectedArg:    LoggerArgumentLogAllResponses + "=true",
+		},
+		"annotation true is rendered": {
+			annotation:  ptr.To("true"),
+			expectedArg: LoggerArgumentLogAllResponses + "=true",
+		},
+		"annotation false overrides a configmap that enables it": {
+			configMapValue: true,
+			annotation:     ptr.To("false"),
+			expectedArg:    LoggerArgumentLogAllResponses + "=false",
+		},
+		"annotation true is kept when the configmap disables it": {
+			annotation:  ptr.To("true"),
+			expectedArg: LoggerArgumentLogAllResponses + "=true",
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			g := gomega.NewGomegaWithT(t)
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "deployment",
+					Namespace: "default",
+					Annotations: map[string]string{
+						constants.LoggerInternalAnnotationKey:        "true",
+						constants.LoggerSinkUrlInternalAnnotationKey: "http://httpbin.org/",
+						constants.LoggerModeInternalAnnotationKey:    string(v1beta1.LogAll),
+					},
+					Labels: map[string]string{
+						"serving.kserve.io/inferenceservice": "sklearn",
+						constants.KServiceEndpointLabel:      "default",
+						constants.KServiceComponentLabel:     "predictor",
+					},
+				},
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{{Name: "sklearn"}, {Name: "queue-proxy"}},
+				},
+			}
+			if tc.annotation != nil {
+				pod.Annotations[constants.LoggerLogAllResponsesInternalAnnotationKey] = *tc.annotation
+			}
+
+			injector := &AgentInjector{
+				credentialBuilder,
+				agentConfig,
+				&LoggerConfig{
+					Image:           "gcr.io/kserve/agent:latest",
+					DefaultUrl:      "http://httpbin.org/",
+					LogAllResponses: tc.configMapValue,
+				},
+				batcherTestConfig,
+			}
+			g.Expect(injector.InjectAgent(pod)).To(gomega.Succeed())
+
+			var agentArgs []string
+			for _, container := range pod.Spec.Containers {
+				if container.Name == constants.AgentContainerName {
+					agentArgs = container.Args
+				}
+			}
+			g.Expect(agentArgs).NotTo(gomega.BeEmpty())
+
+			var logAllResponsesArgs []string
+			for _, arg := range agentArgs {
+				if strings.HasPrefix(arg, LoggerArgumentLogAllResponses) {
+					logAllResponsesArgs = append(logAllResponsesArgs, arg)
+				}
+			}
+			if tc.expectedArg == "" {
+				g.Expect(logAllResponsesArgs).To(gomega.BeEmpty())
+			} else {
+				g.Expect(logAllResponsesArgs).To(gomega.ConsistOf(tc.expectedArg))
+			}
+		})
+	}
 }

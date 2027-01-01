@@ -58,11 +58,25 @@ func (src *LLMInferenceService) ConvertTo(dstRaw conversion.Hub) error {
 	dst.Status = v1alpha2.LLMInferenceServiceStatus{
 		URL:     src.Status.URL,
 		Status:  src.Status.Status,
-		Address: src.Status.Address,
+		Address: src.Status.Address, //nolint:staticcheck // SA1019: conversion keeps the deprecated field round-tripping
 	}
 	for _, addr := range src.Status.Addresses {
 		dst.Status.Addresses = append(dst.Status.Addresses, v1alpha2.SourcedAddress{
 			Addressable: addr,
+		})
+	}
+	dst.Status.Router = convertRouterStatusToV1Alpha2(src.Status.Router)
+	if ws := src.Status.Workloads; ws != nil {
+		dst.Status.Workloads = &v1alpha2.WorkloadStatus{
+			Primary:   (*v1alpha2.ObservedWorkloadStatus)(ws.Primary),
+			Prefill:   (*v1alpha2.ObservedWorkloadStatus)(ws.Prefill),
+			Service:   ws.Service,
+			Scheduler: (*v1alpha2.ObservedWorkloadStatus)(ws.Scheduler),
+		}
+	}
+	for _, ref := range src.Status.AppliedConfigRefs {
+		dst.Status.AppliedConfigRefs = append(dst.Status.AppliedConfigRefs, v1alpha2.AppliedConfigRef{
+			Name: ref.Name, Namespace: ref.Namespace, Source: v1alpha2.AppliedConfigSource(ref.Source),
 		})
 	}
 
@@ -82,8 +96,7 @@ func (dst *LLMInferenceService) ConvertFrom(srcRaw conversion.Hub) error {
 	// Restore criticality values from annotations
 	restoreCriticalityFromAnnotations(&dst.ObjectMeta, &dst.Spec.Model)
 
-	// Status conversion - Origin is lost on this path (v1alpha1 doesn't have it),
-	// but status is controller-produced and gets re-populated on next reconcile.
+	// Knative's AddressStatus has no fields for per-address origin or models.
 	dst.Status = LLMInferenceServiceStatus{
 		URL:    src.Status.URL,
 		Status: src.Status.Status,
@@ -91,6 +104,20 @@ func (dst *LLMInferenceService) ConvertFrom(srcRaw conversion.Hub) error {
 	dst.Status.Address = src.Status.Address //nolint:staticcheck // retained for schema compatibility
 	for _, sa := range src.Status.Addresses {
 		dst.Status.Addresses = append(dst.Status.Addresses, sa.Addressable)
+	}
+	dst.Status.Router = convertRouterStatusFromV1Alpha2(src.Status.Router)
+	if ws := src.Status.Workloads; ws != nil {
+		dst.Status.Workloads = &WorkloadStatus{
+			Primary:   (*ObservedWorkloadStatus)(ws.Primary),
+			Prefill:   (*ObservedWorkloadStatus)(ws.Prefill),
+			Service:   ws.Service,
+			Scheduler: (*ObservedWorkloadStatus)(ws.Scheduler),
+		}
+	}
+	for _, ref := range src.Status.AppliedConfigRefs {
+		dst.Status.AppliedConfigRefs = append(dst.Status.AppliedConfigRefs, AppliedConfigRef{
+			Name: ref.Name, Namespace: ref.Namespace, Source: AppliedConfigSource(ref.Source),
+		})
 	}
 
 	return nil
@@ -109,9 +136,11 @@ func (src *LLMInferenceServiceConfig) ConvertTo(dstRaw conversion.Hub) error {
 	// Spec conversion
 	dst.Spec = convertSpecToV1Alpha2(&src.Spec)
 
-	// Status conversion (controller-managed, only duckv1.Status)
 	dst.Status = v1alpha2.LLMInferenceServiceConfigStatus{
 		Status: src.Status.Status,
+	}
+	for _, ref := range src.Status.ReferencedBy {
+		dst.Status.ReferencedBy = append(dst.Status.ReferencedBy, v1alpha2.UntypedObjectReference(ref))
 	}
 
 	return nil
@@ -127,10 +156,11 @@ func (dst *LLMInferenceServiceConfig) ConvertFrom(srcRaw conversion.Hub) error {
 	// Spec conversion
 	dst.Spec = convertSpecFromV1Alpha2(&src.Spec)
 
-	// ReferencedBy is intentionally not converted: v1alpha1 has no equivalent field,
-	// and the controller re-populates it on the next reconciliation of the hub type.
 	dst.Status = LLMInferenceServiceConfigStatus{
 		Status: src.Status.Status,
+	}
+	for _, ref := range src.Status.ReferencedBy {
+		dst.Status.ReferencedBy = append(dst.Status.ReferencedBy, UntypedObjectReference(ref))
 	}
 
 	// Restore criticality values from annotations
@@ -143,6 +173,7 @@ func convertSpecToV1Alpha2(src *LLMInferenceServiceSpec) v1alpha2.LLMInferenceSe
 	dst := v1alpha2.LLMInferenceServiceSpec{
 		Model:    convertModelSpecToV1Alpha2(&src.Model),
 		Runtime:  src.Runtime,
+		Suspend:  src.Suspend,
 		BaseRefs: src.BaseRefs,
 	}
 
@@ -184,6 +215,7 @@ func convertSpecFromV1Alpha2(src *v1alpha2.LLMInferenceServiceSpec) LLMInference
 	dst := LLMInferenceServiceSpec{
 		Model:    convertModelSpecFromV1Alpha2(&src.Model),
 		Runtime:  src.Runtime,
+		Suspend:  src.Suspend,
 		BaseRefs: src.BaseRefs,
 	}
 
@@ -733,6 +765,62 @@ func convertInferencePoolSpecFromV1(src *igwapiv1.InferencePoolSpec) *igwapiv1al
 	}
 
 	return &dstPool.Spec
+}
+
+func convertRouterStatusToV1Alpha2(src *RouterStatus) *v1alpha2.RouterStatus {
+	if src == nil {
+		return nil
+	}
+
+	dst := &v1alpha2.RouterStatus{}
+	for _, gw := range src.Gateways {
+		dst.Gateways = append(dst.Gateways, v1alpha2.ObservedGateway(gw))
+	}
+	if src.Scheduler != nil {
+		dst.Scheduler = &v1alpha2.ObservedSchedulerStatus{
+			InferencePool: src.Scheduler.InferencePool,
+			Service:       src.Scheduler.Service,
+		}
+		if features := src.Scheduler.Features; features != nil {
+			dst.Scheduler.Features = &v1alpha2.SchedulerFeatures{FlowControl: v1alpha2.FlowControlState(features.FlowControl)}
+		}
+	}
+	if src.Group != nil {
+		dst.Group = &v1alpha2.GroupStatus{Name: src.Group.Name}
+		for _, member := range src.Group.Members {
+			dst.Group.Members = append(dst.Group.Members, v1alpha2.GroupMemberStatus(member))
+		}
+	}
+
+	return dst
+}
+
+func convertRouterStatusFromV1Alpha2(src *v1alpha2.RouterStatus) *RouterStatus {
+	if src == nil {
+		return nil
+	}
+
+	dst := &RouterStatus{}
+	for _, gw := range src.Gateways {
+		dst.Gateways = append(dst.Gateways, ObservedGateway(gw))
+	}
+	if src.Scheduler != nil {
+		dst.Scheduler = &ObservedSchedulerStatus{
+			InferencePool: src.Scheduler.InferencePool,
+			Service:       src.Scheduler.Service,
+		}
+		if features := src.Scheduler.Features; features != nil {
+			dst.Scheduler.Features = &SchedulerFeatures{FlowControl: FlowControlState(features.FlowControl)}
+		}
+	}
+	if src.Group != nil {
+		dst.Group = &GroupStatus{Name: src.Group.Name}
+		for _, member := range src.Group.Members {
+			dst.Group.Members = append(dst.Group.Members, GroupMemberStatus(member))
+		}
+	}
+
+	return dst
 }
 
 // saveCriticalityToAnnotations stores criticality values in annotations to prevent data loss

@@ -1738,13 +1738,6 @@ func TestValidateMultiNodeVariables(t *testing.T) {
 func TestServingRuntimeValidator_Handle(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
 
-	type fields struct {
-		Client  client.Client
-		Decoder admission.Decoder
-	}
-	type args struct {
-		req admission.Request
-	}
 	tests := []struct {
 		name           string
 		setupObjs      []client.Object
@@ -1926,7 +1919,7 @@ func (f *fakeDecoder) Decode(_ admission.Request, into runtime.Object) error {
 		return f.err
 	}
 	if v, ok := into.(*v1alpha1.ServingRuntime); ok {
-		*v = *(f.obj.(*v1alpha1.ServingRuntime))
+		*v = *f.obj.(*v1alpha1.ServingRuntime)
 	}
 	return nil
 }

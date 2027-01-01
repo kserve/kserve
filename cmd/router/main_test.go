@@ -28,8 +28,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -254,6 +256,117 @@ func TestSimpleModelEnsemble(t *testing.T) {
 	}
 	t.Logf("final response:%v", response)
 	assert.Equal(t, expectedResponse, response)
+}
+
+// ensembleStepGoroutines counts the live goroutines started by routeStep for ensemble steps.
+func ensembleStepGoroutines() int {
+	stacks := make([]byte, 1<<20)
+	stacks = stacks[:runtime.Stack(stacks, true)]
+	return bytes.Count(stacks, []byte("router.routeStep.func"))
+}
+
+func TestEnsembleEarlyReturnDoesNotLeakStepGoroutines(t *testing.T) {
+	failedStep := func(rw http.ResponseWriter, _ *http.Request) {
+		rw.WriteHeader(http.StatusInternalServerError)
+		_, _ = rw.Write([]byte(`{"error": "failed"}`))
+	}
+	invalidStep := func(rw http.ResponseWriter, _ *http.Request) {
+		_, _ = rw.Write([]byte("not json"))
+	}
+
+	testCases := map[string]struct {
+		firstStep      http.HandlerFunc
+		firstStepDep   v1alpha1.InferenceStepDependencyType
+		slowStepBody   string
+		expectedStatus int
+		expectedErr    bool
+	}{
+		"failed hard dependency returns before a slower step responds": {
+			firstStep:      failedStep,
+			firstStepDep:   v1alpha1.Hard,
+			slowStepBody:   `{"predictions": "slow"}`,
+			expectedStatus: http.StatusInternalServerError,
+		},
+		"step error returns before a slower step responds": {
+			firstStep:      invalidStep,
+			slowStepBody:   `{"predictions": "slow"}`,
+			expectedStatus: http.StatusInternalServerError,
+			expectedErr:    true,
+		},
+		"step error returns before a slower step also errors": {
+			firstStep:      invalidStep,
+			slowStepBody:   "not json",
+			expectedStatus: http.StatusInternalServerError,
+			expectedErr:    true,
+		},
+	}
+
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			first := httptest.NewServer(tc.firstStep)
+			defer first.Close()
+
+			release := make(chan struct{})
+			releaseSlowStep := sync.OnceFunc(func() { close(release) })
+			slow := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+				<-release
+				_, _ = rw.Write([]byte(tc.slowStepBody))
+			}))
+			defer slow.Close()
+			defer releaseSlowStep()
+
+			graphSpec := v1alpha1.InferenceGraphSpec{
+				Nodes: map[string]v1alpha1.InferenceRouter{
+					v1alpha1.GraphRootNodeName: {
+						RouterType: v1alpha1.Ensemble,
+						Steps: []v1alpha1.InferenceStep{
+							{
+								StepName:        "first",
+								InferenceTarget: v1alpha1.InferenceTarget{ServiceURL: first.URL},
+								Dependency:      tc.firstStepDep,
+							},
+							{
+								StepName:        "slow",
+								InferenceTarget: v1alpha1.InferenceTarget{ServiceURL: slow.URL},
+							},
+							// A second late step makes errChan hold more than one undelivered error.
+							{
+								StepName:        "slow-too",
+								InferenceTarget: v1alpha1.InferenceTarget{ServiceURL: slow.URL},
+							},
+						},
+					},
+				},
+			}
+
+			stepsBefore := ensembleStepGoroutines()
+			var statusCode int
+			var err error
+			returned := make(chan struct{})
+			go func() {
+				defer close(returned)
+				_, statusCode, err = routeStep(v1alpha1.GraphRootNodeName, graphSpec, []byte("{}"), http.Header{})
+			}()
+			select {
+			case <-returned:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the ensemble node should return without waiting for the slow steps")
+			}
+
+			require.Greater(t, ensembleStepGoroutines(), stepsBefore, "the slow steps should still be running")
+			releaseSlowStep()
+
+			assert.Equal(t, tc.expectedStatus, statusCode)
+			if tc.expectedErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Eventually(t, func() bool {
+				return ensembleStepGoroutines() <= stepsBefore
+			}, 5*time.Second, 10*time.Millisecond, "ensemble step goroutines are still running after the node returned")
+		})
+	}
 }
 
 func TestInferenceGraphWithCondition(t *testing.T) {
@@ -1183,5 +1296,57 @@ func TestCryptoRandIntUpperBoundWithFix(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, n.Int64() >= 0 && n.Int64() < 100,
 			"rand.Int(100) returned out-of-range value %d on iteration %d", n.Int64(), i)
+	}
+}
+
+func TestGraphHandlerContentType(t *testing.T) {
+	testCases := []struct {
+		name                string
+		stepResponse        string
+		expectedContentType string
+	}{
+		{
+			name:                "json response",
+			stepResponse:        `{"predictions":"1"}`,
+			expectedContentType: "application/json",
+		},
+		{
+			name:                "html response is served as plain text",
+			stepResponse:        `<html><script>alert(1)</script></html>`,
+			expectedContentType: "text/plain; charset=utf-8",
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			model := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
+				_, _ = rw.Write([]byte(testCase.stepResponse))
+			}))
+			defer model.Close()
+
+			inferenceGraph = &v1alpha1.InferenceGraphSpec{
+				Nodes: map[string]v1alpha1.InferenceRouter{
+					v1alpha1.GraphRootNodeName: {
+						RouterType: v1alpha1.Sequence,
+						Steps: []v1alpha1.InferenceStep{
+							{StepName: "model", InferenceTarget: v1alpha1.InferenceTarget{ServiceURL: model.URL}},
+						},
+					},
+				},
+			}
+			router := httptest.NewServer(http.HandlerFunc(graphHandler))
+			defer router.Close()
+
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, router.URL, bytes.NewBufferString(`{}`))
+			require.NoError(t, err)
+			resp, err := http.DefaultClient.Do(req)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			body, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+
+			assert.Equal(t, testCase.expectedContentType, resp.Header.Get("Content-Type"))
+			assert.Equal(t, testCase.stepResponse, string(body))
+		})
 	}
 }

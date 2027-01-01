@@ -156,7 +156,7 @@ func callService(serviceUrl string, input []byte, headers http.Header) ([]byte, 
 			Timeout: time.Duration(*routerTimeouts.ServiceClient) * time.Second,
 		}
 	}
-	resp, err := client.Do(req)
+	resp, err := client.Do(req) //nolint:gosec // G704: URL is a step's ServiceURL from the InferenceGraph spec
 	if err != nil {
 		log.Error(err, "An error has occurred while calling service", "service", serviceUrl)
 		return nil, 500, err
@@ -267,7 +267,9 @@ func routeStep(nodeName string, graph v1alpha1.InferenceGraphSpec, input []byte,
 	}
 	if currentNode.RouterType == v1alpha1.Ensemble {
 		ensembleRes := make([]chan EnsembleStepOutput, len(currentNode.Steps))
-		errChan := make(chan error)
+		// The channels are buffered so that steps still running when this node
+		// returns early can deliver their result and exit instead of blocking forever.
+		errChan := make(chan error, len(currentNode.Steps))
 		for i := range currentNode.Steps {
 			step := &currentNode.Steps[i]
 			stepType := "serviceUrl"
@@ -275,7 +277,7 @@ func routeStep(nodeName string, graph v1alpha1.InferenceGraphSpec, input []byte,
 				stepType = "node"
 			}
 			log.Info("Starting execution of step", "type", stepType, "stepName", step.StepName)
-			resultChan := make(chan EnsembleStepOutput)
+			resultChan := make(chan EnsembleStepOutput, 1)
 			ensembleRes[i] = resultChan
 			go func() {
 				output, statusCode, err := executeStep(step, graph, input, headers)
@@ -294,7 +296,7 @@ func routeStep(nodeName string, graph v1alpha1.InferenceGraphSpec, input []byte,
 		}
 		// merge responses from parallel steps
 		response := map[string]interface{}{}
-		ensembleStepOutput := EnsembleStepOutput{}
+		var ensembleStepOutput EnsembleStepOutput
 		for i, resultChan := range ensembleRes {
 			key := currentNode.Steps[i].StepName
 			if key == "" {
@@ -416,9 +418,11 @@ func graphHandler(w http.ResponseWriter, req *http.Request) {
 	} else {
 		if json.Valid(response) {
 			w.Header().Set("Content-Type", "application/json")
+		} else {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		}
 		w.WriteHeader(statusCode)
-		if _, err := w.Write(response); err != nil {
+		if _, err := w.Write(response); err != nil { //nolint:gosec // G705: non-JSON responses are served as text/plain, so browsers won't render them as HTML
 			log.Error(err, "failed to write graphHandler response")
 		}
 	}

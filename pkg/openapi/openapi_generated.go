@@ -3338,6 +3338,13 @@ func schema_pkg_apis_serving_v1alpha1_ServingRuntimePodSpec(ref common.Reference
 							Format:      "",
 						},
 					},
+					"runtimeClassName": {
+						SchemaProps: spec.SchemaProps{
+							Description: "RuntimeClassName is the name of the RuntimeClass to use for this pod. More info: https://kubernetes.io/docs/concepts/containers/runtime-class/",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 					"resourceClaims": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
@@ -3555,6 +3562,13 @@ func schema_pkg_apis_serving_v1alpha1_ServingRuntimeSpec(ref common.ReferenceCal
 					"schedulerName": {
 						SchemaProps: spec.SchemaProps{
 							Description: "If specified, the pod will be dispatched by specified scheduler. If not specified, the pod will be dispatched by default scheduler.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"runtimeClassName": {
+						SchemaProps: spec.SchemaProps{
+							Description: "RuntimeClassName is the name of the RuntimeClass to use for this pod. More info: https://kubernetes.io/docs/concepts/containers/runtime-class/",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -8093,6 +8107,13 @@ func schema_pkg_apis_serving_v1beta1_InferenceServiceSpec(ref common.ReferenceCa
 				Description: "InferenceServiceSpec is the top level type for this resource",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
+					"suspend": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Suspend controls whether KServe creates serving workloads for this InferenceService. When true, the controller does not create child workloads and removes any that already exist. When false or unset, the InferenceService reconciles normally.\n\nThis field is the suspension point used by external queueing systems (for example Kueue) that admit an InferenceService against a quota. Suspension is all-or-nothing: a single value covers every workload the service manages, including the transformer, explainer and any canaries.",
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
 					"tracing": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Tracing configures distributed tracing across InferenceService components. When present, even as an empty object, tracing is enabled with defaults. When omitted, tracing is disabled.",
@@ -8436,6 +8457,13 @@ func schema_pkg_apis_serving_v1beta1_IngressConfig(ref common.ReferenceCallback)
 					"llmInferenceServiceTLSCipherSuites": {
 						SchemaProps: spec.SchemaProps{
 							Description: "LLMInferenceServiceTLSCipherSuites configures TLS 1.2 cipher suites using Go/IANA names; values are translated to OpenSSL names for vLLM.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"llmInferenceServiceEPPMaxRequestBodySize": {
+						SchemaProps: spec.SchemaProps{
+							Description: "LLMInferenceServiceEPPMaxRequestBodySize caps the size of a single request body the llm-d-router EPP accepts. Use a whole-byte quantity such as 64Mi (a trailing B is accepted); 0 or unset means no per-request cap. The value must not exceed the EPP request-body memory budget (GOMEMLIMIT/16 by default), or the EPP refuses to start. It does not apply to schedulers pinned below llm-d-router v1.1.0.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -9317,6 +9345,13 @@ func schema_pkg_apis_serving_v1beta1_LoggerSpec(ref common.ReferenceCallback) co
 						SchemaProps: spec.SchemaProps{
 							Description: "Max duration to wait before flushing a partial batch (e.g. \"5s\", \"100ms\"). Only used when BatchSize > 1. Defaults to \"0\" (no time-based flushing).",
 							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"logAllResponses": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Log responses regardless of their status code, and add a statuscode extension attribute to the response cloud event. Only 200 responses are logged when this is unset. Defaults to false. Applies only to the \"all\" and \"response\" modes. The \"request\" mode ignores it.",
+							Type:        []string{"boolean"},
 							Format:      "",
 						},
 					},

@@ -31,8 +31,8 @@ from vllm.entrypoints.openai.completion.protocol import (
     CompletionRequest,
     CompletionResponse as Completion,
 )
-from vllm.entrypoints.openai.engine.protocol import (
-    DeltaMessage as ChoiceDelta,
+from vllm.entrypoints.generate.base.protocol import DeltaMessage as ChoiceDelta
+from vllm.entrypoints.serve.engine.protocol import (
     UsageInfo,
     ModelCard as Model,
     ModelList,
@@ -47,14 +47,18 @@ from vllm.entrypoints.pooling.scoring.protocol import (
     RerankRequest,
     RerankResponse as Rerank,
 )
-from vllm.entrypoints.chat_utils import (
+from vllm.renderers.chat_utils.types import (
     ChatCompletionContentPartParam,
     CustomChatCompletionMessageParam,
     ChatCompletionMessageParam,
-    ChatCompletionToolMessageParam,
     ChatCompletionContentPartTextParam,
-    ChatCompletionAssistantMessageParam,
     ConversationMessage,
+)
+
+# vllm itself takes these two from the openai package, it does not re-export them.
+from openai.types.chat import (
+    ChatCompletionToolMessageParam,
+    ChatCompletionAssistantMessageParam,
 )
 
 from typing import Optional

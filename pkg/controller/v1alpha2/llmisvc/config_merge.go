@@ -140,10 +140,6 @@ var WellKnownBaseRefConfigs = sets.New[string](
 	configPrefix+configPrefillWorkerDataParallelMultiPortNameSuffix,
 )
 
-const (
-	precisePrefixCacheScorerName = "precise-prefix-cache-scorer"
-)
-
 // routerPresetMinVersion is the minimum llm-d-router version that supports
 // both the preset-based EPPConfig plugins and the llm-d.ai/v1 API. Services
 // running older router images fall back to the hardcoded schedulerConfigText().
@@ -213,13 +209,6 @@ func injectOmniRuntimeArgs(cfg *v1alpha2.LLMInferenceServiceConfig, omni bool) {
 		return
 	}
 	c.Args = append([]string{omniRuntimeArg}, c.Args...)
-}
-
-// CombineOption is a functional option for combineBaseRefsConfig
-type CombineOption func(*combineOptions)
-
-type combineOptions struct {
-	skipClearSchedulerConfigRef bool
 }
 
 // presetAnnotationPrefix marks annotations a config contributes to the controller
@@ -1247,6 +1236,7 @@ type templateGlobalConfig struct {
 	TLSMinVersion           string
 	TLSCipherSuites         string
 	TLSCipherSuitesOpenSSL  string
+	EPPMaxRequestBodySize   string
 
 	// ModelBasedRoutingHeaderName is the HTTP header used to select a model in
 	// shared-gateway deployments (e.g. "X-Gateway-Model-Name"). Exposed here so
@@ -1294,6 +1284,7 @@ var templateFuncs = map[string]any{
 		}
 		return strings.Join(ports, ",")
 	},
+	"eppGOMEMLIMIT": eppGOMEMLIMIT,
 	// shutdownTimeout computes the vLLM --shutdown-timeout value from a *corev1.PodSpec
 	// (or nil): max(0, tgps - preStop - min(5, tgps)), defaulting tgps to 60 when unset.
 	// The 5-second buffer reserves time for signal propagation and final process cleanup
@@ -1400,6 +1391,7 @@ func ReplaceVariables(llmSvc *v1alpha2.LLMInferenceService, llmSvcCfg *v1alpha2.
 			TLSMinVersion:               reconcilerConfig.TLSMinVersion,
 			TLSCipherSuites:             reconcilerConfig.TLSCipherSuites,
 			TLSCipherSuitesOpenSSL:      reconcilerConfig.TLSCipherSuitesOpenSSL,
+			EPPMaxRequestBodySize:       reconcilerConfig.EPPMaxRequestBodySize,
 			ModelBasedRoutingHeaderName: reconcilerConfig.ModelBasedRoutingHeaderName,
 		}
 		infPoolNamespacedName := types.NamespacedName{
@@ -1573,6 +1565,9 @@ func normalizePVCEvictorMerge(final, override *v1alpha2.LLMInferenceServiceSpec)
 // mergeSpecs performs a strategic merge by creating a clean patch from the override
 // object and applying it to the base object.
 func mergeSpecs(ctx context.Context, base, override v1alpha2.LLMInferenceServiceSpec) (v1alpha2.LLMInferenceServiceSpec, error) {
+	base = *base.DeepCopy()
+	replaceEnvOverrides(&base, &override)
+
 	baseJSON, err := json.Marshal(base)
 	if err != nil {
 		return v1alpha2.LLMInferenceServiceSpec{}, fmt.Errorf("could not marshal base spec: %w", err)
@@ -1621,6 +1616,92 @@ func mergeSpecs(ctx context.Context, base, override v1alpha2.LLMInferenceService
 	}
 	normalizePVCEvictorMerge(&finalSpec, &override)
 	return finalSpec, nil
+}
+
+// replaceEnvOverrides clears the value source of a base EnvVar when an override
+// sets it from another kind of source. Kubernetes strategic merge would otherwise
+// combine, for example, a base valueFrom with an override value, which is invalid
+// for EnvVar.
+func replaceEnvOverrides(base, override *v1alpha2.LLMInferenceServiceSpec) {
+	if base == nil || override == nil {
+		return
+	}
+
+	for _, pair := range [][2]*corev1.PodSpec{
+		{base.Template, override.Template},
+		{base.Worker, override.Worker},
+	} {
+		replacePodSpecEnvOverrides(pair[0], pair[1])
+	}
+	if base.Prefill != nil && override.Prefill != nil {
+		replacePodSpecEnvOverrides(base.Prefill.Template, override.Prefill.Template)
+		replacePodSpecEnvOverrides(base.Prefill.Worker, override.Prefill.Worker)
+	}
+	if base.Router != nil && override.Router != nil &&
+		base.Router.Scheduler != nil && override.Router.Scheduler != nil {
+		replacePodSpecEnvOverrides(base.Router.Scheduler.Template, override.Router.Scheduler.Template)
+		if base.Router.Scheduler.Tokenizer != nil && override.Router.Scheduler.Tokenizer != nil {
+			replacePodSpecEnvOverrides(base.Router.Scheduler.Tokenizer.Template, override.Router.Scheduler.Tokenizer.Template)
+		}
+	}
+}
+
+func replacePodSpecEnvOverrides(base, override *corev1.PodSpec) {
+	if base == nil || override == nil {
+		return
+	}
+
+	replaceContainerEnvOverrides(base.Containers, override.Containers)
+	replaceContainerEnvOverrides(base.InitContainers, override.InitContainers)
+}
+
+func replaceContainerEnvOverrides(base, override []corev1.Container) {
+	for i := range override {
+		for j := range base {
+			if base[j].Name == override[i].Name {
+				clearReplacedEnvSources(base[j].Env, override[i].Env)
+			}
+		}
+	}
+}
+
+// clearReplacedEnvSources empties, in place, the source of each base entry the
+// override sets from another kind of source. The entry keeps its slot: env order
+// is part of the pod template, and a $(VAR) reference only sees earlier entries.
+func clearReplacedEnvSources(base, override []corev1.EnvVar) {
+	for _, value := range override {
+		if value.Value == "" && (value.ValueFrom == nil || *value.ValueFrom == (corev1.EnvVarSource{})) {
+			continue
+		}
+		for i := range base {
+			if base[i].Name == value.Name && !sameEnvValueSource(base[i], value) {
+				base[i].Value, base[i].ValueFrom = "", nil
+			}
+		}
+	}
+}
+
+func sameEnvValueSource(a, b corev1.EnvVar) bool {
+	return envValueSourceName(a.ValueFrom) == envValueSourceName(b.ValueFrom)
+}
+
+func envValueSourceName(source *corev1.EnvVarSource) string {
+	switch {
+	case source == nil:
+		return "value"
+	case source.FieldRef != nil:
+		return "fieldRef"
+	case source.ResourceFieldRef != nil:
+		return "resourceFieldRef"
+	case source.ConfigMapKeyRef != nil:
+		return "configMapKeyRef"
+	case source.SecretKeyRef != nil:
+		return "secretKeyRef"
+	case source.FileKeyRef != nil:
+		return "fileKeyRef"
+	default:
+		return "unknown"
+	}
 }
 
 func isDefaultBackendRef(llmSvc *v1alpha2.LLMInferenceService, ref gwapiv1.BackendRef) bool {

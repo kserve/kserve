@@ -1009,6 +1009,29 @@ func TestMergePodSpec(t *testing.T) {
 				SchedulerName: "isvc-scheduler",
 			},
 		},
+		"MergeWithRuntimeClassName": {
+			podSpecBase: &v1alpha1.ServingRuntimePodSpec{
+				RuntimeClassName: ptr.To("nvidia"),
+			},
+			podSpecOverride: &PodSpec{
+				ServiceAccountName: "testAccount",
+			},
+			expected: &corev1.PodSpec{
+				ServiceAccountName: "testAccount",
+				RuntimeClassName:   ptr.To("nvidia"),
+			},
+		},
+		"OverrideRuntimeClassName": {
+			podSpecBase: &v1alpha1.ServingRuntimePodSpec{
+				RuntimeClassName: ptr.To("nvidia"),
+			},
+			podSpecOverride: &PodSpec{
+				RuntimeClassName: ptr.To("gvisor"),
+			},
+			expected: &corev1.PodSpec{
+				RuntimeClassName: ptr.To("gvisor"),
+			},
+		},
 		"RuntimeOnlyResourceClaims": {
 			podSpecBase: &v1alpha1.ServingRuntimePodSpec{
 				ResourceClaims: []corev1.PodResourceClaim{
@@ -2372,6 +2395,7 @@ func TestValidateStorageURIForDefaultStorageInitializer(t *testing.T) {
 		"webhdfs://",
 		"oci+native://ghcr.io/kserve/oci-native-test-fixture:v1",
 		"oci+fetch://ghcr.io/kserve/oci-fetch-test-fixture:v1",
+		"oci+csi://registry.example.com/kserve/oci-csi-test-fixture:v1",
 		"some/relative/path",
 		"/",
 		"foo",

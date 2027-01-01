@@ -174,7 +174,7 @@ func (r *LLMISVCReconciler) hasDisaggregatedSet(ctx context.Context, llmSvc *v1a
 	)
 }
 
-// anyExists reports whether any of the objects exists, reading the cache. It only
+// anyExists reports whether any of the named objects exists. It only
 // decides whether to emit an event, so a failed read is logged and counts as missing.
 func (r *LLMISVCReconciler) anyExists(ctx context.Context, objs ...client.Object) bool {
 	for _, obj := range objs {

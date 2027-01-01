@@ -1,5 +1,5 @@
 # Build the KernelCacheNode agent.
-FROM golang:1.26.8 AS deps
+FROM golang:1.27.4 AS deps
 
 WORKDIR /go/src/github.com/kserve/kserve
 COPY go.mod go.mod
@@ -12,6 +12,8 @@ FROM deps AS builder
 
 ARG CMD=kernelcachenode
 ARG GOTAGS=""
+# go build runs up to GOMAXPROCS compiles at once; lower it on memory-limited builders.
+ARG GOMAXPROCS
 COPY cmd/${CMD}/ cmd/${CMD}/
 COPY pkg/ pkg/
 RUN --mount=type=cache,target=/go/pkg/mod \

@@ -1,0 +1,20 @@
+# Requires the model.csi.modelpack.org CSI driver on the nodes and Kubernetes >= 1.25.
+apiVersion: serving.kserve.io/v1beta1
+kind: InferenceService
+metadata:
+  name: sklearn-oci-csi
+  namespace: kserve-test
+spec:
+  predictor:
+    model:
+      modelFormat:
+        name: sklearn
+      # Replace with your ModelPack artifact reference.
+      storageUri: "oci+csi://registry.example.com/my-org/my-sklearn-model:v1"
+      resources:
+        requests:
+          cpu: "100m"
+          memory: "256Mi"
+        limits:
+          cpu: "500m"
+          memory: "512Mi"

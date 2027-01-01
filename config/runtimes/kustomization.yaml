@@ -75,4 +75,4 @@ images:
   
 - name: vllmserver
   newName: vllm/vllm-openai
-  newTag: v0.34.0
+  newTag: v0.31.0

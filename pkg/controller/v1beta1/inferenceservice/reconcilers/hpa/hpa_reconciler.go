@@ -15,6 +15,8 @@ package hpa
 
 import (
 	"context"
+	"fmt"
+	"maps"
 	"strings"
 
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
@@ -24,6 +26,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -49,7 +52,10 @@ func NewHPAReconciler(client client.Client,
 	componentMeta metav1.ObjectMeta,
 	componentExt *v1beta1.ComponentExtensionSpec,
 ) (*HPAReconciler, error) {
-	hpa := createHPA(componentMeta, componentExt)
+	hpa, err := createHPA(componentMeta, componentExt)
+	if err != nil {
+		return nil, err
+	}
 	return &HPAReconciler{
 		client:       client,
 		scheme:       scheme,
@@ -58,7 +64,7 @@ func NewHPAReconciler(client client.Client,
 	}, nil
 }
 
-func getHPAMetrics(componentExt *v1beta1.ComponentExtensionSpec) []autoscalingv2.MetricSpec {
+func getHPAMetrics(componentExt *v1beta1.ComponentExtensionSpec) ([]autoscalingv2.MetricSpec, error) {
 	var metrics []autoscalingv2.MetricSpec
 	if componentExt != nil && componentExt.AutoScaling != nil {
 		for _, metric := range componentExt.AutoScaling.Metrics {
@@ -80,6 +86,16 @@ func getHPAMetrics(componentExt *v1beta1.ComponentExtensionSpec) []autoscalingv2
 							AverageUtilization: averageUtilization,
 						},
 					},
+				}
+				if metric.Resource.Target.Type == v1beta1.AverageValueMetricType {
+					if metric.Resource.Target.AverageValue == nil {
+						return nil, fmt.Errorf("averageValue must be set for %s metric with AverageValue target", metric.Resource.Name)
+					}
+					quantity := metric.Resource.Target.AverageValue.GetQuantity()
+					ms.Resource.Target = autoscalingv2.MetricTarget{
+						Type:         autoscalingv2.AverageValueMetricType,
+						AverageValue: &quantity,
+					}
 				}
 				metrics = append(metrics, ms)
 			case v1beta1.ResourceMetricMemory:
@@ -145,12 +161,12 @@ func getHPAMetrics(componentExt *v1beta1.ComponentExtensionSpec) []autoscalingv2
 			metrics = append(metrics, ms)
 		}
 	}
-	return metrics
+	return metrics, nil
 }
 
 func createHPA(componentMeta metav1.ObjectMeta,
 	componentExt *v1beta1.ComponentExtensionSpec,
-) *autoscalingv2.HorizontalPodAutoscaler {
+) (*autoscalingv2.HorizontalPodAutoscaler, error) {
 	var minReplicas int32
 	if componentExt == nil || componentExt.MinReplicas == nil || (*componentExt.MinReplicas) < constants.DefaultMinReplicas {
 		minReplicas = constants.DefaultMinReplicas
@@ -165,7 +181,11 @@ func createHPA(componentMeta metav1.ObjectMeta,
 	if maxReplicas < minReplicas {
 		maxReplicas = minReplicas
 	}
-	metrics := getHPAMetrics(componentExt)
+	// kubectl apply keeps its record of the parent object in this annotation. An InferenceGraph
+	// passes it on, and it would overwrite the record of a client that applies the HPA itself.
+	// The map is shared with the Deployment and the Service, so change a copy.
+	componentMeta.Annotations = maps.Clone(componentMeta.Annotations)
+	delete(componentMeta.Annotations, corev1.LastAppliedConfigAnnotation)
 	hpa := &autoscalingv2.HorizontalPodAutoscaler{
 		ObjectMeta: componentMeta,
 		Spec: autoscalingv2.HorizontalPodAutoscalerSpec{
@@ -176,11 +196,17 @@ func createHPA(componentMeta metav1.ObjectMeta,
 			},
 			MinReplicas: &minReplicas,
 			MaxReplicas: maxReplicas,
-			Metrics:     metrics,
 			Behavior:    &autoscalingv2.HorizontalPodAutoscalerBehavior{},
 		},
 	}
-	return hpa
+	if isHPAEnabled(hpa) {
+		metrics, err := getHPAMetrics(componentExt)
+		if err != nil {
+			return nil, err
+		}
+		hpa.Spec.Metrics = metrics
+	}
+	return hpa, nil
 }
 
 // checkHPAExist checks if the hpa exists?
@@ -206,6 +232,9 @@ func (r *HPAReconciler) checkHPAExist(ctx context.Context, client client.Client)
 	if shouldDeleteHPA(existingHPA, r.HPA) {
 		return constants.CheckResultDelete, existingHPA, nil
 	}
+	if !isHPAEnabled(r.HPA) {
+		return constants.CheckResultSkipped, existingHPA, nil
+	}
 	if semanticHPAEquals(r.HPA, existingHPA) {
 		return constants.CheckResultExisted, existingHPA, nil
 	}
@@ -221,7 +250,91 @@ func semanticHPAEquals(desired, existing *autoscalingv2.HorizontalPodAutoscaler)
 	} else if hasDesiredAutoscalerClass || hasExistingAutoscalerClass {
 		autoscalerClassChanged = true
 	}
-	return equality.Semantic.DeepEqual(desired.Spec, existing.Spec) && !autoscalerClassChanged
+	// An HPA without a controller reference, or one still owned by a deleted InferenceService
+	// of the same name, is adopted by updating it.
+	adopt := false
+	if desiredOwner := metav1.GetControllerOf(desired); desiredOwner != nil {
+		existingOwner := metav1.GetControllerOf(existing)
+		adopt = existingOwner == nil || existingOwner.UID != desiredOwner.UID
+	}
+	return equality.Semantic.DeepEqual(withHPADefaults(desired.Spec), withHPADefaults(existing.Spec)) &&
+		containsAll(existing.Labels, desired.Labels) &&
+		containsAll(existing.Annotations, desired.Annotations) &&
+		!autoscalerClassChanged && !adopt
+}
+
+// containsAll reports whether got contains every key in want with the same value. Labels and
+// annotations that other clients added are ignored.
+func containsAll(got, want map[string]string) bool {
+	for key, value := range want {
+		if current, ok := got[key]; !ok || current != value {
+			return false
+		}
+	}
+	return true
+}
+
+// withHPADefaults returns a copy of spec with the defaults the API server applies to an
+// autoscaling/v2 HorizontalPodAutoscaler, so that an HPA compares equal to its stored copy.
+// A stored spec already has them. It follows SetDefaults_HorizontalPodAutoscaler in
+// k8s.io/kubernetes/pkg/apis/autoscaling/v2.
+func withHPADefaults(spec autoscalingv2.HorizontalPodAutoscalerSpec) autoscalingv2.HorizontalPodAutoscalerSpec {
+	spec = *spec.DeepCopy()
+	if spec.MinReplicas == nil {
+		spec.MinReplicas = ptr.To(int32(1))
+	}
+	if len(spec.Metrics) == 0 {
+		spec.Metrics = []autoscalingv2.MetricSpec{
+			{
+				Type: autoscalingv2.ResourceMetricSourceType,
+				Resource: &autoscalingv2.ResourceMetricSource{
+					Name: corev1.ResourceCPU,
+					Target: autoscalingv2.MetricTarget{
+						Type:               autoscalingv2.UtilizationMetricType,
+						AverageUtilization: ptr.To(int32(80)),
+					},
+				},
+			},
+		}
+	}
+	if spec.Behavior != nil {
+		spec.Behavior.ScaleUp = withScalingRulesDefaults(spec.Behavior.ScaleUp, autoscalingv2.HPAScalingRules{
+			StabilizationWindowSeconds: ptr.To(int32(0)),
+			Policies: []autoscalingv2.HPAScalingPolicy{
+				{Type: autoscalingv2.PodsScalingPolicy, Value: 4, PeriodSeconds: 15},
+				{Type: autoscalingv2.PercentScalingPolicy, Value: 100, PeriodSeconds: 15},
+			},
+		})
+		spec.Behavior.ScaleDown = withScalingRulesDefaults(spec.Behavior.ScaleDown, autoscalingv2.HPAScalingRules{
+			Policies: []autoscalingv2.HPAScalingPolicy{
+				{Type: autoscalingv2.PercentScalingPolicy, Value: 100, PeriodSeconds: 15},
+			},
+		})
+	}
+	return spec
+}
+
+// withScalingRulesDefaults fills the fields rules leaves unset from defaults, whose select
+// policy is always Max.
+func withScalingRulesDefaults(rules *autoscalingv2.HPAScalingRules, defaults autoscalingv2.HPAScalingRules) *autoscalingv2.HPAScalingRules {
+	defaults.SelectPolicy = ptr.To(autoscalingv2.MaxChangePolicySelect)
+	if rules == nil {
+		return &defaults
+	}
+	if rules.SelectPolicy != nil {
+		defaults.SelectPolicy = rules.SelectPolicy
+	}
+	if rules.StabilizationWindowSeconds != nil {
+		defaults.StabilizationWindowSeconds = rules.StabilizationWindowSeconds
+	}
+	// An empty list is left out of the request, so the API server defaults it as well.
+	if len(rules.Policies) > 0 {
+		defaults.Policies = rules.Policies
+	}
+	if rules.Tolerance != nil {
+		defaults.Tolerance = rules.Tolerance
+	}
+	return &defaults
 }
 
 func shouldDeleteHPA(existing *autoscalingv2.HorizontalPodAutoscaler, desired *autoscalingv2.HorizontalPodAutoscaler) bool {
@@ -240,7 +353,7 @@ func shouldDeleteHPA(existing *autoscalingv2.HorizontalPodAutoscaler, desired *a
 	}
 
 	// Forcibly stop the HPA based on the stop annotation
-	forceStopRuntime := utils.GetForceStopRuntime(existing)
+	forceStopRuntime := utils.GetForceStopRuntime(desired)
 	if forceStopRuntime {
 		return true
 	}
@@ -257,14 +370,40 @@ func shouldCreateHPA(desired *autoscalingv2.HorizontalPodAutoscaler) bool {
 		return false
 	}
 
-	desiredAutoscalerClass, hasDesiredAutoscalerClass := desired.Annotations[constants.AutoscalerClass]
-	return !hasDesiredAutoscalerClass || (constants.AutoscalerClassType(desiredAutoscalerClass) == constants.AutoscalerClassHPA)
+	return isHPAEnabled(desired)
+}
+
+func isHPAEnabled(desired *autoscalingv2.HorizontalPodAutoscaler) bool {
+	autoscalerClass, exists := desired.Annotations[constants.AutoscalerClass]
+	return !exists || constants.AutoscalerClassType(autoscalerClass) == constants.AutoscalerClassHPA
+}
+
+// withDesiredState returns a copy of existing with the spec, owner, labels and annotations of
+// desired. Labels and annotations that only existing has are kept: another client may have added
+// them. They are dropped when the HPA was left by a deleted InferenceService of the same name.
+// The autoscaler class is ours, so it is dropped when desired has none.
+func withDesiredState(existing, desired *autoscalingv2.HorizontalPodAutoscaler) *autoscalingv2.HorizontalPodAutoscaler {
+	updated := existing.DeepCopy()
+	updated.Spec = desired.Spec
+	updated.OwnerReferences = desired.OwnerReferences
+	existingOwner, desiredOwner := metav1.GetControllerOf(existing), metav1.GetControllerOf(desired)
+	if existingOwner != nil && desiredOwner != nil && existingOwner.UID != desiredOwner.UID {
+		updated.Labels = desired.Labels
+		updated.Annotations = desired.Annotations
+		return updated
+	}
+	updated.Labels = utils.Union(existing.Labels, desired.Labels)
+	updated.Annotations = utils.Union(existing.Annotations, desired.Annotations)
+	if _, ok := desired.Annotations[constants.AutoscalerClass]; !ok {
+		delete(updated.Annotations, constants.AutoscalerClass)
+	}
+	return updated
 }
 
 // Reconcile Kubernetes HPA resource
 func (r *HPAReconciler) Reconcile(ctx context.Context) error {
 	// reconcile HorizontalPodAutoscaler
-	checkResult, _, err := r.checkHPAExist(ctx, r.client)
+	checkResult, existing, err := r.checkHPAExist(ctx, r.client)
 	log.Info("HorizontalPodAutoscaler reconcile", "checkResult", checkResult, "err", err)
 	if err != nil {
 		return err
@@ -275,7 +414,8 @@ func (r *HPAReconciler) Reconcile(ctx context.Context) error {
 	case constants.CheckResultCreate:
 		opErr = r.client.Create(ctx, r.HPA)
 	case constants.CheckResultUpdate:
-		opErr = r.client.Update(ctx, r.HPA)
+		// The HPA controller writes the status often, so an update of the whole object could conflict.
+		opErr = r.client.Patch(ctx, withDesiredState(existing, r.HPA), client.MergeFrom(existing))
 	case constants.CheckResultDelete:
 		opErr = r.client.Delete(ctx, r.HPA)
 	default:

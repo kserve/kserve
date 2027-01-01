@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/assert"
@@ -39,6 +40,48 @@ import (
 	"github.com/kserve/kserve/pkg/constants"
 	isvcutils "github.com/kserve/kserve/pkg/controller/v1beta1/inferenceservice/utils"
 )
+
+func TestNewHPAReconcilerCPUAverageValue(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		averageValue *v1beta1.MetricQuantity
+		wantError    bool
+	}{
+		{name: "missing quantity", wantError: true},
+		{name: "valid quantity", averageValue: v1beta1.NewMetricQuantity("500m")},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			componentExt := &v1beta1.ComponentExtensionSpec{
+				AutoScaling: &v1beta1.AutoScalingSpec{
+					Metrics: []v1beta1.MetricsSpec{{
+						Type: v1beta1.ResourceMetricSourceType,
+						Resource: &v1beta1.ResourceMetricSource{
+							Name: v1beta1.ResourceMetricCPU,
+							Target: v1beta1.MetricTarget{
+								Type:         v1beta1.AverageValueMetricType,
+								AverageValue: tt.averageValue,
+							},
+						},
+					}},
+				},
+			}
+			reconciler, err := NewHPAReconciler(nil, nil, metav1.ObjectMeta{}, componentExt)
+			if tt.wantError {
+				require.ErrorContains(t, err, "averageValue must be set for cpu metric with AverageValue target")
+				require.Nil(t, reconciler)
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, reconciler)
+			require.Len(t, reconciler.HPA.Spec.Metrics, 1)
+			target := reconciler.HPA.Spec.Metrics[0].Resource.Target
+			require.Equal(t, autoscalingv2.AverageValueMetricType, target.Type)
+			require.NotNil(t, target.AverageValue)
+			require.True(t, target.AverageValue.Equal(resource.MustParse("500m")))
+			require.Nil(t, target.AverageUtilization)
+		})
+	}
+}
 
 func TestCreateHPA(t *testing.T) {
 	type args struct {
@@ -415,7 +458,8 @@ func TestCreateHPA(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := createHPA(tt.args.objectMeta, tt.args.componentExt)
+			got, err := createHPA(tt.args.objectMeta, tt.args.componentExt)
+			require.NoError(t, err)
 			if diff := cmp.Diff(tt.expected, got); diff != "" {
 				t.Errorf("Test %q unexpected hpa (-want +got): %v", tt.name, diff)
 			}
@@ -490,7 +534,7 @@ func TestSemanticHPAEquals(t *testing.T) {
 			Spec:       autoscalingv2.HorizontalPodAutoscalerSpec{MinReplicas: ptr.To(int32(3))},
 		}))
 
-	assert.True(t, semanticHPAEquals(
+	assert.False(t, semanticHPAEquals(
 		&autoscalingv2.HorizontalPodAutoscaler{
 			ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{"unrelated": "true"}},
 			Spec:       autoscalingv2.HorizontalPodAutoscalerSpec{MinReplicas: ptr.To(int32(3))},
@@ -499,6 +543,225 @@ func TestSemanticHPAEquals(t *testing.T) {
 			ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{"unrelated": "false"}},
 			Spec:       autoscalingv2.HorizontalPodAutoscalerSpec{MinReplicas: ptr.To(int32(3))},
 		}))
+}
+
+func TestSemanticHPAEqualsStoredHPA(t *testing.T) {
+	tests := []struct {
+		name    string
+		desired func(*autoscalingv2.HorizontalPodAutoscaler)
+		stored  func(*autoscalingv2.HorizontalPodAutoscaler)
+		equal   bool
+	}{
+		{
+			name:  "stored HPA only has the API server defaults added",
+			equal: true,
+		},
+		{
+			name:    "no metric sent, stored with the API server's CPU default",
+			desired: func(h *autoscalingv2.HorizontalPodAutoscaler) { h.Spec.Metrics = nil },
+			equal:   true,
+		},
+		{
+			name: "scale down window set, stored with the other defaults around it",
+			desired: func(h *autoscalingv2.HorizontalPodAutoscaler) {
+				h.Spec.Behavior.ScaleDown = &autoscalingv2.HPAScalingRules{StabilizationWindowSeconds: ptr.To(int32(120))}
+			},
+			stored: func(h *autoscalingv2.HorizontalPodAutoscaler) {
+				h.Spec.Behavior.ScaleDown.StabilizationWindowSeconds = ptr.To(int32(120))
+			},
+			equal: true,
+		},
+		{
+			name: "empty policy list sent, stored with the default policies",
+			desired: func(h *autoscalingv2.HorizontalPodAutoscaler) {
+				h.Spec.Behavior.ScaleUp = &autoscalingv2.HPAScalingRules{Policies: []autoscalingv2.HPAScalingPolicy{}}
+			},
+			equal: true,
+		},
+		{
+			name: "select policy no longer set, stored as Disabled",
+			stored: func(h *autoscalingv2.HorizontalPodAutoscaler) {
+				h.Spec.Behavior.ScaleDown.SelectPolicy = ptr.To(autoscalingv2.DisabledPolicySelect)
+			},
+		},
+		{
+			name: "scaling policy no longer wanted",
+			desired: func(h *autoscalingv2.HorizontalPodAutoscaler) {
+				h.Spec.Behavior.ScaleUp = &autoscalingv2.HPAScalingRules{
+					Policies: []autoscalingv2.HPAScalingPolicy{
+						{Type: autoscalingv2.PodsScalingPolicy, Value: 4, PeriodSeconds: 15},
+					},
+				}
+			},
+		},
+		{
+			name: "label and annotation added to the HPA by another client",
+			stored: func(h *autoscalingv2.HorizontalPodAutoscaler) {
+				h.Labels["example.com/team"] = "a"
+				h.Annotations = map[string]string{"example.com/owner": "a"}
+			},
+			equal: true,
+		},
+		{
+			name:   "max replicas edited on the HPA",
+			stored: func(h *autoscalingv2.HorizontalPodAutoscaler) { h.Spec.MaxReplicas = 9 },
+		},
+		{
+			name:   "scale target reference edited on the HPA",
+			stored: func(h *autoscalingv2.HorizontalPodAutoscaler) { h.Spec.ScaleTargetRef.Name = "other" },
+		},
+		{
+			name: "behavior edited on the HPA",
+			stored: func(h *autoscalingv2.HorizontalPodAutoscaler) {
+				h.Spec.Behavior.ScaleDown.StabilizationWindowSeconds = ptr.To(int32(60))
+			},
+		},
+		{
+			name: "target changed",
+			desired: func(h *autoscalingv2.HorizontalPodAutoscaler) {
+				h.Spec.Metrics[0].Resource.Target.AverageUtilization = ptr.To(int32(60))
+			},
+		},
+		{
+			name: "metric no longer wanted",
+			stored: func(h *autoscalingv2.HorizontalPodAutoscaler) {
+				h.Spec.Metrics = append(h.Spec.Metrics, autoscalingv2.MetricSpec{
+					Type: autoscalingv2.ResourceMetricSourceType,
+					Resource: &autoscalingv2.ResourceMetricSource{
+						Name: corev1.ResourceMemory,
+						Target: autoscalingv2.MetricTarget{
+							Type:               autoscalingv2.UtilizationMetricType,
+							AverageUtilization: ptr.To(int32(70)),
+						},
+					},
+				})
+			},
+		},
+		{
+			name: "memory target without a type",
+			desired: func(h *autoscalingv2.HorizontalPodAutoscaler) {
+				h.Spec.Metrics[0].Resource = &autoscalingv2.ResourceMetricSource{
+					Name: corev1.ResourceMemory,
+				}
+			},
+			stored: func(h *autoscalingv2.HorizontalPodAutoscaler) {
+				quantity := resource.MustParse("2Gi")
+				h.Spec.Metrics[0].Resource = &autoscalingv2.ResourceMetricSource{
+					Name:   corev1.ResourceMemory,
+					Target: autoscalingv2.MetricTarget{Type: autoscalingv2.AverageValueMetricType, AverageValue: &quantity},
+				}
+			},
+		},
+		{
+			name:    "label added to the inference service",
+			desired: func(h *autoscalingv2.HorizontalPodAutoscaler) { h.Labels["example.com/team"] = "a" },
+		},
+		{
+			name: "label value cleared on the inference service",
+			desired: func(h *autoscalingv2.HorizontalPodAutoscaler) {
+				h.Labels["example.com/team"] = ""
+			},
+			stored: func(h *autoscalingv2.HorizontalPodAutoscaler) {
+				h.Labels["example.com/team"] = "a"
+			},
+		},
+		{
+			name: "annotation added to the inference service",
+			desired: func(h *autoscalingv2.HorizontalPodAutoscaler) {
+				h.Annotations = map[string]string{"example.com/team": "a"}
+			},
+		},
+		{
+			name:   "stored HPA has no controller reference",
+			stored: func(h *autoscalingv2.HorizontalPodAutoscaler) { h.OwnerReferences = nil },
+		},
+		{
+			name: "stored HPA still owned by a deleted inference service of the same name",
+			stored: func(h *autoscalingv2.HorizontalPodAutoscaler) {
+				h.OwnerReferences[0].UID = "67890"
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			desired := hpaAsSent()
+			stored := asStored(hpaAsSent())
+			if tt.desired != nil {
+				tt.desired(desired)
+			}
+			if tt.stored != nil {
+				tt.stored(stored)
+			}
+			assert.Equal(t, tt.equal, semanticHPAEquals(desired, stored))
+		})
+	}
+}
+
+// hpaAsSent returns an HPA as the reconciler sends it: owned by an InferenceService, with an
+// empty spec.behavior.
+func hpaAsSent() *autoscalingv2.HorizontalPodAutoscaler {
+	return &autoscalingv2.HorizontalPodAutoscaler{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-hpa",
+			Namespace: "default",
+			Labels:    map[string]string{constants.InferenceServicePodLabelKey: "test"},
+			OwnerReferences: []metav1.OwnerReference{
+				{
+					APIVersion: "serving.kserve.io/v1beta1",
+					Kind:       "InferenceService",
+					Name:       "test",
+					UID:        "12345",
+					Controller: ptr.To(true),
+				},
+			},
+		},
+		Spec: autoscalingv2.HorizontalPodAutoscalerSpec{
+			ScaleTargetRef: autoscalingv2.CrossVersionObjectReference{
+				APIVersion: "apps/v1",
+				Kind:       "Deployment",
+				Name:       "test-hpa",
+			},
+			MinReplicas: ptr.To(int32(1)),
+			MaxReplicas: 3,
+			Metrics: []autoscalingv2.MetricSpec{
+				{
+					Type: autoscalingv2.ResourceMetricSourceType,
+					Resource: &autoscalingv2.ResourceMetricSource{
+						Name: corev1.ResourceCPU,
+						Target: autoscalingv2.MetricTarget{
+							Type:               autoscalingv2.UtilizationMetricType,
+							AverageUtilization: ptr.To(int32(80)),
+						},
+					},
+				},
+			},
+			Behavior: &autoscalingv2.HorizontalPodAutoscalerBehavior{},
+		},
+	}
+}
+
+// asStored returns a copy of hpa as the API server stores it when spec.behavior was sent
+// empty: with the default scale up and scale down rules filled in.
+func asStored(hpa *autoscalingv2.HorizontalPodAutoscaler) *autoscalingv2.HorizontalPodAutoscaler {
+	stored := hpa.DeepCopy()
+	stored.Spec.Behavior = &autoscalingv2.HorizontalPodAutoscalerBehavior{
+		ScaleUp: &autoscalingv2.HPAScalingRules{
+			StabilizationWindowSeconds: ptr.To(int32(0)),
+			SelectPolicy:               ptr.To(autoscalingv2.MaxChangePolicySelect),
+			Policies: []autoscalingv2.HPAScalingPolicy{
+				{Type: autoscalingv2.PodsScalingPolicy, Value: 4, PeriodSeconds: 15},
+				{Type: autoscalingv2.PercentScalingPolicy, Value: 100, PeriodSeconds: 15},
+			},
+		},
+		ScaleDown: &autoscalingv2.HPAScalingRules{
+			SelectPolicy: ptr.To(autoscalingv2.MaxChangePolicySelect),
+			Policies: []autoscalingv2.HPAScalingPolicy{
+				{Type: autoscalingv2.PercentScalingPolicy, Value: 100, PeriodSeconds: 15},
+			},
+		},
+	}
+	return stored
 }
 
 func TestCheckHPAExist(t *testing.T) {
@@ -642,7 +905,7 @@ func TestCheckHPAExist(t *testing.T) {
 					MaxReplicas: 3,
 				},
 			},
-			expectedResult: constants.CheckResultUpdate,
+			expectedResult: constants.CheckResultSkipped,
 		},
 	}
 
@@ -776,6 +1039,33 @@ func TestGetHPAMetrics(t *testing.T) {
 					},
 				},
 			},
+		},
+		{
+			name: "autoscaling with CPU average value metric",
+			componentExt: &v1beta1.ComponentExtensionSpec{
+				AutoScaling: &v1beta1.AutoScalingSpec{
+					Metrics: []v1beta1.MetricsSpec{{
+						Type: v1beta1.ResourceMetricSourceType,
+						Resource: &v1beta1.ResourceMetricSource{
+							Name: v1beta1.ResourceMetricCPU,
+							Target: v1beta1.MetricTarget{
+								Type:         v1beta1.AverageValueMetricType,
+								AverageValue: v1beta1.NewMetricQuantity("500m"),
+							},
+						},
+					}},
+				},
+			},
+			expectedSpecs: []autoscalingv2.MetricSpec{{
+				Type: autoscalingv2.ResourceMetricSourceType,
+				Resource: &autoscalingv2.ResourceMetricSource{
+					Name: corev1.ResourceCPU,
+					Target: autoscalingv2.MetricTarget{
+						Type:         autoscalingv2.AverageValueMetricType,
+						AverageValue: ptr.To(resource.MustParse("500m")),
+					},
+				},
+			}},
 		},
 		{
 			name: "autoscaling with CPU metric without utilization",
@@ -937,7 +1227,8 @@ func TestGetHPAMetrics(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			metrics := getHPAMetrics(tt.componentExt)
+			metrics, err := getHPAMetrics(tt.componentExt)
+			require.NoError(t, err)
 			if diff := cmp.Diff(tt.expectedSpecs, metrics); diff != "" {
 				t.Errorf("Test %q unexpected metrics (-want +got): %v", tt.name, diff)
 			}
@@ -961,6 +1252,12 @@ func (c *trackingClient) Create(ctx context.Context, obj client.Object, opts ...
 func (c *trackingClient) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
 	*c.actualAction = "update"
 	return c.Client.Update(ctx, obj, opts...)
+}
+
+// Patch tracks patches as update actions
+func (c *trackingClient) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+	*c.actualAction = "update"
+	return c.Client.Patch(ctx, obj, patch, opts...)
 }
 
 // Delete tracks delete actions
@@ -1072,7 +1369,7 @@ func TestReconcile(t *testing.T) {
 			expectedAction: "delete",
 		},
 		{
-			name: "do not delete hpa with external autoscaler and not owned by kserve",
+			name: "leave externally owned hpa unchanged with external autoscaler",
 			existingHPA: &autoscalingv2.HorizontalPodAutoscaler{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "test-hpa",
@@ -1108,7 +1405,7 @@ func TestReconcile(t *testing.T) {
 				MaxReplicas: 3,
 			},
 			expectedResult: nil,
-			expectedAction: "update",
+			expectedAction: "skip",
 		},
 		{
 			name: "skip when hpa exists and is equivalent",
@@ -1138,6 +1435,66 @@ func TestReconcile(t *testing.T) {
 			},
 			expectedResult: nil,
 			expectedAction: "skip",
+		},
+		{
+			name:        "skip when existing hpa only differs by API server defaults",
+			existingHPA: asStored(hpaAsSent()),
+			desiredHPA:  hpaAsSent(),
+			componentExt: &v1beta1.ComponentExtensionSpec{
+				MinReplicas: ptr.To(int32(1)),
+				MaxReplicas: 3,
+			},
+			expectedResult: nil,
+			expectedAction: "skip",
+		},
+		{
+			name:        "delete hpa when the inference service is stopped",
+			existingHPA: asStored(hpaAsSent()),
+			desiredHPA: func() *autoscalingv2.HorizontalPodAutoscaler {
+				hpa := hpaAsSent()
+				hpa.Annotations = map[string]string{constants.StopAnnotationKey: "true"}
+				return hpa
+			}(),
+			componentExt: &v1beta1.ComponentExtensionSpec{
+				MinReplicas: ptr.To(int32(1)),
+				MaxReplicas: 3,
+			},
+			expectedResult: nil,
+			expectedAction: "delete",
+		},
+		{
+			name: "keep hpa when the inference service is resumed",
+			existingHPA: func() *autoscalingv2.HorizontalPodAutoscaler {
+				hpa := asStored(hpaAsSent())
+				hpa.Annotations = map[string]string{constants.StopAnnotationKey: "true"}
+				return hpa
+			}(),
+			desiredHPA: func() *autoscalingv2.HorizontalPodAutoscaler {
+				hpa := hpaAsSent()
+				hpa.Annotations = map[string]string{constants.StopAnnotationKey: "false"}
+				return hpa
+			}(),
+			componentExt: &v1beta1.ComponentExtensionSpec{
+				MinReplicas: ptr.To(int32(1)),
+				MaxReplicas: 3,
+			},
+			expectedResult: nil,
+			expectedAction: "update",
+		},
+		{
+			name: "adopt existing hpa without a controller reference",
+			existingHPA: func() *autoscalingv2.HorizontalPodAutoscaler {
+				hpa := asStored(hpaAsSent())
+				hpa.OwnerReferences = nil
+				return hpa
+			}(),
+			desiredHPA: hpaAsSent(),
+			componentExt: &v1beta1.ComponentExtensionSpec{
+				MinReplicas: ptr.To(int32(1)),
+				MaxReplicas: 3,
+			},
+			expectedResult: nil,
+			expectedAction: "update",
 		},
 		{
 			name:        "skip creating hpa with external autoscaler",
@@ -1207,6 +1564,7 @@ func TestReconcile(t *testing.T) {
 				require.NoError(t, err, "Expected HPA to exist after %s action", tc.expectedAction)
 				assert.Equal(t, tc.desiredHPA.Spec.MinReplicas, resultHPA.Spec.MinReplicas)
 				assert.Equal(t, tc.desiredHPA.Spec.MaxReplicas, resultHPA.Spec.MaxReplicas)
+				assert.Equal(t, metav1.GetControllerOf(tc.desiredHPA), metav1.GetControllerOf(resultHPA))
 			case "delete":
 				assert.True(t, apierr.IsNotFound(err), "Expected HPA to be deleted")
 			}
@@ -1293,4 +1651,88 @@ func TestCleanupOrphans(t *testing.T) {
 	// Unrelated (different labels) should be untouched
 	err = fakeClient.Get(t.Context(), types.NamespacedName{Name: "other-isvc-predictor", Namespace: "default"}, &autoscalingv2.HorizontalPodAutoscaler{})
 	assert.NoError(t, err)
+}
+
+func TestReconcileUpdatesMetadata(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, autoscalingv2.AddToScheme(scheme))
+
+	for _, tt := range []struct {
+		name            string
+		storedOwnerUID  types.UID
+		wantLabels      map[string]string
+		wantAnnotations map[string]string
+	}{
+		{
+			name:            "labels and annotations of other clients are kept",
+			storedOwnerUID:  "12345",
+			wantLabels:      map[string]string{constants.InferenceServicePodLabelKey: "test", "changed": "new", "added": "new", "other-client": "a"},
+			wantAnnotations: map[string]string{"changed": "new", "added": "new", "other-client": "a"},
+		},
+		{
+			name:            "metadata left by a deleted inference service of the same name is dropped",
+			storedOwnerUID:  "67890",
+			wantLabels:      map[string]string{constants.InferenceServicePodLabelKey: "test", "changed": "new", "added": "new"},
+			wantAnnotations: map[string]string{"changed": "new", "added": "new"},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			stored := asStored(hpaAsSent())
+			stored.OwnerReferences[0].UID = tt.storedOwnerUID
+			stored.Labels["changed"], stored.Labels["other-client"] = "old", "a"
+			stored.Annotations = map[string]string{"changed": "old", "other-client": "a", constants.AutoscalerClass: "hpa"}
+			desired := hpaAsSent()
+			desired.Labels["changed"], desired.Labels["added"] = "new", "new"
+			desired.Annotations = map[string]string{"changed": "new", "added": "new"}
+
+			action := ""
+			c := &trackingClient{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(stored).Build(), actualAction: &action}
+			require.NoError(t, (&HPAReconciler{client: c, scheme: scheme, HPA: desired}).Reconcile(t.Context()))
+			require.Equal(t, "update", action)
+
+			got := &autoscalingv2.HorizontalPodAutoscaler{}
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(stored), got))
+			assert.Equal(t, tt.wantLabels, got.Labels)
+			assert.Equal(t, tt.wantAnnotations, got.Annotations)
+			assert.Equal(t, types.UID("12345"), got.OwnerReferences[0].UID)
+
+			action = "skip"
+			require.NoError(t, (&HPAReconciler{client: c, scheme: scheme, HPA: desired}).Reconcile(t.Context()))
+			assert.Equal(t, "skip", action, "the second reconcile has nothing to change")
+		})
+	}
+}
+
+func TestReconcileUpdatesHPAChangedSinceTheRead(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, autoscalingv2.AddToScheme(scheme))
+	stored := asStored(hpaAsSent())
+	desired := hpaAsSent()
+	desired.Spec.MaxReplicas = stored.Spec.MaxReplicas + 1
+
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(stored).Build()
+	c := interceptor.NewClient(fakeClient, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if err := c.Get(ctx, key, obj, opts...); err != nil {
+				return err
+			}
+			newer := obj.DeepCopyObject().(client.Object)
+			newer.SetAnnotations(map[string]string{"other-client": "a"})
+			return c.Update(ctx, newer)
+		},
+	})
+	require.NoError(t, (&HPAReconciler{client: c, scheme: scheme, HPA: desired}).Reconcile(t.Context()))
+
+	got := &autoscalingv2.HorizontalPodAutoscaler{}
+	require.NoError(t, fakeClient.Get(t.Context(), client.ObjectKeyFromObject(stored), got))
+	assert.Equal(t, desired.Spec.MaxReplicas, got.Spec.MaxReplicas)
+	assert.Equal(t, "a", got.Annotations["other-client"])
+}
+
+func TestCreateHPALeavesOutLastAppliedConfig(t *testing.T) {
+	annotations := map[string]string{corev1.LastAppliedConfigAnnotation: "{}", "example.com/team": "a"}
+	hpa, err := createHPA(metav1.ObjectMeta{Annotations: annotations}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"example.com/team": "a"}, hpa.Annotations)
+	assert.Contains(t, annotations, corev1.LastAppliedConfigAnnotation, "the map is shared with the Deployment and the Service")
 }

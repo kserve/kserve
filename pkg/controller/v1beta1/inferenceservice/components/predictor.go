@@ -59,6 +59,7 @@ var _ Component = &Predictor{}
 const (
 	ErrInvalidPlaceholder         = "failed to replace placeholders in serving runtime %s Container %s"
 	ErrNoContainerFound           = "no container configuration found in selected serving runtime"
+	ErrNoPredictorContainerFound  = "predictor has no container named %q"
 	ErrRayClusterInsufficientGPUs = "the total required number of GPUs(%d) is less than the number of GPUs assigned to the head node(%d) + worker node(%d)"
 )
 
@@ -138,6 +139,14 @@ func (p *Predictor) buildPredictorResources(ctx context.Context, isvc *v1beta1.I
 		}
 	} else {
 		predContainer := predictor.GetContainer(isvc.ObjectMeta, isvc.Spec.Predictor.GetExtensions(), p.inferenceServiceConfig)
+		if predContainer == nil {
+			msg := fmt.Sprintf(ErrNoPredictorContainerFound, constants.InferenceServiceContainerName)
+			isvc.Status.UpdateModelTransitionStatus(v1beta1.InvalidSpec, &v1beta1.FailureInfo{
+				Reason:  v1beta1.InvalidPredictorSpec,
+				Message: msg,
+			})
+			return nil, errors.New(msg)
+		}
 		podSpec = corev1.PodSpec(isvc.Spec.Predictor.PodSpec)
 		if len(podSpec.Containers) == 0 {
 			podSpec.Containers = []corev1.Container{*predContainer}
@@ -679,7 +688,7 @@ func multiNodeProcess(sRuntime v1alpha1.ServingRuntimeSpec, isvc *v1beta1.Infere
 
 	deploymentAnnotations := annotations[constants.StorageInitializerSourceUriInternalAnnotationKey]
 	storageProtocol := strings.Split(deploymentAnnotations, "://")[0]
-	if storageProtocol == "pvc" || storageProtocol == "oci" {
+	if storageProtocol == "pvc" || storageProtocol == "oci" || storageProtocol == "oci+csi" {
 		// Set the environment variable for "/mnt/models" to the MODEL_DIR when multiNodeEnabled is true.
 		if err := isvcutils.AddEnvVarToPodSpec(podSpec, constants.InferenceServiceContainerName, "MODEL_DIR", constants.DefaultModelLocalMountPath); err != nil {
 			return nil, errors.Wrapf(err, "failed to add MODEL_DIR environment to the container(%s)", constants.DefaultModelLocalMountPath)

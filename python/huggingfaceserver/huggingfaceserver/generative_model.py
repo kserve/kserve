@@ -600,13 +600,18 @@ class HuggingfaceGenerativeModel(OpenAIChatAdapterModel):  # pylint:disable=c-ex
             inputs = {
                 "input_ids": torch.tensor(prompts, dtype=torch.int64).to(self._device)
             }
+            stats.num_prompt_tokens = inputs["input_ids"].numel()
         else:
             inputs = self._tokenizer(
-                prompts, padding=True, return_tensors=TensorType.PYTORCH
-            ).to(self._device)
+                prompts,
+                padding=True,
+                return_attention_mask=True,
+                return_tensors=TensorType.PYTORCH,
+            )
+            stats.num_prompt_tokens = int(inputs["attention_mask"].sum())
+            inputs = inputs.to(self._device)
+
         num_input_tokens_per_prompt = inputs["input_ids"].shape[-1]
-        num_input_tokens = num_input_tokens_per_prompt * inputs["input_ids"].shape[0]
-        stats.num_prompt_tokens = num_input_tokens
         if request.max_tokens is None:
             request.max_tokens = self.max_length - num_input_tokens_per_prompt
         if num_input_tokens_per_prompt + request.max_tokens > self.max_length:

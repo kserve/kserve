@@ -24,10 +24,10 @@ model-based routing, and status.url points at the Gateway root.
 from urllib.parse import urlparse
 
 import pytest
-import requests
 from kserve import V1alpha1LLMInferenceService
 from kubernetes import client
 
+from ..common.http_retry import post_with_retry
 from .diagnostic import collect_diagnostics
 from .fixtures import create_router_resources, generate_k8s_safe_suffix
 from .test_gateway_section_name import _create_llmisvc_configs, _get_kserve_client
@@ -136,10 +136,13 @@ def test_model_based_routing_only(set_on, test_namespace):
         path_url = (
             f"{status_url.rstrip('/')}/{test_namespace}/{service_name}/v1/completions"
         )
-        response = requests.post(
+        # The Gateway's load balancer was just created, and its hostname can
+        # briefly fail to resolve. 404 is the expected answer, so it is not retried.
+        response = post_with_retry(
             path_url,
-            json=completions_payload(test_case),
+            json_data=completions_payload(test_case),
             timeout=test_case.response_timeout,
+            retry_status_codes=(429, 502, 503, 504),
         )
         assert response.status_code == 404, (
             f"Expected the per-model path URL {path_url} to 404, "

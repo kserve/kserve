@@ -74,7 +74,7 @@ class TraceResponseHeaderMiddleware(BaseHTTPMiddleware):
 
         if self._tracestate_header_name and span_context.trace_state:
             # Propagate additional vendor state per the W3C Trace Context specification
-            tracestate_value = str(span_context.trace_state)
+            tracestate_value = span_context.trace_state.to_header()
             if tracestate_value:
                 response.headers[self._tracestate_header_name] = tracestate_value
 
