@@ -143,7 +143,7 @@ class InferenceGRPCClient:
         # Explicitly check "is not None" here to support passing an empty
         # list to specify setting no channel arguments.
         if channel_args is not None:
-            channel_opt = channel_args
+            channel_opt = list(channel_args)
             if ("grpc.enable_retries", 0) not in channel_opt:
                 is_exist = False
                 for key, _ in channel_opt:
