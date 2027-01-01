@@ -127,7 +127,7 @@ sync-helm-common-helpers:
 spell-check: $(CODESPELL) ## codespell the repo. Read-only.
 	$(CODESPELL)
 
-precommit: ensure-go-version-upgrade sync-deps sync-img-env vet go-lint py-fmt py-lint sh-lint e2e-collect generate tidy manifests uv-lock generate-quick-install-scripts generate-chart-manifests sync-helm-common-helpers sync-helm-common-resource-helpers sync-helm-multi-resource-helpers verify-pinned-actions verify-minimal-crd-sync verify-module-size boilerplate spell-check ## Before each commit: lint --fix, every generator, lock files. Rewrites files, needs network.
+precommit: ensure-go-version-upgrade sync-deps sync-img-env sync-external-images verify-external-images vet go-lint py-fmt py-lint sh-lint e2e-collect generate tidy manifests uv-lock generate-quick-install-scripts generate-chart-manifests sync-helm-common-helpers sync-helm-common-resource-helpers sync-helm-multi-resource-helpers verify-pinned-actions verify-minimal-crd-sync verify-module-size boilerplate spell-check ## Before each commit: lint --fix, every generator, lock files. Rewrites files, needs network.
 
 check: precommit ## What CI runs: precommit, then fail if it left the tree dirty.
 	@if [ ! -z "`git status -s`" ]; then \
