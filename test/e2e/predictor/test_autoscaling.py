@@ -38,7 +38,6 @@ from kserve import (
 
 
 from ..common.utils import predict_isvc
-import time
 import asyncio
 
 TARGET = "autoscaling.knative.dev/target"
@@ -714,15 +713,15 @@ async def test_scaling_sklearn_with_keda_otel_add_on(
         )
         assert res["predictions"] == [1, 1]
 
-    async def send_load_until_scaled(concurrency, target_pods, timeout):
-        deadline = time.time() + timeout
-        while time.time() < deadline:
-            if get_pod_count() >= target_pods:
-                return True
+    async def send_load_until_scaled(concurrency, target_pods):
+        while get_pod_count() < target_pods:
             await asyncio.gather(*[send_one() for _ in range(concurrency)])
-        return False
 
     # An idle pod adds almost nothing to process_cpu_seconds_total, so the load
     # has to run until the counter crosses the target.
-    scaled_up = await send_load_until_scaled(concurrency=10, target_pods=2, timeout=300)
-    assert scaled_up, "Failed to scale up pods"
+    try:
+        await asyncio.wait_for(
+            send_load_until_scaled(concurrency=10, target_pods=2), timeout=300
+        )
+    except asyncio.TimeoutError:
+        pytest.fail("Failed to scale up pods")
