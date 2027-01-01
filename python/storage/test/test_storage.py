@@ -731,6 +731,31 @@ git_repo_test_params = [
 
 
 @pytest.mark.parametrize(
+    "uri, is_git_repo",
+    [
+        ("https://github.com/user/repo.git", True),
+        ("https://gitlab.example.com:8443/group/subgroup/repo.git/", True),
+        ("https://dev.example.com/repo.git?version=main", True),
+        ("https://raw.githubusercontent.com/user/repo/main/model.joblib", False),
+        ("https://user.github.io/models/model.tar.gz", False),
+        ("https://example.com/mirror/repo.git/model.tar.gz", False),
+        ("https://example.com/model.tar.gz?source=repo.git", False),
+    ],
+)
+@mock.patch(STORAGE_MODULE + "._assert_http_storage_uri_allowed")
+@mock.patch(STORAGE_MODULE + ".Storage._download_from_uri")
+@mock.patch(STORAGE_MODULE + ".Storage._download_git_repo")
+def test_only_git_repo_uris_are_cloned(
+    mock_git, mock_http, _, uri, is_git_repo, tmp_path
+):
+    Storage.download(uri, out_dir=str(tmp_path))
+
+    used, unused = (mock_git, mock_http) if is_git_repo else (mock_http, mock_git)
+    used.assert_called_once_with(uri, str(tmp_path))
+    unused.assert_not_called()
+
+
+@pytest.mark.parametrize(
     "uri,username_in_url,username_env,password_env,expected_clean_uri",
     git_repo_test_params,
 )
