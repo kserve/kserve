@@ -22,6 +22,7 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -31,10 +32,12 @@ import (
 )
 
 // Spec class names understood by vLLM's OffloadingConnector. Secondary tiers use
-// specNameTieringOffloading, a CPU-only tier uses specNameCPUOffloading.
+// specNameTieringOffloading; an arc-only CPU tier keeps specNameCPUOffloading.
 const (
 	specNameCPUOffloading     = "CPUOffloadingSpec"
 	specNameTieringOffloading = "TieringOffloadingSpec"
+	connectorOffloading       = "OffloadingConnector"
+	connectorSimpleCPUOffload = "SimpleCPUOffloadConnector"
 )
 
 // kvTransferArgsEnvVar carries the generated vLLM --kv-transfer-config argument
@@ -175,34 +178,45 @@ func normalizeKVTransferSlot(c *corev1.Container) int {
 // whatever the spec says: rejecting one here would turn a spec the API accepted
 // into a terminal reconcile failure. Admission refuses a bad cpu.
 func kvTransferJSON(kv *v1alpha2.KVCacheOffloadingSpec, pvcEvictorEnabled bool) (string, error) {
-	extraConfig := map[string]any{
-		"spec_name":        specNameCPUOffloading,
-		"cpu_bytes_to_use": kv.CPU.Value(),
-	}
-	if kv.EvictionPolicy != "" {
-		extraConfig["eviction_policy"] = kv.EvictionPolicy
-	}
-	var secondaryTiers []map[string]any
-	for i, s := range kv.Secondary {
-		if s.FileSystem == nil {
-			continue
+	connector := connectorOffloading
+	var extraConfig map[string]any
+	if usesSimpleCPUOffloadSpec(kv) {
+		connector = connectorSimpleCPUOffload
+		extraConfig = map[string]any{
+			"cpu_bytes_to_use":   kv.CPU.Value(),
+			"kv_offload_backend": "cpu",
+			"lazy_offload":       false,
 		}
-		rootDir := fmt.Sprintf("/mnt/kv-cache-%d", i)
-		if pvcEvictorEnabled {
-			rootDir = kvCacheSecondaryRootDir(i, s, rootDir)
+	} else {
+		extraConfig = map[string]any{
+			"spec_name":        specNameCPUOffloading,
+			"cpu_bytes_to_use": kv.CPU.Value(),
 		}
-		entry := map[string]any{
-			"type":     "fs",
-			"root_dir": rootDir,
+		if kv.EvictionPolicy != "" {
+			extraConfig["eviction_policy"] = kv.EvictionPolicy
 		}
-		secondaryTiers = append(secondaryTiers, entry)
-	}
-	if len(secondaryTiers) > 0 {
-		extraConfig["spec_name"] = specNameTieringOffloading
-		extraConfig["secondary_tiers"] = secondaryTiers
+		var secondaryTiers []map[string]any
+		for i, s := range kv.Secondary {
+			if s.FileSystem == nil {
+				continue
+			}
+			rootDir := fmt.Sprintf("/mnt/kv-cache-%d", i)
+			if pvcEvictorEnabled {
+				rootDir = kvCacheSecondaryRootDir(i, s, rootDir)
+			}
+			entry := map[string]any{
+				"type":     "fs",
+				"root_dir": rootDir,
+			}
+			secondaryTiers = append(secondaryTiers, entry)
+		}
+		if len(secondaryTiers) > 0 {
+			extraConfig["spec_name"] = specNameTieringOffloading
+			extraConfig["secondary_tiers"] = secondaryTiers
+		}
 	}
 	kvConfig := map[string]any{
-		"kv_connector":              "OffloadingConnector",
+		"kv_connector":              connector,
 		"kv_role":                   "kv_both",
 		"kv_connector_extra_config": extraConfig,
 	}
@@ -211,6 +225,59 @@ func kvTransferJSON(kv *v1alpha2.KVCacheOffloadingSpec, pvcEvictorEnabled bool) 
 		return "", fmt.Errorf("marshalling KV transfer config: %w", err)
 	}
 	return string(b), nil
+}
+
+// usesSimpleCPUOffloadSpec reports whether the generated connector for the spec
+// is SimpleCPUOffloadConnector's CPU backend. It is the default for CPU-only
+// specs; explicit arc and every secondary-tier shape stay on OffloadingConnector.
+func usesSimpleCPUOffloadSpec(kv *v1alpha2.KVCacheOffloadingSpec) bool {
+	return kv != nil && len(kv.Secondary) == 0 &&
+		(kv.EvictionPolicy == "" || kv.EvictionPolicy == "lru")
+}
+
+// usesSimpleCPUOffload reports whether SimpleCPUOffloadConnector will carry the
+// workload. A user-supplied --kv-transfer-config wins at runtime, so /dev/shm
+// sizing follows the connector actually used rather than the generated one.
+// Image-level ENV is not inspectable here; users overriding VLLM_ADDITIONAL_ARGS
+// that way must size dshm themselves.
+func usesSimpleCPUOffload(podSpec *corev1.PodSpec, kv *v1alpha2.KVCacheOffloadingSpec) bool {
+	c := utils.GetContainerWithName(podSpec, mainContainerName)
+	if c == nil {
+		return usesSimpleCPUOffloadSpec(kv)
+	}
+	if len(c.EnvFrom) > 0 {
+		// Any envFrom source can inject VLLM_ADDITIONAL_ARGS, so the connector is
+		// unknown. Grow /dev/shm rather than risk an undersized CPU tier.
+		return false
+	}
+	explicit := false
+	simpleCPU := false
+	for _, env := range c.Env {
+		if env.Name != "VLLM_ADDITIONAL_ARGS" {
+			continue
+		}
+		if env.ValueFrom != nil {
+			explicit = true
+			simpleCPU = false
+			continue
+		}
+		if strings.Contains(env.Value, "--kv-transfer-config") || strings.Contains(env.Value, "--kv_transfer_config") {
+			explicit = true
+			simpleCPU = strings.Contains(env.Value, connectorSimpleCPUOffload)
+			break
+		}
+	}
+	for _, arg := range c.Args {
+		if strings.Contains(arg, "--kv-transfer-config") || strings.Contains(arg, "--kv_transfer_config") {
+			explicit = true
+			simpleCPU = strings.Contains(arg, connectorSimpleCPUOffload)
+			break
+		}
+	}
+	if explicit {
+		return simpleCPU
+	}
+	return usesSimpleCPUOffloadSpec(kv)
 }
 
 // sharedMemoryMountPath is the mount the presets back with a memory-medium
@@ -295,6 +362,11 @@ func applyKVCacheShmSizing(cfg *v1alpha2.LLMInferenceServiceConfig, sizing kvCac
 		policy := sizing[t.name][v.Name]
 		if policy.userDeclared {
 			declared = append(declared, fmt.Sprintf("%s (declared by %s)", t.name, policy.declaredBy))
+			continue
+		}
+		if usesSimpleCPUOffload(t.podSpec, t.kv) {
+			// SimpleCPU allocates anonymous host memory directly; /dev/shm stays
+			// at the preset's NCCL baseline.
 			continue
 		}
 		if policy.percentOfCPU > 0 {

@@ -53,8 +53,33 @@ func TestApplyKVCacheCarriers(t *testing.T) {
 		if !filled {
 			t.Fatal("slot not filled")
 		}
+		want := `--kv-transfer-config '{"kv_connector":"SimpleCPUOffloadConnector",` +
+			`"kv_connector_extra_config":{"cpu_bytes_to_use":10737418240,` +
+			`"kv_offload_backend":"cpu","lazy_offload":false},` +
+			`"kv_role":"kv_both"}'`
+		if got != want {
+			t.Errorf("slot value:\n got  %s\n want %s", got, want)
+		}
+	})
+
+	t.Run("an arc CPU-only tier keeps OffloadingConnector", func(t *testing.T) {
+		podSpec := podWithSlot()
+		cfg := &v1alpha2.LLMInferenceServiceConfig{Spec: v1alpha2.LLMInferenceServiceSpec{
+			WorkloadSpec: v1alpha2.WorkloadSpec{
+				KVCacheOffloading: &v1alpha2.KVCacheOffloadingSpec{
+					CPU:            resource.MustParse("10Gi"),
+					EvictionPolicy: "arc",
+				},
+				Template: podSpec,
+			},
+		}}
+		if err := applyKVCacheCarriers(cfg); err != nil {
+			t.Fatalf("applyKVCacheCarriers() error = %v", err)
+		}
+		got, _ := utils.GetEnvVarValue(podSpec.Containers[0].Env, kvTransferArgsEnvVar)
 		want := `--kv-transfer-config '{"kv_connector":"OffloadingConnector",` +
-			`"kv_connector_extra_config":{"cpu_bytes_to_use":10737418240,"spec_name":"CPUOffloadingSpec"},` +
+			`"kv_connector_extra_config":{"cpu_bytes_to_use":10737418240,` +
+			`"eviction_policy":"arc","spec_name":"CPUOffloadingSpec"},` +
 			`"kv_role":"kv_both"}'`
 		if got != want {
 			t.Errorf("slot value:\n got  %s\n want %s", got, want)
@@ -408,13 +433,28 @@ func TestApplyKVCacheCarriers(t *testing.T) {
 		}
 	})
 
-	t.Run("spec name follows the tiers, not the caller", func(t *testing.T) {
+	t.Run("connector follows the KV cache shape", func(t *testing.T) {
 		cpuOnly, err := kvTransferJSON(&v1alpha2.KVCacheOffloadingSpec{CPU: resource.MustParse("10Gi")}, false)
 		if err != nil {
 			t.Fatalf("kvTransferJSON() error = %v", err)
 		}
-		if !strings.Contains(cpuOnly, `"spec_name":"CPUOffloadingSpec"`) {
-			t.Errorf("a CPU-only tier should render CPUOffloadingSpec, got %s", cpuOnly)
+		if !strings.Contains(cpuOnly, `"kv_connector":"SimpleCPUOffloadConnector"`) {
+			t.Errorf("a CPU-only tier should render SimpleCPUOffloadConnector, got %s", cpuOnly)
+		}
+		if strings.Contains(cpuOnly, `"spec_name"`) {
+			t.Errorf("SimpleCPUOffloadConnector should not receive a spec_name, got %s", cpuOnly)
+		}
+
+		arc, err := kvTransferJSON(&v1alpha2.KVCacheOffloadingSpec{
+			CPU:            resource.MustParse("10Gi"),
+			EvictionPolicy: "arc",
+		}, false)
+		if err != nil {
+			t.Fatalf("kvTransferJSON() error = %v", err)
+		}
+		if !strings.Contains(arc, `"kv_connector":"OffloadingConnector"`) ||
+			!strings.Contains(arc, `"spec_name":"CPUOffloadingSpec"`) {
+			t.Errorf("an arc CPU-only tier should render OffloadingConnector with CPUOffloadingSpec, got %s", arc)
 		}
 
 		tiered, err := kvTransferJSON(&v1alpha2.KVCacheOffloadingSpec{
@@ -703,8 +743,11 @@ func TestApplyKVCacheShmSizing(t *testing.T) {
 	cfgWith := func(podSpec *corev1.PodSpec, cpu string) *v1alpha2.LLMInferenceServiceConfig {
 		return &v1alpha2.LLMInferenceServiceConfig{Spec: v1alpha2.LLMInferenceServiceSpec{
 			WorkloadSpec: v1alpha2.WorkloadSpec{
-				Template:          podSpec,
-				KVCacheOffloading: &v1alpha2.KVCacheOffloadingSpec{CPU: resource.MustParse(cpu)},
+				Template: podSpec,
+				KVCacheOffloading: &v1alpha2.KVCacheOffloadingSpec{
+					CPU:            resource.MustParse(cpu),
+					EvictionPolicy: "arc",
+				},
 			},
 		}}
 	}
@@ -740,6 +783,55 @@ func TestApplyKVCacheShmSizing(t *testing.T) {
 					t.Errorf("sizeLimit = %s, want %s", got, tc.want)
 				}
 			})
+		}
+	})
+
+	t.Run("does not grow shared memory for SimpleCPU CPU mode", func(t *testing.T) {
+		podSpec := shmPod(ptr.To(resource.MustParse("1Gi")), corev1.StorageMediumMemory)
+		cfg := cfgWith(podSpec, "10Gi")
+		cfg.Spec.KVCacheOffloading.EvictionPolicy = ""
+		sizeAsPreset(cfg, 120)
+		if got := sizeLimitOf(podSpec).String(); got != "1Gi" {
+			t.Errorf("sizeLimit = %s, want 1Gi", got)
+		}
+	})
+
+	t.Run("grows shared memory when an explicit OffloadingConnector wins", func(t *testing.T) {
+		podSpec := shmPod(ptr.To(resource.MustParse("1Gi")), corev1.StorageMediumMemory)
+		podSpec.Containers[0].Env = []corev1.EnvVar{{
+			Name:  "VLLM_ADDITIONAL_ARGS",
+			Value: `--kv-transfer-config '{"kv_connector":"OffloadingConnector"}'`,
+		}}
+		cfg := cfgWith(podSpec, "10Gi")
+		cfg.Spec.KVCacheOffloading.EvictionPolicy = ""
+		sizeAsPreset(cfg, 120)
+		if got := sizeLimitOf(podSpec).String(); got != "13Gi" {
+			t.Errorf("sizeLimit = %s, want 13Gi", got)
+		}
+	})
+
+	t.Run("grows shared memory when VLLM_ADDITIONAL_ARGS comes from envFrom", func(t *testing.T) {
+		podSpec := shmPod(ptr.To(resource.MustParse("1Gi")), corev1.StorageMediumMemory)
+		podSpec.Containers[0].EnvFrom = []corev1.EnvFromSource{{
+			ConfigMapRef: &corev1.ConfigMapEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "vllm-args"}},
+		}}
+		cfg := cfgWith(podSpec, "10Gi")
+		cfg.Spec.KVCacheOffloading.EvictionPolicy = ""
+		sizeAsPreset(cfg, 120)
+		if got := sizeLimitOf(podSpec).String(); got != "13Gi" {
+			t.Errorf("sizeLimit = %s, want 13Gi", got)
+		}
+	})
+
+	t.Run("does not grow shared memory when an explicit SimpleCPU connector wins", func(t *testing.T) {
+		podSpec := shmPod(ptr.To(resource.MustParse("1Gi")), corev1.StorageMediumMemory)
+		podSpec.Containers[0].Env = []corev1.EnvVar{{
+			Name:  "VLLM_ADDITIONAL_ARGS",
+			Value: `--kv-transfer-config '{"kv_connector":"SimpleCPUOffloadConnector"}'`,
+		}}
+		sizeAsPreset(cfgWith(podSpec, "10Gi"), 120)
+		if got := sizeLimitOf(podSpec).String(); got != "1Gi" {
+			t.Errorf("sizeLimit = %s, want 1Gi", got)
 		}
 	})
 
@@ -805,8 +897,11 @@ func TestApplyKVCacheShmSizing(t *testing.T) {
 		cfg := cfgWith(main, "10Gi")
 		cfg.Spec.Worker = worker
 		cfg.Spec.Prefill = &v1alpha2.WorkloadSpec{
-			Template:          prefill,
-			KVCacheOffloading: &v1alpha2.KVCacheOffloadingSpec{CPU: resource.MustParse("5Gi")},
+			Template: prefill,
+			KVCacheOffloading: &v1alpha2.KVCacheOffloadingSpec{
+				CPU:            resource.MustParse("5Gi"),
+				EvictionPolicy: "arc",
+			},
 		}
 
 		sizeAsPreset(cfg, 120)

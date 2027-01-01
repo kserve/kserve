@@ -2851,8 +2851,12 @@ spec:
           # KSERVE_KV_TRANSFER_ARGS is set as a container env var by the config template;
           # it is empty (no-op) when KV cache offloading is not configured.
           if [ -n "${KSERVE_KV_TRANSFER_ARGS:-}" ]; then
-            # --kv-transfer-config with OffloadingConnector requires vLLM 0.22.0+ (vllm-project/vllm#40020).
-            if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.22.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.22.0" ]; then
+            # OffloadingConnector requires vLLM 0.22.0+; SimpleCPUOffloadConnector requires 0.28.0+.
+            KV_TRANSFER_MIN_VERSION=0.22.0
+            case "${KSERVE_KV_TRANSFER_ARGS}" in
+              *SimpleCPUOffloadConnector*) KV_TRANSFER_MIN_VERSION=0.28.0 ;;
+            esac
+            if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "$KV_TRANSFER_MIN_VERSION" "${VLLM_VERSION}" | sort -V | head -1)" = "$KV_TRANSFER_MIN_VERSION" ]; then
               KV_TRANSFER_ARGS="${KSERVE_KV_TRANSFER_ARGS}"
             fi
           fi
@@ -3281,8 +3285,12 @@ spec:
           # KSERVE_KV_TRANSFER_ARGS is set as a container env var by the config template;
           # it is empty (no-op) when KV cache offloading is not configured.
           if [ -n "${KSERVE_KV_TRANSFER_ARGS:-}" ]; then
-            # --kv-transfer-config with OffloadingConnector requires vLLM 0.22.0+ (vllm-project/vllm#40020).
-            if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.22.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.22.0" ]; then
+            # OffloadingConnector requires vLLM 0.22.0+; SimpleCPUOffloadConnector requires 0.28.0+.
+            KV_TRANSFER_MIN_VERSION=0.22.0
+            case "${KSERVE_KV_TRANSFER_ARGS}" in
+              *SimpleCPUOffloadConnector*) KV_TRANSFER_MIN_VERSION=0.28.0 ;;
+            esac
+            if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "$KV_TRANSFER_MIN_VERSION" "${VLLM_VERSION}" | sort -V | head -1)" = "$KV_TRANSFER_MIN_VERSION" ]; then
               KV_TRANSFER_ARGS="${KSERVE_KV_TRANSFER_ARGS}"
             fi
           fi
@@ -3704,8 +3712,12 @@ spec:
           # KSERVE_KV_TRANSFER_ARGS is set as a container env var by the config template;
           # it is empty (no-op) when KV cache offloading is not configured.
           if [ -n "${KSERVE_KV_TRANSFER_ARGS:-}" ]; then
-            # --kv-transfer-config with OffloadingConnector requires vLLM 0.22.0+ (vllm-project/vllm#40020).
-            if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.22.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.22.0" ]; then
+            # OffloadingConnector requires vLLM 0.22.0+; SimpleCPUOffloadConnector requires 0.28.0+.
+            KV_TRANSFER_MIN_VERSION=0.22.0
+            case "${KSERVE_KV_TRANSFER_ARGS}" in
+              *SimpleCPUOffloadConnector*) KV_TRANSFER_MIN_VERSION=0.28.0 ;;
+            esac
+            if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "$KV_TRANSFER_MIN_VERSION" "${VLLM_VERSION}" | sort -V | head -1)" = "$KV_TRANSFER_MIN_VERSION" ]; then
               KV_TRANSFER_ARGS="${KSERVE_KV_TRANSFER_ARGS}"
             fi
           fi
@@ -4072,8 +4084,12 @@ spec:
           # KSERVE_KV_TRANSFER_ARGS is set as a container env var by the config template;
           # it is empty (no-op) when KV cache offloading is not configured.
           if [ -n "${KSERVE_KV_TRANSFER_ARGS:-}" ]; then
-            # --kv-transfer-config with OffloadingConnector requires vLLM 0.22.0+ (vllm-project/vllm#40020).
-            if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.22.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.22.0" ]; then
+            # OffloadingConnector requires vLLM 0.22.0+; SimpleCPUOffloadConnector requires 0.28.0+.
+            KV_TRANSFER_MIN_VERSION=0.22.0
+            case "${KSERVE_KV_TRANSFER_ARGS}" in
+              *SimpleCPUOffloadConnector*) KV_TRANSFER_MIN_VERSION=0.28.0 ;;
+            esac
+            if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "$KV_TRANSFER_MIN_VERSION" "${VLLM_VERSION}" | sort -V | head -1)" = "$KV_TRANSFER_MIN_VERSION" ]; then
               KV_TRANSFER_ARGS="${KSERVE_KV_TRANSFER_ARGS}"
             fi
           fi
@@ -4560,8 +4576,12 @@ spec:
           # KSERVE_KV_TRANSFER_ARGS is set as a container env var by the config template;
           # it is empty (no-op) when KV cache offloading is not configured.
           if [ -n "${KSERVE_KV_TRANSFER_ARGS:-}" ]; then
-            # --kv-transfer-config with OffloadingConnector requires vLLM 0.22.0+ (vllm-project/vllm#40020).
-            if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.22.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.22.0" ]; then
+            # OffloadingConnector requires vLLM 0.22.0+; SimpleCPUOffloadConnector requires 0.28.0+.
+            KV_TRANSFER_MIN_VERSION=0.22.0
+            case "${KSERVE_KV_TRANSFER_ARGS}" in
+              *SimpleCPUOffloadConnector*) KV_TRANSFER_MIN_VERSION=0.28.0 ;;
+            esac
+            if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "$KV_TRANSFER_MIN_VERSION" "${VLLM_VERSION}" | sort -V | head -1)" = "$KV_TRANSFER_MIN_VERSION" ]; then
               KV_TRANSFER_ARGS="${KSERVE_KV_TRANSFER_ARGS}"
             fi
           fi
@@ -5081,8 +5101,12 @@ spec:
             # KSERVE_KV_TRANSFER_ARGS is set as a container env var by the config template;
             # it is empty (no-op) when KV cache offloading is not configured.
             if [ -n "${KSERVE_KV_TRANSFER_ARGS:-}" ]; then
-              # --kv-transfer-config with OffloadingConnector requires vLLM 0.22.0+ (vllm-project/vllm#40020).
-              if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.22.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.22.0" ]; then
+              # OffloadingConnector requires vLLM 0.22.0+; SimpleCPUOffloadConnector requires 0.28.0+.
+              KV_TRANSFER_MIN_VERSION=0.22.0
+              case "${KSERVE_KV_TRANSFER_ARGS}" in
+                *SimpleCPUOffloadConnector*) KV_TRANSFER_MIN_VERSION=0.28.0 ;;
+              esac
+              if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "$KV_TRANSFER_MIN_VERSION" "${VLLM_VERSION}" | sort -V | head -1)" = "$KV_TRANSFER_MIN_VERSION" ]; then
                 KV_TRANSFER_ARGS="${KSERVE_KV_TRANSFER_ARGS}"
               fi
             fi
@@ -5429,8 +5453,12 @@ spec:
             # KSERVE_KV_TRANSFER_ARGS is set as a container env var by the config template;
             # it is empty (no-op) when KV cache offloading is not configured.
             if [ -n "${KSERVE_KV_TRANSFER_ARGS:-}" ]; then
-              # --kv-transfer-config with OffloadingConnector requires vLLM 0.22.0+ (vllm-project/vllm#40020).
-              if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.22.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.22.0" ]; then
+              # OffloadingConnector requires vLLM 0.22.0+; SimpleCPUOffloadConnector requires 0.28.0+.
+              KV_TRANSFER_MIN_VERSION=0.22.0
+              case "${KSERVE_KV_TRANSFER_ARGS}" in
+                *SimpleCPUOffloadConnector*) KV_TRANSFER_MIN_VERSION=0.28.0 ;;
+              esac
+              if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "$KV_TRANSFER_MIN_VERSION" "${VLLM_VERSION}" | sort -V | head -1)" = "$KV_TRANSFER_MIN_VERSION" ]; then
                 KV_TRANSFER_ARGS="${KSERVE_KV_TRANSFER_ARGS}"
               fi
             fi
@@ -5785,8 +5813,12 @@ spec:
             # KSERVE_KV_TRANSFER_ARGS is set as a container env var by the config template;
             # it is empty (no-op) when KV cache offloading is not configured.
             if [ -n "${KSERVE_KV_TRANSFER_ARGS:-}" ]; then
-              # --kv-transfer-config with OffloadingConnector requires vLLM 0.22.0+ (vllm-project/vllm#40020).
-              if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.22.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.22.0" ]; then
+              # OffloadingConnector requires vLLM 0.22.0+; SimpleCPUOffloadConnector requires 0.28.0+.
+              KV_TRANSFER_MIN_VERSION=0.22.0
+              case "${KSERVE_KV_TRANSFER_ARGS}" in
+                *SimpleCPUOffloadConnector*) KV_TRANSFER_MIN_VERSION=0.28.0 ;;
+              esac
+              if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "$KV_TRANSFER_MIN_VERSION" "${VLLM_VERSION}" | sort -V | head -1)" = "$KV_TRANSFER_MIN_VERSION" ]; then
                 KV_TRANSFER_ARGS="${KSERVE_KV_TRANSFER_ARGS}"
               fi
             fi
@@ -6136,8 +6168,12 @@ spec:
             # KSERVE_KV_TRANSFER_ARGS is set as a container env var by the config template;
             # it is empty (no-op) when KV cache offloading is not configured.
             if [ -n "${KSERVE_KV_TRANSFER_ARGS:-}" ]; then
-              # --kv-transfer-config with OffloadingConnector requires vLLM 0.22.0+ (vllm-project/vllm#40020).
-              if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.22.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.22.0" ]; then
+              # OffloadingConnector requires vLLM 0.22.0+; SimpleCPUOffloadConnector requires 0.28.0+.
+              KV_TRANSFER_MIN_VERSION=0.22.0
+              case "${KSERVE_KV_TRANSFER_ARGS}" in
+                *SimpleCPUOffloadConnector*) KV_TRANSFER_MIN_VERSION=0.28.0 ;;
+              esac
+              if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "$KV_TRANSFER_MIN_VERSION" "${VLLM_VERSION}" | sort -V | head -1)" = "$KV_TRANSFER_MIN_VERSION" ]; then
                 KV_TRANSFER_ARGS="${KSERVE_KV_TRANSFER_ARGS}"
               fi
             fi
@@ -6535,8 +6571,12 @@ spec:
             # KSERVE_KV_TRANSFER_ARGS is set as a container env var by the config template;
             # it is empty (no-op) when KV cache offloading is not configured.
             if [ -n "${KSERVE_KV_TRANSFER_ARGS:-}" ]; then
-              # --kv-transfer-config with OffloadingConnector requires vLLM 0.22.0+ (vllm-project/vllm#40020).
-              if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.22.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.22.0" ]; then
+              # OffloadingConnector requires vLLM 0.22.0+; SimpleCPUOffloadConnector requires 0.28.0+.
+              KV_TRANSFER_MIN_VERSION=0.22.0
+              case "${KSERVE_KV_TRANSFER_ARGS}" in
+                *SimpleCPUOffloadConnector*) KV_TRANSFER_MIN_VERSION=0.28.0 ;;
+              esac
+              if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "$KV_TRANSFER_MIN_VERSION" "${VLLM_VERSION}" | sort -V | head -1)" = "$KV_TRANSFER_MIN_VERSION" ]; then
                 KV_TRANSFER_ARGS="${KSERVE_KV_TRANSFER_ARGS}"
               fi
             fi
@@ -7642,8 +7682,12 @@ spec:
           # KSERVE_KV_TRANSFER_ARGS is set as a container env var by the config template;
           # it is empty (no-op) when KV cache offloading is not configured.
           if [ -n "${KSERVE_KV_TRANSFER_ARGS:-}" ]; then
-            # --kv-transfer-config with OffloadingConnector requires vLLM 0.22.0+ (vllm-project/vllm#40020).
-            if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.22.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.22.0" ]; then
+            # OffloadingConnector requires vLLM 0.22.0+; SimpleCPUOffloadConnector requires 0.28.0+.
+            KV_TRANSFER_MIN_VERSION=0.22.0
+            case "${KSERVE_KV_TRANSFER_ARGS}" in
+              *SimpleCPUOffloadConnector*) KV_TRANSFER_MIN_VERSION=0.28.0 ;;
+            esac
+            if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "$KV_TRANSFER_MIN_VERSION" "${VLLM_VERSION}" | sort -V | head -1)" = "$KV_TRANSFER_MIN_VERSION" ]; then
               KV_TRANSFER_ARGS="${KSERVE_KV_TRANSFER_ARGS}"
             fi
           fi
@@ -8075,8 +8119,12 @@ spec:
           # KSERVE_KV_TRANSFER_ARGS is set as a container env var by the config template;
           # it is empty (no-op) when KV cache offloading is not configured.
           if [ -n "${KSERVE_KV_TRANSFER_ARGS:-}" ]; then
-            # --kv-transfer-config with OffloadingConnector requires vLLM 0.22.0+ (vllm-project/vllm#40020).
-            if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.22.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.22.0" ]; then
+            # OffloadingConnector requires vLLM 0.22.0+; SimpleCPUOffloadConnector requires 0.28.0+.
+            KV_TRANSFER_MIN_VERSION=0.22.0
+            case "${KSERVE_KV_TRANSFER_ARGS}" in
+              *SimpleCPUOffloadConnector*) KV_TRANSFER_MIN_VERSION=0.28.0 ;;
+            esac
+            if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "$KV_TRANSFER_MIN_VERSION" "${VLLM_VERSION}" | sort -V | head -1)" = "$KV_TRANSFER_MIN_VERSION" ]; then
               KV_TRANSFER_ARGS="${KSERVE_KV_TRANSFER_ARGS}"
             fi
           fi
@@ -8414,8 +8462,12 @@ spec:
           # KSERVE_KV_TRANSFER_ARGS is set as a container env var by the config template;
           # it is empty (no-op) when KV cache offloading is not configured.
           if [ -n "${KSERVE_KV_TRANSFER_ARGS:-}" ]; then
-            # --kv-transfer-config with OffloadingConnector requires vLLM 0.22.0+ (vllm-project/vllm#40020).
-            if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.22.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.22.0" ]; then
+            # OffloadingConnector requires vLLM 0.22.0+; SimpleCPUOffloadConnector requires 0.28.0+.
+            KV_TRANSFER_MIN_VERSION=0.22.0
+            case "${KSERVE_KV_TRANSFER_ARGS}" in
+              *SimpleCPUOffloadConnector*) KV_TRANSFER_MIN_VERSION=0.28.0 ;;
+            esac
+            if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "$KV_TRANSFER_MIN_VERSION" "${VLLM_VERSION}" | sort -V | head -1)" = "$KV_TRANSFER_MIN_VERSION" ]; then
               KV_TRANSFER_ARGS="${KSERVE_KV_TRANSFER_ARGS}"
             fi
           fi

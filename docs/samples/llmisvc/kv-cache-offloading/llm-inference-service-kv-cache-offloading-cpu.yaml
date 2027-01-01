@@ -1,0 +1,43 @@
+# CPU-only KV cache offloading.
+#
+# - Omit evictionPolicy or set it to lru: SimpleCPUOffloadConnector (GPU -> CPU)
+# - Set evictionPolicy to arc: OffloadingConnector (ARC is only supported there)
+#
+# Do not set secondary in this sample; that would change the connector to
+# OffloadingConnector.
+#
+# Supported accelerators: CUDA and ROCm. XPU is not supported; do not use KV
+# cache offloading on XPU.
+apiVersion: serving.kserve.io/v1alpha2
+kind: LLMInferenceService
+metadata:
+  name: qwen2-7b-kv-cache-offloading-cpu
+spec:
+  model:
+    uri: hf://Qwen/Qwen2.5-7B-Instruct
+    name: Qwen/Qwen2.5-7B-Instruct
+  router:
+    scheduler: {}
+    route: {}
+    gateway: {}
+  template:
+    # SimpleCPUOffloadConnector allocates anonymous host memory, so KServe
+    # leaves the preset's /dev/shm at the NCCL baseline.
+    containers:
+      - name: main
+        resources:
+          # Container memory still has to cover the 10Gi resident CPU tier
+          # below, in addition to the model and its activations.
+          limits:
+            cpu: '8'
+            memory: 74Gi
+            nvidia.com/gpu: "1"
+          requests:
+            cpu: '4'
+            memory: 42Gi
+            nvidia.com/gpu: "1"
+  kvCacheOffloading:
+    # GPU -> CPU RAM only. Omitted/lru renders SimpleCPUOffloadConnector;
+    # arc keeps OffloadingConnector.
+    cpu: "10Gi"
+    evictionPolicy: lru

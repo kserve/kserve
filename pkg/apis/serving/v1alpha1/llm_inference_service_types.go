@@ -214,27 +214,30 @@ type WorkloadSpec struct {
 	RolloutStrategy *RolloutStrategy `json:"rolloutStrategy,omitempty"`
 }
 
-// KVCacheOffloadingSpec configures KV cache offloading via vLLM's OffloadingConnector.
+// KVCacheOffloadingSpec configures KV cache offloading.
 type KVCacheOffloadingSpec struct {
-	// CPU is the amount of CPU RAM to allocate as the primary KV cache tier
-	// (maps to vLLM kv_connector_extra_config.cpu_bytes_to_use). Accepts standard
-	// Kubernetes quantity notation, e.g. "10Gi".
-	// This sizes one engine's tier. Tensor parallelism divides it across the engine's
-	// ranks, but a pod running parallelism.dataLocal local engines holds one copy each,
-	// so both the shared-memory volume and the container's memory limit have to cover
-	// the product rather than this value alone.
+	// CPU is the CPU memory budget for the resident KV cache tier (maps to vLLM
+	// kv_connector_extra_config.cpu_bytes_to_use). Accepts standard Kubernetes
+	// quantity notation, e.g. "10Gi".
+	//
+	// CPU-only specs with the default or lru eviction policy use
+	// SimpleCPUOffloadConnector. Specs with arc eviction or secondary tiers use
+	// OffloadingConnector. This still sizes one engine's tier; a pod running
+	// parallelism.dataLocal local engines holds one copy each, so the container's
+	// memory limit has to cover the product.
 	CPU resource.Quantity `json:"cpu"`
 
 	// EvictionPolicy for the primary CPU KV cache tier. Defaults to "lru".
+	// SimpleCPUOffloadConnector uses LRU only; arc keeps OffloadingConnector.
 	// +optional
 	// +kubebuilder:validation:Enum=lru;arc
 	// +kubebuilder:default=lru
 	EvictionPolicy string `json:"evictionPolicy,omitempty"`
 
-	// Secondary is an ordered list of secondary KV cache tiers. vLLM cascades
-	// through tiers in the order listed. Currently only fileSystem tiers are
-	// supported; the array shape is designed to accommodate object store tiers
-	// in a future follow-up without an API break.
+	// Secondary is an ordered list of secondary KV cache tiers rendered to
+	// OffloadingConnector. vLLM cascades through tiers in the order listed.
+	// Currently only fileSystem tiers are supported; the array shape is designed
+	// to accommodate object store tiers in a future follow-up without an API break.
 	// +optional
 	Secondary []SecondaryTierSpec `json:"secondary,omitempty"`
 }
