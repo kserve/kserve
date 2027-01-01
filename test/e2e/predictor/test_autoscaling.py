@@ -704,40 +704,25 @@ async def test_scaling_sklearn_with_keda_otel_add_on(
         ]
         return len(running_pods)
 
-    # Wait for pod count to reach expected value, with timeout
-    def wait_for_pod_count(expected, timeout=180):
-        start = time.time()
-        while time.time() - start < timeout:
-            count = get_pod_count()
-            if count >= expected:
+    async def send_one():
+        res = await predict_isvc(
+            rest_v1_client,
+            service_name,
+            INPUT,
+            network_layer=network_layer,
+            namespace=test_namespace,
+        )
+        assert res["predictions"] == [1, 1]
+
+    async def send_load_until_scaled(concurrency, target_pods, timeout):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if get_pod_count() >= target_pods:
                 return True
-            time.sleep(5)
+            await asyncio.gather(*[send_one() for _ in range(concurrency)])
         return False
 
-    async def send_load_until_scaled(num_requests, concurrency, target_pods):
-        sem = asyncio.Semaphore(concurrency)
-        sent_requests = 0
-
-        async def send_one():
-            async with sem:
-                res = await predict_isvc(
-                    rest_v1_client,
-                    service_name,
-                    INPUT,
-                    network_layer=network_layer,
-                    namespace=test_namespace,
-                )
-                assert res["predictions"] == [1, 1]
-
-        tasks = []
-        while sent_requests < num_requests:
-            if get_pod_count() >= target_pods:
-                break
-            batch = min(concurrency, num_requests - sent_requests)
-            tasks = [send_one() for _ in range(batch)]
-            await asyncio.gather(*tasks)
-            sent_requests += batch
-
-    await send_load_until_scaled(100, concurrency=10, target_pods=2)
-    scaled_up = wait_for_pod_count(2, timeout=900)
+    # An idle pod adds almost nothing to process_cpu_seconds_total, so the load
+    # has to run until the counter crosses the target.
+    scaled_up = await send_load_until_scaled(concurrency=10, target_pods=2, timeout=300)
     assert scaled_up, "Failed to scale up pods"
