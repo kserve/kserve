@@ -7552,3 +7552,24 @@ func TestModelVolumeSource(t *testing.T) {
 		g.Expect(modelVol.Ephemeral).To(gomega.BeNil(), "ModelVolumeSource must not override pvc:// URI")
 	})
 }
+
+func TestStorageInitializerUIDForIstioCNIMalformedStatus(t *testing.T) {
+	for _, status := range []string{"[]", `"x"`, "123", "null", `{"containers":[123]}`} {
+		t.Run(status, func(t *testing.T) {
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
+					constants.IstioTrafficAnnotation:     "true",
+					constants.IstioStatusAnnotation:      status,
+					constants.IstioRedirectExcludePorts:  "15020",
+				}},
+				Spec: corev1.PodSpec{
+					InitContainers: []corev1.Container{{Name: constants.StorageInitializerContainerName}},
+					Containers:     []corev1.Container{{Name: constants.IstioSidecarContainerName}},
+				},
+			}
+			injector := &StorageInitializerInjector{}
+			require.NoError(t, injector.SetIstioCniSecurityContext(pod))
+			assert.Nil(t, pod.Spec.InitContainers[0].SecurityContext)
+		})
+	}
+}
