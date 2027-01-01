@@ -48,6 +48,7 @@ class V1alpha1StorageContainerSpec(object):
     """
     openapi_types = {
         'container': 'V1Container',
+        'pod_metadata': 'V1alpha1StorageContainerPodMetadata',
         'supported_uri_formats': 'list[V1alpha1SupportedUriFormat]',
         'supports_multi_model_download': 'bool',
         'workload_type': 'str'
@@ -55,24 +56,28 @@ class V1alpha1StorageContainerSpec(object):
 
     attribute_map = {
         'container': 'container',
+        'pod_metadata': 'podMetadata',
         'supported_uri_formats': 'supportedUriFormats',
         'supports_multi_model_download': 'supportsMultiModelDownload',
         'workload_type': 'workloadType'
     }
 
-    def __init__(self, container=None, supported_uri_formats=None, supports_multi_model_download=None, workload_type=None, local_vars_configuration=None):  # noqa: E501
+    def __init__(self, container=None, supported_uri_formats=None, supports_multi_model_download=None, workload_type=None, local_vars_configuration=None, *, pod_metadata=None):  # noqa: E501
         """V1alpha1StorageContainerSpec - a model defined in OpenAPI"""  # noqa: E501
         if local_vars_configuration is None:
             local_vars_configuration = Configuration()
         self.local_vars_configuration = local_vars_configuration
 
         self._container = None
+        self._pod_metadata = None
         self._supported_uri_formats = None
         self._supports_multi_model_download = None
         self._workload_type = None
         self.discriminator = None
 
         self.container = container
+        if pod_metadata is not None:
+            self.pod_metadata = pod_metadata
         self.supported_uri_formats = supported_uri_formats
         if supports_multi_model_download is not None:
             self.supports_multi_model_download = supports_multi_model_download
@@ -101,6 +106,27 @@ class V1alpha1StorageContainerSpec(object):
             raise ValueError("Invalid value for `container`, must not be `None`")  # noqa: E501
 
         self._container = container
+
+    @property
+    def pod_metadata(self):
+        """Gets the pod_metadata of this V1alpha1StorageContainerSpec.  # noqa: E501
+
+
+        :return: The pod_metadata of this V1alpha1StorageContainerSpec.  # noqa: E501
+        :rtype: V1alpha1StorageContainerPodMetadata
+        """
+        return self._pod_metadata
+
+    @pod_metadata.setter
+    def pod_metadata(self, pod_metadata):
+        """Sets the pod_metadata of this V1alpha1StorageContainerSpec.
+
+
+        :param pod_metadata: The pod_metadata of this V1alpha1StorageContainerSpec.  # noqa: E501
+        :type: V1alpha1StorageContainerPodMetadata
+        """
+
+        self._pod_metadata = pod_metadata
 
     @property
     def supported_uri_formats(self):

@@ -1968,8 +1968,26 @@
       "description": "ServingRuntimeStatus defines the observed state of ServingRuntime",
       "type": "object"
     },
+    "v1alpha1.StorageContainerPodMetadata": {
+      "description": "StorageContainerPodMetadata configures metadata for Pods that download models.",
+      "type": "object",
+      "properties": {
+        "annotations": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "labels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      }
+    },
     "v1alpha1.StorageContainerSpec": {
-      "description": "StorageContainerSpec defines the container spec for the storage initializer init container, and the protocols it supports.",
+      "description": "StorageContainerSpec defines a storage initializer and the URI formats it supports.",
       "type": "object",
       "required": [
         "container",
@@ -1977,9 +1995,13 @@
       ],
       "properties": {
         "container": {
-          "description": "Container spec for the storage initializer init container",
+          "description": "Container spec for the storage initializer",
           "default": {},
           "$ref": "#/definitions/v1.Container"
+        },
+        "podMetadata": {
+          "description": "PodMetadata sets labels and annotations on the Pod template of new download Jobs when workloadType is localModelDownloadJob. It is ignored for initContainer workloads.",
+          "$ref": "#/definitions/v1alpha1.StorageContainerPodMetadata"
         },
         "supportedUriFormats": {
           "description": "List of URI formats that this container supports",

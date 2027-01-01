@@ -601,7 +601,7 @@ func (c *LocalModelNamespaceCacheReconciler) buildImportJob(ctx context.Context,
 	if err := utils.ValidateLocalModelSourceUri(localModel.Spec.SourceModelUri); err != nil {
 		return nil, err
 	}
-	container, err := jobs.ResolveDownloadContainer(ctx, c.Client, storageInitializerConfig, localModel.Spec.SourceModelUri)
+	container, podMeta, err := jobs.ResolveDownloadContainerWithMetadata(ctx, c.Client, storageInitializerConfig, localModel.Spec.SourceModelUri)
 	if err != nil {
 		return nil, err
 	}
@@ -695,6 +695,7 @@ func (c *LocalModelNamespaceCacheReconciler) buildImportJob(ctx context.Context,
 			// No ttlSecondsAfterFinished: succeeded and failed Jobs are retained as durable
 			// evidence and to gate re-import.
 			Template: corev1.PodTemplateSpec{
+				ObjectMeta: podMeta,
 				Spec: corev1.PodSpec{
 					// No node selector: the import runs on any node that can mount the RWX claim.
 					Containers:      []corev1.Container{*container},

@@ -804,6 +804,72 @@ func TestReconcileSharedPVCMissingImagePullSecretSurfacesCredentialError(t *test
 	}
 }
 
+func TestBuildImportJobPodMetadata(t *testing.T) {
+	metadata := &v1alpha1.StorageContainerPodMetadata{
+		Labels:      map[string]string{"egress.example.org/enabled": "true"},
+		Annotations: map[string]string{"egress.example.org/tenant": "inference"},
+	}
+	hf := &v1alpha1.ClusterStorageContainer{
+		ObjectMeta: metav1.ObjectMeta{Name: "hf"},
+		Spec: v1alpha1.StorageContainerSpec{
+			WorkloadType:        v1alpha1.LocalModelDownloadJob,
+			SupportedUriFormats: []v1alpha1.SupportedUriFormat{{Prefix: "hf://"}},
+			Container:           corev1.Container{Name: "download", Image: "example.org/hf"},
+		},
+	}
+	for _, tt := range []struct {
+		name         string
+		uri          string
+		workload     v1alpha1.WorkloadType
+		disabled     bool
+		metadata     *v1alpha1.StorageContainerPodMetadata
+		wantMetadata bool
+	}{
+		{"registry download", "registry://model", v1alpha1.LocalModelDownloadJob, false, metadata, true},
+		{"different initializer", "hf://org/model", v1alpha1.LocalModelDownloadJob, false, metadata, false},
+		{"init container", "registry://model", v1alpha1.InitContainer, false, metadata, false},
+		{"disabled", "registry://model", v1alpha1.LocalModelDownloadJob, true, metadata, false},
+		{"no metadata", "registry://model", v1alpha1.LocalModelDownloadJob, false, nil, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			sc := &v1alpha1.ClusterStorageContainer{
+				ObjectMeta: metav1.ObjectMeta{Name: "registry", Labels: map[string]string{"owner": "admin"}},
+				Disabled:   &tt.disabled,
+				Spec: v1alpha1.StorageContainerSpec{
+					WorkloadType:        tt.workload,
+					SupportedUriFormats: []v1alpha1.SupportedUriFormat{{Prefix: "registry://"}},
+					Container:           corev1.Container{Name: "download", Image: "example.org/download"},
+					PodMetadata:         tt.metadata,
+				},
+			}
+			cache := importedSharedCache("")
+			cache.Spec.SourceModelUri = tt.uri
+			pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "pvc", Namespace: cache.Namespace}}
+			cl, scheme := sharedPVCFixture(t, cache, pvc, sc, hf)
+			r := &LocalModelNamespaceCacheReconciler{Client: cl, Scheme: scheme, Log: logr.Discard()}
+			job, err := r.buildImportJob(t.Context(), cache, "cache-import", pvc, "key", &corev1.ConfigMap{}, &v1beta1.LocalModelConfig{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			template := job.Spec.Template
+			if tt.uri == "hf://org/model" && template.Spec.Containers[0].Image != hf.Spec.Container.Image {
+				t.Fatal("expected the Hugging Face initializer")
+			}
+			if tt.wantMetadata {
+				if !reflect.DeepEqual(template.Labels, metadata.Labels) || !reflect.DeepEqual(template.Annotations, metadata.Annotations) {
+					t.Fatalf("unexpected pod metadata: %#v", template.ObjectMeta)
+				}
+			} else if len(template.Labels) != 0 || len(template.Annotations) != 0 {
+				t.Fatalf("unexpected pod metadata: %#v", template.ObjectMeta)
+			}
+			if job.Labels["model"] != cache.Name || job.Annotations[importStorageKeyAnnotation] != "key" ||
+				job.Labels["egress.example.org/enabled"] != "" || job.Annotations["egress.example.org/tenant"] != "" {
+				t.Fatalf("unexpected Job metadata: %#v", job.ObjectMeta)
+			}
+		})
+	}
+}
+
 func TestBuildImportJobFSGroup(t *testing.T) {
 	cache := &v1alpha1.LocalModelNamespaceCache{
 		ObjectMeta: metav1.ObjectMeta{Name: "cache", Namespace: "ns"},

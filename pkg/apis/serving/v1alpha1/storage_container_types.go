@@ -24,10 +24,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// StorageContainerSpec defines the container spec for the storage initializer init container, and the protocols it supports.
+// StorageContainerSpec defines a storage initializer and the URI formats it supports.
 // +k8s:openapi-gen=true
 type StorageContainerSpec struct {
-	// Container spec for the storage initializer init container
+	// Container spec for the storage initializer
 	Container corev1.Container `json:"container"`
 
 	// List of URI formats that this container supports
@@ -35,8 +35,22 @@ type StorageContainerSpec struct {
 	// +kubebuilder:default="initContainer"
 	WorkloadType WorkloadType `json:"workloadType,omitempty"`
 
+	// PodMetadata sets labels and annotations on the Pod template of new download Jobs
+	// when workloadType is localModelDownloadJob. It is ignored for initContainer workloads.
+	// +optional
+	PodMetadata *StorageContainerPodMetadata `json:"podMetadata,omitempty"`
+
 	// +kubebuilder:default=false
 	SupportsMultiModelDownload *bool `json:"supportsMultiModelDownload,omitempty"`
+}
+
+// StorageContainerPodMetadata configures metadata for Pods that download models.
+// +k8s:openapi-gen=true
+type StorageContainerPodMetadata struct {
+	// +optional
+	Labels map[string]string `json:"labels,omitempty"`
+	// +optional
+	Annotations map[string]string `json:"annotations,omitempty"`
 }
 
 // SupportedUriFormat can be either prefix or regex. Todo: Add validation that only one of them is set.
