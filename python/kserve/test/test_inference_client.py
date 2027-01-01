@@ -729,3 +729,29 @@ class TestInferenceGRPCClientRetries:
         )
         await client.close()
         assert "grpc.service_config" not in [key for key, _ in channel_args]
+
+    @pytest.mark.parametrize("retries", [0, None])
+    async def test_reused_channel_args_do_not_leak_retry_policy(self, retries):
+        channel_args = [("grpc.max_receive_message_length", 1048576)]
+        first = InferenceGRPCClient("127.0.0.1:1", retries=1, channel_args=channel_args)
+        await first.close()
+        assert channel_args == [("grpc.max_receive_message_length", 1048576)]
+
+        servicer = FlakyLiveServicer(failures=1)
+        server = grpc.aio.server()
+        grpc_predict_v2_pb2_grpc.add_GRPCInferenceServiceServicer_to_server(
+            servicer, server
+        )
+        port = server.add_insecure_port("127.0.0.1:0")
+        await server.start()
+        second = InferenceGRPCClient(
+            f"127.0.0.1:{port}", retries=retries, timeout=5, channel_args=channel_args
+        )
+        try:
+            with pytest.raises(grpc.RpcError) as exc_info:
+                await second.is_server_live()
+            assert exc_info.value.code() == grpc.StatusCode.UNAVAILABLE
+            assert servicer.calls == 1
+        finally:
+            await second.close()
+            await server.stop(0)
