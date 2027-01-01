@@ -805,6 +805,10 @@ func (r *LLMISVCReconciler) combineBaseRefsConfig(ctx context.Context, llmSvc *v
 	}
 
 	shmSizing := kvCacheShmSizing{}
+	launchers := presetLaunchers{}
+	if runtimeSpec != nil {
+		launchers.record(*runtimeSpec, false)
+	}
 	for _, ref := range refs {
 		cfg, err := r.getConfig(ctx, llmSvc, ref.Name)
 		if err != nil {
@@ -819,6 +823,7 @@ func (r *LLMISVCReconciler) combineBaseRefsConfig(ctx context.Context, llmSvc *v
 			if cfg.Namespace != constants.KServeNamespace {
 				source = v1alpha2.AppliedConfigSourceUserRef
 			}
+			launchers.record(cfg.Spec, source == v1alpha2.AppliedConfigSourcePreset)
 			policy := kvCacheShmPolicy{userDeclared: source == v1alpha2.AppliedConfigSourceUserRef, declaredBy: ref.Name}
 			var reserved map[string]string
 			utils.PropagatePrefixedMap(cfg.Annotations, &reserved, presetAnnotationPrefix)
@@ -846,6 +851,7 @@ func (r *LLMISVCReconciler) combineBaseRefsConfig(ctx context.Context, llmSvc *v
 	}
 	shmSizing.record(&v1alpha2.LLMInferenceServiceConfig{Spec: llmSvc.Spec},
 		kvCacheShmPolicy{userDeclared: true, declaredBy: "the service spec"})
+	launchers.record(llmSvc.Spec, false)
 	spec, err := MergeSpecs(ctx, append(specs, llmSvc.Spec)...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to merge specs: %w", err)
@@ -910,7 +916,7 @@ func (r *LLMISVCReconciler) combineBaseRefsConfig(ctx context.Context, llmSvc *v
 		}
 	}
 
-	if declared := applyKVCacheShmSizing(llmSvcCfg, shmSizing); len(declared) > 0 {
+	if declared := applyKVCacheShmSizing(llmSvcCfg, shmSizing, launchers); len(declared) > 0 {
 		logger.Info("Shared-memory size is declared in the spec; leaving it as written and not adding the KV cache tier",
 			"workloads", declared, "mountPath", sharedMemoryMountPath)
 	}

@@ -405,8 +405,8 @@ func TestDataParallelBaseRefsRetainPresetKVCacheSizing(t *testing.T) {
 		require.NoError(t, r.Create(t.Context(), preset))
 		svc.Spec.BaseRefs[i].Name = preset.Name
 	}
-	svc.Spec.KVCacheOffloading = &v1alpha2.KVCacheOffloadingSpec{CPU: resource.MustParse("10Gi")}
-	svc.Spec.Prefill.KVCacheOffloading = &v1alpha2.KVCacheOffloadingSpec{CPU: resource.MustParse("10Gi")}
+	svc.Spec.KVCacheOffloading = &v1alpha2.KVCacheOffloadingSpec{CPU: resource.MustParse("10Gi"), EvictionPolicy: "arc"}
+	svc.Spec.Prefill.KVCacheOffloading = &v1alpha2.KVCacheOffloadingSpec{CPU: resource.MustParse("10Gi"), EvictionPolicy: "arc"}
 	combined, err := r.combineBaseRefsConfig(t.Context(), svc, &Config{})
 	require.NoError(t, err)
 	for _, workload := range []*v1alpha2.WorkloadSpec{&combined.Config.Spec.WorkloadSpec, combined.Config.Spec.Prefill} {

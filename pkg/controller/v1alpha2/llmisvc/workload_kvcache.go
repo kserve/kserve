@@ -235,23 +235,51 @@ func usesSimpleCPUOffloadSpec(kv *v1alpha2.KVCacheOffloadingSpec) bool {
 		(kv.EvictionPolicy == "" || kv.EvictionPolicy == "lru")
 }
 
-// usesSimpleCPUOffload reports whether SimpleCPUOffloadConnector will carry the
-// workload. A user-supplied --kv-transfer-config wins at runtime, so /dev/shm
-// sizing follows the connector actually used rather than the generated one.
-// Image-level ENV is not inspectable here; users overriding VLLM_ADDITIONAL_ARGS
-// that way must size dshm themselves.
-func usesSimpleCPUOffload(podSpec *corev1.PodSpec, kv *v1alpha2.KVCacheOffloadingSpec) bool {
-	c := utils.GetContainerWithName(podSpec, mainContainerName)
-	if c == nil {
-		return usesSimpleCPUOffloadSpec(kv)
+// presetLaunchers records whether each workload's merged main command comes
+// from a KServe-shipped preset. A user command may not consume
+// KSERVE_KV_TRANSFER_ARGS, so its connector cannot be inferred from the spec.
+type presetLaunchers map[string]bool
+
+func (p presetLaunchers) record(spec v1alpha2.LLMInferenceServiceSpec, fromPreset bool) {
+	cfg := &v1alpha2.LLMInferenceServiceConfig{Spec: spec}
+	for _, t := range kvCacheTargets(cfg) {
+		if t.podSpec == nil {
+			continue
+		}
+		c := utils.GetContainerWithName(t.podSpec, mainContainerName)
+		if c == nil || len(c.Command) == 0 {
+			continue
+		}
+		p[t.name] = fromPreset
 	}
-	if len(c.EnvFrom) > 0 {
-		// Any envFrom source can inject VLLM_ADDITIONAL_ARGS, so the connector is
-		// unknown. Grow /dev/shm rather than risk an undersized CPU tier.
+}
+
+func hasKVTransferConfig(s string) bool {
+	return strings.Contains(s, "--kv-transfer-config") || strings.Contains(s, "--kv_transfer_config")
+}
+
+func hasKVTransferSlot(c *corev1.Container) bool {
+	for _, env := range c.Env {
+		if env.Name == kvTransferArgsEnvVar {
+			return true
+		}
+	}
+	return false
+}
+
+// commandExplicitlyUsesSimpleCPUOffload handles commands KServe did not render.
+// Anything other than an explicit SimpleCPUOffloadConnector is sized as
+// OffloadingConnector, which needs the larger /dev/shm.
+func commandExplicitlyUsesSimpleCPUOffload(command []string) bool {
+	joined := strings.Join(command, " ")
+	if !hasKVTransferConfig(joined) {
 		return false
 	}
-	explicit := false
-	simpleCPU := false
+	return strings.Contains(joined, connectorSimpleCPUOffload) &&
+		!strings.Contains(joined, connectorOffloading)
+}
+
+func explicitKVTransferFromEnvArgs(c *corev1.Container) (explicit, simpleCPU bool) {
 	for _, env := range c.Env {
 		if env.Name != "VLLM_ADDITIONAL_ARGS" {
 			continue
@@ -261,21 +289,51 @@ func usesSimpleCPUOffload(podSpec *corev1.PodSpec, kv *v1alpha2.KVCacheOffloadin
 			simpleCPU = false
 			continue
 		}
-		if strings.Contains(env.Value, "--kv-transfer-config") || strings.Contains(env.Value, "--kv_transfer_config") {
+		if hasKVTransferConfig(env.Value) {
 			explicit = true
 			simpleCPU = strings.Contains(env.Value, connectorSimpleCPUOffload)
 			break
 		}
 	}
 	for _, arg := range c.Args {
-		if strings.Contains(arg, "--kv-transfer-config") || strings.Contains(arg, "--kv_transfer_config") {
+		if hasKVTransferConfig(arg) {
 			explicit = true
 			simpleCPU = strings.Contains(arg, connectorSimpleCPUOffload)
 			break
 		}
 	}
+	return explicit, simpleCPU
+}
+
+// usesSimpleCPUOffload reports whether SimpleCPUOffloadConnector will carry the
+// workload. A user-supplied --kv-transfer-config wins at runtime, so /dev/shm
+// sizing follows the connector actually used rather than the generated one.
+// Image-level ENV is not inspectable here; users overriding VLLM_ADDITIONAL_ARGS
+// that way must size dshm themselves.
+func usesSimpleCPUOffload(podSpec *corev1.PodSpec, kv *v1alpha2.KVCacheOffloadingSpec, presetLauncher bool) bool {
+	c := utils.GetContainerWithName(podSpec, mainContainerName)
+	if c == nil {
+		return false
+	}
+	if len(c.EnvFrom) > 0 {
+		// Any envFrom source can inject VLLM_ADDITIONAL_ARGS, so the connector is
+		// unknown. Grow /dev/shm rather than risk an undersized CPU tier.
+		return false
+	}
+	explicit, simpleCPU := explicitKVTransferFromEnvArgs(c)
+	if !presetLauncher {
+		// A user command may not consume VLLM_ADDITIONAL_ARGS or the generated
+		// carrier. Require the command itself to name SimpleCPU, and let an
+		// explicit env/args override veto it.
+		return commandExplicitlyUsesSimpleCPUOffload(c.Command) && (!explicit || simpleCPU)
+	}
 	if explicit {
 		return simpleCPU
+	}
+	if !hasKVTransferSlot(c) {
+		// Presets without the slot render their own connector. The legacy
+		// kvTransferConfig helper always renders OffloadingConnector.
+		return commandExplicitlyUsesSimpleCPUOffload(c.Command)
 	}
 	return usesSimpleCPUOffloadSpec(kv)
 }
@@ -349,7 +407,7 @@ func (s kvCacheShmSizing) record(cfg *v1alpha2.LLMInferenceServiceConfig, policy
 // declaring preset opted in. Container resources are left alone: the required
 // memory also depends on the model's footprint. Sizing covers one engine;
 // a user can declare a larger limit for pods running multiple local engines.
-func applyKVCacheShmSizing(cfg *v1alpha2.LLMInferenceServiceConfig, sizing kvCacheShmSizing) []string {
+func applyKVCacheShmSizing(cfg *v1alpha2.LLMInferenceServiceConfig, sizing kvCacheShmSizing, launchers presetLaunchers) []string {
 	var declared []string
 	for _, t := range kvCacheTargets(cfg) {
 		if t.kv == nil {
@@ -364,7 +422,7 @@ func applyKVCacheShmSizing(cfg *v1alpha2.LLMInferenceServiceConfig, sizing kvCac
 			declared = append(declared, fmt.Sprintf("%s (declared by %s)", t.name, policy.declaredBy))
 			continue
 		}
-		if usesSimpleCPUOffload(t.podSpec, t.kv) {
+		if usesSimpleCPUOffload(t.podSpec, t.kv, launchers[t.name]) {
 			// SimpleCPU allocates anonymous host memory directly; /dev/shm stays
 			// at the preset's NCCL baseline.
 			continue

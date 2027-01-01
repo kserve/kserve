@@ -1540,6 +1540,8 @@ func TestCombineBaseRefsConfig_SizesSharedMemoryFromPresetAnnotation(t *testing.
 				Template: &corev1.PodSpec{
 					Containers: []corev1.Container{{
 						Name:         mainContainerName,
+						Command:      []string{"/bin/bash", "-c", "preset launcher"},
+						Env:          []corev1.EnvVar{{Name: kvTransferArgsEnvVar}},
 						VolumeMounts: []corev1.VolumeMount{{Name: "dshm", MountPath: sharedMemoryMountPath}},
 					}},
 					Volumes: []corev1.Volume{{
@@ -1569,7 +1571,7 @@ func TestCombineBaseRefsConfig_SizesSharedMemoryFromPresetAnnotation(t *testing.
 			Spec: v1alpha2.LLMInferenceServiceSpec{
 				BaseRefs: baseRefs,
 				WorkloadSpec: v1alpha2.WorkloadSpec{
-					KVCacheOffloading: &v1alpha2.KVCacheOffloadingSpec{CPU: resource.MustParse("10Gi")},
+					KVCacheOffloading: &v1alpha2.KVCacheOffloadingSpec{CPU: resource.MustParse("10Gi"), EvictionPolicy: "arc"},
 				},
 			},
 		}
@@ -1580,6 +1582,32 @@ func TestCombineBaseRefsConfig_SizesSharedMemoryFromPresetAnnotation(t *testing.
 		reconciler := &LLMISVCReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(template).Build()}
 
 		combined, err := reconciler.combineBaseRefsConfig(t.Context(), svc(), &Config{})
+		require.NoError(t, err)
+		assert.Equal(t, "13Gi", sizeLimit(t, combined))
+	})
+
+	t.Run("a preset launcher leaves SimpleCPU at the baseline", func(t *testing.T) {
+		template := preset(configTemplateName, constants.KServeNamespace, "120")
+		reconciler := &LLMISVCReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(template).Build()}
+		llmSvc := svc()
+		llmSvc.Spec.KVCacheOffloading.EvictionPolicy = ""
+
+		combined, err := reconciler.combineBaseRefsConfig(t.Context(), llmSvc, &Config{})
+		require.NoError(t, err)
+		assert.Equal(t, "1Gi", sizeLimit(t, combined))
+	})
+
+	t.Run("a custom command grows the SimpleCPU baseline", func(t *testing.T) {
+		template := preset(configTemplateName, constants.KServeNamespace, "120")
+		reconciler := &LLMISVCReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(template).Build()}
+		llmSvc := svc()
+		llmSvc.Spec.KVCacheOffloading.EvictionPolicy = ""
+		llmSvc.Spec.Template = &corev1.PodSpec{Containers: []corev1.Container{{
+			Name:    mainContainerName,
+			Command: []string{"/bin/bash", "-c", `vllm serve --kv-transfer-config '{"kv_connector":"OffloadingConnector"}'`},
+		}}}
+
+		combined, err := reconciler.combineBaseRefsConfig(t.Context(), llmSvc, &Config{})
 		require.NoError(t, err)
 		assert.Equal(t, "13Gi", sizeLimit(t, combined))
 	})
