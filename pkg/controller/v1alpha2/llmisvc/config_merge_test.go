@@ -2774,17 +2774,18 @@ printf '%s' "$2"`
 
 	var parsed map[string]any
 	g.Expect(json.Unmarshal(out, &parsed)).To(Succeed(), "vllm would reject: %q", string(out))
-	g.Expect(parsed).To(HaveKeyWithValue("kv_connector", "OffloadingConnector"))
+	g.Expect(parsed).To(HaveKeyWithValue("kv_connector", "SimpleCPUOffloadConnector"))
 	g.Expect(parsed["kv_connector_extra_config"]).To(And(
-		HaveKeyWithValue("spec_name", "CPUOffloadingSpec"),
-		HaveKeyWithValue("eviction_policy", "lru"),
+		HaveKeyWithValue("cpu_bytes_to_use", float64(10737418240)),
+		HaveKeyWithValue("kv_offload_backend", "cpu"),
+		HaveKeyWithValue("lazy_offload", false),
 	))
 }
 
 // TestReplaceVariables_NixlTransferConfigBashSafe runs the P/D templates' actual
-// KV_TRANSFER_ARGS shape through bash, with the same inlined connector constant the presets
-// carry and VLLM_VERSION pinned to the dev string llm-d images report so the NixlConnector
-// branch (not the 0.22.0 OffloadingConnector gate) is under test. It covers both sides of
+// KV_TRANSFER_ARGS shape through bash, with VLLM_VERSION pinned to the dev string llm-d
+// images report so the NixlConnector branch (not the version-gated carrier slot) is under
+// test. It covers both sides of
 // the NIXL probe: unconditional injection kills non-NIXL images ("RuntimeError: NIXL is not
 // available"), so "no NIXL, no injection" is asserted here rather than left to e2e.
 // TestPresetsInlineNixlConnector proves the constant used here is the one the presets render.
@@ -2804,7 +2805,11 @@ func TestReplaceVariables_NixlTransferConfigBashSafe(t *testing.T) {
 		`KV_TRANSFER_ARGS=""`,
 		`if [[ "${VLLM_ADDITIONAL_ARGS:-}" != *"--kv-transfer-config"* ]] && [[ "${VLLM_ADDITIONAL_ARGS:-}" != *"--kv_transfer_config"* ]] && [[ "$*" != *"--kv-transfer-config"* ]] && [[ "$*" != *"--kv_transfer_config"* ]]; then`,
 		`  if [ -n "${KSERVE_KV_TRANSFER_ARGS:-}" ]; then`,
-		`    if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "0.22.0" "${VLLM_VERSION}" | sort -V | head -1)" = "0.22.0" ]; then`,
+		`    KV_TRANSFER_MIN_VERSION=0.22.0`,
+		`    case "${KSERVE_KV_TRANSFER_ARGS}" in`,
+		`      *SimpleCPUOffloadConnector*) KV_TRANSFER_MIN_VERSION=0.28.0 ;;`,
+		`    esac`,
+		`    if [[ "$VLLM_VERSION" =~ ^[0-9]+\.[0-9]+ ]] && [ "$(printf '%s\n%s\n' "$KV_TRANSFER_MIN_VERSION" "${VLLM_VERSION}" | sort -V | head -1)" = "$KV_TRANSFER_MIN_VERSION" ]; then`,
 		`      KV_TRANSFER_ARGS="${KSERVE_KV_TRANSFER_ARGS}"`,
 		`    fi`,
 		`  fi`,

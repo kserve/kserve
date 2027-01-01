@@ -1,0 +1,68 @@
+# Filesystem-tier KV cache offloading.
+#
+# Any secondary tier renders OffloadingConnector (GPU -> CPU -> filesystem),
+# even when evictionPolicy is lru. Omit secondary to use
+# SimpleCPUOffloadConnector for CPU-only offloading.
+#
+# evictionPolicy controls the CPU tier used by OffloadingConnector:
+# - Omit it or set it to lru for LRU
+# - Set it to arc for ARC
+#
+# XPU is not supported; do not use KV cache offloading on XPU.
+apiVersion: serving.kserve.io/v1alpha2
+kind: LLMInferenceService
+metadata:
+  name: qwen2-7b-kv-cache-offloading-fs
+spec:
+  model:
+    uri: hf://Qwen/Qwen2.5-7B-Instruct
+    name: Qwen/Qwen2.5-7B-Instruct
+  router:
+    scheduler: {}
+    route: {}
+    gateway: {}
+  template:
+    # This sample has a secondary tier, so OffloadingConnector is used and
+    # /dev/shm is grown from kvCacheOffloading.cpu.
+    containers:
+      - name: main
+        resources:
+          # /dev/shm is RAM-backed, so the 10Gi CPU tier below is charged to
+          # this container's memory cgroup on top of the model and its
+          # activations.
+          limits:
+            cpu: '8'
+            memory: 74Gi
+            nvidia.com/gpu: "1"
+          requests:
+            cpu: '4'
+            memory: 42Gi
+            nvidia.com/gpu: "1"
+  kvCacheOffloading:
+    # Primary tier: CPU RAM. GPU overflows here first.
+    cpu: "10Gi"
+    evictionPolicy: lru
+    # Secondary tier: filesystem. GPU -> CPU -> filesystem.
+    secondary:
+      - fileSystem:
+          emptyDir:
+            size: "100Gi"
+      # pvc.spec: controller-managed ephemeral PVC per pod. The PVC is deleted
+      # when the pod terminates. Useful when you need a dedicated StorageClass
+      # (for example, NVMe-backed) without managing PVCs yourself.
+      # - fileSystem:
+      #     pvc:
+      #       spec:
+      #         storageClassName: fast-local-nvme
+      #         accessModes: [ReadWriteOnce]
+      #         resources:
+      #           requests:
+      #             storage: 100Gi
+      # pvc.ref: pre-existing user-managed PVC. The PVC must exist before the
+      # service is created. For a cache shared across replicas, provision an
+      # RWX PVC; for per-pod persistent cache, provision a separate PVC per pod.
+      # - fileSystem:
+      #     pvc:
+      #       ref:
+      #         name: my-shared-kv-cache-pvc
+      #         path: kv-cache/   # optional subdirectory within the PVC
