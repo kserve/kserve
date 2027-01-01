@@ -1422,10 +1422,10 @@ func (mi *StorageInitializerInjector) SetIstioCniSecurityContext(pod *corev1.Pod
 
 		// Get the Istio sidecar container name.
 		istioSidecarContainerName := ""
-		istioStatusMap := istioStatusDecoded.(map[string]any)
+		istioStatusMap := istioStatusMapValue(istioStatusDecoded)
 		if istioContainers, istioContainersOk := istioStatusMap["containers"].([]any); istioContainersOk {
 			if len(istioContainers) > 0 {
-				istioSidecarContainerName = istioContainers[0].(string)
+				istioSidecarContainerName, _ = istioContainers[0].(string)
 			}
 		}
 
@@ -1484,3 +1484,13 @@ func needCaBundleMount(caBundleConfigMapName string, initContainer *corev1.Conta
 	}
 	return result
 }
+
+func istioStatusMapValue(parsedStatus any) map[string]any {
+	statusMap, ok := parsedStatus.(map[string]any)
+	if !ok {
+		return nil
+	}
+	return statusMap
+}
+
+
