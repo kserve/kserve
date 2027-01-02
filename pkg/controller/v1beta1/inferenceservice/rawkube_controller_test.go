@@ -7751,6 +7751,40 @@ var _ = Describe("v1beta1 inference service controller", func() {
 				},
 			}
 			Expect(k8sClient.Status().Update(context.TODO(), updatedScaledObject)).NotTo(HaveOccurred())
+
+			By("adding metadata to the ScaledObject and changing the InferenceService")
+			Expect(k8sClient.Get(ctx, predictorSObjectKey, actualScaledObject)).To(Succeed())
+			patch := client.MergeFrom(actualScaledObject.DeepCopy())
+			metav1.SetMetaDataAnnotation(&actualScaledObject.ObjectMeta, "example.com/external", "keep")
+			metav1.SetMetaDataLabel(&actualScaledObject.ObjectMeta, "example.com/external", "keep")
+			Expect(k8sClient.Patch(ctx, actualScaledObject, patch)).To(Succeed())
+
+			Expect(k8sClient.Get(ctx, serviceKey, inferenceService)).To(Succeed())
+			patch = client.MergeFrom(inferenceService.DeepCopy())
+			metav1.SetMetaDataAnnotation(&inferenceService.ObjectMeta, "example.com/team", "new")
+			metav1.SetMetaDataLabel(&inferenceService.ObjectMeta, "example.com/team", "new")
+			Expect(k8sClient.Patch(ctx, inferenceService, patch)).To(Succeed())
+
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, predictorSObjectKey, actualScaledObject)).To(Succeed())
+				g.Expect(actualScaledObject.Annotations).To(HaveKeyWithValue("example.com/team", "new"))
+				g.Expect(actualScaledObject.Labels).To(HaveKeyWithValue("example.com/team", "new"))
+			}, timeout, interval).Should(Succeed())
+			Expect(actualScaledObject.Annotations).To(HaveKeyWithValue("example.com/external", "keep"))
+			Expect(actualScaledObject.Labels).To(HaveKeyWithValue("example.com/external", "keep"))
+			Expect(actualScaledObject.Status.Conditions).To(Equal(updatedScaledObject.Status.Conditions))
+
+			By("changing the scaling spec without losing metadata")
+			Expect(k8sClient.Get(ctx, serviceKey, inferenceService)).To(Succeed())
+			patch = client.MergeFrom(inferenceService.DeepCopy())
+			inferenceService.Spec.Predictor.MaxReplicas = 5
+			Expect(k8sClient.Patch(ctx, inferenceService, patch)).To(Succeed())
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, predictorSObjectKey, actualScaledObject)).To(Succeed())
+				g.Expect(actualScaledObject.Spec.MaxReplicaCount).To(HaveValue(Equal(int32(5))))
+			}, timeout, interval).Should(Succeed())
+			Expect(actualScaledObject.Annotations).To(HaveKeyWithValue("example.com/external", "keep"))
+			Expect(actualScaledObject.Labels).To(HaveKeyWithValue("example.com/external", "keep"))
 		})
 
 		It("Should have OpenTelemetry Collector created", func() {

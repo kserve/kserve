@@ -1230,3 +1230,174 @@ func TestCleanupOrphans(t *testing.T) {
 	err = fakeClient.Get(t.Context(), types.NamespacedName{Name: "my-isvc-predictor", Namespace: "default"}, &kedav1alpha1.ScaledObject{})
 	assert.NoError(t, err)
 }
+
+func TestCreateKedaScaledObject_MetadataIsolation(t *testing.T) {
+	meta := metav1.ObjectMeta{
+		Name: "predictor", Namespace: "default",
+		Labels: map[string]string{"team": "parent"},
+		Annotations: map[string]string{
+			"team": "parent", corev1.LastAppliedConfigAnnotation: "parent-state",
+		},
+	}
+	scaledObject, err := createKedaScaledObject(meta, &v1beta1.ComponentExtensionSpec{}, &corev1.ConfigMap{})
+	require.NoError(t, err)
+	assert.NotContains(t, scaledObject.Annotations, corev1.LastAppliedConfigAnnotation)
+	scaledObject.Annotations["team"] = "child"
+	scaledObject.Labels["team"] = "child"
+	assert.Equal(t, "parent", meta.Annotations["team"])
+	assert.Equal(t, "parent", meta.Labels["team"])
+	assert.Equal(t, "parent-state", meta.Annotations[corev1.LastAppliedConfigAnnotation])
+}
+
+func TestReconcile_MetadataConvergence(t *testing.T) {
+	s := runtime.NewScheme()
+	require.NoError(t, kedav1alpha1.AddToScheme(s))
+	require.NoError(t, corev1.AddToScheme(s))
+
+	for _, tt := range []struct {
+		name       string
+		specChange bool
+	}{
+		{name: "metadata-only update"},
+		{name: "spec and metadata update", specChange: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			meta := metav1.ObjectMeta{
+				Name: "predictor", Namespace: "default",
+				Labels:      map[string]string{"team": "old"},
+				Annotations: map[string]string{"team": "old"},
+			}
+			ext := &v1beta1.ComponentExtensionSpec{
+				MinReplicas: ptr.To(int32(1)), MaxReplicas: 3,
+			}
+			owner := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+				Name: "owner", Namespace: meta.Namespace, UID: types.UID("owner"),
+			}}
+			config := &corev1.ConfigMap{}
+			c := fake.NewClientBuilder().WithScheme(s).
+				WithStatusSubresource(&kedav1alpha1.ScaledObject{}).Build()
+			reconcile := func() {
+				r, err := NewKedaReconciler(c, s, meta, ext, config)
+				require.NoError(t, err)
+				require.NoError(t, r.SetControllerReferences(owner, s))
+				require.NoError(t, r.Reconcile(t.Context()))
+			}
+			reconcile()
+			key := types.NamespacedName{Name: meta.Name, Namespace: meta.Namespace}
+			live := &kedav1alpha1.ScaledObject{}
+			require.NoError(t, c.Get(t.Context(), key, live))
+			live.Labels["external"] = "preserve"
+			live.Annotations["external"] = "preserve"
+			live.Annotations[corev1.LastAppliedConfigAnnotation] = "scaled-object-state"
+			live.Finalizers = []string{"example.com/cleanup"}
+			require.NoError(t, c.Update(t.Context(), live))
+			live.Status.HpaName = "generated-hpa"
+			require.NoError(t, c.Status().Update(t.Context(), live))
+
+			meta.Labels = map[string]string{"team": "new", "added": "yes"}
+			meta.Annotations = map[string]string{
+				"team": "new", "added": "yes",
+				corev1.LastAppliedConfigAnnotation: "parent-state",
+			}
+			if tt.specChange {
+				ext.MaxReplicas = 5
+			}
+			reconcile()
+
+			require.NoError(t, c.Get(t.Context(), key, live))
+			assert.Equal(t, map[string]string{"team": "new", "added": "yes", "external": "preserve"}, live.Labels)
+			assert.Equal(t, map[string]string{
+				"team": "new", "added": "yes", "external": "preserve",
+				corev1.LastAppliedConfigAnnotation: "scaled-object-state",
+			}, live.Annotations)
+			assert.Equal(t, []string{"example.com/cleanup"}, live.Finalizers)
+			assert.Equal(t, "generated-hpa", live.Status.HpaName)
+			require.NotNil(t, metav1.GetControllerOf(live))
+			assert.Equal(t, owner.UID, metav1.GetControllerOf(live).UID)
+			assert.Equal(t, ext.MaxReplicas, *live.Spec.MaxReplicaCount)
+
+			resourceVersion := live.ResourceVersion
+			reconcile()
+			require.NoError(t, c.Get(t.Context(), key, live))
+			assert.Equal(t, resourceVersion, live.ResourceVersion, "converged object must not be written again")
+		})
+	}
+}
+
+func TestReconcile_EmptyMetadataValues(t *testing.T) {
+	s := runtime.NewScheme()
+	require.NoError(t, kedav1alpha1.AddToScheme(s))
+	c := fake.NewClientBuilder().WithScheme(s).Build()
+	meta := metav1.ObjectMeta{Name: "predictor", Namespace: "default"}
+	ext := &v1beta1.ComponentExtensionSpec{MinReplicas: ptr.To(int32(1)), MaxReplicas: 3}
+	reconcile := func() {
+		r, err := NewKedaReconciler(c, s, meta, ext, &corev1.ConfigMap{})
+		require.NoError(t, err)
+		require.NoError(t, r.Reconcile(t.Context()))
+	}
+	reconcile()
+
+	meta.Labels = map[string]string{"empty": ""}
+	meta.Annotations = map[string]string{"empty": ""}
+	reconcile()
+
+	key := types.NamespacedName{Name: meta.Name, Namespace: meta.Namespace}
+	live := &kedav1alpha1.ScaledObject{}
+	require.NoError(t, c.Get(t.Context(), key, live))
+	assert.Equal(t, map[string]string{"empty": ""}, live.Labels)
+	assert.Equal(t, map[string]string{"empty": ""}, live.Annotations)
+	resourceVersion := live.ResourceVersion
+	reconcile()
+	require.NoError(t, c.Get(t.Context(), key, live))
+	assert.Equal(t, resourceVersion, live.ResourceVersion)
+}
+
+func TestReconcile_KEDAControlsFollowSpecUpdates(t *testing.T) {
+	s := runtime.NewScheme()
+	require.NoError(t, kedav1alpha1.AddToScheme(s))
+	require.NoError(t, corev1.AddToScheme(s))
+	c := fake.NewClientBuilder().WithScheme(s).Build()
+	meta := metav1.ObjectMeta{Name: "predictor", Namespace: "default"}
+	ext := &v1beta1.ComponentExtensionSpec{MinReplicas: ptr.To(int32(1)), MaxReplicas: 2}
+	owner := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "owner", Namespace: meta.Namespace, UID: "owner"}}
+	key := client.ObjectKey{Name: meta.Name, Namespace: meta.Namespace}
+
+	reconcile := func(setOwner bool) *kedav1alpha1.ScaledObject {
+		t.Helper()
+		r, err := NewKedaReconciler(c, s, meta, ext, &corev1.ConfigMap{})
+		require.NoError(t, err)
+		if setOwner {
+			require.NoError(t, r.SetControllerReferences(owner, s))
+		}
+		require.NoError(t, r.Reconcile(t.Context()))
+		got := &kedav1alpha1.ScaledObject{}
+		require.NoError(t, c.Get(t.Context(), key, got))
+		return got
+	}
+	initial := reconcile(false)
+	meta.Annotations = map[string]string{kedav1alpha1.PausedAnnotation: "true"}
+	got := reconcile(true)
+	assert.Equal(t, initial.ResourceVersion, got.ResourceVersion)
+	assert.Nil(t, metav1.GetControllerOf(got))
+	assert.False(t, got.NeedToBePausedByAnnotation())
+
+	meta.Labels = map[string]string{"team": "training"}
+	got = reconcile(true)
+	assert.Equal(t, "training", got.Labels["team"])
+	assert.Nil(t, metav1.GetControllerOf(got))
+	assert.False(t, got.NeedToBePausedByAnnotation())
+
+	ext.MaxReplicas++
+	got = reconcile(true)
+	require.NotNil(t, metav1.GetControllerOf(got))
+	assert.Equal(t, owner.UID, metav1.GetControllerOf(got).UID)
+	assert.True(t, got.NeedToBePausedByAnnotation())
+	delete(meta.Annotations, kedav1alpha1.PausedAnnotation)
+	assert.Equal(t, got.ResourceVersion, reconcile(true).ResourceVersion)
+
+	ext.MaxReplicas++
+	got = reconcile(true)
+	assert.NotContains(t, got.Annotations, kedav1alpha1.PausedAnnotation)
+	assert.False(t, got.NeedToBePausedByAnnotation())
+	assert.Equal(t, got.ResourceVersion, reconcile(true).ResourceVersion)
+}
