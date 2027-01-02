@@ -677,17 +677,19 @@ func createRawTopLevelHTTPRoute(ctx context.Context, client client.Client, isvc 
 // Ready (as reported in isvc.Status.CanaryStatuses) receive traffic; not-ready
 // canaries are omitted so no traffic is routed to a backend without ready
 // endpoints.
+// A ready canary gets the share in its status, which is smaller than the
+// requested one while some of its replicas are not available.
 func applyCanaryWeights(isvc *v1beta1.InferenceService, httpRoute *gwapiv1.HTTPRoute) {
-	readyMap := make(map[string]bool, len(isvc.Status.CanaryStatuses))
+	readyPercent := make(map[string]int32, len(isvc.Status.CanaryStatuses))
 	for _, cs := range isvc.Status.CanaryStatuses {
-		readyMap[cs.Name] = cs.Ready
+		if cs.Ready {
+			readyPercent[cs.Name] = cs.TrafficPercent
+		}
 	}
 
 	var totalReadyCanaryPercent int32
 	for _, canary := range isvc.Spec.Canary {
-		if readyMap[canary.Predictor.Name] {
-			totalReadyCanaryPercent += canary.TrafficPercent
-		}
+		totalReadyCanaryPercent += readyPercent[canary.Predictor.Name]
 	}
 	stableWeight := int32(100) - totalReadyCanaryPercent
 
@@ -714,11 +716,11 @@ func applyCanaryWeights(isvc *v1beta1.InferenceService, httpRoute *gwapiv1.HTTPR
 		weightedBackends = append(weightedBackends, stable)
 
 		for _, canary := range isvc.Spec.Canary {
-			if !readyMap[canary.Predictor.Name] {
+			cw, ready := readyPercent[canary.Predictor.Name]
+			if !ready {
 				continue
 			}
 			canaryServiceName := constants.PredictorServiceName(isvc.Name, canary.Predictor.Name)
-			cw := canary.TrafficPercent
 			backend := gwapiv1.HTTPBackendRef{
 				BackendRef: gwapiv1.BackendRef{
 					BackendObjectReference: gwapiv1.BackendObjectReference{

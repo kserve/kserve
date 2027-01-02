@@ -3692,6 +3692,31 @@ func TestApplyCanaryWeights(t *testing.T) {
 		g.Expect(string(backends[1].Name)).To(Equal("my-model-v2-predictor"))
 	})
 
+	t.Run("canary with part of its replicas available", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		isvc := &v1beta1.InferenceService{
+			ObjectMeta: metav1.ObjectMeta{Name: "my-model", Namespace: "default"},
+			Spec: v1beta1.InferenceServiceSpec{
+				Canary: []v1beta1.CanarySpec{{TrafficPercent: 75, Predictor: v1beta1.PredictorSpec{Name: "v2"}}},
+			},
+			Status: v1beta1.InferenceServiceStatus{
+				CanaryStatuses: []v1beta1.CanaryStatus{{Name: "v2", Ready: true, TrafficPercent: 25}},
+			},
+		}
+		httpRoute := &gwapiv1.HTTPRoute{Spec: gwapiv1.HTTPRouteSpec{Rules: []gwapiv1.HTTPRouteRule{{
+			BackendRefs: []gwapiv1.HTTPBackendRef{{BackendRef: gwapiv1.BackendRef{
+				BackendObjectReference: gwapiv1.BackendObjectReference{Name: "my-model-predictor"},
+			}}},
+		}}}}
+
+		applyCanaryWeights(isvc, httpRoute)
+
+		backends := httpRoute.Spec.Rules[0].BackendRefs
+		g.Expect(backends).To(HaveLen(2))
+		g.Expect(*backends[0].Weight).To(Equal(int32(75)))
+		g.Expect(*backends[1].Weight).To(Equal(int32(25)))
+	})
+
 	t.Run("multiple canaries all ready", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 		isvc := &v1beta1.InferenceService{

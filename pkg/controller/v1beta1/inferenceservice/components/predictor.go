@@ -252,12 +252,12 @@ func (p *Predictor) Reconcile(ctx context.Context, isvc *v1beta1.InferenceServic
 		// Reconcile canary first so CanaryStatuses is fresh when the stable
 		// minReplicas reduction decision is made below. This ensures the
 		// stable Deployment is not scaled down until canary pods are Ready.
-		expectedNames, err := p.reconcileCanaryDeployments(ctx, isvc)
+		expectedNames, servingCanaries, err := p.reconcileCanaryDeployments(ctx, isvc)
 		if err != nil {
 			return ctrl.Result{}, errors.Wrapf(err, "fails to reconcile canary deployments")
 		}
 		// This is main RawKubeReconciler to create objects (deployment, svc, scaler)
-		r, err := p.reconcileRawDeployment(ctx, isvc, objectMeta, workerObjectMeta, &podSpec, workerPodSpec)
+		r, err := p.reconcileRawDeployment(ctx, isvc, objectMeta, workerObjectMeta, &podSpec, workerPodSpec, servingCanaries)
 		if err != nil {
 			isvc.Status.PropagateRawStatusWithMessages(v1beta1.PredictorComponent, "ReconcileFailed", err.Error(), corev1.ConditionFalse)
 			return ctrl.Result{}, err
@@ -809,7 +809,7 @@ func computeMpNodeAndGPUs(pipelineParallelSize, tensorParallelSize int) (int, in
 	return nodeCount, gpuPerNode, gpuPerNode
 }
 
-func (p *Predictor) reconcileRawDeployment(ctx context.Context, isvc *v1beta1.InferenceService, objectMeta, workerObjectMeta metav1.ObjectMeta, podSpec, workerPodSpec *corev1.PodSpec) (*raw.RawKubeReconciler, error) {
+func (p *Predictor) reconcileRawDeployment(ctx context.Context, isvc *v1beta1.InferenceService, objectMeta, workerObjectMeta metav1.ObjectMeta, podSpec, workerPodSpec *corev1.PodSpec, servingCanaries int32) (*raw.RawKubeReconciler, error) {
 	isvcConfigMap, err := v1beta1.GetInferenceServiceConfigMap(ctx, p.clientset)
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to get InferenceService ConfigMap")
@@ -837,7 +837,7 @@ func (p *Predictor) reconcileRawDeployment(ctx context.Context, isvc *v1beta1.In
 	}
 
 	componentExt := isvc.Spec.Predictor.ComponentExtensionSpec
-	adjustStableMinReplicasForCanaries(isvc, &componentExt)
+	adjustStableMinReplicasForCanaries(&componentExt, servingCanaries)
 
 	r, err := raw.NewRawKubeReconciler(ctx, p.client, p.clientset, p.scheme, objectMeta, workerObjectMeta, &componentExt,
 		podSpec, workerPodSpec, &isvc.Spec.Predictor.StorageUris, storageInitializerConfig, storageSpec, credentialBuilder, storageContainerSpec)
@@ -913,34 +913,36 @@ func canaryReplicaCount(isvc *v1beta1.InferenceService, canary *v1beta1.CanarySp
 	return int32(math.Ceil(float64(stableReplicas) * float64(canary.TrafficPercent) / 100))
 }
 
+// servingCanaryReplicas returns how many of the replicas a canary asks for are available.
+// Replicas beyond the wanted count are about to be removed, so they are not counted.
+// A Deployment that does not exist has none.
+func servingCanaryReplicas(ctx context.Context, c client.Client, key client.ObjectKey, wanted int32) (int32, error) {
+	deploy := &appsv1.Deployment{}
+	if err := c.Get(ctx, key, deploy); err != nil {
+		return 0, client.IgnoreNotFound(err)
+	}
+	return min(deploy.Status.AvailableReplicas, wanted), nil
+}
+
+// effectiveTrafficPercent scales a canary's traffic share to the part of its replicas that is available.
+// A canary with a serving replica keeps at least one percent.
+func effectiveTrafficPercent(trafficPercent, serving, wanted int32) int32 {
+	if serving <= 0 || trafficPercent <= 0 {
+		return 0
+	}
+	return max(int32(float64(trafficPercent)*float64(serving)/float64(wanted)), 1)
+}
+
 // adjustStableMinReplicasForCanaries reduces the stable predictor's minReplicas
-// by the replica count of canaries that are actually Ready (as reported in
-// isvc.Status.CanaryStatuses). Not-ready canaries are not counted, so the
-// stable Deployment is not scaled down until canary pods can serve traffic.
-// This prevents a transient capacity gap during canary rollout.
-func adjustStableMinReplicasForCanaries(isvc *v1beta1.InferenceService, componentExt *v1beta1.ComponentExtensionSpec) {
-	if len(isvc.Spec.Canary) == 0 || componentExt.MinReplicas == nil {
+// by the number of canary replicas that are available.
+// Canary replicas that still start are not counted, so each stable replica
+// stays until the canary replica that takes its place can serve traffic.
+func adjustStableMinReplicasForCanaries(componentExt *v1beta1.ComponentExtensionSpec, servingReplicas int32) {
+	if componentExt.MinReplicas == nil || servingReplicas <= 0 {
 		return
 	}
-
-	readyMap := make(map[string]bool, len(isvc.Status.CanaryStatuses))
-	for _, cs := range isvc.Status.CanaryStatuses {
-		readyMap[cs.Name] = cs.Ready
-	}
-
-	var readyCanaryReplicas int32
-	for i := range isvc.Spec.Canary {
-		canary := &isvc.Spec.Canary[i]
-		if !readyMap[canary.Predictor.Name] {
-			continue
-		}
-		readyCanaryReplicas += canaryReplicaCount(isvc, canary)
-	}
-
-	if readyCanaryReplicas > 0 {
-		adjusted := max(*componentExt.MinReplicas-readyCanaryReplicas, 1)
-		componentExt.MinReplicas = &adjusted
-	}
+	adjusted := max(*componentExt.MinReplicas-servingReplicas, 1)
+	componentExt.MinReplicas = &adjusted
 }
 
 func buildCanaryPredictor(stable v1beta1.PredictorSpec, canary v1beta1.CanarySpec, replicas int32) (v1beta1.PredictorSpec, error) {
@@ -959,7 +961,7 @@ func buildCanaryPredictor(stable v1beta1.PredictorSpec, canary v1beta1.CanarySpe
 	return canaryPredictor, nil
 }
 
-func (p *Predictor) reconcileCanaryDeployments(ctx context.Context, isvc *v1beta1.InferenceService) (sets.Set[string], error) {
+func (p *Predictor) reconcileCanaryDeployments(ctx context.Context, isvc *v1beta1.InferenceService) (sets.Set[string], int32, error) {
 	stableName := constants.PredictorServiceName(isvc.Name, isvc.Spec.Predictor.Name)
 	expectedNames := sets.New(stableName)
 
@@ -984,14 +986,14 @@ func (p *Predictor) reconcileCanaryDeployments(ctx context.Context, isvc *v1beta
 		replicas := canaryReplicaCount(isvc, canary)
 		canaryPredictor, err := buildCanaryPredictor(stablePredictor, *canary, replicas)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 
 		canaryISVC := isvc.DeepCopy()
 		canaryISVC.Spec.Predictor = canaryPredictor
 		res, err := p.buildPredictorResources(ctx, canaryISVC, false)
 		if err != nil {
-			return nil, errors.Wrapf(err, "fails to build resources for canary %s", canary.Predictor.Name)
+			return nil, 0, errors.Wrapf(err, "fails to build resources for canary %s", canary.Predictor.Name)
 		}
 
 		componentExt := v1beta1.ComponentExtensionSpec{}
@@ -1000,11 +1002,11 @@ func (p *Predictor) reconcileCanaryDeployments(ctx context.Context, isvc *v1beta
 		r, err := raw.NewRawKubeReconciler(ctx, p.client, p.clientset, p.scheme, res.objectMeta, metav1.ObjectMeta{},
 			&componentExt, &res.podSpec, nil, nil, nil, nil, nil, nil)
 		if err != nil {
-			return nil, errors.Wrapf(err, "fails to create canary reconciler for %s", canary.Predictor.Name)
+			return nil, 0, errors.Wrapf(err, "fails to create canary reconciler for %s", canary.Predictor.Name)
 		}
 
 		if _, err := r.Reconcile(ctx, isvc); err != nil {
-			return nil, errors.Wrapf(err, "fails to reconcile canary %s", canary.Predictor.Name)
+			return nil, 0, errors.Wrapf(err, "fails to reconcile canary %s", canary.Predictor.Name)
 		}
 		p.Log.Info("Reconciled canary deployment", "canary", canary.Predictor.Name, "trafficPercent", canary.TrafficPercent)
 	}
@@ -1012,15 +1014,22 @@ func (p *Predictor) reconcileCanaryDeployments(ctx context.Context, isvc *v1beta
 	// Update canary status
 	var canaryStatuses []v1beta1.CanaryStatus
 	allReady := true
+	var servingReplicas int32
 	for i := range isvc.Spec.Canary {
 		canary := &isvc.Spec.Canary[i]
 		canaryName := constants.PredictorServiceName(isvc.Name, canary.Predictor.Name)
 
-		deploy := &appsv1.Deployment{}
-		ready := false
-		if err := p.client.Get(ctx, client.ObjectKey{Name: canaryName, Namespace: isvc.Namespace}, deploy); err == nil {
-			ready = deploy.Status.AvailableReplicas > 0
+		// An autoscaler can run a canary whose minReplicas is 0, and one available replica is then all it asks for.
+		wanted := max(canaryReplicaCount(isvc, canary), 1)
+		serving, err := servingCanaryReplicas(ctx, p.client, client.ObjectKey{Name: canaryName, Namespace: isvc.Namespace}, wanted)
+		if err != nil {
+			return nil, 0, errors.Wrapf(err, "fails to read the deployment of canary %s", canary.Predictor.Name)
 		}
+		// A canary without traffic takes no load off the stable replicas.
+		if canary.TrafficPercent > 0 {
+			servingReplicas += serving
+		}
+		ready := serving > 0
 		if !ready {
 			allReady = false
 		}
@@ -1028,7 +1037,7 @@ func (p *Predictor) reconcileCanaryDeployments(ctx context.Context, isvc *v1beta
 		canaryStatuses = append(canaryStatuses, v1beta1.CanaryStatus{
 			Name:           canary.Predictor.Name,
 			Ready:          ready,
-			TrafficPercent: canary.TrafficPercent,
+			TrafficPercent: effectiveTrafficPercent(canary.TrafficPercent, serving, wanted),
 		})
 	}
 	isvc.Status.CanaryStatuses = canaryStatuses
@@ -1052,5 +1061,5 @@ func (p *Predictor) reconcileCanaryDeployments(ctx context.Context, isvc *v1beta
 		isvc.Status.ClearCondition(v1beta1.CanaryPredictorReady)
 	}
 
-	return expectedNames, nil
+	return expectedNames, servingReplicas, nil
 }
