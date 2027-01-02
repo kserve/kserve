@@ -1,0 +1,15 @@
+apiVersion: serving.kserve.io/v1beta1
+kind: InferenceService
+metadata:
+  name: qwen-chat
+  annotations:
+    serving.kserve.io/deploymentMode: Standard
+spec:
+  predictor:
+    model:
+      modelFormat:
+        name: vLLM
+      storageUri: hf://Qwen/Qwen2.5-0.5B-Instruct
+      resources:
+        limits:
+          nvidia.com/gpu: "1"

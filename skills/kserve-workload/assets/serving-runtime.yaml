@@ -1,0 +1,17 @@
+apiVersion: serving.kserve.io/v1alpha1
+kind: ServingRuntime
+metadata:
+  name: iris-runtime
+spec:
+  supportedModelFormats:
+    - name: sklearn
+      version: "1"
+      autoSelect: false
+  protocolVersions: [v1, v2]
+  containers:
+    - name: kserve-container
+      image: kserve/sklearnserver:v0.21.0
+      args:
+        - --model_name={{.Name}}
+        - --model_dir=/mnt/models
+        - --http_port=8080
