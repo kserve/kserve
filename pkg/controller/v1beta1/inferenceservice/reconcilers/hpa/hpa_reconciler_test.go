@@ -65,7 +65,7 @@ func TestNewHPAReconcilerCPUAverageValue(t *testing.T) {
 					}},
 				},
 			}
-			reconciler, err := NewHPAReconciler(nil, nil, metav1.ObjectMeta{}, componentExt)
+			reconciler, err := NewHPAReconciler(nil, nil, metav1.ObjectMeta{}, componentExt, nil)
 			if tt.wantError {
 				require.ErrorContains(t, err, "averageValue must be set for cpu metric with AverageValue target")
 				require.Nil(t, reconciler)
@@ -458,7 +458,7 @@ func TestCreateHPA(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := createHPA(tt.args.objectMeta, tt.args.componentExt)
+			got, err := createHPA(tt.args.objectMeta, tt.args.componentExt, nil)
 			require.NoError(t, err)
 			if diff := cmp.Diff(tt.expected, got); diff != "" {
 				t.Errorf("Test %q unexpected hpa (-want +got): %v", tt.name, diff)
@@ -1731,7 +1731,7 @@ func TestReconcileUpdatesHPAChangedSinceTheRead(t *testing.T) {
 
 func TestCreateHPALeavesOutLastAppliedConfig(t *testing.T) {
 	annotations := map[string]string{corev1.LastAppliedConfigAnnotation: "{}", "example.com/team": "a"}
-	hpa, err := createHPA(metav1.ObjectMeta{Annotations: annotations}, nil)
+	hpa, err := createHPA(metav1.ObjectMeta{Annotations: annotations}, nil, nil)
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"example.com/team": "a"}, hpa.Annotations)
 	assert.Contains(t, annotations, corev1.LastAppliedConfigAnnotation, "the map is shared with the Deployment and the Service")
