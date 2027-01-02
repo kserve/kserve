@@ -213,6 +213,9 @@ var _ = Describe("Canary deployment controller", func() {
 				return *deploy.Spec.Replicas
 			}, timeout, interval).Should(Equal(int32(2)))
 
+			// The added canary replica is up too, so the stable Deployment gives up its second one.
+			markCanaryAvailable(ctx, canaryKey)
+
 			Eventually(func() int32 {
 				deploy := &appsv1.Deployment{}
 				if err := k8sClient.Get(ctx, stableKey, deploy); err != nil {
@@ -220,6 +223,86 @@ var _ = Describe("Canary deployment controller", func() {
 				}
 				return *deploy.Spec.Replicas
 			}, timeout, interval).Should(Equal(int32(2)))
+		})
+	})
+
+	Context("When the canary has fewer pods up than its share asks for", func() {
+		It("Should keep enough stable replicas for the pods that are not up yet", func() {
+			configMap := createInferenceServiceConfigMap(configs)
+			Expect(k8sClient.Create(context.TODO(), configMap)).NotTo(HaveOccurred())
+			defer k8sClient.Delete(context.TODO(), configMap)
+
+			namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "canary-capacity"}}
+			Expect(k8sClient.Create(context.TODO(), namespace)).NotTo(HaveOccurred())
+			defer k8sClient.Delete(context.TODO(), namespace)
+
+			servingRuntime := getServingRuntime("tf-canary-capacity", namespace.Name)
+			Expect(k8sClient.Create(context.TODO(), &servingRuntime)).NotTo(HaveOccurred())
+			defer k8sClient.Delete(context.TODO(), &servingRuntime)
+
+			serviceName := "canary-capacity-test"
+			serviceKey := types.NamespacedName{Name: serviceName, Namespace: namespace.Name}
+			ctx := context.Background()
+
+			isvc := makeCanaryISVC(serviceName, namespace.Name, "s3://test/model-v1", 4,
+				[]v1beta1.CanarySpec{makeCanary("v2", 25, "s3://test/model-v2")})
+			isvc.DefaultInferenceService(nil, nil, &v1beta1.SecurityConfig{AutoMountServiceAccountToken: false}, nil, nil)
+			Expect(k8sClient.Create(ctx, isvc)).Should(Succeed())
+			defer k8sClient.Delete(ctx, isvc)
+
+			stableKey := types.NamespacedName{Name: constants.PredictorServiceName(serviceName), Namespace: namespace.Name}
+			canaryKey := types.NamespacedName{Name: constants.PredictorServiceName(serviceName, "v2"), Namespace: namespace.Name}
+			replicasOf := func(key types.NamespacedName) int32 {
+				deploy := &appsv1.Deployment{}
+				if err := k8sClient.Get(ctx, key, deploy); err != nil {
+					return -1
+				}
+				return *deploy.Spec.Replicas
+			}
+
+			canaryStatus := func() v1beta1.CanaryStatus {
+				current := &v1beta1.InferenceService{}
+				if err := k8sClient.Get(ctx, serviceKey, current); err != nil || len(current.Status.CanaryStatuses) != 1 {
+					return v1beta1.CanaryStatus{}
+				}
+				return current.Status.CanaryStatuses[0]
+			}
+			setCanary := func(percent int32, minReplicas *int32) {
+				GinkgoHelper()
+				Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+					updatedISVC := &v1beta1.InferenceService{}
+					if err := k8sClient.Get(ctx, serviceKey, updatedISVC); err != nil {
+						return err
+					}
+					updatedISVC.Spec.Canary[0].TrafficPercent = percent
+					updatedISVC.Spec.Canary[0].Predictor.MinReplicas = minReplicas
+					return k8sClient.Update(ctx, updatedISVC)
+				})).Should(Succeed())
+			}
+
+			// No canary pod is up yet, so the canary gets no traffic.
+			Eventually(canaryStatus, timeout, interval).Should(Equal(v1beta1.CanaryStatus{Name: "v2"}))
+			Expect(replicasOf(stableKey)).To(Equal(int32(4)))
+
+			// One canary pod is up, so one stable pod may go.
+			markCanaryAvailable(ctx, canaryKey)
+			Eventually(func() int32 { return replicasOf(stableKey) }, timeout, interval).Should(Equal(int32(3)))
+
+			// The share goes up to 60% of 4 replicas, so two more canary pods have to load the model.
+			// The routed share tells that the controller has seen the new one.
+			setCanary(60, nil)
+			Eventually(canaryStatus, timeout, interval).Should(Equal(v1beta1.CanaryStatus{Name: "v2", Ready: true, TrafficPercent: 20}))
+			Eventually(func() int32 { return replicasOf(canaryKey) }, timeout, interval).Should(Equal(int32(3)))
+			Consistently(func() int32 { return replicasOf(stableKey) }, fastTimeout, interval).Should(Equal(int32(3)))
+
+			// All three are up, so the stable Deployment goes down and the canary gets its share.
+			markCanaryAvailable(ctx, canaryKey)
+			Eventually(func() int32 { return replicasOf(stableKey) }, timeout, interval).Should(Equal(int32(1)))
+			Eventually(canaryStatus, timeout, interval).Should(Equal(v1beta1.CanaryStatus{Name: "v2", Ready: true, TrafficPercent: 60}))
+
+			// The three canary pods stay up without traffic and take no load, so all stable replicas come back.
+			setCanary(0, ptr.To(int32(3)))
+			Eventually(func() int32 { return replicasOf(stableKey) }, timeout, interval).Should(Equal(int32(4)))
 		})
 	})
 
