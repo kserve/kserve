@@ -2724,6 +2724,132 @@ func TestValidateBlockedEnvVars(t *testing.T) {
 			},
 			expectErr: true,
 		},
+		"PYTHONPATH in canary predictor model env should be rejected": {
+			isvc: &InferenceService{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-isvc"},
+				Spec: InferenceServiceSpec{
+					Predictor: PredictorSpec{
+						Model: &ModelSpec{
+							ModelFormat: ModelFormat{Name: "sklearn"},
+						},
+					},
+					Canary: []CanarySpec{
+						{
+							TrafficPercent: 10,
+							Predictor: PredictorSpec{
+								Name: "v2",
+								Model: &ModelSpec{
+									ModelFormat: ModelFormat{Name: "sklearn"},
+									PredictorExtensionSpec: PredictorExtensionSpec{
+										Container: corev1.Container{
+											Env: []corev1.EnvVar{
+												{Name: "PYTHONPATH", Value: "/evil"},
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			expectErr: true,
+		},
+		"PYTHONPATH in canary predictor container should be rejected": {
+			isvc: &InferenceService{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-isvc"},
+				Spec: InferenceServiceSpec{
+					Predictor: PredictorSpec{
+						Model: &ModelSpec{
+							ModelFormat: ModelFormat{Name: "sklearn"},
+						},
+					},
+					Canary: []CanarySpec{
+						{
+							TrafficPercent: 10,
+							Predictor: PredictorSpec{
+								Name: "v2",
+								PodSpec: PodSpec{
+									Containers: []corev1.Container{
+										{
+											Name: "kserve-container",
+											Env: []corev1.EnvVar{
+												{Name: "PYTHONPATH", Value: "/evil"},
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			expectErr: true,
+		},
+		"PYTHONPATH in canary predictor initContainer should be rejected": {
+			isvc: &InferenceService{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-isvc"},
+				Spec: InferenceServiceSpec{
+					Predictor: PredictorSpec{
+						Model: &ModelSpec{
+							ModelFormat: ModelFormat{Name: "sklearn"},
+						},
+					},
+					Canary: []CanarySpec{
+						{
+							TrafficPercent: 10,
+							Predictor: PredictorSpec{
+								Name: "v2",
+								PodSpec: PodSpec{
+									InitContainers: []corev1.Container{
+										{
+											Name: "init-canary",
+											Env: []corev1.EnvVar{
+												{Name: "PYTHONPATH", Value: "/evil"},
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			expectErr: true,
+		},
+		"PYTHONPATH in canary predictor workerSpec container should be rejected": {
+			isvc: &InferenceService{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-isvc"},
+				Spec: InferenceServiceSpec{
+					Predictor: PredictorSpec{
+						Model: &ModelSpec{
+							ModelFormat: ModelFormat{Name: "sklearn"},
+						},
+					},
+					Canary: []CanarySpec{
+						{
+							TrafficPercent: 10,
+							Predictor: PredictorSpec{
+								Name: "v2",
+								WorkerSpec: &WorkerSpec{
+									PodSpec: PodSpec{
+										Containers: []corev1.Container{
+											{
+												Name: "worker-canary",
+												Env: []corev1.EnvVar{
+													{Name: "PYTHONPATH", Value: "/evil"},
+												},
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			expectErr: true,
+		},
 		"no env vars should pass": {
 			isvc: &InferenceService{
 				ObjectMeta: metav1.ObjectMeta{Name: "test-isvc"},

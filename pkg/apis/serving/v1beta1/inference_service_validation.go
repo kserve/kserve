@@ -324,27 +324,13 @@ func validatePredictor(isvc *InferenceService) error {
 }
 
 func validateBlockedEnvVars(isvc *InferenceService) error {
-	if err := validation.ValidateBlockedEnvVars(isvc.Spec.Predictor.Containers, validation.DefaultBlockedEnvVars); err != nil {
-		return fmt.Errorf("the InferenceService %q is invalid: %w", isvc.Name, err)
+	if err := validatePredictorBlockedEnvVars(isvc.Name, &isvc.Spec.Predictor); err != nil {
+		return err
 	}
 
-	if err := validation.ValidateBlockedEnvVars(isvc.Spec.Predictor.InitContainers, validation.DefaultBlockedEnvVars); err != nil {
-		return fmt.Errorf("the InferenceService %q is invalid: %w", isvc.Name, err)
-	}
-
-	if c := predictorFrameworkContainer(&isvc.Spec.Predictor); c != nil {
-		if err := validation.ValidateBlockedEnvVars([]corev1.Container{*c}, validation.DefaultBlockedEnvVars); err != nil {
-			return fmt.Errorf("the InferenceService %q is invalid: %w", isvc.Name, err)
-		}
-	}
-
-	if isvc.Spec.Predictor.WorkerSpec != nil {
-		if err := validation.ValidateBlockedEnvVars(isvc.Spec.Predictor.WorkerSpec.Containers, validation.DefaultBlockedEnvVars); err != nil {
-			return fmt.Errorf("the InferenceService %q is invalid: %w", isvc.Name, err)
-		}
-
-		if err := validation.ValidateBlockedEnvVars(isvc.Spec.Predictor.WorkerSpec.InitContainers, validation.DefaultBlockedEnvVars); err != nil {
-			return fmt.Errorf("the InferenceService %q is invalid: %w", isvc.Name, err)
+	for i := range isvc.Spec.Canary {
+		if err := validatePredictorBlockedEnvVars(isvc.Name, &isvc.Spec.Canary[i].Predictor); err != nil {
+			return err
 		}
 	}
 
@@ -371,6 +357,34 @@ func validateBlockedEnvVars(isvc *InferenceService) error {
 			if err := validation.ValidateBlockedEnvVars([]corev1.Container{isvc.Spec.Explainer.ART.Container}, validation.DefaultBlockedEnvVars); err != nil {
 				return fmt.Errorf("the InferenceService %q is invalid: %w", isvc.Name, err)
 			}
+		}
+	}
+
+	return nil
+}
+
+func validatePredictorBlockedEnvVars(isvcName string, predictor *PredictorSpec) error {
+	if err := validation.ValidateBlockedEnvVars(predictor.Containers, validation.DefaultBlockedEnvVars); err != nil {
+		return fmt.Errorf("the InferenceService %q is invalid: %w", isvcName, err)
+	}
+
+	if err := validation.ValidateBlockedEnvVars(predictor.InitContainers, validation.DefaultBlockedEnvVars); err != nil {
+		return fmt.Errorf("the InferenceService %q is invalid: %w", isvcName, err)
+	}
+
+	if c := predictorFrameworkContainer(predictor); c != nil {
+		if err := validation.ValidateBlockedEnvVars([]corev1.Container{*c}, validation.DefaultBlockedEnvVars); err != nil {
+			return fmt.Errorf("the InferenceService %q is invalid: %w", isvcName, err)
+		}
+	}
+
+	if predictor.WorkerSpec != nil {
+		if err := validation.ValidateBlockedEnvVars(predictor.WorkerSpec.Containers, validation.DefaultBlockedEnvVars); err != nil {
+			return fmt.Errorf("the InferenceService %q is invalid: %w", isvcName, err)
+		}
+
+		if err := validation.ValidateBlockedEnvVars(predictor.WorkerSpec.InitContainers, validation.DefaultBlockedEnvVars); err != nil {
+			return fmt.Errorf("the InferenceService %q is invalid: %w", isvcName, err)
 		}
 	}
 
