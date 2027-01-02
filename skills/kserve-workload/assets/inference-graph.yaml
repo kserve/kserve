@@ -1,0 +1,10 @@
+apiVersion: serving.kserve.io/v1alpha1
+kind: InferenceGraph
+metadata:
+  name: iris-router
+spec:
+  nodes:
+    root:
+      routerType: Sequence
+      steps:
+        - serviceName: sklearn-iris
