@@ -104,7 +104,7 @@ func resolveHTTPStorageHost(host string) ([]netip.Addr, error) {
 	if isBlockedHostname(host) || isObfuscatedIPv4(host) {
 		return nil, fmt.Errorf("blocked host %q", host)
 	}
-	if addr, err := netip.ParseAddr(host); err == nil {
+	if addr, err := netip.ParseAddr(strings.TrimSuffix(host, ".")); err == nil {
 		if isBlockedAddr(addr) {
 			return nil, fmt.Errorf("blocked IP %s", addr)
 		}
@@ -154,7 +154,7 @@ func isBlockedHostname(host string) bool {
 }
 
 func isBlockedIPLiteral(host string) bool {
-	addr, err := netip.ParseAddr(host)
+	addr, err := netip.ParseAddr(strings.TrimSuffix(host, "."))
 	return err == nil && isBlockedAddr(addr)
 }
 
@@ -176,24 +176,82 @@ func isBlockedAddr(addr netip.Addr) bool {
 	return addr.Is6() && !netip.MustParsePrefix("2000::/3").Contains(addr)
 }
 
-// Catch dword and octal spellings that URL parsers may pass to HTTP stacks.
+// Catch dword, hex, octal, and shorthand IPv4 spellings that URL parsers or
+// libc resolvers may accept via inet_aton rules, without blocking valid DNS
+// hostnames whose labels happen to start with '0'.
 func isObfuscatedIPv4(host string) bool {
-	if _, err := strconv.ParseUint(host, 10, 32); err == nil {
-		return true
-	}
-	parts := strings.Split(host, ".")
-	if len(parts) != 4 {
+	trimmed := strings.TrimSuffix(host, ".")
+	if trimmed == "" {
 		return false
 	}
+	parts := strings.Split(trimmed, ".")
+	if len(parts) > 4 {
+		return false
+	}
+	nonCanonical := len(parts) < 4
 	for _, part := range parts {
-		if len(part) > 1 && part[0] == '0' {
-			return true
+		canonical, ok := parseIPv4Part(part)
+		if !ok {
+			return false
 		}
-		if _, err := strconv.ParseUint(part, 10, 8); err != nil {
+		if !canonical {
+			nonCanonical = true
+		}
+	}
+	return nonCanonical
+}
+
+// parseIPv4Part reports whether part is a valid decimal, octal (0-prefixed),
+// or hexadecimal (0x/0X-prefixed) inet_aton IPv4 component, and whether it is
+// a canonical decimal octet (0..255 with no leading zero).
+func parseIPv4Part(part string) (canonical bool, ok bool) {
+	if part == "" {
+		return false, false
+	}
+	if strings.HasPrefix(part, "0x") || strings.HasPrefix(part, "0X") {
+		digits := part[2:]
+		if digits == "" || !allDigitsInRange(digits, isHexDigit) {
+			return false, false
+		}
+		_, err := strconv.ParseUint(digits, 16, 32)
+		return false, err == nil
+	}
+	if len(part) > 1 && part[0] == '0' {
+		if !allDigitsInRange(part, isOctalDigit) {
+			return false, false
+		}
+		_, err := strconv.ParseUint(part, 8, 32)
+		return false, err == nil
+	}
+	if !allDigitsInRange(part, isDecimalDigit) {
+		return false, false
+	}
+	val, err := strconv.ParseUint(part, 10, 32)
+	if err != nil {
+		return false, false
+	}
+	return val <= 255, true
+}
+
+func allDigitsInRange(s string, pred func(byte) bool) bool {
+	for i := 0; i < len(s); i++ {
+		if !pred(s[i]) {
 			return false
 		}
 	}
-	return false
+	return true
+}
+
+func isDecimalDigit(b byte) bool {
+	return b >= '0' && b <= '9'
+}
+
+func isOctalDigit(b byte) bool {
+	return b >= '0' && b <= '7'
+}
+
+func isHexDigit(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
 }
 
 // SafeHTTPClient returns a shallow copy which checks redirect targets and
