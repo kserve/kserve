@@ -17,6 +17,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"strconv"
 	"strings"
 
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
@@ -51,8 +52,9 @@ func NewHPAReconciler(client client.Client,
 	scheme *runtime.Scheme,
 	componentMeta metav1.ObjectMeta,
 	componentExt *v1beta1.ComponentExtensionSpec,
+	configMap *corev1.ConfigMap,
 ) (*HPAReconciler, error) {
-	hpa, err := createHPA(componentMeta, componentExt)
+	hpa, err := createHPA(componentMeta, componentExt, configMap)
 	if err != nil {
 		return nil, err
 	}
@@ -166,6 +168,7 @@ func getHPAMetrics(componentExt *v1beta1.ComponentExtensionSpec) ([]autoscalingv
 
 func createHPA(componentMeta metav1.ObjectMeta,
 	componentExt *v1beta1.ComponentExtensionSpec,
+	configMap *corev1.ConfigMap,
 ) (*autoscalingv2.HorizontalPodAutoscaler, error) {
 	var minReplicas int32
 	if componentExt == nil || componentExt.MinReplicas == nil || (*componentExt.MinReplicas) < constants.DefaultMinReplicas {
@@ -199,6 +202,15 @@ func createHPA(componentMeta metav1.ObjectMeta,
 			Behavior:    &autoscalingv2.HorizontalPodAutoscalerBehavior{},
 		},
 	}
+	// Resolve behavior only when KServe will manage an HPA. A stopped or disabled
+	// autoscaler must still be able to clean up even if the global config is malformed.
+	if shouldCreateHPA(hpa) {
+		behavior, err := resolveHPABehavior(componentExt, configMap)
+		if err != nil {
+			return nil, err
+		}
+		hpa.Spec.Behavior = behavior
+	}
 	if isHPAEnabled(hpa) {
 		metrics, err := getHPAMetrics(componentExt)
 		if err != nil {
@@ -207,6 +219,45 @@ func createHPA(componentMeta metav1.ObjectMeta,
 		hpa.Spec.Metrics = metrics
 	}
 	return hpa, nil
+}
+
+func resolveHPABehavior(componentExt *v1beta1.ComponentExtensionSpec, configMap *corev1.ConfigMap) (*autoscalingv2.HorizontalPodAutoscalerBehavior, error) {
+	behavior := &autoscalingv2.HorizontalPodAutoscalerBehavior{}
+	if componentExt != nil && componentExt.AutoScaling != nil && componentExt.AutoScaling.Behavior != nil {
+		behavior = componentExt.AutoScaling.Behavior.DeepCopy()
+	}
+	if configMap == nil || (behavior.ScaleUp != nil && behavior.ScaleUp.StabilizationWindowSeconds != nil &&
+		behavior.ScaleDown != nil && behavior.ScaleDown.StabilizationWindowSeconds != nil) {
+		return behavior, nil
+	}
+	config, err := v1beta1.NewAutoscalerConfig(configMap)
+	if err != nil {
+		return nil, err
+	}
+	behavior.ScaleUp = applyStabilizationWindow(behavior.ScaleUp, config.ScaleUpStabilizationWindowSeconds)
+	behavior.ScaleDown = applyStabilizationWindow(behavior.ScaleDown, config.ScaleDownStabilizationWindowSeconds)
+	return behavior, nil
+}
+
+// applyStabilizationWindow fills an unset stabilization window from the shared config without
+// changing the component's other scaling rules. As with KEDA, invalid numbers are ignored.
+func applyStabilizationWindow(rules *autoscalingv2.HPAScalingRules, value string) *autoscalingv2.HPAScalingRules {
+	if value == "" || (rules != nil && rules.StabilizationWindowSeconds != nil) {
+		return rules
+	}
+	window, err := strconv.ParseInt(value, 10, 32)
+	if err == nil && (window < 0 || window > 3600) {
+		err = fmt.Errorf("stabilization window %d is outside [0, 3600] seconds", window)
+	}
+	if err != nil {
+		log.Error(err, "Ignoring invalid HPA stabilization window", "value", value)
+		return rules
+	}
+	if rules == nil {
+		rules = &autoscalingv2.HPAScalingRules{}
+	}
+	rules.StabilizationWindowSeconds = ptr.To(int32(window))
+	return rules
 }
 
 // checkHPAExist checks if the hpa exists?
